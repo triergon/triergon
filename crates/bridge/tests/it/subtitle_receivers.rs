@@ -7,7 +7,7 @@ use triergon_playback::{ByteSource, mp4::Mp4Event};
 use triergon_playback::{SourceOwner, mp4::ProgressiveLimits, *};
 
 #[test]
-fn tx3g_real_reader_handoff_retains_source_sample_and_exact_clock_after_teardown() {
+fn tx3g_handoff_retains_source_sample_and_exact_clock_after_teardown() {
     use text_bridge::*;
     use triergon_subtitles::text;
     let (mut p, b, _, _) = player(
@@ -62,7 +62,7 @@ fn tx3g_real_reader_handoff_retains_source_sample_and_exact_clock_after_teardown
 }
 
 #[test]
-fn matroska_utf8_text_bridge_reads_the_real_reader_without_field_repair() {
+fn matroska_utf8_bridge_retains_source_packet_fields() {
     use text_bridge::*;
     use triergon_subtitles::text;
     let raw = include_bytes!("../../../playback/tests/fixtures/mkv/observed-11.mkv");

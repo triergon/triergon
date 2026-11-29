@@ -94,7 +94,7 @@ fn pause_resume_retains_scope_and_prevents_read_pop_and_delivery() {
 }
 
 #[test]
-fn transport_failure_is_terminal_distinct_from_native_and_source_eof() {
+fn transport_failure_closes_the_source_and_ends_delivery() {
     let (mut p, _, calls, fail) = observed_ts();
     fail.store(true, Ordering::Relaxed);
     let mut failed = false;
@@ -243,7 +243,7 @@ fn invalid_track_switch_and_work_zero_leave_current_owners_and_transport_unchang
 }
 
 #[test]
-fn retained_real_mp4_packet_config_and_native_view_outlive_player() {
+fn retained_mp4_packet_configuration_and_demux_view_outlive_player() {
     let (mut p, b) = mp4(
         include_bytes!("../fixtures/mp4/r-front-stco.mov"),
         View::Demux,

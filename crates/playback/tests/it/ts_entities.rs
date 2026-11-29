@@ -8,7 +8,7 @@ use triergon_playback::ProgramOptions;
 use triergon_playback::{SourceOwner, *};
 
 #[test]
-fn real_ts_entity_transition_preserves_partial_pes_and_requires_explicit_logical_eof() {
+fn ts_entity_transition_preserves_partial_pes_and_requires_explicit_logical_eof() {
     let a = include_bytes!("../fixtures/ts/hls-contiguous-part-a.ts");
     let bbytes = include_bytes!("../fixtures/ts/hls-contiguous-part-b.ts");
     let b = pool();

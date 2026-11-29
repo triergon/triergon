@@ -8,7 +8,7 @@ use triergon_playback::ProgramOptions;
 use triergon_playback::{SourceOwner, *};
 
 #[test]
-fn full_native_ts_packets_are_distinct_from_source_pes_and_keep_literal_fields() {
+fn full_demux_ts_packets_are_distinct_from_source_pes_and_keep_literal_fields() {
     use triergon_mpegts::compat::pes::{
         DemuxBoundary, DemuxPayloadKind, RegisteredCarriage as Carriage,
     };
@@ -114,7 +114,7 @@ fn full_native_ts_packets_are_distinct_from_source_pes_and_keep_literal_fields()
 }
 
 #[test]
-fn native_carriage_refusal_keeps_source_and_is_not_a_native_codec_error() {
+fn demux_carriage_refusal_keeps_source_and_is_not_a_demux_codec_error() {
     use triergon_mpegts::compat::pes::RegisteredCarriage;
     let raw = include_bytes!("../fixtures/ts/ts188-basic.ts");
     let b = pool();
@@ -177,7 +177,7 @@ fn m2ts_source_pes_needs_no_startup_evidence() {
 }
 
 #[test]
-fn native_ts_projection_only_replaces_source_pes_for_its_selected_pid() {
+fn demux_ts_projection_only_replaces_source_pes_for_its_selected_pid() {
     use triergon_mpegts::compat::pes::RegisteredCarriage;
 
     let video = include_bytes!("../fixtures/ts/ts188-basic.ts");
@@ -536,7 +536,7 @@ fn private_audio_policy_and_pid_selection_replay_the_same_packets_after_seek() {
 }
 
 #[test]
-fn native_pressure_retries_instead_of_disabling_the_observer() {
+fn demux_pressure_retries_instead_of_disabling_the_observer() {
     use triergon_mpegts::compat::pes::PrivateAudioCarriage as Carriage;
     let raw = include_bytes!("../../../mpegts/tests/data/carriage-ac3-dvb.ts");
     let (mut player, budget) = private_audio_player(raw, Carriage::DvbAc3Tag, Selection::All, 7);

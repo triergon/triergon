@@ -4,7 +4,7 @@ use triergon_core::Budget;
 use triergon_playback::*;
 
 #[test]
-fn real_encoded_matroska_uses_old183_reader_after_sequential_probe() {
+fn matroska_reader_replays_the_sequential_probe_prefix() {
     let raw = include_bytes!("../fixtures/mkv/observed-11.mkv");
     let (selected, b, _) = probe(raw, 7, true);
     assert_eq!(selected.format, Format::Matroska);

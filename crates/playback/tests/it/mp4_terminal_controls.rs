@@ -247,7 +247,7 @@ fn check(out: &[Output], case: &gold::Case) {
     }
 }
 #[test]
-fn native_terminal_all_five_original_whole_packets_all_lengths_chunks_and_work() {
+fn demux_terminal_all_five_original_whole_packets_all_lengths_chunks_and_work() {
     for case in gold::CASES
         .iter()
         .filter(|c| c.name.starts_with("open-ended--"))
@@ -265,7 +265,7 @@ fn native_terminal_all_five_original_whole_packets_all_lengths_chunks_and_work()
     }
 }
 #[test]
-fn native_progressive_pending_forward_corpus_preserves_complete_ordered_objects() {
+fn demux_progressive_pending_forward_corpus_preserves_complete_ordered_objects() {
     for case in gold::CASES
         .iter()
         .filter(|c| c.name.starts_with("progressive--") && !c.name.ends_with("reverse-ranges"))
@@ -277,7 +277,7 @@ fn native_progressive_pending_forward_corpus_preserves_complete_ordered_objects(
     }
 }
 #[test]
-fn native_terminal_fragment_without_tfdt_continues_the_source_clock() {
+fn demux_terminal_fragment_without_tfdt_continues_the_source_clock() {
     let c = gold::case("open-ended--unknown-clock-terminal");
     let (mut p, _b, _s) = make(c.raw, false, 7, 1, true);
     let out = collect(&mut p, 1).unwrap();
@@ -292,7 +292,7 @@ fn native_terminal_fragment_without_tfdt_continues_the_source_clock() {
     }
 }
 #[test]
-fn native_terminal_pending_is_not_eof_and_zero_work_never_polls_source() {
+fn demux_terminal_pending_is_not_eof_and_zero_work_never_polls_source() {
     let c = gold::case("open-ended--regular-terminal");
     let (mut p, _b, s) = make(c.raw, false, 7, 1, false);
     let mut out = Vec::new();
@@ -323,7 +323,7 @@ fn native_terminal_pending_is_not_eof_and_zero_work_never_polls_source() {
     check(&out, c);
 }
 #[test]
-fn native_terminal_failure_never_advertises_eof() {
+fn demux_terminal_failure_never_advertises_eof() {
     let c = gold::case("open-ended--regular-terminal");
     let (mut p, _b, s) = make(c.raw, false, 7, 1, false);
     s.fail.store(true, Ordering::Relaxed);
@@ -332,7 +332,7 @@ fn native_terminal_failure_never_advertises_eof() {
     assert_eq!(s.ends.load(Ordering::Relaxed), 0);
 }
 #[test]
-fn native_terminal_payload_owners_survive_player_and_plan_retirement() {
+fn demux_terminal_payload_owners_survive_player_and_plan_retirement() {
     let c = gold::case("open-ended--pending-terminal");
     let (mut p, b, _s) = make(c.raw, false, 1, 1, true);
     let out = collect(&mut p, 1).unwrap();
@@ -343,7 +343,7 @@ fn native_terminal_payload_owners_survive_player_and_plan_retirement() {
     assert_eq!(b.used(), Budget::control_storage_bytes());
 }
 #[test]
-fn native_terminal_full_output_queue_keeps_every_packet() {
+fn demux_terminal_full_output_queue_keeps_every_packet() {
     let c = gold::case("open-ended--pending-terminal");
     let (mut p, _b, _s) = make(c.raw, false, 1, 1, true);
     let mut saw = false;
@@ -365,7 +365,7 @@ fn native_terminal_full_output_queue_keeps_every_packet() {
     check(&out, c);
 }
 #[test]
-fn native_terminal_cancel_is_sticky_and_releases_owned_state() {
+fn demux_terminal_cancel_is_sticky_and_releases_owned_state() {
     let c = gold::case("open-ended--pending-terminal");
     let (mut p, b, _s) = make(c.raw, false, 1, 1, true);
     let error = p
@@ -380,13 +380,13 @@ fn native_terminal_cancel_is_sticky_and_releases_owned_state() {
     assert_eq!(b.used(), Budget::control_storage_bytes());
 }
 #[test]
-fn native_terminal_truncated_sample_is_not_a_clean_end() {
+fn demux_terminal_truncated_sample_is_not_a_clean_end() {
     let c = gold::case("open-ended--pending-terminal");
     let (mut p, _b, _s) = make(&c.raw[..c.raw.len() - 1], false, 1, 1, true);
     assert!(matches!(collect(&mut p, 1), Err(Error::Truncated)));
 }
 #[test]
-fn ordinary_progressive_native_context_stays_refused() {
+fn ordinary_progressive_demux_context_stays_refused() {
     // Default native planning still requires its original context. A source view
     // cannot be passed to the new native attachment to manufacture that scope.
     let b = Budget::new(64 << 20).unwrap();
@@ -423,7 +423,7 @@ fn ordinary_progressive_native_context_stays_refused() {
 }
 
 #[test]
-fn native_zero_boundary_preserves_all_nine_source_records_and_requires_physical_end() {
+fn demux_zero_boundary_preserves_all_nine_source_records_and_requires_physical_end() {
     let c = gold::case("open-ended--empty-sample-terminal");
     let (mut p, _b, s) = make(c.raw, false, 1, 1, false);
     let mut out = Vec::new();
@@ -467,7 +467,7 @@ fn native_zero_boundary_preserves_all_nine_source_records_and_requires_physical_
     assert_eq!(packets(&out).len(), 9);
 }
 #[test]
-fn native_terminal_allocation_pressure_retries_complete_source_and_native_views() {
+fn demux_terminal_allocation_pressure_retries_complete_source_and_demux_views() {
     let c = gold::case("open-ended--pending-terminal");
     let (mut p, b, _s) = make(c.raw, false, 1, 1, true);
     let mut out = Vec::new();
@@ -504,7 +504,7 @@ fn native_terminal_allocation_pressure_retries_complete_source_and_native_views(
     assert_eq!(b.used(), Budget::control_storage_bytes());
 }
 #[test]
-fn native_terminal_foreign_end_source_pool_and_stale_request_cannot_finish() {
+fn demux_terminal_foreign_end_source_pool_and_stale_request_cannot_finish() {
     let c = gold::case("open-ended--regular-terminal");
     let (mut p, _b, s) = make(c.raw, false, 1, 1, false);
     let mut out = Vec::new();
@@ -559,7 +559,7 @@ fn native_terminal_foreign_end_source_pool_and_stale_request_cannot_finish() {
 }
 
 #[test]
-fn native_zero_run_start_boundary_independent_of_tail_and_input_geometry() {
+fn demux_zero_run_start_boundary_independent_of_tail_and_input_geometry() {
     let original = gold::case("open-ended--empty-sample-terminal");
     let cases: [&[u8]; 4] = [
         include_bytes!("../fixtures/native-terminal-controls/empty-plus-one-byte.mp4"),
@@ -587,7 +587,7 @@ fn native_zero_run_start_boundary_independent_of_tail_and_input_geometry() {
     }
 }
 #[test]
-fn source_keeps_nonempty_bytes_beyond_native_zero_run_start_boundary() {
+fn source_keeps_nonempty_bytes_beyond_demux_zero_run_start_boundary() {
     let raw = include_bytes!("../fixtures/native-terminal-controls/empty-before-two-nonempty.mp4");
     let (mut native, _b, _s) = make(raw, false, 1, 1, true);
     let got = collect(&mut native, 1).unwrap();
@@ -608,7 +608,7 @@ fn source_keeps_nonempty_bytes_beyond_native_zero_run_start_boundary() {
     }
 }
 #[test]
-fn native_seekable_header_rejects_zero_size_fragment_samples() {
+fn demux_seekable_header_rejects_zero_size_fragment_samples() {
     for raw in [
         include_bytes!("../fixtures/open-ended/empty-sample-terminal.mp4").as_slice(),
         include_bytes!("../fixtures/progressive/pending-empty-endpoint.mp4").as_slice(),
@@ -661,7 +661,7 @@ fn native_seekable_header_rejects_zero_size_fragment_samples() {
 }
 
 #[test]
-fn native_header_rejects_explicit_and_default_zero_size_before_first_media() {
+fn demux_header_rejects_explicit_and_default_zero_size_before_first_media() {
     let raw = include_bytes!("../fixtures/open-ended/empty-sample-terminal.mp4");
     let trun = raw.windows(4).position(|bytes| bytes == b"trun").unwrap() - 4;
     let trex = raw.windows(4).position(|bytes| bytes == b"trex").unwrap() - 4;
@@ -692,7 +692,7 @@ fn native_header_rejects_explicit_and_default_zero_size_before_first_media() {
 }
 
 #[test]
-fn native_out_of_source_first_sample_requires_a_physical_end() {
+fn demux_out_of_source_first_sample_requires_a_physical_end() {
     let raw = include_bytes!("../fixtures/mp4/bad-chunk-offset-outside-source.mov");
     for (random, known) in [(false, false), (false, true), (true, true)] {
         for chunk in [1, 7, 4096] {
@@ -741,7 +741,7 @@ fn native_out_of_source_first_sample_requires_a_physical_end() {
 }
 
 #[test]
-fn native_missing_first_sample_does_not_infer_end_from_starvation_or_layout() {
+fn demux_missing_first_sample_does_not_infer_end_from_starvation_or_layout() {
     let raw = include_bytes!("../fixtures/mp4/bad-chunk-offset-outside-source.mov");
     let (mut native, _, signals) =
         try_make_source_mode(raw, false, 7, 1, false, TestView::NativeRecovery, false).unwrap();
@@ -827,7 +827,7 @@ fn strict_out_of_source_first_sample_waits_for_the_physical_end() {
 }
 
 #[test]
-fn native_zero_timescale_keeps_the_declared_source_clock_unavailable() {
+fn demux_zero_timescale_keeps_the_declared_source_clock_unavailable() {
     let raw = include_bytes!("../fixtures/mp4/bad-zero-timescale.mov");
     for (random, known) in [(false, false), (false, true), (true, true)] {
         for chunk in [1, 7, 4096] {
@@ -886,7 +886,7 @@ fn native_zero_timescale_keeps_the_declared_source_clock_unavailable() {
 }
 
 #[test]
-fn native_short_media_packet_requires_a_positive_prefix_at_eof() {
+fn demux_short_media_packet_requires_a_positive_prefix_at_eof() {
     let regular = include_bytes!("../fixtures/mp4/bad-truncate-final-byte.mov").as_slice();
     let fragment =
         include_bytes!("../fixtures/native-terminal-controls/short-before-empty.mp4").as_slice();
@@ -948,7 +948,7 @@ fn native_short_media_packet_requires_a_positive_prefix_at_eof() {
 }
 
 #[test]
-fn native_short_packet_distinguishes_pending_failure_and_empty_eof() {
+fn demux_short_packet_distinguishes_pending_failure_and_empty_eof() {
     let raw = include_bytes!("../fixtures/mp4/bad-truncate-final-byte.mov");
     let (mut native, _, signals) =
         try_make_source_mode(raw, false, 7, 1, false, TestView::NativeRecovery, false).unwrap();
@@ -989,7 +989,7 @@ fn native_short_packet_distinguishes_pending_failure_and_empty_eof() {
 }
 
 #[test]
-fn interior_zero_read_preserves_the_native_packet_prefix_and_source() {
+fn interior_zero_read_preserves_the_demux_packet_prefix_and_source() {
     let raw = include_bytes!("../fixtures/native-terminal-controls/one-empty-between-nonempty.mp4");
     for known in [false, true] {
         for chunk in [1, 7, 4096] {
@@ -1052,7 +1052,7 @@ fn interior_zero_read_preserves_the_native_packet_prefix_and_source() {
 }
 
 #[test]
-fn native_empty_run_tail_uses_the_greatest_completed_run_end_once() {
+fn demux_empty_run_tail_uses_the_greatest_completed_run_end_once() {
     let raw = include_bytes!("../fixtures/native-terminal-controls/one-empty-between-nonempty.mp4");
     // Extend the second run of the last fragment by one sample. Update the
     // offsets of both fragments that share the final MDAT.
@@ -1216,7 +1216,7 @@ fn final_zero_read_at_media_end_keeps_later_indexed_payloads() {
     }
 }
 #[test]
-fn reversed_fragment_ranges_keep_native_decode_order_on_a_forward_source() {
+fn reversed_fragment_ranges_keep_demux_decode_order_on_a_forward_source() {
     let c = gold::case("progressive--pending-reverse-ranges");
     for known in [false, true] {
         for chunk in [1, 7, 4096] {
@@ -1344,7 +1344,7 @@ fn regular_multi_mdat() -> &'static gold::Case {
 }
 
 #[test]
-fn regular_multiple_finite_mdats_preserve_whole_native_and_source_packets() {
+fn regular_multiple_finite_mdats_preserve_whole_demux_and_source_packets() {
     let case = regular_multi_mdat();
     for known in [false, true] {
         for chunk in [1, 7, 4096] {
@@ -1377,7 +1377,7 @@ fn regular_multiple_finite_mdats_preserve_whole_native_and_source_packets() {
 }
 
 #[test]
-fn forward_native_edits_replay_payloads_without_duplicating_source_samples() {
+fn forward_demux_edits_replay_payloads_without_duplicating_source_samples() {
     let case = gold::case("mp4--r-edits-repeat");
     for known in [false, true] {
         for chunk in [1, 7, 4096] {
@@ -1412,7 +1412,7 @@ fn forward_native_edits_replay_payloads_without_duplicating_source_samples() {
 }
 
 #[test]
-fn forward_native_edit_replay_requires_a_complete_extent_within_the_cache_limit() {
+fn forward_demux_edit_replay_requires_a_complete_extent_within_the_cache_limit() {
     let case = gold::case("mp4--r-edits-repeat");
     let mut oversized = case.raw.to_vec();
     assert_eq!(&oversized[727..735], b"\0\0\0Pmdat");

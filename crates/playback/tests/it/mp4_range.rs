@@ -102,7 +102,7 @@ fn mp4_seek_preparation_rejects_the_other_clock() {
     ));
 }
 
-fn native_range_player(bytes: &[u8]) -> (Player<Observed>, mp4::Movie, Calls, Budget) {
+fn demux_range_player(bytes: &[u8]) -> (Player<Observed>, mp4::Movie, Calls, Budget) {
     let (opened, calls, pool) = observed_mp4_open(bytes);
     let mut job = compat::mov::index(&opened.movie, PlanLimits::default()).unwrap();
     assert!((0..100_000).any(|_| job.poll(&mut WorkBudget::new(17), &off()).unwrap()));
@@ -118,7 +118,7 @@ fn native_range_player(bytes: &[u8]) -> (Player<Observed>, mp4::Movie, Calls, Bu
     (player, opened.movie, calls, pool)
 }
 
-fn native_seek_cases() -> [(&'static [u8], i64, i64, &'static str); 5] {
+fn demux_seek_cases() -> [(&'static [u8], i64, i64, &'static str); 5] {
     [
         (
             include_bytes!("../fixtures/mp4/r-multitrack.mov").as_slice(),
@@ -154,9 +154,9 @@ fn native_seek_cases() -> [(&'static [u8], i64, i64, &'static str); 5] {
 }
 
 #[test]
-fn native_range_seek_matches_ffprobe_packet_order_bytes_and_clocks() {
-    for (bytes, target, selected, expected) in native_seek_cases() {
-        let (mut player, movie, calls, pool) = native_range_player(bytes);
+fn demux_range_seek_matches_reference_packet_order_bytes_and_clocks() {
+    for (bytes, target, selected, expected) in demux_seek_cases() {
+        let (mut player, movie, calls, pool) = demux_range_player(bytes);
         let old = first_packet(&mut player);
         calls.lock().unwrap().clear();
         let request = Mp4DemuxSeekRequest {
@@ -194,7 +194,7 @@ fn native_range_seek_matches_ffprobe_packet_order_bytes_and_clocks() {
         ));
 
         let events = collect(&mut player, 1).unwrap();
-        assert_native_seek_packets(bytes, expected, &events, |event| player.current(event));
+        assert_demux_seek_packets(bytes, expected, &events, |event| player.current(event));
         let first_read = calls.lock().unwrap().iter().find_map(|call| match call {
             Call::Poll(offset) => Some(*offset),
             _ => None,
@@ -210,7 +210,7 @@ fn native_range_seek_matches_ffprobe_packet_order_bytes_and_clocks() {
     }
 }
 
-fn assert_native_seek_packets(
+fn assert_demux_seek_packets(
     bytes: &[u8],
     expected: &str,
     events: &[Output],
@@ -436,7 +436,7 @@ fn range_playback_derives_duration_when_the_movie_header_is_unknown() {
 }
 
 #[test]
-fn native_range_packet_reclaims_optional_seek_state_under_pool_pressure() {
+fn demux_range_packet_reclaims_optional_seek_state_under_pool_pressure() {
     let bytes = include_bytes!("../fixtures/mp4/r-front-stco.mov");
     let (opened, _, pool) = observed_mp4_open(bytes);
     let mut job = Mp4RangeOpen::new(&opened.movie, None, PlanLimits::default()).unwrap();
@@ -459,8 +459,8 @@ fn native_range_packet_reclaims_optional_seek_state_under_pool_pressure() {
 }
 
 #[test]
-fn native_range_cursor_matches_ffprobe_and_preserves_seek_lifecycle() {
-    for (bytes, target, selected, expected) in native_seek_cases() {
+fn demux_range_cursor_matches_reference_and_preserves_seek_lifecycle() {
+    for (bytes, target, selected, expected) in demux_seek_cases() {
         let (opened, calls, pool) = observed_mp4_open(bytes);
         let mut job = Mp4RangeOpen::new(&opened.movie, None, PlanLimits::default()).unwrap();
         assert!((0..100_000).any(|_| job.poll(&mut WorkBudget::new(1), &off()).unwrap()));
@@ -514,7 +514,7 @@ fn native_range_cursor_matches_ffprobe_and_preserves_seek_lifecycle() {
         ));
         player.pause(false).unwrap();
         let events: Vec<_> = std::iter::from_fn(|| next_range_output(&mut player)).collect();
-        assert_native_seek_packets(bytes, expected, &events, |event| player.current(event));
+        assert_demux_seek_packets(bytes, expected, &events, |event| player.current(event));
         let first_read = calls.lock().unwrap().iter().find_map(|call| match call {
             Call::Poll(offset) => Some(*offset),
             _ => None,
@@ -585,14 +585,14 @@ fn repeated_range_seek_preserves_catalogue_order_with_video_second() {
 }
 
 #[test]
-fn native_range_cursor_checks_all_extents_and_replays_after_duration_scan() {
+fn demux_range_cursor_checks_all_extents_and_replays_after_duration_scan() {
     use triergon_core::{Rounding, TimeBase};
 
     let mut raw = include_bytes!("../fixtures/mp4/f-multitrack.mp4").to_vec();
     let at = raw.windows(4).position(|kind| kind == b"mvhd").unwrap() + 4;
     assert_eq!(raw[at], 0);
     raw[at + 16..at + 20].fill(0);
-    let (mut indexed, _, _, _) = native_range_player(&raw);
+    let (mut indexed, _, _, _) = demux_range_player(&raw);
     let expected = collect(&mut indexed, 4096).unwrap();
     let expected = mp4_packets(&expected);
     let (opened, _, _) = observed_mp4_open(&raw);
@@ -658,7 +658,7 @@ fn native_range_cursor_checks_all_extents_and_replays_after_duration_scan() {
 #[test]
 fn range_preflight_limits_occurrences_across_tracks() {
     let bytes = include_bytes!("../fixtures/mp4/encoded-avc-aac-native-seek.mp4");
-    let (mut indexed, _, _, _) = native_range_player(bytes);
+    let (mut indexed, _, _, _) = demux_range_player(bytes);
     let outputs = collect(&mut indexed, 4096).unwrap();
     let mut counts = std::collections::BTreeMap::new();
     for packet in mp4_packets(&outputs) {
@@ -695,7 +695,7 @@ fn range_preflight_limits_occurrences_across_tracks() {
 }
 
 #[test]
-fn native_range_open_refuses_late_unprojectable_metadata_before_playback() {
+fn demux_range_open_refuses_late_unprojectable_metadata_before_playback() {
     let mut raw = include_bytes!("../fixtures/mp4/encoded-avc-aac-native-seek.mp4").to_vec();
     let at = raw.windows(4).position(|kind| kind == b"stss").unwrap();
     assert_eq!(&raw[at + 12..at + 16], &1u32.to_be_bytes());
@@ -730,8 +730,8 @@ fn encoded_range_open(
 const RTP_HINTS: &[u8] = include_bytes!("../fixtures/mp4/avc-aac-rtp-hints.mp4");
 
 #[test]
-fn native_range_seek_keeps_rtp_hints_and_their_final_zero_delta() {
-    let (mut player, movie, _, _) = native_range_player(RTP_HINTS);
+fn demux_range_seek_keeps_rtp_hints_and_their_final_zero_delta() {
+    let (mut player, movie, _, _) = demux_range_player(RTP_HINTS);
     first_packet(&mut player);
     let mut seek = player
         .prepare_mp4_demux_seek(
@@ -1034,7 +1034,7 @@ fn edited_visual_description_fixture(
 }
 
 #[test]
-fn native_range_cursor_keeps_edited_av1_and_vp9_description_transitions() {
+fn demux_range_cursor_keeps_edited_av1_and_vp9_description_transitions() {
     use triergon_isobmff::{
         Limits, Next,
         compat::mov::{
@@ -1351,7 +1351,7 @@ fn range_player_keeps_the_active_seek_while_planning_opus_recovery() {
 }
 
 #[test]
-fn native_range_cursor_keeps_encoded_source_clocks_and_trim() {
+fn demux_range_cursor_keeps_encoded_source_clocks_and_trim() {
     let original = include_bytes!("../../../isobmff/tests/fixtures/encoded-edit/original.mp4");
     let mut variable = original.to_vec();
     let audio_timing = variable
@@ -1416,7 +1416,7 @@ fn native_range_cursor_keeps_encoded_source_clocks_and_trim() {
 }
 
 #[test]
-fn native_range_player_carries_dolby_leading_trim() {
+fn demux_range_player_carries_dolby_leading_trim() {
     let fixtures: [&[u8]; 2] = [
         include_bytes!("../../../isobmff/tests/fixtures/range-encoded-edits/leading-ac3.mp4"),
         include_bytes!("../../../isobmff/tests/fixtures/range-encoded-edits/leading-eac3.mp4"),
@@ -1442,7 +1442,7 @@ fn native_range_player_carries_dolby_leading_trim() {
 }
 
 #[test]
-fn native_range_seek_replays_the_encoded_edit_occurrences() {
+fn demux_range_seek_replays_the_encoded_edit_occurrences() {
     let raw = include_bytes!("../../../isobmff/tests/fixtures/encoded-edit/original.mp4");
     let (mut player, movie) = encoded_range_player(raw);
     let cancel = off();
@@ -1519,7 +1519,7 @@ fn demux_index_applies_the_encoded_edits_of_a_complete_movie() {
     // the demux view trims both (ISO/IEC 14496-12 §8.6.6); its seek replays the edit
     // from the selected video key on.
     let raw = include_bytes!("../../../isobmff/tests/fixtures/encoded-edit/original.mp4");
-    let (mut player, movie, _, _) = native_range_player(raw);
+    let (mut player, movie, _, _) = demux_range_player(raw);
     let cancel = off();
     let leading = mp4::SampleTrim {
         start: 1008,
@@ -1581,7 +1581,7 @@ fn movie_time_seek_starts_each_track_at_its_demux_landing() {
     // time (ISO/IEC 14496-12 section 8.6.6), not at the priming packet that precedes
     // the video landing in the file.
     let raw = include_bytes!("../fixtures/mp4/forward-avc-empty-edit.mp4");
-    let (mut player, movie, _, _) = native_range_player(raw);
+    let (mut player, movie, _, _) = demux_range_player(raw);
     let cancel = off();
     let old = first_packet(&mut player);
     let request = {
@@ -1636,9 +1636,9 @@ fn movie_time_seek_starts_each_track_at_its_demux_landing() {
 }
 
 #[test]
-fn native_range_seek_refusals_leave_the_current_player_untouched() {
+fn demux_range_seek_refusals_leave_the_current_player_untouched() {
     let (mut player, movie, calls, _) =
-        native_range_player(include_bytes!("../fixtures/mp4/r-edits-repeat.mov"));
+        demux_range_player(include_bytes!("../fixtures/mp4/r-edits-repeat.mov"));
     let current = first_packet(&mut player);
     calls.lock().unwrap().clear();
     let mut limits = triergon_isobmff::compat::mov::seek::SeekLimits::default();

@@ -18,7 +18,7 @@ fn mp4_packets(v: &[Output]) -> Vec<&Mp4Packet> {
 }
 
 #[test]
-fn real_mp4_avc_packets_frame_as_annex_b_from_their_source_bytes() {
+fn mp4_avc_packets_frame_as_annex_b_from_their_source_bytes() {
     let raw = include_bytes!("../../../playback/tests/fixtures/mp4/encoded-avc-aac-front.mp4");
     let (mut p, b) = mp4(raw, View::Source, 7, 17).unwrap();
     let out = collect(&mut p, 17).unwrap();

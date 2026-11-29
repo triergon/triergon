@@ -44,7 +44,7 @@ impl Source for StartupSource {
     }
 }
 
-fn native_setup(
+fn finite_startup(
     quantum: usize,
     known: bool,
 ) -> (
@@ -86,8 +86,8 @@ fn native_setup(
     )
 }
 
-fn prepared_native() -> (startup::BoundInput<StartupSource>, Budget) {
-    let (mut setup, b, _, _) = native_setup(16 << 10, true);
+fn bound_finite_input() -> (startup::BoundInput<StartupSource>, Budget) {
+    let (mut setup, b, _, _) = finite_startup(16 << 10, true);
     for _ in 0..10_000 {
         if setup.advance(&mut WorkBudget::new(1), &off()).unwrap() == startup::StartupStep::Ready {
             return (setup.finish().unwrap(), b);
@@ -111,7 +111,7 @@ fn bound_program_refuses_reserved_pids_before_playback() {
         namespace: DescriptorNamespace::Unspecified,
     };
     for pid in [pid::PAT, pid::NULL] {
-        let (input, budget) = prepared_native();
+        let (input, budget) = bound_finite_input();
         assert!(matches!(
             input.into_player(
                 options,
@@ -128,8 +128,8 @@ fn bound_program_refuses_reserved_pids_before_playback() {
 }
 
 #[test]
-fn native_m2ts_context_uses_real_complete_window_and_positive_eof_reply() {
-    let (prepared, b) = prepared_native();
+fn m2ts_context_needs_a_complete_window_and_positive_eof_reply() {
+    let (prepared, b) = bound_finite_input();
     assert_eq!(prepared.context().inspected_bytes(), 576);
     let mut p = prepared
         .into_player(
@@ -178,8 +178,8 @@ fn native_m2ts_context_uses_real_complete_window_and_positive_eof_reply() {
 }
 
 #[test]
-fn native_startup_pending_eof_is_never_completed_from_declared_length() {
-    let (mut s, _, allow, reads) = native_setup(16 << 10, true);
+fn demux_startup_pending_eof_is_never_completed_from_declared_length() {
+    let (mut s, _, allow, reads) = finite_startup(16 << 10, true);
     allow.store(false, Ordering::Relaxed);
     assert_eq!(
         s.advance(&mut WorkBudget::new(1), &off()).unwrap(),
@@ -203,9 +203,9 @@ fn native_startup_pending_eof_is_never_completed_from_declared_length() {
 }
 
 #[test]
-fn native_startup_short_read_is_refusal_and_not_quantum_as_eof() {
+fn finite_startup_refuses_a_short_initial_read() {
     for known in [false, true] {
-        let (mut s, b, _, _) = native_setup(7, known);
+        let (mut s, b, _, _) = finite_startup(7, known);
         let mut refused = false;
         for _ in 0..100 {
             match s.advance(&mut WorkBudget::new(1), &off()) {
@@ -225,8 +225,8 @@ fn native_startup_short_read_is_refusal_and_not_quantum_as_eof() {
 }
 
 #[test]
-fn native_startup_work_zero_and_cancel_do_not_perform_source_reads() {
-    let (mut s, b, _, reads) = native_setup(16 << 10, true);
+fn demux_startup_work_zero_and_cancel_do_not_perform_source_reads() {
+    let (mut s, b, _, reads) = finite_startup(16 << 10, true);
     let before = b.used();
     for _ in 0..10 {
         assert_eq!(
@@ -245,8 +245,8 @@ fn native_startup_work_zero_and_cancel_do_not_perform_source_reads() {
 }
 
 #[test]
-fn native_m2ts_seek_requires_new_context_and_keeps_old_output_scope() {
-    let (prepared, _) = prepared_native();
+fn demux_m2ts_seek_requires_new_context_and_keeps_old_output_scope() {
+    let (prepared, _) = bound_finite_input();
     let mut p = prepared
         .into_player(
             ProgramOptions {
@@ -402,7 +402,7 @@ fn open_prefix(mut startup: startup::Startup<SequentialStartup>) -> Player<Seque
 }
 
 #[test]
-fn native_m2ts_prefix_preserves_the_same_sequential_source_through_late_pes() {
+fn demux_m2ts_prefix_preserves_the_same_sequential_source_through_late_pes() {
     let raw = long_m2ts();
     for (known, quantum) in [(true, 16384), (false, 13)] {
         let (startup, budget, next) = prefix_setup(&raw, known, quantum);
@@ -430,7 +430,7 @@ fn native_m2ts_prefix_preserves_the_same_sequential_source_through_late_pes() {
 }
 
 #[test]
-fn native_m2ts_prefix_pressure_keeps_the_completed_reply() {
+fn demux_m2ts_prefix_pressure_keeps_the_completed_reply() {
     let raw = long_m2ts();
     let (mut startup, budget, next) = prefix_setup(&raw, false, 13);
     let lease = budget.reserve(budget.available() - 32).unwrap();
@@ -453,7 +453,7 @@ fn native_m2ts_prefix_pressure_keeps_the_completed_reply() {
 }
 
 #[test]
-fn native_m2ts_prefix_requires_the_actual_complete_unambiguous_window() {
+fn demux_m2ts_prefix_requires_the_actual_complete_unambiguous_window() {
     let mut ambiguous = long_m2ts();
     for i in 1..=7 {
         ambiguous[188 * i] = 0x47;
@@ -480,7 +480,7 @@ fn native_m2ts_prefix_requires_the_actual_complete_unambiguous_window() {
 }
 
 #[test]
-fn native_m2ts_prefix_grid_loss_preserves_source_and_refuses_native_tail() {
+fn demux_m2ts_prefix_grid_loss_preserves_source_and_refuses_demux_tail() {
     let mut raw = long_m2ts();
     raw[50 * 192 + 4] = 0x46;
     let (startup, _, _) = prefix_setup(&raw, false, 512);

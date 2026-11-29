@@ -772,7 +772,7 @@ fn catalogue_replacement_does_not_reset_cumulative_event_limit() {
 }
 
 #[test]
-fn catalogue_explicit_native_projection_keeps_literal_source_and_clock_view() {
+fn catalogue_explicit_demux_projection_keeps_literal_source_and_clock_view() {
     let b = Budget::new(64 << 20).unwrap();
     let (mut p, _) = player(&b, SourceId(9301), &gold::CASES[0], PlayerPolicy::default());
     p.set_clock_view(ClockChoice::Demux).unwrap();
@@ -915,7 +915,7 @@ fn progressive_candidate(
 }
 
 #[test]
-fn catalogue_replacement_selects_native_terminal_and_waits_for_source_end() {
+fn catalogue_replacement_selects_demux_terminal_and_waits_for_source_end() {
     let b = Budget::new(64 << 20).unwrap();
     let case = gold::CASES
         .iter()
@@ -1638,7 +1638,7 @@ fn progressive_range_seek_promotes_the_same_fragmented_entity_through_the_pump()
 }
 
 #[test]
-fn progressive_native_seek_matches_pinned_fragment_replay_after_reopening_ranges() {
+fn progressive_demux_seek_matches_pinned_fragment_replay_after_reopening_ranges() {
     let b = Budget::new(64 << 20).unwrap();
     let id = SourceId(10402);
     let raw = include_bytes!("../fixtures/mp4/f-multitrack.mp4");

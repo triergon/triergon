@@ -12,7 +12,7 @@ use triergon_playback::{
 };
 
 #[test]
-fn real_hevc_mp4_packets_frame_as_annex_b_from_their_source_bytes() {
+fn hevc_mp4_packets_frame_as_annex_b_from_their_source_bytes() {
     let (mut p, b, _, _) = player(
         include_bytes!("../../../playback/tests/fixtures/mp4/encoded-hevc-aac-front.mp4"),
         false,
@@ -125,7 +125,7 @@ fn aac_packets() -> (Vec<Mp4Packet>, Budget, Bytes, u64) {
 }
 
 #[test]
-fn real_aac_mp4_adts_bridge_uses_source_asc_and_keeps_whole_raw_packet() {
+fn aac_mp4_adts_bridge_uses_source_asc_and_keeps_whole_raw_packet() {
     use triergon_framing::{
         BuildStep,
         aac::{AacAscParser, AacConfigLimits, AacSource},
@@ -216,7 +216,7 @@ fn aac_bridge_refuses_configuration_change_before_packet_conversion() {
 }
 
 #[test]
-fn mp4_playback_feeds_real_simulator_decoders_across_clock_and_seek() {
+fn mp4_playback_feeds_decoder_sessions_across_clock_changes_and_seek() {
     use triergon_core::Rounding;
     use triergon_framing::aac::{AacAscParser, AacConfigLimits, AacSource};
     use triergon_session::{

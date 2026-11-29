@@ -6,7 +6,7 @@ use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy};
 use triergon_playback::*;
 
 #[test]
-fn ts188_and_m2ts_real_readers_preserve_complete_carriage_and_pes() {
+fn ts188_and_m2ts_readers_preserve_complete_carriage_and_pes() {
     for (raw, format) in [
         (
             include_bytes!("../fixtures/ts/ts188-basic.ts").as_slice(),

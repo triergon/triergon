@@ -638,7 +638,7 @@ fn matroska_hevc_ac3_and_eac3_match_complete_feed_packets_and_source_pts() {
 }
 
 #[test]
-fn matroska_native_video_clocks_preserve_unknown_and_source_timing() {
+fn matroska_demux_video_clocks_preserve_unknown_and_source_timing() {
     let avc =
         include_bytes!("../../../playback/tests/fixtures/mkv-feed/avc-reordered-discovery.mkv");
     let hevc = include_bytes!(

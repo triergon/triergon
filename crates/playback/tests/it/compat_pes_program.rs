@@ -435,7 +435,7 @@ fn pmt_retype_only_refuses_the_changed_pid() {
 }
 
 #[test]
-fn selected_audio_follows_pmt_and_matches_native_carrier_order() {
+fn selected_audio_follows_pmt_and_matches_demux_carrier_order() {
     let selection = Selection::Tracks {
         video: Some(key(256)),
         audio: Some(key(257)),

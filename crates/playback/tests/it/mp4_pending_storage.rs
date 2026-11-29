@@ -249,7 +249,7 @@ fn pending_storage_growth_refusal_retries_without_ordinal_commit() {
     }
 }
 #[test]
-fn pending_storage_one_slot_recycles_across_ten_real_fragment_batches() {
+fn pending_storage_one_slot_recycles_across_ten_fragment_batches() {
     let raw = include_bytes!("../fixtures/progressive/ten-sequential-batches.mp4");
     let (mut p, b, _) = player(
         raw,

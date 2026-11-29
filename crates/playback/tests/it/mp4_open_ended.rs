@@ -492,7 +492,7 @@ fn open_ended_empty_declared_samples_are_source_facts_before_end() {
     assert_eq!(packets(&out).len(), 9);
 }
 #[test]
-fn open_ended_unproven_native_and_unattached_completion_are_refused() {
+fn open_ended_unproven_demux_and_unattached_completion_are_refused() {
     let (opened, _, _) = opened(REGULAR, None, false);
     assert!(
         matches!(opened.movie.read_scope(), MetadataReadScope::FrontMetadataBeforeMdat(h) if h.size.is_none())
