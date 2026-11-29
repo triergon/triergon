@@ -184,8 +184,15 @@ struct Stem {
 enum MaskPhase {
     #[default]
     Unset,
+    PendingFirst,
     Applied,
-    Pending,
+    PendingReplacement,
+}
+
+impl MaskPhase {
+    const fn has_map(self) -> bool {
+        matches!(self, Self::Applied | Self::PendingReplacement)
+    }
 }
 
 /// A hint mask: one bit per stem, horizontal stems first.
@@ -203,7 +210,11 @@ impl Mask {
             return Err(Error::Invalid("more than 96 stem hints"));
         }
         self.count = count;
-        self.phase = MaskPhase::Pending;
+        self.phase = if self.phase.has_map() {
+            MaskPhase::PendingReplacement
+        } else {
+            MaskPhase::PendingFirst
+        };
         Ok(())
     }
 
@@ -837,8 +848,6 @@ pub(super) struct Hints<'b> {
     horizontal: usize,
     vertical: usize,
     mask: Mask,
-    /// Whether the current hint map is built.
-    built: bool,
     /// The vertical offset of a `seac` accent, which moves its stems.
     origin: Fixed,
     hinted: Option<Hinted<'b>>,
@@ -851,7 +860,6 @@ impl<'b> Hints<'b> {
             horizontal: 0,
             vertical: 0,
             mask: Mask::default(),
-            built: false,
             origin,
             hinted: blues.map(|blues| Hinted {
                 blues,
@@ -877,7 +885,10 @@ impl<'b> Hints<'b> {
 
     /// Whether a hint mask was read since the last hint map was built.
     pub(super) const fn mask_is_new(&self) -> bool {
-        matches!(self.mask.phase, MaskPhase::Pending)
+        matches!(
+            self.mask.phase,
+            MaskPhase::PendingFirst | MaskPhase::PendingReplacement
+        )
     }
 
     /// The current hint map; `None` unhinted.
@@ -891,7 +902,7 @@ impl<'b> Hints<'b> {
     }
 
     pub(super) const fn current_is_valid(&self) -> bool {
-        self.built
+        self.mask.phase.has_map()
     }
 
     /// Declares the stems of an operator's operands, past an odd first one,
@@ -967,7 +978,6 @@ impl<'b> Hints<'b> {
         if let Some(h) = &mut self.hinted {
             h.place(Map::Current, horizontal, &self.mask, origin, work)?;
         }
-        self.built = true;
         self.mask.phase = MaskPhase::Applied;
         Ok(())
     }
