@@ -287,9 +287,6 @@ impl Canvas<'_> {
 #[derive(Debug)]
 pub(crate) struct Rasterizer {
     lines: [BudgetVec<Line>; 2],
-    /// Segments of the first outline; the rest belong to the second.
-    first: usize,
-    bbox: Rect,
     tile: [u8; TILE * TILE],
 }
 
@@ -297,8 +294,6 @@ impl Rasterizer {
     pub(crate) fn new(budget: &Budget) -> Self {
         Self {
             lines: [BudgetVec::new(budget), BudgetVec::new(budget)],
-            first: 0,
-            bbox: Rect::EMPTY,
             tile: [0; TILE * TILE],
         }
     }
@@ -312,22 +307,22 @@ impl Rasterizer {
     ) -> Result<Option<Bitmap>> {
         self.lines[0].clear();
         self.lines[1].clear();
-        self.bbox = Rect::EMPTY;
         let [first, second] = shape.outlines();
         self.add_outline(first, work)?;
-        self.first = self.lines[0].len();
+        let first_count = self.lines[0].len();
         self.add_outline(second, work)?;
+        let mut bbox = Rect::EMPTY;
         for line in self.lines[0].as_slice() {
-            self.bbox.include(line.bounds());
+            bbox.include(line.bounds());
         }
-        if self.bbox.is_empty() {
+        if bbox.is_empty() {
             return Ok(None);
         }
         // Widen by 1/64 pixel to avoid the slow path, and a pixel for shifts.
-        let x_min = (self.bbox.x_min - 1) >> 6;
-        let y_min = (self.bbox.y_min - 1) >> 6;
-        let x_max = (self.bbox.x_max + 127) >> 6;
-        let y_max = (self.bbox.y_max + 127) >> 6;
+        let x_min = (bbox.x_min - 1) >> 6;
+        let y_min = (bbox.y_min - 1) >> 6;
+        let x_max = (bbox.x_max + 127) >> 6;
+        let y_max = (bbox.y_max + 127) >> 6;
         let mask = TILE as i32 - 1;
         let tile_w = ((x_max - x_min + mask) & !mask) as usize;
         let tile_h = ((y_max - y_min + mask) & !mask) as usize;
@@ -336,8 +331,7 @@ impl Rasterizer {
             return Ok(None);
         };
         bitmap.position = Vector::new(x_min, y_min);
-        let stride = bitmap.stride();
-        self.fill(bitmap.data_mut(), stride, x_min, y_min, work)?;
+        self.fill(&mut bitmap, first_count, work)?;
         Ok(Some(bitmap))
     }
 
@@ -382,17 +376,14 @@ impl Rasterizer {
         self.add_cubic(&[next[3], next[4], next[5], next[6]], work)
     }
 
-    /// Fills the bitmap whose top-left pixel is (`x0`, `y0`) from the segments.
     fn fill(
         &mut self,
-        data: &mut [u8],
-        stride: usize,
-        x0: i32,
-        y0: i32,
+        bitmap: &mut Bitmap,
+        first_count: usize,
         work: &mut WorkBudget,
     ) -> Result<()> {
-        let height = data.len() / stride;
-        let (x0, y0) = (x0 << 6, y0 << 6);
+        let stride = bitmap.stride();
+        let (x0, y0) = (bitmap.position.x << 6, bitmap.position.y << 6);
         for line in self.lines[0].as_mut_slice() {
             line.x_min -= x0;
             line.x_max -= x0;
@@ -402,14 +393,17 @@ impl Rasterizer {
         }
         // The widened bitmap bounds put every segment strictly inside the
         // bitmap, so its root corner starts with zero winding.
-        let counts = [self.first, self.lines[0].len() - self.first];
+        let counts = [first_count, self.lines[0].len() - first_count];
         let region = Region {
             x: 0,
             y: 0,
-            width: stride,
-            height,
+            width: bitmap.width(),
+            height: bitmap.height(),
         };
-        let mut canvas = Canvas { data, stride };
+        let mut canvas = Canvas {
+            data: bitmap.data_mut(),
+            stride,
+        };
         self.fill_level(&mut canvas, region, 0, counts, [0; 2], work)
     }
 
