@@ -414,6 +414,15 @@ fn skip_side_data(start: u32, end: u32) -> Option<[u8; 10]> {
     Some(bytes)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum EditStage {
+    Initialize,
+    Scan,
+    Finalize,
+    Taken,
+}
+
 /// Plans an encoded track's edit as FFmpeg's MOV demuxer applies it: scans the track's
 /// sample groups, configuration and samples once and returns an [`EncodedEditPlan`].
 /// The constructor chooses the view; poll the job with the input cursor the sample
@@ -427,9 +436,7 @@ pub struct EncodedEditJob<'a> {
     source: SourceId,
     token: InputToken,
     limits: EncodedEditLimits,
-    initialized: bool,
-    scan_done: bool,
-    finished: bool,
+    stage: EditStage,
     failed: Option<Error>,
     // Keeping the plan in a phase enum adds up to 0.166% open instructions.
     result: Option<EncodedEditPlan>,
@@ -781,9 +788,7 @@ impl<'a> EncodedEditJob<'a> {
             source: input.source(),
             token: input.token(),
             limits,
-            initialized: false,
-            scan_done: false,
-            finished: false,
+            stage: EditStage::Initialize,
             failed: None,
             result: None,
             entry,
@@ -900,7 +905,7 @@ impl<'a> EncodedEditJob<'a> {
         if self.result.is_some() {
             return Ok(CursorStatus::Ready);
         }
-        if self.finished {
+        if self.stage == EditStage::Taken {
             return Ok(CursorStatus::End);
         }
         if !self.poll_setup(work, cancel)? {
@@ -908,7 +913,7 @@ impl<'a> EncodedEditJob<'a> {
         }
         loop {
             self.check(input, work, cancel)?;
-            if self.scan_done {
+            if self.stage == EditStage::Finalize {
                 if !self.collect_opus_durations(work)? || !work.try_charge(1) {
                     return Ok(CursorStatus::Yield);
                 }
@@ -1075,7 +1080,7 @@ impl<'a> EncodedEditJob<'a> {
             match self.cursor.poll(work)? {
                 Next::Yield => return Ok(CursorStatus::Yield),
                 Next::Item(s) => self.pending = Some(s),
-                Next::End => self.scan_done = true,
+                Next::End => self.stage = EditStage::Finalize,
             }
         }
     }
@@ -1113,7 +1118,7 @@ impl<'a> EncodedEditJob<'a> {
             }
             self.aac_program = None;
         }
-        if !self.initialized {
+        if self.stage == EditStage::Initialize {
             if !work.try_charge(1) {
                 return Ok(false);
             }
@@ -1186,7 +1191,7 @@ impl<'a> EncodedEditJob<'a> {
                     }
                 }
             }
-            self.initialized = true;
+            self.stage = EditStage::Scan;
         }
         if let Some(parser) = &mut self.dolby_config {
             let config = match parser.step(work, cancel)? {
@@ -1396,7 +1401,7 @@ impl<'a> EncodedEditJob<'a> {
             .result
             .take()
             .ok_or(Error::Invalid("encoded edit plan not ready"))?;
-        self.finished = true;
+        self.stage = EditStage::Taken;
         Ok(result)
     }
 }
