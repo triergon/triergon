@@ -66,6 +66,23 @@ struct PendingRow {
     source: SourceRow,
     front: Option<iso::compat::mov::front::FrontSample>,
 }
+#[derive(Debug)]
+struct TrafState {
+    moof_start: u64,
+    previous_end: Option<u64>,
+    children: BoxChildren,
+    work: TrafWork,
+}
+
+#[expect(clippy::large_enum_variant, reason = "fragment work is stepped inline")]
+#[derive(Debug)]
+enum TrafWork {
+    Children,
+    Scan { raw: BoxView, boxes: BoxChildren },
+    Build { track: usize, job: FragmentBuilder },
+    Admit { track: usize, cursor: Cursor },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Drain,
@@ -163,16 +180,9 @@ pub(crate) struct ProgressiveState {
     regular_media_seen: usize,
     reader: Option<BoxReader>,
     header: Option<iso::boxes::BoxHeader>,
-    moof: Option<BoxView>,
-    children: Option<BoxChildren>,
-    traf: Option<BoxView>,
-    scan: Option<BoxChildren>,
-    builder: Option<FragmentBuilder>,
-    track: usize,
-    previous_traf: Option<u64>,
+    traf: Option<TrafState>,
     cursors: BudgetVec<Option<Cursor>>,
     retained: usize,
-    pending_cursor: Option<Cursor>,
     fill: usize,
     select: usize,
     best: Option<usize>,
@@ -217,16 +227,9 @@ impl ProgressiveState {
             regular_media_seen: 1,
             reader: None,
             header: None,
-            moof: None,
-            children: None,
             traf: None,
-            scan: None,
-            builder: None,
-            track: 0,
-            previous_traf: None,
             cursors,
             retained: 0,
-            pending_cursor: None,
             fill: 0,
             select: 0,
             best: None,
@@ -458,10 +461,12 @@ impl ProgressiveState {
             }
             Step::Ready(BoxEvent::Metadata(raw)) => {
                 if raw.header().kind == *b"moof" {
-                    // Retain source cursors across later moofs; merge only at actual media.
-                    self.previous_traf = None;
-                    self.children = Some(raw.children(0, self.limits.format)?);
-                    self.moof = Some(raw.clone());
+                    self.traf = Some(TrafState {
+                        moof_start: raw.header().start,
+                        previous_end: None,
+                        children: raw.children(0, self.limits.format)?,
+                        work: TrafWork::Children,
+                    });
                     self.phase = Phase::Traf;
                 } else if raw.header().kind == *b"moov" {
                     return Err(Error::Unsupported(
@@ -481,145 +486,127 @@ impl ProgressiveState {
         engine: &mut Continuation<'_>,
         w: &mut WorkBudget,
     ) -> Result<EngineStep> {
-        if let Some(cursor) = self.pending_cursor.take() {
-            if !w.try_charge(1) {
-                self.pending_cursor = Some(cursor);
-                return Ok(EngineStep::Yield);
-            }
-            let end = cursor.cursor.index().implicit_data_end()?;
-            let decode_end = cursor.cursor.index().decode_end();
-            let next = engine.plan.tracks.as_slice()[self.track]
-                .next_ordinal
-                .checked_add(cursor.cursor.index().sample_count())
-                .ok_or(Error::Overflow)?;
-            let slot = if let Some(at) = self.cursors.as_slice().iter().position(Option::is_none) {
-                self.cursors.as_mut_slice()[at] = Some(cursor);
-                at
-            } else {
-                if self.cursors.len() >= self.limits.fragments_per_batch {
-                    self.pending_cursor = Some(cursor);
-                    return Err(Error::Policy("progressive MP4 pending fragment count"));
-                }
-                // Reserve before publishing either the cursor or its
-                // track ordinal/end. Growth refusal keeps the exact
-                // completed index available for a retry, without parsing
-                // the source again or skipping any declared sample.
-                if let Err(error) = self.cursors.try_reserve_exact(1) {
-                    self.pending_cursor = Some(cursor);
-                    return Err(error);
-                }
-                if let Err(failure) = self.cursors.try_push(Some(cursor)) {
-                    self.pending_cursor = failure.value;
-                    return Err(failure.error);
-                }
-                self.cursors.len() - 1
-            };
-            self.cursor_tracks[slot] = self.track as u8;
-            self.retained += 1;
-            self.previous_traf = Some(end);
-            let track = &mut engine.plan.tracks.as_mut_slice()[self.track];
-            // A track's samples leave in decode order, wherever their bytes lie
-            // (ISO/IEC 14496-12 sections 8.8.4.1 and 8.8.8): its first fragment's
-            // first sample is the first to leave.
-            if self.demux_next[self.track] == 0 {
-                self.demux_next[self.track] = track.next_ordinal;
-            }
-            track.next_ordinal = next;
-            track.decode_end = decode_end.and_then(|end| i64::try_from(end).ok());
-            self.scan = None;
-            return Ok(EngineStep::Yield);
-        }
-        if let Some(job) = self.builder.as_mut() {
-            if job.poll(w)? == BuildStatus::Ready {
-                let index = self
-                    .builder
-                    .take()
-                    .ok_or(Error::Invalid("fragment job"))?
-                    .finish()?;
-                self.pending_cursor = Some(Cursor {
-                    cursor: if engine.plan.demux_front {
-                        SourceCursor::Front(iso::compat::mov::front::FrontFragment::new(index))
-                    } else {
-                        SourceCursor::Physical(index.into_cursor())
-                    },
-                    head: None,
-                    front: None,
-                });
-            }
-            return Ok(EngineStep::Yield);
-        }
-        if let Some(scan) = self.scan.as_mut() {
-            match scan.poll(w)? {
-                Next::Yield => {}
-                Next::End => {
-                    return Err(Error::Invalid("progressive traf missing tfhd"));
-                }
-                Next::Item(raw) => {
-                    if raw.header().kind == *b"tfhd" {
-                        let id = word(raw.payload(), 4)?;
-                        let at = engine
-                            .plan
-                            .tracks
-                            .as_slice()
-                            .iter()
-                            .position(|t| t.snapshot.track_id == id)
-                            .ok_or(Error::Invalid("progressive fragment unknown source track"))?;
-                        let track = &engine.plan.tracks.as_slice()[at];
-                        let trex = track
-                            .trex
-                            .ok_or(Error::Invalid("progressive fragment missing trex"))?;
-                        let raw = self.traf.take().ok_or(Error::Invalid("progressive traf"))?;
-                        let context = FragmentContext {
-                            moof_start: self
-                                .moof
-                                .as_ref()
-                                .ok_or(Error::Invalid("moof"))?
-                                .header()
-                                .start,
-                            implicit_base: self
-                                .previous_traf
-                                .map_or(ImplicitBase::FirstTraf, ImplicitBase::PreviousTraf),
-                            decode_origin: None,
-                            first_ordinal: track.next_ordinal,
-                            description_count: u32::try_from(track.descriptions.len())
-                                .map_err(|_| Error::Overflow)?,
-                        };
-                        self.track = at;
-                        // Without `tfdt` the fragment starts where its track's indexed
-                        // samples end (ISO/IEC 14496-12 §8.8.12.1).
-                        self.builder = Some(FragmentBuilder::new_with_inherited_decode_end(
-                            raw,
-                            trex,
-                            context,
-                            engine.input.budget().clone(),
-                            self.limits.format,
-                            track.decode_end.map(i128::from),
-                        )?);
-                    }
-                }
-            }
-            return Ok(EngineStep::Yield);
-        }
-        match self
-            .children
+        let fragment = self
+            .traf
             .as_mut()
-            .ok_or(Error::Invalid("moof children"))?
-            .poll(w)?
-        {
-            Next::Yield => {}
-            Next::Item(raw) => {
-                if raw.header().kind == *b"traf" {
+            .ok_or(Error::Internal("MP4 fragment continuation"))?;
+        match &mut fragment.work {
+            TrafWork::Children => match fragment.children.poll(w)? {
+                Next::Item(raw) if raw.header().kind == *b"traf" => {
                     if self.retained >= self.limits.fragments_per_batch {
                         return Err(Error::Policy("progressive MP4 pending fragment count"));
                     }
-                    self.scan = Some(raw.children(0, self.limits.format)?);
-                    self.traf = Some(raw);
+                    fragment.work = TrafWork::Scan {
+                        boxes: raw.children(0, self.limits.format)?,
+                        raw,
+                    };
+                }
+                Next::End => {
+                    self.traf = None;
+                    self.phase = Phase::Roots;
+                }
+                Next::Yield | Next::Item(_) => {}
+            },
+            TrafWork::Scan { raw, boxes } => match boxes.poll(w)? {
+                Next::End => return Err(Error::Invalid("progressive traf missing tfhd")),
+                Next::Item(header) if header.header().kind == *b"tfhd" => {
+                    let id = word(header.payload(), 4)?;
+                    let at = engine
+                        .plan
+                        .tracks
+                        .as_slice()
+                        .iter()
+                        .position(|track| track.snapshot.track_id == id)
+                        .ok_or(Error::Invalid("progressive fragment unknown source track"))?;
+                    let track = &engine.plan.tracks.as_slice()[at];
+                    let trex = track
+                        .trex
+                        .ok_or(Error::Invalid("progressive fragment missing trex"))?;
+                    let context = FragmentContext {
+                        moof_start: fragment.moof_start,
+                        implicit_base: fragment
+                            .previous_end
+                            .map_or(ImplicitBase::FirstTraf, ImplicitBase::PreviousTraf),
+                        decode_origin: None,
+                        first_ordinal: track.next_ordinal,
+                        description_count: u32::try_from(track.descriptions.len())
+                            .map_err(|_| Error::Overflow)?,
+                    };
+                    // At most one owner is retained across the scan/build boundary.
+                    let job = FragmentBuilder::new_with_inherited_decode_end(
+                        raw.clone(),
+                        trex,
+                        context,
+                        engine.input.budget().clone(),
+                        self.limits.format,
+                        track.decode_end.map(i128::from),
+                    )?;
+                    fragment.work = TrafWork::Build { track: at, job };
+                }
+                Next::Yield | Next::Item(_) => {}
+            },
+            TrafWork::Build { job, .. } => {
+                if job.poll(w)? == BuildStatus::Ready {
+                    let TrafWork::Build { track, job } =
+                        std::mem::replace(&mut fragment.work, TrafWork::Children)
+                    else {
+                        return Err(Error::Internal("ready MP4 fragment builder"));
+                    };
+                    let index = job.finish()?;
+                    fragment.work = TrafWork::Admit {
+                        track,
+                        cursor: Cursor {
+                            cursor: if engine.plan.demux_front {
+                                SourceCursor::Front(iso::compat::mov::front::FrontFragment::new(
+                                    index,
+                                ))
+                            } else {
+                                SourceCursor::Physical(index.into_cursor())
+                            },
+                            head: None,
+                            front: None,
+                        },
+                    };
                 }
             }
-            Next::End => {
-                self.children = None;
-                self.moof = None;
-                self.phase = Phase::Roots;
+            TrafWork::Admit { track, cursor } => {
+                if !w.try_charge(1) {
+                    return Ok(EngineStep::Yield);
+                }
+                let track_at = *track;
+                let index = cursor.cursor.index();
+                let end = index.implicit_data_end()?;
+                let decode_end = index.decode_end();
+                let track = &mut engine.plan.tracks.as_mut_slice()[track_at];
+                let next = track
+                    .next_ordinal
+                    .checked_add(index.sample_count())
+                    .ok_or(Error::Overflow)?;
+                let slot =
+                    if let Some(at) = self.cursors.as_slice().iter().position(Option::is_none) {
+                        at
+                    } else {
+                        if self.cursors.len() >= self.limits.fragments_per_batch {
+                            return Err(Error::Policy("progressive MP4 pending fragment count"));
+                        }
+                        self.cursors.try_reserve_exact(1)?;
+                        self.cursors.try_push(None).map_err(|error| error.error)?;
+                        self.cursors.len() - 1
+                    };
+                let TrafWork::Admit { cursor, .. } =
+                    std::mem::replace(&mut fragment.work, TrafWork::Children)
+                else {
+                    return Err(Error::Internal("ready MP4 fragment cursor"));
+                };
+                self.cursors.as_mut_slice()[slot] = Some(cursor);
+                self.cursor_tracks[slot] = track_at as u8;
+                self.retained += 1;
+                fragment.previous_end = Some(end);
+                if self.demux_next[track_at] == 0 {
+                    self.demux_next[track_at] = track.next_ordinal;
+                }
+                track.next_ordinal = next;
+                track.decode_end = decode_end.and_then(|end| i64::try_from(end).ok());
             }
         }
         Ok(EngineStep::Yield)
@@ -755,7 +742,6 @@ impl ProgressiveState {
             self.fill = at;
             self.select = 0;
         } else {
-            self.moof = None;
             self.finish_merge(engine.plan)?;
         }
         Ok(EngineStep::Yield)
