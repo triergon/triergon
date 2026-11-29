@@ -1,7 +1,10 @@
 use crate::{
     fields,
     movie::{SampleDescription, TrackHeader},
-    quicktime::{PcmEncoding, SoundDescriptionV0, check_sound_description},
+    quicktime::{
+        PcmEncoding, SoundDescriptionV0, SoundV1Source, check_sound_description,
+        sound_v2_extensions,
+    },
 };
 use triergon_core::{Error, Result};
 
@@ -31,16 +34,13 @@ impl PcmDescription {
         let frame_bytes = layout.frame_bytes();
         if version == 1 {
             // QuickTime treats the extended sizes as unused when samplesPerPacket is zero.
-            let frames = fields::u32_at(body, 28)?;
+            let sound = SoundV1Source::parse(entry)?;
             let channel_bytes = (frame_bytes / channels as usize) as u32;
-            let bytes_per_packet = fields::u32_at(body, 32)?;
-            let bytes_per_frame = fields::u32_at(body, 36)?;
-            let bytes_per_sample = fields::u32_at(body, 40)?;
-            if frames != 0
-                && (frames != 1
-                    || bytes_per_packet != channel_bytes
-                    || bytes_per_frame as usize != frame_bytes
-                    || bytes_per_sample != channel_bytes)
+            if sound.samples_per_packet != 0
+                && (sound.samples_per_packet != 1
+                    || sound.bytes_per_packet != channel_bytes
+                    || sound.bytes_per_frame as usize != frame_bytes
+                    || sound.bytes_per_sample != channel_bytes)
             {
                 return Err(Error::Unsupported("QT version-1 PCM packet layout"));
             }
@@ -58,7 +58,7 @@ impl PcmDescription {
 
     fn parse_lpcm(header: &TrackHeader, entry: &SampleDescription) -> Result<Self> {
         check_sound_description(header, entry)?;
-        crate::config::quicktime_sound_extensions(entry)?;
+        sound_v2_extensions(entry)?;
         if entry.format != *b"lpcm" {
             return Err(Error::Unsupported("QT version-2 PCM entry other than lpcm"));
         }

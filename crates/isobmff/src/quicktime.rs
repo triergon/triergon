@@ -51,35 +51,55 @@ pub struct SoundV1Source {
 }
 impl SoundV1Source {
     pub(crate) fn parse(entry: &SampleDescription) -> Result<Self> {
-        Self::parse_mode(entry, false)
-    }
-    pub(crate) fn parse_contexts(entry: &SampleDescription) -> Result<Self> {
-        Self::parse_mode(entry, true)
-    }
-    pub(crate) fn compression_id(&self) -> i16 {
-        let b = self.raw.payload();
-        i16::from_be_bytes([b[20], b[21]])
-    }
-    fn parse_mode(entry: &SampleDescription, context_receiver: bool) -> Result<Self> {
-        let raw = entry.raw().clone();
-        let b = raw.payload();
-        if fields::u16_at(b, 8)? != 1 {
-            return Err(Error::Invalid("not sound description version1"));
-        }
-        fields::slice(b, 0, 44)?;
-        if fields::u16_at(b, 20)? != 0xfffe && !(context_receiver && fields::u16_at(b, 20)? == 0) {
-            return Err(Error::Unsupported(
-                "encoded sound-v1 frame-table compression ID",
-            ));
-        }
+        let b = sound_v1_payload(entry)?;
         Ok(Self {
             samples_per_packet: fields::u32_at(b, 28)?,
             bytes_per_packet: fields::u32_at(b, 32)?,
             bytes_per_frame: fields::u32_at(b, 36)?,
             bytes_per_sample: fields::u32_at(b, 40)?,
-            raw,
+            raw: entry.raw().clone(),
         })
     }
+
+    pub(crate) fn compression_id(&self) -> i16 {
+        let b = self.raw.payload();
+        i16::from_be_bytes([b[20], b[21]])
+    }
+}
+
+pub(crate) const SOUND_V1_BYTES: usize = 44;
+
+pub(crate) fn sound_v1_payload(entry: &SampleDescription) -> Result<&[u8]> {
+    let body = entry.raw().payload();
+    if fields::u16_at(body, 8)? != 1 {
+        return Err(Error::Invalid("not sound description version1"));
+    }
+    fields::slice(body, 0, SOUND_V1_BYTES)
+}
+
+pub(crate) fn sound_v2_extensions(entry: &SampleDescription) -> Result<usize> {
+    let raw = entry.raw();
+    let body = raw.payload();
+    fields::slice(body, 0, 64)?;
+    // The version-2 sizeOfStructOnly includes the sample entry's box header.
+    let extensions = usize::try_from(fields::u32_at(body, 28)?).map_err(|_| Error::Overflow)?;
+    let offset = extensions
+        .checked_sub(usize::from(raw.header().header_size))
+        .filter(|&offset| offset >= 64)
+        .ok_or(Error::Invalid("QuickTime sound extension offset"))?;
+    fields::slice(body, 0, offset)?;
+    let sample_rate = f64::from_bits(fields::u64_at(body, 32)?);
+    if fields::u32_at(body, 16)? != 0x0003_0010
+        || fields::u32_at(body, 20)? != 0xfffe_0000
+        || fields::u32_at(body, 24)? != 65_536
+        || fields::u32_at(body, 44)? != 0x7f00_0000
+        || !sample_rate.is_finite()
+        || sample_rate <= 0.0
+        || fields::u32_at(body, 40)? == 0
+    {
+        return Err(Error::Invalid("QuickTime version-2 sound description"));
+    }
+    Ok(offset)
 }
 
 /// A PCM sample format that [`PcmLayout`] supports.

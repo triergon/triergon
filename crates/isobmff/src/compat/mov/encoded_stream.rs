@@ -10,7 +10,6 @@ use crate::{
     config::{
         ConfigurationLimits, DtsCoreDescription, EsdsProfile, EsdsWalk, check_configuration_size,
         check_dts_sample_entry, check_mp4a_dts, dts_entry_children, dts_object_type,
-        quicktime_sound_extensions,
     },
     fields,
     movie::{EntryLayout, SampleDescription, TrackHeader},
@@ -349,19 +348,25 @@ impl<'a> EncodedStreamJob<'a> {
             0
         };
         let sound_source = if sound_version == 1 {
-            Some(match view {
-                DescriptionView::Contexts | DescriptionView::RangePlayback => {
-                    crate::quicktime::SoundV1Source::parse_contexts(&entry)?
-                }
-                _ => crate::quicktime::SoundV1Source::parse(&entry)?,
-            })
+            let sound = crate::quicktime::SoundV1Source::parse(&entry)?;
+            let id = sound.compression_id();
+            let accept_uncompressed = matches!(
+                view,
+                DescriptionView::Contexts | DescriptionView::RangePlayback
+            );
+            if id != -2 && !(accept_uncompressed && id == 0) {
+                return Err(Error::Unsupported(
+                    "encoded sound-v1 frame-table compression ID",
+                ));
+            }
+            Some(sound)
         } else {
             None
         };
         let wave_offset = match sound_version {
-            1 => Some(44),
+            1 => Some(crate::quicktime::SOUND_V1_BYTES),
             2 if view == DescriptionView::RangePlayback => {
-                Some(quicktime_sound_extensions(&entry)?)
+                Some(crate::quicktime::sound_v2_extensions(&entry)?)
             }
             _ => None,
         };
@@ -380,6 +385,14 @@ impl<'a> EncodedStreamJob<'a> {
         let children = if kind == EncodedEntryKind::Dts {
             if major != Some(*b"qt  ") && fields::u16_at(entry.raw().payload(), 8)? != 0 {
                 return Err(Error::Unsupported("DTS QuickTime sample entry brand"));
+            }
+            if entry.format == *b"dtsc" && fields::u16_at(entry.raw().payload(), 8)? == 1 {
+                let sound = crate::quicktime::SoundV1Source::parse(&entry)?;
+                if sound.compression_id() != -2 {
+                    return Err(Error::Unsupported(
+                        "encoded sound-v1 frame-table compression ID",
+                    ));
+                }
             }
             dts_entry_children(&entry, child_limits)?
         } else if let Some(offset) = wave_offset {

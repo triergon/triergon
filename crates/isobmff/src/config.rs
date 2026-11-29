@@ -418,31 +418,6 @@ impl AacConfigurationJob {
     }
 }
 
-pub(crate) fn quicktime_sound_extensions(entry: &SampleDescription) -> Result<usize> {
-    let raw = entry.raw();
-    let body = raw.payload();
-    fields::slice(body, 0, 64)?;
-    // The version-2 sizeOfStructOnly includes the sample entry's box header.
-    let extensions = usize::try_from(fields::u32_at(body, 28)?).map_err(|_| Error::Overflow)?;
-    let offset = extensions
-        .checked_sub(usize::from(raw.header().header_size))
-        .filter(|&offset| offset >= 64)
-        .ok_or(Error::Invalid("QuickTime sound extension offset"))?;
-    fields::slice(body, 0, offset)?;
-    let sample_rate = f64::from_bits(fields::u64_at(body, 32)?);
-    if fields::u32_at(body, 16)? != 0x0003_0010
-        || fields::u32_at(body, 20)? != 0xfffe_0000
-        || fields::u32_at(body, 24)? != 65_536
-        || fields::u32_at(body, 44)? != 0x7f00_0000
-        || !sample_rate.is_finite()
-        || sample_rate <= 0.0
-        || fields::u32_at(body, 40)? == 0
-    {
-        return Err(Error::Invalid("QuickTime version-2 sound description"));
-    }
-    Ok(offset)
-}
-
 #[derive(Debug)]
 struct EsdsDescriptionWalk {
     children: BoxChildren,
@@ -487,14 +462,17 @@ impl EsdsDescriptionWalk {
             // MPEG-4 system streams (DVD subpictures) have a plain sample entry.
             b"mp4s" => (entry.raw().children(8, child_limits)?, false),
             b"mp4a" => match fields::u16_at(entry.raw().payload(), 8)? {
-                1 => {
-                    crate::quicktime::SoundV1Source::parse_contexts(entry)?;
-                    (entry.raw().children(44, child_limits)?, false)
-                }
+                1 => (
+                    entry.raw().children(
+                        crate::quicktime::sound_v1_payload(entry)?.len(),
+                        child_limits,
+                    )?,
+                    false,
+                ),
                 2 => (
                     entry
                         .raw()
-                        .children(quicktime_sound_extensions(entry)?, child_limits)?,
+                        .children(crate::quicktime::sound_v2_extensions(entry)?, child_limits)?,
                     true,
                 ),
                 _ => (entry.extensions(EntryLayout::AudioV0, child_limits)?, false),
