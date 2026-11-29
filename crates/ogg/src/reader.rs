@@ -1,6 +1,6 @@
 //! The resumable Ogg reader.
 use crate::compat::clock::{Policy, ReferenceClock, ReferenceLink};
-use crate::mapping::{Configuration, HeaderStep, Headers, Mapping, Previous};
+use crate::mapping::{Configuration, Headers, Mapping, Previous};
 use crate::packets::{Assembler, Completed, Continuity};
 use crate::page::{CAPTURE_SCAN_LIMIT, MAX_PAGE, Page, PageHeader, PageReader};
 use crate::queue::Queue;
@@ -540,14 +540,13 @@ impl Reader {
             if headers == Headers::Invalid {
                 return Ok(());
             }
-            let step = headers.classify(&payload);
-            match step {
+            match headers.classify(&payload) {
                 // The headers ended before this media packet (FLAC without a count).
-                Ok(HeaderStep::Media) => {
+                Ok(None) => {
                     view.headers.expect(Headers::Done);
                     self.configured(stream, track)?;
                 }
-                Ok(step) => {
+                Ok(Some(next)) => {
                     if let HeaderState::Opening { error, .. } = &mut view.headers
                         && error.is_none()
                     {
@@ -557,11 +556,6 @@ impl Reader {
                             Err(failed) => *error = Some(failed),
                         }
                     }
-                    let next = if step == HeaderStep::Last {
-                        Headers::Done
-                    } else {
-                        headers.next()
-                    };
                     view.headers.expect(next);
                     if next == Headers::Done {
                         self.configured(stream, track)?;
