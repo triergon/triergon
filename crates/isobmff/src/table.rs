@@ -124,6 +124,19 @@ impl SampleTable {
     pub fn unused_sync_entries(&self) -> u32 {
         self.unused_sync_entries
     }
+    pub(crate) fn chunk_metadata_rows(&self) -> [(u64, u32); 2] {
+        [&self.stsc, &self.offsets.table].map(|words| (words.raw.header().start, words.count))
+    }
+
+    pub(crate) fn first_clock_or_access_box(&self) -> Option<u64> {
+        [&self.ctts, &self.sync, &self.partial]
+            .into_iter()
+            .filter_map(|table| table.as_ref().map(|words| &words.raw))
+            .chain(self.dependency.as_ref())
+            .map(|raw| raw.header().start)
+            .min()
+    }
+
     /// Whether the table has `sdtp`, even one whose bytes are all zero.
     pub(crate) fn has_dependency_table(&self) -> bool {
         self.dependency.is_some()
@@ -1479,7 +1492,29 @@ impl SampleTable {
     }
 }
 
+pub(crate) struct SampleChunk {
+    pub(crate) offset: u64,
+    pub(crate) used: u32,
+    pub(crate) left: u32,
+    pub(crate) description: u32,
+}
+
 impl SampleCursor<'_> {
+    /// The chunk of the next sample, without consuming it.
+    pub(crate) fn next_chunk(&mut self) -> Result<SampleChunk> {
+        let chunks = &mut self.at.chunks;
+        chunks.enter(self.table)?;
+        let count = self.table.stsc.word(chunks.stsc_run, 4)?;
+        Ok(SampleChunk {
+            offset: self.table.offsets.get(chunks.chunk - 1)?,
+            used: count
+                .checked_sub(chunks.chunk_left)
+                .ok_or(Error::Overflow)?,
+            left: chunks.chunk_left,
+            description: chunks.description,
+        })
+    }
+
     /// Advances the seek index through a damaged chunk without needing its byte range.
     /// A saturated offset remains invalid until a new chunk supplies its own base.
     pub(crate) fn skip_seek_fields(&mut self) -> Result<(u64, i128, bool)> {

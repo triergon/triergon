@@ -4,15 +4,12 @@
 //! descriptions, sample ordinals, byte ranges and one-tick decode clocks it covers.
 //! Nothing here decodes audio.
 use crate::{
-    Access, CursorStatus, Limits, Next, Sample,
-    boxes::{BoxChildren, BoxView},
+    Access, CursorStatus, Next, Sample,
+    boxes::BoxView,
     compat::mov::{clocks::MediaClock, view::StreamView},
     movie::TrackHeader,
     quicktime::PcmEncoding,
-    table::{
-        SampleCursor, SampleTable,
-        rows::{Offsets, Words},
-    },
+    table::{SampleCursor, SampleTable},
 };
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::{
@@ -252,15 +249,10 @@ struct Group {
     description: PcmDescription,
 }
 
-/// The chunk tables of a PCM track and where the packets have reached in them.
+/// The active PCM description and packet.
 #[derive(Debug)]
 struct Grouping {
-    stsc: Words,
-    offsets: Offsets,
-    chunk: u32,
-    stsc_row: u32,
-    chunk_left: u32,
-    chunk_used: u32,
+    description: PcmDescription,
     /// The packet being grouped, a source sample read for it, and a packet grouped
     /// but not yet taken.
     group: Option<Group>,
@@ -276,12 +268,7 @@ struct Grouping {
 )]
 #[derive(Debug)]
 enum PcmState {
-    /// Reading `stsc` and the chunk offsets among the `stbl` children.
-    Tables {
-        children: BoxChildren,
-        stsc: Option<Words>,
-        offsets: Option<Offsets>,
-    },
+    Setup,
     Packets(Grouping),
     Ended,
     Failed(Error),
@@ -349,11 +336,7 @@ impl<'a> PcmCursor<'a> {
             generation: input.token(),
             source_done: 0,
             generated: 0,
-            state: PcmState::Tables {
-                children: table.raw().children(0, Limits::default())?,
-                stsc: None,
-                offsets: None,
-            },
+            state: PcmState::Setup,
         })
     }
     fn check(
@@ -405,54 +388,34 @@ impl<'a> PcmCursor<'a> {
                 return Ok(CursorStatus::Yield);
             }
             let grouping = match &mut self.state {
-                PcmState::Tables {
-                    children,
-                    stsc,
-                    offsets,
-                } => {
-                    let limits = Limits {
-                        max_records: self.limits.max_metadata_rows,
-                        ..Limits::default()
-                    };
-                    match children.poll(work)? {
-                        Next::Yield => return Ok(CursorStatus::Yield),
-                        Next::Item(raw) => match &raw.header().kind {
-                            b"stsc" => {
-                                if stsc.is_some() {
-                                    return Err(Error::Invalid("PCM duplicate stsc"));
-                                }
-                                *stsc = Some(Words::parse(raw, 12, limits)?);
-                            }
-                            b"stco" | b"co64" => {
-                                if offsets.is_some() {
-                                    return Err(Error::Invalid("PCM duplicate chunk offsets"));
-                                }
-                                *offsets = Some(Offsets::parse(raw, limits)?);
-                            }
-                            b"ctts" | b"stss" | b"stps" | b"sdtp" => {
-                                return Err(Error::Unsupported(
-                                    "PCM track with a composition or access table",
-                                ));
-                            }
-                            _ => (),
-                        },
-                        Next::End => {
-                            let (Some(stsc), Some(offsets)) = (stsc.take(), offsets.take()) else {
-                                return Err(Error::Invalid("PCM chunk tables absent"));
-                            };
-                            self.state = PcmState::Packets(Grouping {
-                                stsc,
-                                offsets,
-                                chunk: 0,
-                                stsc_row: 0,
-                                chunk_left: 0,
-                                chunk_used: 0,
-                                group: None,
-                                pending: None,
-                                ready: None,
-                            });
-                        }
+                PcmState::Setup => {
+                    if !work.try_charge(1) {
+                        return Ok(CursorStatus::Yield);
                     }
+                    let row_limit = self.limits.max_metadata_rows;
+                    let excessive = self
+                        .table
+                        .chunk_metadata_rows()
+                        .into_iter()
+                        .filter(|&(_, rows)| rows > row_limit)
+                        .min_by_key(|&(start, _)| start);
+                    let unsupported = self.table.first_clock_or_access_box();
+                    if let Some((start, rows)) = excessive
+                        && unsupported.is_none_or(|other| start < other)
+                    {
+                        crate::require_count(rows.into(), row_limit.into(), "table rows")?;
+                    }
+                    if unsupported.is_some() {
+                        return Err(Error::Unsupported(
+                            "PCM track with a composition or access table",
+                        ));
+                    }
+                    self.state = PcmState::Packets(Grouping {
+                        description: self.initial.clone(),
+                        group: None,
+                        pending: None,
+                        ready: None,
+                    });
                     continue;
                 }
                 PcmState::Packets(grouping) => grouping,
@@ -464,9 +427,6 @@ impl<'a> PcmCursor<'a> {
                     return Ok(CursorStatus::Yield);
                 }
                 if self.source_done == self.table.sample_count() {
-                    if grouping.chunk_left != 0 || grouping.chunk != grouping.offsets.table.count {
-                        return Err(Error::Invalid("PCM incomplete source chunk accounting"));
-                    }
                     self.state = PcmState::Ended;
                     return Ok(CursorStatus::End);
                 }
@@ -474,14 +434,39 @@ impl<'a> PcmCursor<'a> {
                     self.generated.checked_add(1).ok_or(Error::Overflow)?,
                     self.limits.max_packets,
                 )?;
-                grouping.group = Some(grouping.start_group(
-                    self.header,
-                    self.table,
-                    &self.initial,
-                    &self.media,
-                    self.limits,
-                    self.source_done,
-                )?);
+                let chunk = self.source_cursor.next_chunk()?;
+                let count = chunk.left.min(1024);
+                if grouping.description.source().index != chunk.description {
+                    let at = usize::try_from(chunk.description - 1).map_err(|_| Error::Overflow)?;
+                    let entry = self
+                        .table
+                        .descriptions()
+                        .get(at)
+                        .ok_or(Error::Invalid("PCM description absent"))?;
+                    grouping.description = PcmDescription::parse(self.header, entry)?;
+                }
+                let width =
+                    u64::try_from(self.initial.frame_bytes()).map_err(|_| Error::Overflow)?;
+                let start = u64::from(chunk.used)
+                    .checked_mul(width)
+                    .and_then(|bytes| chunk.offset.checked_add(bytes))
+                    .ok_or(Error::Overflow)?;
+                let length = u64::from(count).checked_mul(width).ok_or(Error::Overflow)?;
+                bounded(length, self.limits.max_packet_bytes as u64)?;
+                let end = start.checked_add(length).ok_or(Error::Overflow)?;
+                if start < self.media.start || end > self.media.end {
+                    return Err(Error::Unsupported(
+                        "PCM packet read outside the media extent",
+                    ));
+                }
+                grouping.group = Some(Group {
+                    count,
+                    consumed: 0,
+                    first: self.source_done.checked_add(1).ok_or(Error::Overflow)?,
+                    source_range: 0..0,
+                    demux_range: start..end,
+                    description: grouping.description.clone(),
+                });
                 continue;
             };
             let sample = if let Some(sample) = grouping.pending.take() {
@@ -532,14 +517,6 @@ impl<'a> PcmCursor<'a> {
             else {
                 continue;
             };
-            grouping.chunk_left = grouping
-                .chunk_left
-                .checked_sub(group.count)
-                .ok_or(Error::Overflow)?;
-            grouping.chunk_used = grouping
-                .chunk_used
-                .checked_add(group.count)
-                .ok_or(Error::Overflow)?;
             let ordinal = self.generated;
             self.generated = self.generated.checked_add(1).ok_or(Error::Overflow)?;
             grouping.ready = Some(PcmPacket {
@@ -578,82 +555,6 @@ impl<'a> PcmCursor<'a> {
             .ok_or(Error::Invalid("PCM packet not ready"))
         })();
         result.map_err(|e| self.poison(e))
-    }
-}
-
-impl Grouping {
-    /// The next packet's group: up to 1024 samples of the current chunk, or of the next
-    /// chunk once it is used up.
-    fn start_group(
-        &mut self,
-        header: &TrackHeader,
-        table: &SampleTable,
-        initial: &PcmDescription,
-        media: &Range<u64>,
-        limits: PcmLimits,
-        source_done: u64,
-    ) -> Result<Group> {
-        if self.chunk_left == 0 {
-            if self.chunk >= self.offsets.table.count {
-                return Err(Error::Invalid("PCM chunk count exhausted"));
-            }
-            self.chunk = self.chunk.checked_add(1).ok_or(Error::Overflow)?;
-            let next = self.stsc_row.checked_add(1).ok_or(Error::Overflow)?;
-            if next < self.stsc.count && self.stsc.word(next, 0)? == self.chunk {
-                self.stsc_row = next;
-            }
-            self.chunk_left = self.stsc.word(self.stsc_row, 4)?;
-            self.chunk_used = 0;
-        }
-        let count = self.chunk_left.min(1024);
-        if count == 0 {
-            return Err(Error::Invalid("PCM empty chunk group"));
-        }
-        let index = self.stsc.word(self.stsc_row, 8)?;
-        let entry = table
-            .descriptions()
-            .get(
-                usize::try_from(
-                    index
-                        .checked_sub(1)
-                        .ok_or(Error::Invalid("PCM zero description"))?,
-                )
-                .map_err(|_| Error::Overflow)?,
-            )
-            .ok_or(Error::Invalid("PCM description absent"))?;
-        let description = PcmDescription::parse(header, entry)?;
-        let initial_bytes = u64::try_from(initial.frame_bytes()).map_err(|_| Error::Overflow)?;
-        let start = self
-            .offsets
-            .get(self.chunk - 1)?
-            .checked_add(
-                u64::from(self.chunk_used)
-                    .checked_mul(initial_bytes)
-                    .ok_or(Error::Overflow)?,
-            )
-            .ok_or(Error::Overflow)?;
-        let length = u64::from(count)
-            .checked_mul(initial_bytes)
-            .ok_or(Error::Overflow)?;
-        bounded(
-            length,
-            u64::try_from(limits.max_packet_bytes).map_err(|_| Error::Overflow)?,
-        )?;
-        let end = start.checked_add(length).ok_or(Error::Overflow)?;
-        // This bounded view does not guess a short demux request outside media.
-        if start < media.start || end > media.end {
-            return Err(Error::Unsupported(
-                "PCM packet read outside the media extent",
-            ));
-        }
-        Ok(Group {
-            count,
-            consumed: 0,
-            first: source_done.checked_add(1).ok_or(Error::Overflow)?,
-            source_range: 0..0,
-            demux_range: start..end,
-            description,
-        })
     }
 }
 
