@@ -134,6 +134,7 @@ struct Scan {
     epochs: Option<SourceEpochs>,
     previous: Option<i128>,
     index: Option<IndexBuilder>,
+    probing: Option<Probing>,
 }
 
 pub(super) struct SeekIndex {
@@ -199,6 +200,7 @@ enum Phase {
         landing: Landing,
         scanned_bytes: Option<u64>,
         skipped: bool,
+        probing: Option<Probing>,
     },
     Deliver(Packet),
     Retained {
@@ -214,13 +216,49 @@ pub(super) struct Seeking {
     retain: Option<Retain>,
     full_scan: bool,
     direct: Option<physical::Direct>,
-    probing: Option<Probing>,
 }
 
 struct Probing {
     packet: Packet,
     probe: SeekProbe,
     check: ProbeCheck,
+}
+
+enum ProbePoll {
+    Empty,
+    Yield,
+    Ready(Probing),
+}
+
+fn poll_probe(
+    pending: &mut Option<Probing>,
+    work: &mut WorkBudget,
+    replay: bool,
+) -> Result<ProbePoll> {
+    let Some(probing) = pending.as_mut() else {
+        return Ok(ProbePoll::Empty);
+    };
+    match &mut probing.check {
+        ProbeCheck::Complete => {}
+        ProbeCheck::Latm(probe) => {
+            let AccessUnit::Loas(frame) = probing.packet.access_unit() else {
+                return Err(Error::SourceMismatch);
+            };
+            let Some(valid) = probe.step(frame.multiplex_element(), work) else {
+                return Ok(ProbePoll::Yield);
+            };
+            probing.probe.random_access = valid;
+        }
+        ProbeCheck::Xll(header) => {
+            let checked = header
+                .step(probing.packet.bytes().as_ref(), work)
+                .map_err(|error| if replay { Error::SourceMismatch } else { error })?;
+            if !checked {
+                return Ok(ProbePoll::Yield);
+            }
+        }
+    }
+    Ok(pending.take().map_or(ProbePoll::Empty, ProbePoll::Ready))
 }
 
 /// An entry whose complete envelope still needs validation.
@@ -667,6 +705,7 @@ impl Reader {
                     landing: index.previous(request.target)?,
                     scanned_bytes: None,
                     skipped: false,
+                    probing: None,
                 },
                 None,
             )
@@ -724,7 +763,6 @@ impl Reader {
             full_scan: retain.is_some(),
             retain,
             direct,
-            probing: None,
         })
         .map_err(|rejected| rejected.error)?;
         let mut input = if let Some(plan) = &entities {
@@ -765,38 +803,11 @@ impl Reader {
             }
             let seek = &mut self.run.seek.as_mut_slice()[0];
             let request = seek.request;
-            if let Some(probing) = &mut seek.probing {
-                match &mut probing.check {
-                    ProbeCheck::Complete => {}
-                    ProbeCheck::Latm(probe) => {
-                        let AccessUnit::Loas(frame) = probing.packet.access_unit() else {
-                            return Err(Error::SourceMismatch);
-                        };
-                        let Some(valid) = probe.step(frame.multiplex_element(), work) else {
-                            return Ok(Step::Yield);
-                        };
-                        probing.probe.random_access = valid;
-                    }
-                    ProbeCheck::Xll(header) => {
-                        let checked = header.step(probing.packet.bytes().as_ref(), work).map_err(
-                            |error| {
-                                if matches!(seek.phase, Phase::Replay { .. }) {
-                                    Error::SourceMismatch
-                                } else {
-                                    error
-                                }
-                            },
-                        )?;
-                        if !checked {
-                            return Ok(Step::Yield);
-                        }
-                    }
-                }
-            }
-            // Splitting the seek phases raised previous-audio seek instructions by at least 0.83%.
-            if let Some(Probing { packet, probe, .. }) = seek.probing.take() {
-                match &mut seek.phase {
-                    Phase::Scan(scan) => {
+            match &mut seek.phase {
+                Phase::Scan(scan) => match poll_probe(&mut scan.probing, work, false)? {
+                    ProbePoll::Empty => {}
+                    ProbePoll::Yield => return Ok(Step::Yield),
+                    ProbePoll::Ready(Probing { packet, probe, .. }) => {
                         let better = scan.observe(
                             probe,
                             request.target,
@@ -808,12 +819,18 @@ impl Reader {
                         {
                             seek.retain = None;
                         }
+                        continue;
                     }
-                    Phase::Replay {
-                        landing,
-                        scanned_bytes,
-                        skipped,
-                    } => {
+                },
+                Phase::Replay {
+                    landing,
+                    scanned_bytes,
+                    skipped,
+                    probing,
+                } => match poll_probe(probing, work, true)? {
+                    ProbePoll::Empty => {}
+                    ProbePoll::Yield => return Ok(Step::Yield),
+                    ProbePoll::Ready(Probing { packet, probe, .. }) => {
                         if !probe.random_access || probe.time != Some(landing.time) {
                             return Err(Error::SourceMismatch);
                         }
@@ -822,12 +839,8 @@ impl Reader {
                         seek.direct = None;
                         return Ok(Step::Ready(Event::Seek(result)));
                     }
-                    Phase::Deliver(_) | Phase::Retained { .. } => {
-                        // Inlining the seek refusals measured +0.41% with index observation inlined.
-                        return crate::refuse(Error::Invalid(PROBE_AFTER_LANDING));
-                    }
-                }
-                continue;
+                },
+                Phase::Deliver(_) | Phase::Retained { .. } => {}
             }
             if let Phase::Retained { output, end } = &mut seek.phase {
                 work.try_charge(1);
@@ -903,7 +916,7 @@ impl Reader {
                         if let Some(index) = &mut scan.index {
                             index.packet(&packet);
                         }
-                        seek.probing = Some(packet_probe(packet, |time| {
+                        scan.probing = Some(packet_probe(packet, |time| {
                             scan.index.is_some() || time <= request.target
                         })?);
                     }
@@ -989,6 +1002,7 @@ impl Reader {
                         landing,
                         scanned_bytes: Some(scanned),
                         skipped: direct.is_some() && landing.offset != 0,
+                        probing: None,
                     };
                     self.run.seek.as_mut_slice()[0].direct = direct;
                     std::mem::swap(&mut replay.seek, &mut self.run.seek);
@@ -997,7 +1011,10 @@ impl Reader {
                 }
                 (
                     Phase::Replay {
-                        landing, skipped, ..
+                        landing,
+                        skipped,
+                        probing,
+                        ..
                     },
                     Step::Ready(Event::Packet(packet)),
                 ) => {
@@ -1018,7 +1035,7 @@ impl Reader {
                     {
                         return Err(Error::SourceMismatch);
                     }
-                    seek.probing =
+                    *probing =
                         Some(packet_probe(packet, |_| true).map_err(|_| Error::SourceMismatch)?);
                 }
                 (Phase::Replay { .. }, Step::Ready(Event::Other(event))) => {
