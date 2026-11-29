@@ -132,11 +132,7 @@ impl PgsTsTrack {
             scope: self.scope,
             sequence: self.sequence,
             raw: raw.clone(),
-            clock: Clock {
-                pts: ticks(facts.pts)?,
-                dts: ticks(facts.dts)?,
-                timebase: TimeBase::HZ_90000,
-            },
+            clock: Clock::timestamps(ticks(facts.pts)?, ticks(facts.dts)?, TimeBase::HZ_90000),
             duration: None,
             metadata: *facts,
         };

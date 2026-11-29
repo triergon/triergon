@@ -707,11 +707,7 @@ mod arc_layout_regression {
             },
             sequence: 11,
             raw,
-            clock: pgs::Clock {
-                pts: None,
-                dts: None,
-                timebase: TimeBase::new(1, 90_000).unwrap(),
-            },
+            clock: pgs::Clock::timestamps(None, None, TimeBase::new(1, 90_000).unwrap()),
             duration: None,
             metadata: AlignedMetadata(17),
         }

@@ -54,11 +54,7 @@ pub fn prepare(file: &Path, args: &Args) -> Result<Box<dyn Prepared>> {
         .packets
         .into_iter()
         .map(|packet| {
-            let clock = Clock {
-                pts: packet.pts,
-                dts: packet.dts,
-                timebase: track.time_base,
-            };
+            let clock = Clock::timestamps(packet.pts, packet.dts, track.time_base);
             Ok((
                 Bytes::try_from_vec(&pool, packet.data).map_err(|e| e.error)?,
                 clock,

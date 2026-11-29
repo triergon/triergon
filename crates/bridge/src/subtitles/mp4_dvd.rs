@@ -131,11 +131,7 @@ impl Mp4DvdTrack {
             scope: self.scope,
             sequence,
             raw: packet.source.payload.clone(),
-            clock: Clock {
-                pts: ticks(sample.cts_ticks)?,
-                dts: ticks(sample.dts_ticks)?,
-                timebase: base,
-            },
+            clock: Clock::timestamps(ticks(sample.cts_ticks)?, ticks(sample.dts_ticks)?, base),
             duration: Some(i64::from(sample.duration_ticks)),
             metadata: packet.clone(),
         }))

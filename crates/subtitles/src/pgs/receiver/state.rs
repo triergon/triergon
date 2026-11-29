@@ -633,11 +633,7 @@ mod tests {
         ];
         for (num, den) in bases {
             for pts in values.into_iter().chain(-500..500) {
-                let clock = Clock {
-                    pts: Some(pts),
-                    dts: None,
-                    timebase: TimeBase::new(num, den).unwrap(),
-                };
+                let clock = Clock::timestamps(Some(pts), None, TimeBase::new(num, den).unwrap());
                 let exact = clock
                     .pts
                     .filter(|&pts| pts != i64::MIN)

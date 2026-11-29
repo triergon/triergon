@@ -360,11 +360,7 @@ impl MatroskaBitmapTrack {
             scope: self.scope,
             sequence,
             raw,
-            clock: Clock {
-                pts: timing.pts_ns,
-                dts: timing.dts_ns,
-                timebase: TimeBase::NANOSECONDS,
-            },
+            clock: Clock::timestamps(timing.pts_ns, timing.dts_ns, TimeBase::NANOSECONDS),
             duration: timing
                 .duration_ns
                 .map(i64::try_from)

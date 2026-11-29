@@ -3,17 +3,19 @@ use triergon_core::{Result, Rounding, TimeBase};
 /// A packet's original timestamps and duration, in ticks of one time base.
 ///
 /// An absent timestamp or duration is represented by `None`. Zero duration
-/// and negative timestamps are valid values.
+/// and negative timestamps are valid values. A receiver that requires a
+/// time base can use `TimeBase` directly. Use `()` for a clock that carries
+/// timestamps only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PacketClock<T = i64> {
+pub struct PacketClock<T = i64, B = Option<TimeBase>, D = Option<T>> {
     /// Presentation timestamp.
     pub pts: Option<T>,
     /// Decoding timestamp.
     pub dts: Option<T>,
     /// Packet duration.
-    pub duration: Option<T>,
-    /// Seconds per tick, if known.
-    pub timebase: Option<TimeBase>,
+    pub duration: D,
+    /// Seconds per tick.
+    pub timebase: B,
 }
 
 impl PacketClock {
@@ -36,6 +38,19 @@ impl PacketClock {
                 .rescale(pts, TimeBase::MICROSECONDS, Rounding::NearestAway)
                 .map(Some),
             _ => Ok(None),
+        }
+    }
+}
+
+impl<T> PacketClock<T, TimeBase, ()> {
+    /// Timestamps in a known time base, with no duration carried.
+    #[must_use]
+    pub const fn timestamps(pts: Option<T>, dts: Option<T>, timebase: TimeBase) -> Self {
+        Self {
+            pts,
+            dts,
+            timebase,
+            duration: (),
         }
     }
 }

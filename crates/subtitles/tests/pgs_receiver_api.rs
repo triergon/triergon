@@ -44,11 +44,11 @@ fn picture() -> Vec<u8> {
 }
 
 fn clock() -> Clock {
-    Clock {
-        pts: Some(90_000),
-        dts: Some(89_000),
-        timebase: TimeBase::new(1, 90_000).unwrap(),
-    }
+    Clock::timestamps(
+        Some(90_000),
+        Some(89_000),
+        TimeBase::new(1, 90_000).unwrap(),
+    )
 }
 
 fn decoder(b: &Budget, forced: bool) -> Decoder {

@@ -5,11 +5,7 @@ use triergon_subtitles::compat::pgs::{DecodedPacket, Decoder, Limits, Options, R
 use triergon_subtitles::pgs::Clock;
 
 fn stamp() -> Clock {
-    Clock {
-        pts: Some(90_000),
-        dts: None,
-        timebase: TimeBase::new(1, 90_000).unwrap(),
-    }
+    Clock::timestamps(Some(90_000), None, TimeBase::new(1, 90_000).unwrap())
 }
 fn segment(kind: u8, payload: &[u8]) -> Vec<u8> {
     let mut v = vec![kind];

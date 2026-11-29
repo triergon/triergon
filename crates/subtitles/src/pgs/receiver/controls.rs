@@ -41,11 +41,7 @@ fn picture(references: &[(u8, u16)]) -> Vec<u8> {
 }
 
 fn clock() -> Clock {
-    Clock {
-        pts: Some(90_000),
-        dts: None,
-        timebase: TimeBase::new(1, 90_000).unwrap(),
-    }
+    Clock::timestamps(Some(90_000), None, TimeBase::new(1, 90_000).unwrap())
 }
 
 fn decode(d: &mut Decoder, b: &Budget, raw: &[u8]) -> DecodedPacket {

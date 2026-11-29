@@ -72,7 +72,7 @@ until `Ready`, then `take_output`.
 | --- | --- |
 | `text` | `Extractor` (packets), `charset::CharsetJob`, `tx3g_config::ConfigJob`, `tx3g_semantics::SemanticJob` |
 | `dvb` | `SourceConfiguration`, `DvbPacket`: a service's configuration and its packets with their original clocks |
-| `pgs` | `SegmentIter`: segments of a packet or SUP stream; `Clock`: the timestamps supplied with a PGS packet |
+| `pgs` | `SegmentIter`: segments of a packet or SUP stream; `Clock`: packet PTS and DTS with a known base, using `PacketClock` |
 | `dvd` | `vobsub` (`.idx` text), `program_stream` (MPEG-2 program streams) |
 | `cc` | `video::nal::Framing` describes how a video stream carries its NAL units. The re-exported `triergon_framing::nal::Codec` identifies AVC or HEVC. |
 | `context` | `Builder`: track header, metadata and attachment bytes handed to a renderer |
