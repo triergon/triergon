@@ -556,16 +556,18 @@ impl Headers {
                 }
             }
             Headers::Flac(remaining) => {
-                // A frame starts with its sync code; a metadata block never has type 127.
-                let Some(&kind) = packet.first() else {
-                    return Err(Error::Invalid("FLAC metadata block"));
+                let kind = match packet {
+                    [kind, high, middle, low, body @ ..] if kind & 0x7f != 0x7f => {
+                        let length = u32::from_be_bytes([0, *high, *middle, *low]) as usize;
+                        if body.len() != length {
+                            return Err(Error::Invalid("Ogg FLAC metadata block length"));
+                        }
+                        *kind
+                    }
+                    // An unstated header count can end at a packet without a metadata header.
+                    [_, ..] if remaining.is_none() => return Ok(None),
+                    _ => return Err(Error::Invalid("FLAC metadata block")),
                 };
-                if kind == 0xff || kind & 0x7f == 0x7f || packet.len() < 4 {
-                    return match remaining {
-                        None => Ok(None),
-                        Some(_) => Err(Error::Invalid("FLAC metadata block")),
-                    };
-                }
                 match remaining {
                     Some(count) if count > 1 => Self::Flac(Some(count - 1)),
                     None if kind & 0x80 == 0 => self,
@@ -701,14 +703,14 @@ fn ogg_flac_first(packet: &[u8]) -> Result<(&[u8], u16)> {
     let rest = packet
         .strip_prefix(b"\x7fFLAC")
         .ok_or(Error::Invalid("Ogg FLAC mapping header"))?;
-    let header = rest.get(..4).ok_or(Error::Truncated)?;
+    let (header, native) = rest.split_first_chunk::<4>().ok_or(Error::Truncated)?;
     if header[0] != 1 {
         return Err(Error::Unsupported("Ogg FLAC mapping version"));
     }
-    let native = &rest[4..];
-    if !native.starts_with(b"fLaC")
-        || native.get(4).map(|kind| kind & 0x7f) != Some(triergon_framing::flac::STREAMINFO)
-        || native.len() < 8 + FlacStreamInfo::BYTES
+    if native.len() != 8 + FlacStreamInfo::BYTES
+        || !native.starts_with(b"fLaC")
+        || native[4] & 0x7f != triergon_framing::flac::STREAMINFO
+        || native[5..8] != [0, 0, FlacStreamInfo::BYTES as u8]
     {
         return Err(Error::Invalid("Ogg FLAC STREAMINFO"));
     }

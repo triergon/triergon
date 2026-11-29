@@ -66,6 +66,10 @@ headers included, with a caller-supplied packet size limit.
   7845 section 5.2) makes the stream invalid: its track keeps the identification and
   `Track::header_error`, stays unconfigured and delivers no packets. Other mappings are
   `CodecId::Other`; their packets carry no time.
+  The FLAC identification packet carries a 34-byte STREAMINFO body. An invalid
+  identification extent leaves the track's configuration empty and records a
+  header error. A later FLAC metadata header must occupy one packet with its
+  exact declared body length, or the track stays unconfigured.
   Vorbis chapter comments stay in the track's comment list.
 
 ## Timing

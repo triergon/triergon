@@ -622,14 +622,66 @@ fn flac_frame(n: u8, block: u16) -> Vec<u8> {
     frame
 }
 
-#[test]
-fn ogg_flac_rebuilds_the_native_stream_header() {
+fn ogg_flac_streaminfo() -> Vec<u8> {
     let mut info = [0u8; 34];
     info[..4].copy_from_slice(&[0x10, 0, 0x10, 0]);
     let packed: u64 = (44100 << 44) | (1 << 41) | (15 << 36) | 0x2710;
     info[10..18].copy_from_slice(&packed.to_be_bytes());
     let mut first = b"\x7fFLAC\x01\x00\x00\x01fLaC\x00\x00\x00\x22".to_vec();
     first.extend_from_slice(&info);
+    first
+}
+
+#[test]
+fn ogg_flac_checks_each_metadata_header_packet_extent() {
+    let valid = ogg_flac_streaminfo();
+    let mut wrong_length = valid.clone();
+    wrong_length[16] += 1;
+    let mut trailing = valid.clone();
+    trailing.push(0);
+    let correct_comment = b"\x84\x00\x00\x08\x04\0\0\0abcd";
+    for (first, next, expected) in [
+        (
+            &wrong_length[..],
+            &correct_comment[..],
+            "Ogg FLAC STREAMINFO",
+        ),
+        (&trailing, &correct_comment[..], "Ogg FLAC STREAMINFO"),
+        (
+            &valid,
+            &correct_comment[..11],
+            "Ogg FLAC metadata block length",
+        ),
+        (
+            &valid,
+            &b"\x84\x00\x00\x07\x04\0\0\0abcd"[..],
+            "Ogg FLAC metadata block length",
+        ),
+    ] {
+        let mut file = Vec::new();
+        let mut muxer = Muxer::new(4);
+        muxer.packet(first, 0, &mut file);
+        muxer.flush(false, &mut file);
+        muxer.packet(next, 0, &mut file);
+        muxer.flush(false, &mut file);
+        muxer.packet(&flac_frame(0, 4096), 4096, &mut file);
+        muxer.flush(true, &mut file);
+        let (reader, events, error) = read_with(&file, 1, 256, false, Limits::default());
+        assert_eq!(error, None);
+        let track = &reader.tracks()[0];
+        assert_eq!(track.header_error(), Some(Error::Invalid(expected)));
+        if expected == "Ogg FLAC STREAMINFO" {
+            assert!(track.configuration().is_empty());
+        } else {
+            assert!(!track.is_configured());
+            assert!(packets(&events).is_empty());
+        }
+    }
+}
+
+#[test]
+fn ogg_flac_rebuilds_the_native_stream_header() {
+    let first = ogg_flac_streaminfo();
     let comment = b"\x84\x00\x00\x08\x04\0\0\0abcd".to_vec();
     let mut file = Vec::new();
     let mut muxer = Muxer::new(4);
