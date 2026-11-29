@@ -423,13 +423,23 @@ enum EditPlanning<'a> {
     Resolved(&'a [Option<iso::compat::mov::edits::EncodedEditPlan>]),
 }
 
+enum Cursors<'a> {
+    Source(PhysicalSampleCursor<'a>),
+    Demux {
+        source: PhysicalSampleCursor<'a>,
+        packets: PacketCursor<'a>,
+    },
+    Range {
+        packets: PacketCursor<'a>,
+        duration: RangeDuration,
+    },
+}
+
 /// Indexes an opened movie into a [`PreparedMp4`], within work budgets.
 pub struct Mp4IndexJob<'a> {
     movie: &'a Movie,
     plan: PreparedMp4,
-    source: Option<PhysicalSampleCursor<'a>>,
-    demux: Option<PacketCursor<'a>>,
-    range_duration: Option<RangeDuration>,
+    cursors: Cursors<'a>,
     limits: PlanLimits,
     phase: IndexPhase,
     track: usize,
@@ -841,9 +851,12 @@ impl<'a> Mp4IndexJob<'a> {
                 movie_base: movie.header().time_base()?,
                 pool: b.clone(),
             },
-            source,
-            demux,
-            range_duration,
+            cursors: match (source, demux, range_duration) {
+                (Some(source), None, None) => Cursors::Source(source),
+                (Some(source), Some(packets), None) => Cursors::Demux { source, packets },
+                (None, Some(packets), Some(duration)) => Cursors::Range { packets, duration },
+                _ => return Err(Error::Internal("MP4 index cursor choice")),
+            },
             limits,
             phase: IndexPhase::Tracks,
             track: 0,
@@ -930,13 +943,16 @@ impl<'a> Mp4IndexJob<'a> {
             for plan in plans {
                 push(&mut retained, plan.clone())?;
             }
-            self.demux = Some(PacketCursor::new_encoded_regular(
+            let Cursors::Demux { packets, .. } = &mut self.cursors else {
+                return Err(Error::Internal("encoded edit cursor choice"));
+            };
+            *packets = PacketCursor::new_encoded_regular(
                 b,
                 tracks.as_slice(),
                 movie.media(),
                 self.limits.packet_limits(),
                 plans,
-            )?);
+            )?;
             p.encoded_edits = Some(retained);
         }
         self.edits = None;
@@ -1043,15 +1059,13 @@ impl<'a> Mp4IndexJob<'a> {
             }
             push(&mut p.media_cache, extent.clone())?;
         } else {
-            self.phase = if let Some(duration) = &self.range_duration {
-                if let Some(cursor) = &mut self.demux {
-                    if duration.scan {
-                        cursor.check_duration_before_replay()?;
-                    } else {
-                        cursor.check_projections_before_replay()?;
-                    }
-                    cursor.enable_range_seek_checkpoints();
+            self.phase = if let Cursors::Range { packets, duration } = &mut self.cursors {
+                if duration.scan {
+                    packets.check_duration_before_replay()?;
+                } else {
+                    packets.check_projections_before_replay()?;
                 }
+                packets.enable_range_seek_checkpoints();
                 IndexPhase::RangeCheck
             } else {
                 IndexPhase::SourceRows
@@ -1064,10 +1078,10 @@ impl<'a> Mp4IndexJob<'a> {
     #[inline(always)]
     fn merge_source_rows(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<bool> {
         let p = &mut self.plan;
-        let source = self
-            .source
-            .as_mut()
-            .ok_or(Error::Invalid("missing physical sample cursor"))?;
+        let source = match &mut self.cursors {
+            Cursors::Source(source) | Cursors::Demux { source, .. } => source,
+            Cursors::Range { .. } => return Err(Error::Internal("physical index cursor choice")),
+        };
         if let Some((probe, refusal)) = self.first_sample_probe.as_mut() {
             let media_end = p
                 .media
@@ -1171,23 +1185,19 @@ impl<'a> Mp4IndexJob<'a> {
     #[inline(always)]
     fn check_range(&mut self, w: &mut WorkBudget, c: &AtomicBool) -> Result<bool> {
         let p = &mut self.plan;
-        if let Some(duration) = &mut self.range_duration {
-            let cursor = self
-                .demux
-                .as_mut()
-                .ok_or(Error::Invalid("demux range cursor missing"))?;
-            match cursor.poll(w, c)? {
+        if let Cursors::Range { packets, duration } = &mut self.cursors {
+            match packets.poll(w, c)? {
                 CursorStatus::Yield => return Ok(false),
                 CursorStatus::Ready => {
                     return Err(Error::Invalid("range check yielded a packet"));
                 }
                 CursorStatus::End => {
                     if duration.scan {
-                        duration.micros = cursor
+                        duration.micros = packets
                             .checked_duration_us()
                             .ok_or(Error::Invalid("range duration scan incomplete"))?;
                     }
-                    cursor.rewind_at_end()?;
+                    packets.rewind_at_end()?;
                     self.track = 0;
                     self.phase = IndexPhase::FragmentTrim;
                     return Ok(false);
@@ -1251,11 +1261,11 @@ impl<'a> Mp4IndexJob<'a> {
             }
             return Ok(false);
         }
-        if let Some(cursor) = self.demux.as_mut() {
-            match cursor.poll(w, c)? {
+        if let Cursors::Demux { packets, .. } = &mut self.cursors {
+            match packets.poll(w, c)? {
                 CursorStatus::Yield => {}
                 CursorStatus::Ready => {
-                    self.pending_demux = Some(cursor.take_occurrence()?);
+                    self.pending_demux = Some(packets.take_occurrence()?);
                 }
                 CursorStatus::End => {
                     self.track = 0;
@@ -1283,11 +1293,8 @@ impl<'a> Mp4IndexJob<'a> {
                     Ok(Some(samples)) => samples,
                     Ok(None) => return Ok(false),
                     Err(Error::Backpressure { .. })
-                        if self.range_duration.is_some()
-                            && self
-                                .demux
-                                .as_mut()
-                                .is_some_and(PacketCursor::discard_seek_checkpoints) =>
+                        if let Cursors::Range { packets, .. } = &mut self.cursors
+                            && packets.discard_seek_checkpoints() =>
                     {
                         // The configuration is required. Resume its parser on
                         // the next poll after releasing optional seek state.
@@ -1315,12 +1322,10 @@ impl<'a> Mp4IndexJob<'a> {
         if !w.try_charge(1) {
             return Ok(false);
         }
-        let state = self
-            .demux
-            .as_ref()
-            .ok_or(Error::Invalid("front demux cursor missing"))?
-            .front_track(self.track)?;
-        push(&mut p.front_tracks, state)?;
+        let Cursors::Demux { packets, .. } = &self.cursors else {
+            return Err(Error::Internal("front demux index cursor choice"));
+        };
+        push(&mut p.front_tracks, packets.front_track(self.track)?)?;
         self.track += 1;
         Ok(false)
     }
@@ -1333,19 +1338,13 @@ impl<'a> Mp4IndexJob<'a> {
     }
 
     pub(crate) fn finish_demux_range(self) -> Result<(PreparedMp4, PacketCursor<'a>, i64)> {
-        let Self {
-            plan,
-            demux,
-            range_duration,
-            phase,
-            ..
-        } = self;
-        let duration = range_duration.ok_or(Error::Invalid("missing range duration"))?;
-        let cursor = demux.ok_or(Error::Invalid("demux range cursor missing"))?;
-        if phase != IndexPhase::Ready {
+        if self.phase != IndexPhase::Ready {
             return Err(Error::Invalid("playback plan not ready"));
         }
-        Ok((plan, cursor, duration.micros))
+        let Cursors::Range { packets, duration } = self.cursors else {
+            return Err(Error::Internal("range index cursor choice"));
+        };
+        Ok((self.plan, packets, duration.micros))
     }
 }
 /// Maps a movie time through one track's edit list, within work budgets.
