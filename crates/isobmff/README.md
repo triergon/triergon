@@ -220,7 +220,8 @@ Without random access:
   `Error::Policy("undelivered fragments per track")` when another would exceed
   the bound. `Reader::media_extents` is the first `mdat`.
 - `ReaderEvent::Box` for an `mdat` follows its samples; one of size zero is passed at
-  the end of the source, which the reader reads to.
+  the end of the source, which the reader reads to. Fragment runs can be read
+  with a one-unit work grant.
 - `request_seek` fails with the cursor's `Error::Unsupported("random-access input")`
   and delivery goes on. `reset` restarts at offset zero.
 

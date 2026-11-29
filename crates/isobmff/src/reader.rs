@@ -219,7 +219,10 @@ impl Track {
                     self.head = Some(sample);
                     return Ok(true);
                 }
-                Next::Yield => return Ok(false),
+                Next::Yield => {
+                    self.fragment_position = cursor.position();
+                    return Ok(false);
+                }
                 Next::End => {
                     self.fragment += 1;
                     self.fragment_position = FragmentCursorPosition::default();

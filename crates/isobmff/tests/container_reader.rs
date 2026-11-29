@@ -431,7 +431,7 @@ fn read_forward(
     let cancel = AtomicBool::new(false);
     let mut out = Reading::default();
     let mut served = 0;
-    loop {
+    for _ in 0..50_000 {
         match reader.step(&mut WorkBudget::new(work), &cancel)? {
             Step::Ready(Neutral::Packet(packet)) => out.packets.push(packet),
             Step::Ready(Neutral::Seek(receipt)) => out.receipts.push(receipt),
@@ -450,6 +450,10 @@ fn read_forward(
             Step::End(end) => return Ok((out, end.offset)),
         }
     }
+    panic!(
+        "forward reader stalled at {served} after {} packets",
+        out.packets.len()
+    );
 }
 
 const BEHIND: Error = Error::Unsupported("sample before the read position needs random access");
@@ -946,6 +950,15 @@ fn forward_reader_distinguishes_source_cuts_from_invalid_fragment_metadata() {
         read_forward(&mut open_forward(&pool), &pool, &file, 3, 5).unwrap_err(),
         Error::Invalid("child box exceeds parent")
     );
+}
+
+#[test]
+fn forward_reader_resumes_after_a_yield_between_fragment_runs() {
+    let case = CASES.iter().find(|c| c.name == "f-explicit").unwrap();
+    let pool = Budget::new(1 << 20).unwrap();
+    let (reading, end) = read_forward(&mut open_forward(&pool), &pool, case.bytes, 1, 1).unwrap();
+    assert_samples(case, &reading.packets);
+    assert_eq!(end, case.bytes.len() as u64);
 }
 
 #[test]
