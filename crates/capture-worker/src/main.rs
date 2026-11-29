@@ -25,16 +25,12 @@ impl HashSink {
             bytes: 0,
         }
     }
-
-    fn update(&mut self, bytes: &[u8]) {
-        self.hash = fnv(self.hash, bytes);
-        self.bytes += bytes.len() as u64;
-    }
 }
 
 impl Sink for HashSink {
     fn send(&mut self, bytes: &[u8]) -> Result<(), SinkError> {
-        self.update(bytes);
+        self.hash = fnv(self.hash, bytes);
+        self.bytes += bytes.len() as u64;
         Ok(())
     }
 }
@@ -231,15 +227,13 @@ impl Frames {
             Ok(value) => value,
             Err(error) => return fail(&error.to_string()),
         };
-        let mut hash = HashSink::new();
-        hash.update(&ts);
         if std::fs::write(path, &ts).is_err() {
             return fail("output");
         }
         println!(
             "{{\"bytes\":{},\"fnv1a64\":\"{:016x}\",\"vbv_underflow_bits\":{}}}",
             ts.len(),
-            hash.hash,
+            fnv(FNV_OFFSET, &ts),
             underflow
         );
         ExitCode::SUCCESS
