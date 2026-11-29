@@ -569,7 +569,7 @@ impl<'a> PcmCursor<'a> {
                 duration: group.count,
                 pool: self.pool.clone(),
                 source: self.source,
-                generation: self.generation.clone(),
+                generation: self.generation,
             });
             return Ok(CursorStatus::Ready);
         }
@@ -812,7 +812,7 @@ impl PcmReader {
                     plan: self.plan.clone(),
                     payload,
                     source: input.source(),
-                    token: self.token.clone(),
+                    token: self.token,
                 }));
             }
             let buffer = self

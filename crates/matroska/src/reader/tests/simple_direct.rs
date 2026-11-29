@@ -289,7 +289,7 @@ fn simple_direct_ready_cancel_transport_reset_and_retained_parent() {
         assert!(ready);
         assert!(total <= 7);
         let request = r.request();
-        let stale = request.token.clone();
+        let stale = request.token;
         if transport {
             r.fail(request.source, request.token, SourceFailure::Transport)
                 .unwrap();

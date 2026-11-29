@@ -69,15 +69,12 @@ pub fn supply<F: Format>(
 ) {
     let at = request.offset as usize;
     if at >= file.len() {
-        reader
-            .finish(request.source, request.token.clone())
-            .unwrap();
+        reader.finish(request.source, request.token).unwrap();
         return;
     }
     let end = file.len().min(at + request.maximum.min(most));
     let bytes = Bytes::copy_from_slice(pool, &file[at..end]).unwrap();
-    let window =
-        InputWindow::new(request.source, request.token.clone(), request.offset, bytes).unwrap();
+    let window = InputWindow::new(request.source, request.token, request.offset, bytes).unwrap();
     reader.provide(&window).unwrap();
 }
 

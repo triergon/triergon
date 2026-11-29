@@ -192,7 +192,7 @@ fn foreign_response_and_wrong_lane_token_do_not_mutate_requests() {
     let q = job.request(ParserOperationLane::Source).unwrap();
     let bad = InputWindow::new(
         q.source,
-        q.token.clone(),
+        q.token,
         q.offset,
         Bytes::copy_from_slice(&foreign, b"x").unwrap(),
     )
@@ -203,7 +203,7 @@ fn foreign_response_and_wrong_lane_token_do_not_mutate_requests() {
     );
     let wrong = InputWindow::new(
         q.source,
-        q.token.clone(),
+        q.token,
         q.offset,
         Bytes::copy_from_slice(&pool, b"x").unwrap(),
     )

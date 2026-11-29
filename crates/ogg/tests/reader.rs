@@ -186,12 +186,12 @@ fn supply(
     let start = usize::try_from(request.offset).unwrap().min(file.len());
     let end = (start + request.maximum).min(file.len());
     if start == end {
-        return reader.finish(request.source, request.token.clone());
+        return reader.finish(request.source, request.token);
     }
     let bytes = Bytes::copy_from_slice(pool, &file[start..end])?;
     reader.provide(&InputWindow::new(
         request.source,
-        request.token.clone(),
+        request.token,
         request.offset,
         bytes,
     )?)

@@ -454,7 +454,7 @@ impl<S: Source> Source for ProbeReplay<S> {
             let end = start + request.maximum.min(prefix.len() - start);
             return Ok(SourceReply::Data(InputWindow::new(
                 request.source,
-                request.token.clone(),
+                request.token,
                 request.offset,
                 prefix.slice(start..end)?,
             )?));
@@ -466,7 +466,7 @@ impl<S: Source> Source for ProbeReplay<S> {
             }
             return Ok(SourceReply::End {
                 source: request.source,
-                token: request.token.clone(),
+                token: request.token,
             });
         }
         self.source.poll(request, work, cancel)

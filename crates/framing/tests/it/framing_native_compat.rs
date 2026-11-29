@@ -316,7 +316,7 @@ fn failure_never_flushes_pending_fragment_and_reset_invalidates_old_callbacks() 
     let pool = Budget::new(10000).unwrap();
     let mut r = reader(&pool, None, 1000);
     let old = r.token();
-    r.provide_inline(SourceId(73), old.clone(), 0, &[0xff, 0xf1, 0x4c])
+    r.provide_inline(SourceId(73), old, 0, &[0xff, 0xf1, 0x4c])
         .unwrap();
     loop {
         match r
@@ -621,7 +621,7 @@ fn carrier_cancel_after_real_finish_does_not_publish_pending_bytes() {
     let pool = Budget::new(10000).unwrap();
     let mut r = reader(&pool, None, 1000);
     let q = r.request();
-    r.provide_inline(q.source, q.token.clone(), 0, &[0xff, 0xf1, 0x4c])
+    r.provide_inline(q.source, q.token, 0, &[0xff, 0xf1, 0x4c])
         .unwrap();
     r.finish(q.source, q.token).unwrap();
     assert!(matches!(
@@ -689,7 +689,7 @@ fn carrier_known_length_mismatch_is_failure_not_a_final_fragment() {
     let pool = Budget::new(10000).unwrap();
     let mut r = reader(&pool, Some(20), 1000);
     let q = r.request();
-    r.provide_inline(q.source, q.token.clone(), 0, &[0xff, 0xf1, 0x4c])
+    r.provide_inline(q.source, q.token, 0, &[0xff, 0xf1, 0x4c])
         .unwrap();
     assert_eq!(r.finish(q.source, q.token), Err(Error::Truncated));
     assert!(matches!(

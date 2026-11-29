@@ -168,7 +168,7 @@ fn input_window(
     }
     let length = available.len().min(window).min(request.maximum);
     let bytes = Bytes::copy_from_slice(pool, &available[..length]).map_err(error)?;
-    InputWindow::new(request.source, request.token.clone(), request.offset, bytes)
+    InputWindow::new(request.source, request.token, request.offset, bytes)
         .map(Some)
         .map_err(error)
 }

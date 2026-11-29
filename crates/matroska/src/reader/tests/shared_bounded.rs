@@ -437,7 +437,7 @@ fn shared_bounded_real_reset_changes_generation_preserves_policy_and_old_data() 
     let old = reader.request();
     let stale = InputWindow::new(
         old.source,
-        old.token.clone(),
+        old.token,
         old.offset,
         root.slice(old.offset as usize..old.offset as usize + 1)
             .unwrap(),

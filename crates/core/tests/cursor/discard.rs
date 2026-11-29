@@ -163,7 +163,7 @@ fn maximum_is_bounded_by_buffered_bytes_at_sparse_u64_endpoint() {
     let request = input.request_range(u64::MAX - 2).unwrap();
     let generation = input.generation();
     input
-        .provide_inline(request.source, request.token.clone(), request.offset, b"xy")
+        .provide_inline(request.source, request.token, request.offset, b"xy")
         .unwrap();
     input.finish(input.source(), input.token()).unwrap();
     let mut work = WorkBudget::new(u64::MAX);

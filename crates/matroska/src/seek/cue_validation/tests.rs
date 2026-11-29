@@ -100,7 +100,7 @@ fn async_cue_validation_requests_ranges_checks_all_laces_and_repositions_before_
     let mut request_tokens = Vec::new();
     let result = validate(&mut job, &mut reader, &raw, 1, |request| {
         assert!(request.offset < raw.len() as u64);
-        request_tokens.push(request.token.clone());
+        request_tokens.push(request.token);
     })
     .unwrap();
     assert_eq!(result.actual_ns, 2_000_000);

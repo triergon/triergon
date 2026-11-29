@@ -39,7 +39,7 @@ impl Source for ObservedSource {
         if self.fail_at.is_some_and(|offset| request.offset >= offset) && work.try_charge(1) {
             return Ok(SourceReply::Failed {
                 source: request.source,
-                token: request.token.clone(),
+                token: request.token,
                 failure: SourceFailure::Transport,
             });
         }

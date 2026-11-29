@@ -415,7 +415,7 @@ impl<S: Source> Source for ReplaySource<S> {
                 let n = (cached.bytes.len() - offset).min(r.maximum);
                 return Ok(SourceReply::Data(InputWindow::new(
                     r.source,
-                    r.token.clone(),
+                    r.token,
                     r.offset,
                     cached.bytes.slice(offset..offset + n)?,
                 )?));

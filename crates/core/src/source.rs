@@ -94,7 +94,7 @@ impl SourceReply {
                 Ok(!window.bytes().is_empty())
             }
             Self::End { source, token } => {
-                input.finish(*source, token.clone())?;
+                input.finish(*source, *token)?;
                 Ok(true)
             }
             Self::Failed {
@@ -102,7 +102,7 @@ impl SourceReply {
                 token,
                 failure,
             } => {
-                input.fail(*source, token.clone(), *failure)?;
+                input.fail(*source, *token, *failure)?;
                 Err((*failure).into())
             }
         }
@@ -161,7 +161,7 @@ impl Source for ByteSource {
         if at == self.bytes.len() {
             return Ok(SourceReply::End {
                 source: request.source,
-                token: request.token.clone(),
+                token: request.token,
             });
         }
         let count = (self.bytes.len() - at)
@@ -170,7 +170,7 @@ impl Source for ByteSource {
         let bytes = self.bytes.slice(at..at + count)?;
         Ok(SourceReply::Data(InputWindow::new(
             request.source,
-            request.token.clone(),
+            request.token,
             request.offset,
             bytes,
         )?))

@@ -330,7 +330,7 @@ impl<R: Read> InputFeeder<R> {
                 Err(error) => {
                     input.fail(
                         pending.request.source,
-                        pending.request.token.clone(),
+                        pending.request.token,
                         SourceFailure::Transport,
                     )?;
                     return Err(error.into());
@@ -340,7 +340,7 @@ impl<R: Read> InputFeeder<R> {
                 return Err(Error::Invalid("Read returned more than requested"));
             }
             if count == 0 {
-                input.finish(pending.request.source, pending.request.token.clone())?;
+                input.finish(pending.request.source, pending.request.token)?;
                 self.pending = None;
                 return Ok(FeedStep::End);
             }
@@ -473,19 +473,11 @@ impl<R: Read> InputFeeder<R> {
                     check(cancel)?;
                 }
                 Ok(_) => {
-                    input.fail(
-                        request.source,
-                        request.token.clone(),
-                        SourceFailure::Transport,
-                    )?;
+                    input.fail(request.source, request.token, SourceFailure::Transport)?;
                     return Err(Error::Transport);
                 }
                 Err(error) => {
-                    input.fail(
-                        request.source,
-                        request.token.clone(),
-                        SourceFailure::Transport,
-                    )?;
+                    input.fail(request.source, request.token, SourceFailure::Transport)?;
                     return Err(error.into());
                 }
             }

@@ -730,13 +730,7 @@ fn entity_eof_is_separate_from_logical_pes_eof_in_the_concrete_cursor() {
         let request = input.request();
         input
             .provide(
-                &InputWindow::new(
-                    request.source,
-                    request.token.clone(),
-                    0,
-                    bytes(&pool, source),
-                )
-                .unwrap(),
+                &InputWindow::new(request.source, request.token, 0, bytes(&pool, source)).unwrap(),
             )
             .unwrap();
         input.finish(request.source, request.token).unwrap();
@@ -811,7 +805,7 @@ fn transport_failure_and_reset_cannot_be_reinterpreted_as_eof_or_old_packet_byte
         .provide(
             &InputWindow::new(
                 request.source,
-                request.token.clone(),
+                request.token,
                 0,
                 bytes(&pool, &source[..50]),
             )

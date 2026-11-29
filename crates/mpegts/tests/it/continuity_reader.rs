@@ -197,7 +197,7 @@ fn continuity_residue_keeps_original_carriers_and_events_with_unit_work() {
                             .unwrap_err(),
                         Error::Cancelled
                     );
-                    eof = Some(request.token.clone());
+                    eof = Some(request.token);
                     reader.finish(request.source, request.token).unwrap();
                 }
                 Step::NeedInput(request) => provide(&mut reader, &pool, raw, request),

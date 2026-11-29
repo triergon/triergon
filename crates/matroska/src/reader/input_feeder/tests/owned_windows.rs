@@ -164,11 +164,7 @@ fn previous_transport_failure_wins_over_new_cancellation() {
     let (_, _, mut feeder, mut input) = setup(90);
     let request = input.request();
     input
-        .fail(
-            request.source,
-            request.token.clone(),
-            SourceFailure::Transport,
-        )
+        .fail(request.source, request.token, SourceFailure::Transport)
         .unwrap();
     assert!(matches!(
         feeder.feed_request(

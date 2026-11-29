@@ -29,7 +29,7 @@ pub struct SourceCapabilities {
 /// continuation, and no two cursors share one: each takes a generation from its
 /// pool, and pools have distinct identities. An equal token therefore means the
 /// same cursor, source and request.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct InputToken {
     pool: crate::budget::PoolId,
     generation: u64,
@@ -267,7 +267,7 @@ impl InputCursor {
     }
     /// The token an answer must carry now.
     pub fn token(&self) -> InputToken {
-        self.token.clone()
+        self.token
     }
     /// The request for the bytes at [`position`](Self::position): at most the
     /// window limit, and no more than a known length leaves.

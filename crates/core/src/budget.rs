@@ -316,7 +316,7 @@ mod token_tests {
             let mut cursor = cursor(&pool);
             let before = cursor.position();
             assert_eq!(
-                cursor.provide_inline(SourceId(1), token.clone(), 0, &[1]),
+                cursor.provide_inline(SourceId(1), token, 0, &[1]),
                 Err(Error::ForeignPool)
             );
             assert_eq!(cursor.position(), before);

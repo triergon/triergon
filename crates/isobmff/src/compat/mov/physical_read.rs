@@ -299,7 +299,7 @@ impl PhysicalReader {
                     plan: self.plan.clone(),
                     payload,
                     source: input.source(),
-                    token: self.token.clone(),
+                    token: self.token,
                 }));
             }
             let remaining = self.length - buffer.len();

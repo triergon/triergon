@@ -153,7 +153,7 @@ impl ReaderInput {
     pub(crate) fn token(&self) -> InputToken {
         match self {
             Self::Open(cursor) => cursor.token(),
-            Self::Failed { request, .. } => request.token.clone(),
+            Self::Failed { request, .. } => request.token,
         }
     }
     /// Ends the input with `error`, keeping the request that is open.

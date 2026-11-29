@@ -44,12 +44,7 @@ impl Source for Once {
         if r.offset != 0 || bytes.len() > r.maximum {
             return Err(Error::Invalid("original range request changed"));
         }
-        Ok(SourceReply::Data(InputWindow::new(
-            ID,
-            r.token.clone(),
-            0,
-            bytes,
-        )?))
+        Ok(SourceReply::Data(InputWindow::new(ID, r.token, 0, bytes)?))
     }
     fn invalidate(&mut self) {}
     fn abort(&mut self) {

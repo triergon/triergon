@@ -339,7 +339,7 @@ fn rejected_foreign_source_pool_and_stale_windows_do_not_poison_correct_input() 
     let q = r.request();
     let wrong = InputWindow::new(
         SourceId(902),
-        q.token.clone(),
+        q.token,
         0,
         Bytes::copy_from_slice(&pool, &data).unwrap(),
     )
@@ -347,7 +347,7 @@ fn rejected_foreign_source_pool_and_stale_windows_do_not_poison_correct_input() 
     assert_eq!(r.provide(&wrong), Err(Error::SourceMismatch));
     let foreign = InputWindow::new(
         q.source,
-        q.token.clone(),
+        q.token,
         0,
         Bytes::copy_from_slice(&other, &data).unwrap(),
     )
@@ -607,8 +607,7 @@ fn failed_known_length_completion_does_not_turn_transport_or_truncation_into_eof
     let pool = Budget::new(100_000).unwrap();
     let mut r = new(&pool, Some((data.len() + 1) as u64));
     let token = r.token();
-    r.provide_inline(SourceId(901), token.clone(), 0, &data)
-        .unwrap();
+    r.provide_inline(SourceId(901), token, 0, &data).unwrap();
     assert_eq!(r.finish(SourceId(901), token), Err(Error::Truncated));
     assert!(matches!(
         r.step(&mut WorkBudget::new(1000), &AtomicBool::new(false)),
@@ -625,8 +624,7 @@ fn aligned_seek_reset_changes_input_generation_and_rejects_old_callbacks() {
     let pool = Budget::new(100_000).unwrap();
     let mut r = new(&pool, Some(data.len() as u64));
     let q = r.request();
-    r.provide_inline(q.source, q.token.clone(), 0, &data[..7])
-        .unwrap();
+    r.provide_inline(q.source, q.token, 0, &data[..7]).unwrap();
     let _ = r
         .step(&mut WorkBudget::new(3), &AtomicBool::new(false))
         .unwrap();

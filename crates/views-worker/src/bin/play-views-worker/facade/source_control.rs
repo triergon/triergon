@@ -41,11 +41,11 @@ fn respond_with_failure(
     failure: SourceFailure,
     error: Error,
 ) -> Result<(), String> {
-    if reader.fail(SourceId(2), request.token.clone(), failure) != Err(Error::SourceMismatch) {
+    if reader.fail(SourceId(2), request.token, failure) != Err(Error::SourceMismatch) {
         return Err("a failure from a different source was not refused".into());
     }
     reader
-        .fail(SOURCE, request.token.clone(), failure)
+        .fail(SOURCE, request.token, failure)
         .map_err(|error| error.to_string())?;
     for _ in 0..2 {
         let step = reader.step(&mut WorkBudget::new(1 << 16), &AtomicBool::new(false));

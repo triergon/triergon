@@ -577,7 +577,7 @@ fn later_transport_failure_with_same_eof_token_remains_failure() {
     let token = run.input.token();
     let position = run.input.position();
     run.input
-        .fail(SourceId(1), token.clone(), SourceFailure::Transport)
+        .fail(SourceId(1), token, SourceFailure::Transport)
         .unwrap();
     assert_eq!(run.input.token(), token);
     assert_eq!(run.input.position(), position);
@@ -639,9 +639,7 @@ fn another_request_on_the_same_cursor_cannot_complete_the_first() {
         )
         .unwrap();
     let request = run.input.request_range(end.location.offset).unwrap();
-    run.input
-        .finish(request.source, request.token.clone())
-        .unwrap();
+    run.input.finish(request.source, request.token).unwrap();
     assert_eq!(old_token.generation(), request.token.generation());
     assert_ne!(old_token, request.token);
 
@@ -651,7 +649,7 @@ fn another_request_on_the_same_cursor_cannot_complete_the_first() {
     };
     // Hold the issuer and all other facts constant to exercise the token check.
     let mut later_origin = origin.clone();
-    later_origin.token = request.token.clone();
+    later_origin.token = request.token;
     let mut work = WorkBudget::new(u64::MAX);
     let cancel = AtomicBool::new(false);
     assert_eq!(

@@ -334,7 +334,7 @@ fn demux_slot_pending_transport_cancel_and_eof_owners_are_empty() {
         assert_eq!(zero.spent(), 0);
         let stale = reader.request();
         reader
-            .fail(stale.source, stale.token.clone(), SourceFailure::Transport)
+            .fail(stale.source, stale.token, SourceFailure::Transport)
             .unwrap();
         assert!(matches!(
             call(&mut reader, &mut zero, &AtomicBool::new(true)),

@@ -53,17 +53,17 @@ impl Source for Controlled {
             Tail::Pending => SourceReply::Pending,
             Tail::Empty => SourceReply::Data(InputWindow::new(
                 request.source,
-                request.token.clone(),
+                request.token,
                 request.offset,
                 self.empty.clone(),
             )?),
             Tail::End => SourceReply::End {
                 source: request.source,
-                token: request.token.clone(),
+                token: request.token,
             },
             Tail::Failed => SourceReply::Failed {
                 source: request.source,
-                token: request.token.clone(),
+                token: request.token,
                 failure: SourceFailure::Transport,
             },
         })

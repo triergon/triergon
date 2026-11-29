@@ -224,7 +224,7 @@ impl<'a> FragmentClockJob<'a> {
                             raw_traf: self.index.raw().clone(),
                             raw_tfdt: tfdt.raw().clone(),
                             source: self.source,
-                            token: self.token.clone(),
+                            token: self.token,
                             source_start: tfdt.ticks(),
                             source_end: self
                                 .index

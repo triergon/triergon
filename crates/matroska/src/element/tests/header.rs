@@ -278,7 +278,7 @@ fn header_loop_partial_header_transport_precedes_cancel_and_reset_rejects_stale(
     };
     assert_eq!(old.offset, 2);
     reader
-        .fail(old.source, old.token.clone(), SourceFailure::Transport)
+        .fail(old.source, old.token, SourceFailure::Transport)
         .unwrap();
     cancel.store(true, Ordering::Relaxed);
     assert!(matches!(

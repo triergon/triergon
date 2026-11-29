@@ -51,7 +51,7 @@ impl Source for SourceWithEnd {
                 assert!(w.try_charge(1));
                 return Ok(SourceReply::Failed {
                     source: r.source,
-                    token: r.token.clone(),
+                    token: r.token,
                     failure: SourceFailure::Transport,
                 });
             }
@@ -523,7 +523,7 @@ fn native_terminal_foreign_end_source_pool_and_stale_request_cannot_finish() {
     assert!(matches!(
         p.provide(&SourceReply::End {
             source: SourceId(98),
-            token: request.token.clone()
+            token: request.token
         }),
         Err(Error::SourceMismatch)
     ));

@@ -323,7 +323,7 @@ fn video_checkpoint_pressure_restarts_safe_replay_with_original_facts() {
             .provide(
                 &InputWindow::new(
                     ID,
-                    start.token.clone(),
+                    start.token,
                     start.offset,
                     Bytes::copy_from_slice(&source.pool, &ts.bytes[start.offset as usize..end])
                         .unwrap(),

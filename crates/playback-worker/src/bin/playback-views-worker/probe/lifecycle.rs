@@ -37,7 +37,7 @@ impl Source for Sequential<'_> {
         if self.fail {
             return Ok(SourceReply::Failed {
                 source: request.source,
-                token: request.token.clone(),
+                token: request.token,
                 failure: SourceFailure::Transport,
             });
         }

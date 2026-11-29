@@ -1046,7 +1046,7 @@ impl Lane {
                                 };
                                 framer.provide(InputWindow::new(
                                     request.source,
-                                    request.token.clone(),
+                                    request.token,
                                     request.offset,
                                     bytes,
                                 )?)?;

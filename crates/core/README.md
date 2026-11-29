@@ -111,8 +111,8 @@ bound in another unit. Readers can surface a current pool shortfall as
 **Input cursor.** `InputCursor` holds at most one supplied window at a time
 (at most `maximum_window` bytes, or 12 inline bytes via `provide_inline`
 without a heap owner). Offsets are checked `u64`. A window is accepted only at
-the requested offset and with the current `InputToken`, which binds pool,
-parser generation and range request; anything else returns
+the requested offset and with the current `InputToken`. A token is copyable
+and still binds the pool, parser generation and range request. A mismatch returns
 `StaleGeneration`, `StaleRequest`, `ForeignPool` or `SourceMismatch` and leaves
 the cursor unchanged. A short or empty response is starvation, never EOF: end of
 source is the separate `finish` call, after which reads return

@@ -854,7 +854,7 @@ mod tests {
             SourceReply::Data(InputWindow::new(source, token, offset, bytes).unwrap())
         };
         let beyond_hard = Bytes::copy_from_slice(&pool, &[0x47; 5000]).unwrap();
-        for token in [stale.token.clone(), first.token.clone()] {
+        for token in [stale.token, first.token] {
             assert_eq!(
                 current.provide(&data(first.source, token, 0, beyond_hard.clone())),
                 Err(Error::Limit {
@@ -902,7 +902,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                current.provide(&data(source, first.token.clone(), offset, payload)),
+                current.provide(&data(source, first.token, offset, payload)),
                 Err(expected)
             );
             assert_eq!(current.request.as_ref().unwrap().token, first.token);
@@ -910,7 +910,7 @@ mod tests {
 
         let short = data(
             first.source,
-            first.token.clone(),
+            first.token,
             first.offset,
             Bytes::copy_from_slice(&pool, &[0x47]).unwrap(),
         );

@@ -277,7 +277,7 @@ impl SampleReader {
                         declared: self.sample.clone(),
                         payload: self.freeze_buffer()?,
                         end,
-                        token: self.token.clone(),
+                        token: self.token,
                     }))
                 }
             })
@@ -384,7 +384,7 @@ impl SampleReader {
             sample: self.sample.clone(),
             payload,
             source: self.source,
-            token: self.token.clone(),
+            token: self.token,
         }
     }
     fn freeze_buffer(&mut self) -> Result<Bytes> {
@@ -514,7 +514,7 @@ mod terminal_mdat_tests {
         let r = input.request();
         let bytes = Bytes::copy_from_slice(&b, b"terminaldata").unwrap();
         input
-            .provide_owned(InputWindow::new(r.source, r.token.clone(), r.offset, bytes).unwrap())
+            .provide_owned(InputWindow::new(r.source, r.token, r.offset, bytes).unwrap())
             .unwrap();
         let used = b.used();
         assert!(matches!(

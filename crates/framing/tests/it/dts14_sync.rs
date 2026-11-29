@@ -609,7 +609,7 @@ fn rejected_foreign_pool_and_source_responses_leave_the_expected_request_usable(
     assert_eq!(
         job.provide(&window(
             SOURCE,
-            request.token.clone(),
+            request.token,
             0,
             Bytes::copy_from_slice(&foreign, &raw[..1]).unwrap()
         )),

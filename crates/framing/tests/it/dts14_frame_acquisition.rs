@@ -248,7 +248,7 @@ fn reset_rejects_stale_window_and_preserves_real_offset() {
     let old = j.request();
     let stale = InputWindow::new(
         old.source,
-        old.token.clone(),
+        old.token,
         old.offset,
         Bytes::copy_from_slice(&p, &BE[..16]).unwrap(),
     )

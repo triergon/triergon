@@ -57,7 +57,7 @@ impl Source for Body<'_> {
         let remaining = self.state.available.get() - offset;
         if remaining == 0 {
             let source = request.source;
-            let token = request.token.clone();
+            let token = request.token;
             return Ok(match self.state.completion.get() {
                 Some(Completion::End) if work.try_charge(1) => SourceReply::End { source, token },
                 Some(Completion::Cut) if work.try_charge(1) => SourceReply::Failed {
@@ -74,8 +74,7 @@ impl Source for Body<'_> {
         let end = offset + remaining.min(self.quantum).min(request.maximum);
         assert!(end > offset);
         let bytes = Bytes::copy_from_slice(&self.pool, &self.bytes[offset..end])?;
-        let window =
-            InputWindow::new(request.source, request.token.clone(), request.offset, bytes)?;
+        let window = InputWindow::new(request.source, request.token, request.offset, bytes)?;
         self.state.read.set(end);
         Ok(SourceReply::Data(window))
     }

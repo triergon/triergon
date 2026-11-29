@@ -69,7 +69,7 @@ impl Source for Observed {
         if self.fail.load(Ordering::Relaxed) {
             return Ok(SourceReply::Failed {
                 source: r.source,
-                token: r.token.clone(),
+                token: r.token,
                 failure: triergon_core::SourceFailure::Transport,
             });
         }

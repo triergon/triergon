@@ -60,7 +60,7 @@ impl Source for FiniteSource {
             assert!(w.try_charge(1));
             return Ok(SourceReply::Failed {
                 source: r.source,
-                token: r.token.clone(),
+                token: r.token,
                 failure: SourceFailure::Transport,
             });
         }
@@ -281,7 +281,7 @@ fn open_ended_starvation_empty_data_pause_and_workzero_are_not_eof() {
     let empty = SourceReply::Data(
         InputWindow::new(
             ID,
-            request.token.clone(),
+            request.token,
             request.offset,
             Bytes::copy_from_slice(&b, &[]).unwrap(),
         )
@@ -342,7 +342,7 @@ fn open_ended_borrowed_end_requires_current_source_and_pool() {
     assert!(matches!(
         p.provide(&SourceReply::End {
             source: SourceId(999),
-            token: r.token.clone()
+            token: r.token
         }),
         Err(Error::SourceMismatch)
     ));
@@ -367,7 +367,7 @@ fn open_ended_borrowed_end_requires_current_source_and_pool() {
     assert!(p.pending_request().is_some());
     let end = SourceReply::End {
         source: ID,
-        token: r.token.clone(),
+        token: r.token,
     };
     assert!(p.provide(&end).unwrap());
     drop(end);

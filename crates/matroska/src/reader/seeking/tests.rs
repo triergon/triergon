@@ -156,7 +156,7 @@ fn immutable_seek_index_rejects_foreign_owner_and_wrong_offset_views() {
     ];
     for bytes in incorrect_views {
         let window =
-            InputWindow::new(request.source, request.token.clone(), request.offset, bytes).unwrap();
+            InputWindow::new(request.source, request.token, request.offset, bytes).unwrap();
         assert!(matches!(
             reader.provide(&window),
             Err(Error::SourceMismatch)

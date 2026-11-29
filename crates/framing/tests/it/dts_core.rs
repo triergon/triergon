@@ -539,18 +539,12 @@ fn source_pool_generation_requests_starvation_and_transport_remain_explicit() {
     let generation = reader.generation();
     let bad = Bytes::copy_from_slice(&foreign, &[0x7f]).unwrap();
     assert_eq!(
-        reader.provide(&InputWindow::new(SOURCE, needed.token.clone(), 0, bad).unwrap()),
+        reader.provide(&InputWindow::new(SOURCE, needed.token, 0, bad).unwrap()),
         Err(Error::ForeignPool)
     );
     assert_eq!(
         reader.provide(
-            &InputWindow::new(
-                SourceId(999),
-                needed.token.clone(),
-                0,
-                source.slice(0..1).unwrap()
-            )
-            .unwrap()
+            &InputWindow::new(SourceId(999), needed.token, 0, source.slice(0..1).unwrap()).unwrap()
         ),
         Err(Error::SourceMismatch)
     );
@@ -569,10 +563,7 @@ fn source_pool_generation_requests_starvation_and_transport_remain_explicit() {
         Err(Error::StaleGeneration { .. })
     ));
     reader
-        .provide(
-            &InputWindow::new(SOURCE, needed.token.clone(), 0, source.slice(0..0).unwrap())
-                .unwrap(),
-        )
+        .provide(&InputWindow::new(SOURCE, needed.token, 0, source.slice(0..0).unwrap()).unwrap())
         .unwrap();
     assert_eq!(reader.position(), 0);
     assert_eq!(reader.generation(), generation);

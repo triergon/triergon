@@ -317,7 +317,7 @@ fn stale_range_reply_after_mdat_skip_is_rejected_without_losing_reader_state() {
         .provide(
             &InputWindow::new(
                 old.source,
-                old.token.clone(),
+                old.token,
                 0,
                 common::bytes(&budget, &[0, 0, 0, 16, b'm', b'd', b'a', b't']),
             )

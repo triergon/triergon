@@ -96,7 +96,7 @@ impl InputContext {
     pub(crate) fn binding(&self) -> InputBinding {
         InputBinding {
             source: self.source,
-            token: self.token.clone(),
+            token: self.token,
             format: self.format,
             extent: self.extent,
             basis: self.basis,
@@ -285,7 +285,7 @@ impl InputBootstrap {
         }
         Ok(Self {
             source: window.source,
-            token: window.token.clone(),
+            token: window.token,
             format,
             backing: window.bytes().clone(),
             eof: false,
@@ -454,7 +454,7 @@ impl InputBootstrap {
         };
         let context = InputContext {
             source: self.source,
-            token: self.token.clone(),
+            token: self.token,
             format: self.format,
             backing: self.backing.clone(),
             extent: self.extent,

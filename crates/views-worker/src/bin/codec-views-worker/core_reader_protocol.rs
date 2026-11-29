@@ -34,7 +34,7 @@ fn window(
 ) -> triergon_core::Result<InputWindow> {
     InputWindow::new(
         request.source,
-        request.token.clone(),
+        request.token,
         request.offset,
         Bytes::copy_from_slice(pool, bytes)?,
     )
@@ -100,7 +100,7 @@ fn checked_window(
         reader.pending_request(&READY)?.is_none()
             && reader.buffered() == &input[..8]
             && matches!(
-                reader.provide_inline(SOURCE, first.token.clone(), 0, &input[..1]),
+                reader.provide_inline(SOURCE, first.token, 0, &input[..1]),
                 Err(Error::Invalid(_))
             ),
         "buffered window can be replaced",
@@ -144,7 +144,7 @@ fn check_sequential(reader: &mut InputCursor, last: &InputRequest) -> triergon_c
     ] {
         let before = reader.request();
         if let Some(failure) = failure {
-            reader.fail(NEXT, before.token.clone(), failure)?;
+            reader.fail(NEXT, before.token, failure)?;
         } else if !matches!(reader.pending_request(&CANCEL), Err(Error::Cancelled)) {
             return Err(Error::Invalid("cancellation not observed"));
         }
@@ -258,17 +258,12 @@ fn cursor(
             last.maximum == 1 && last.token.request() == 2,
             "known length did not clip request",
         )?;
-        reader.provide_inline(
-            SOURCE,
-            last.token.clone(),
-            last.offset,
-            &input[input.len() - 1..],
-        )?;
+        reader.provide_inline(SOURCE, last.token, last.offset, &input[input.len() - 1..])?;
         require(
             reader.buffered_owner().is_none(),
             "inline input has an allocation",
         )?;
-        reader.finish(SOURCE, last.token.clone())?;
+        reader.finish(SOURCE, last.token)?;
         let Step::Ready(inline) = reader.read_span(1, &mut WorkBudget::new(1), &READY)? else {
             return Err(Error::Invalid("final inline byte was not available"));
         };

@@ -86,7 +86,7 @@ fn incremental_starvation_transport_failure_and_explicit_completion_are_distinct
     let request = reader.request();
     let empty = Bytes::copy_from_slice(&pool, &[]).unwrap();
     reader
-        .provide(&InputWindow::new(request.source, request.token.clone(), 0, empty).unwrap())
+        .provide(&InputWindow::new(request.source, request.token, 0, empty).unwrap())
         .unwrap();
     assert!(matches!(
         reader
@@ -126,7 +126,7 @@ fn cluster_range_reset_invalidates_old_input_but_preserves_earlier_leaf_storage(
     )
     .unwrap();
     let request = reader.request();
-    let old_token = request.token.clone();
+    let old_token = request.token;
     let window = InputWindow::new(
         request.source,
         request.token,

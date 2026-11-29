@@ -48,7 +48,7 @@ fn health_check_cancel_is_sticky_releases_input_but_preserves_alias() {
     let request = r.request();
     let parent = Bytes::copy_from_slice(&pool, &[23; 160]).unwrap();
     let alias = parent.slice(16..48).unwrap();
-    r.provide(&InputWindow::new(request.source, request.token.clone(), 0, alias.clone()).unwrap())
+    r.provide(&InputWindow::new(request.source, request.token, 0, alias.clone()).unwrap())
         .unwrap();
     let charged = pool.used();
     let mut work = WorkBudget::new(0);

@@ -122,7 +122,7 @@ fn empty_and_pending_input_are_retryable_starvation_not_eof() {
     let empty = SourceReply::Data(
         InputWindow::new(
             ID,
-            r.token.clone(),
+            r.token,
             r.offset,
             Bytes::copy_from_slice(&b, &[]).unwrap(),
         )
@@ -149,7 +149,7 @@ fn stale_foreign_source_and_foreign_pool_windows_preserve_live_request() {
     let wrong = SourceReply::Data(
         InputWindow::new(
             ID,
-            r.token.clone(),
+            r.token,
             r.offset,
             Bytes::copy_from_slice(&foreign, &[0x47]).unwrap(),
         )
@@ -159,7 +159,7 @@ fn stale_foreign_source_and_foreign_pool_windows_preserve_live_request() {
     let wrong = SourceReply::Data(
         InputWindow::new(
             SourceId(900),
-            r.token.clone(),
+            r.token,
             r.offset,
             Bytes::copy_from_slice(&b, &[0x47]).unwrap(),
         )

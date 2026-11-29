@@ -701,7 +701,7 @@ fn seek_across_entities_replays_a_split_pes_and_continues_through_eof() {
                                 .provide(
                                     &InputWindow::new(
                                         request.source,
-                                        request.token.clone(),
+                                        request.token,
                                         request.offset,
                                         bytes,
                                     )

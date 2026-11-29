@@ -70,12 +70,12 @@ fn invalid_inline_responses_cannot_replace_requested_input() {
     );
     assert_eq!(
         input
-            .provide_inline(SourceId(8), request.token.clone(), 0, b"x")
+            .provide_inline(SourceId(8), request.token, 0, b"x")
             .unwrap_err(),
         Error::SourceMismatch
     );
     assert!(matches!(
-        input.provide_inline(request.source, request.token.clone(), 1, b"x"),
+        input.provide_inline(request.source, request.token, 1, b"x"),
         Err(Error::Invalid(_))
     ));
     assert_eq!(InputCursor::INLINE_CAPACITY, 12);
@@ -145,7 +145,7 @@ fn range_and_logical_reset_invalidate_inline_data_and_old_tokens() {
         Err(Error::StaleRequest { .. })
     ));
     input
-        .provide_inline(range.source, range.token.clone(), 4, &[4, 5, 6, 7])
+        .provide_inline(range.source, range.token, 4, &[4, 5, 6, 7])
         .unwrap();
     let mut out = [0];
     assert_eq!(read(&mut input, &mut out, 1), 1);
@@ -326,7 +326,7 @@ fn continued_entities_can_switch_between_inline_and_owned_windows() {
     let mut input = cursor(&pool, None, false);
     let first = input.request();
     provide(&mut input, b"ab");
-    input.finish(first.source, first.token.clone()).unwrap();
+    input.finish(first.source, first.token).unwrap();
     assert_eq!(read(&mut input, &mut [0; 2], 2), 2);
     let second = input
         .continue_source(
@@ -389,7 +389,7 @@ fn inline_bytes_use_relative_indices_at_large_and_maximum_source_offsets() {
     let last = input.request_range(u64::MAX - 1).unwrap();
     assert_eq!(
         input
-            .provide_inline(last.source, last.token.clone(), last.offset, b"ab")
+            .provide_inline(last.source, last.token, last.offset, b"ab")
             .unwrap_err(),
         Error::Overflow
     );

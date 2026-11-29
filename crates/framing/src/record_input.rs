@@ -62,7 +62,7 @@ pub(crate) fn window(record: &Bytes, request: &InputRequest) -> Result<Option<In
     let end = start.checked_add(count).ok_or(Error::Overflow)?;
     Ok(Some(InputWindow::new(
         request.source,
-        request.token.clone(),
+        request.token,
         request.offset,
         record.slice(start..end)?,
     )?))

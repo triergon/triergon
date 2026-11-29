@@ -362,7 +362,7 @@ fn obu_input_identity_starvation_and_zero_work_are_not_eof() {
         reader.provide(
             &InputWindow::new(
                 request.source,
-                request.token.clone(),
+                request.token,
                 0,
                 Bytes::copy_from_slice(&other, &[0x2a, 1, 0x80]).unwrap()
             )
@@ -379,7 +379,7 @@ fn obu_input_identity_starvation_and_zero_work_are_not_eof() {
         .provide(
             &InputWindow::new(
                 request.source,
-                request.token.clone(),
+                request.token,
                 0,
                 source.slice(0..0).unwrap(),
             )

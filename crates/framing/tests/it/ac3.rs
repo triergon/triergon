@@ -353,7 +353,7 @@ fn audio_source_pool_generation_starvation_and_zero_work_are_explicit() {
         reader.provide(
             &InputWindow::new(
                 request.source,
-                request.token.clone(),
+                request.token,
                 0,
                 Bytes::copy_from_slice(&foreign, &[0x0b, 0x77]).unwrap()
             )
@@ -370,7 +370,7 @@ fn audio_source_pool_generation_starvation_and_zero_work_are_explicit() {
         .provide(
             &InputWindow::new(
                 request.source,
-                request.token.clone(),
+                request.token,
                 0,
                 source.slice(0..0).unwrap(),
             )

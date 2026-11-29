@@ -99,13 +99,8 @@ fn read_with_limits(
                 let data = Bytes::copy_from_slice(&pool, &entity.raw[at..end]).unwrap();
                 reader
                     .provide(
-                        &InputWindow::new(
-                            request.source,
-                            request.token.clone(),
-                            request.offset,
-                            data,
-                        )
-                        .unwrap(),
+                        &InputWindow::new(request.source, request.token, request.offset, data)
+                            .unwrap(),
                     )
                     .unwrap();
                 if end == entity.raw.len() {
@@ -113,7 +108,7 @@ fn read_with_limits(
                         reader
                             .finish_entity(
                                 request.source,
-                                request.token.clone(),
+                                request.token,
                                 next.source,
                                 next.capabilities(),
                                 next.transition,

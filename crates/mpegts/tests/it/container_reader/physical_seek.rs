@@ -461,7 +461,7 @@ fn optional_checkpoint_pressure_releases_it_and_restarts_replay() {
         assert_eq!(start.offset, offsets[6]);
         let window = InputWindow::new(
             ID,
-            start.token.clone(),
+            start.token,
             start.offset,
             Bytes::copy_from_slice(&source.pool, &ts.bytes[start.offset as usize..]).unwrap(),
         )

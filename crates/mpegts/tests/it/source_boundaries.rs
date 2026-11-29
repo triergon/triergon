@@ -1126,11 +1126,7 @@ fn replacement_cursor_and_end_cannot_hide_the_original_transport_failure() {
     let original_token = original.input.token();
     original
         .input
-        .fail(
-            SourceId(1),
-            original_token.clone(),
-            SourceFailure::Transport,
-        )
+        .fail(SourceId(1), original_token, SourceFailure::Transport)
         .unwrap();
     let (mut replacement, ..) = tail(&pool, SYNC);
     let end = replacement.end();

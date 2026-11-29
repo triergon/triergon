@@ -287,9 +287,7 @@ fn input_starvation_generation_pool_and_cancel_are_explicit() {
     let bytes = Bytes::copy_from_slice(&pool, &[2, 0x65, 0x80]).unwrap();
     let foreign_bytes = Bytes::copy_from_slice(&foreign, &[2, 0x65, 0x80]).unwrap();
     assert_eq!(
-        parser.provide(
-            &InputWindow::new(request.source, request.token.clone(), 0, foreign_bytes).unwrap()
-        ),
+        parser.provide(&InputWindow::new(request.source, request.token, 0, foreign_bytes).unwrap()),
         Err(Error::ForeignPool)
     );
     assert!(matches!(
@@ -298,13 +296,8 @@ fn input_starvation_generation_pool_and_cancel_are_explicit() {
         ),
         Err(Error::StaleGeneration { .. })
     ));
-    let empty = InputWindow::new(
-        request.source,
-        request.token.clone(),
-        0,
-        bytes.slice(0..0).unwrap(),
-    )
-    .unwrap();
+    let empty =
+        InputWindow::new(request.source, request.token, 0, bytes.slice(0..0).unwrap()).unwrap();
     parser.provide(&empty).unwrap();
     assert!(matches!(
         parser
@@ -314,7 +307,7 @@ fn input_starvation_generation_pool_and_cancel_are_explicit() {
     ));
     assert_eq!(parser.position(), 0);
     parser
-        .provide(&InputWindow::new(request.source, request.token.clone(), 0, bytes).unwrap())
+        .provide(&InputWindow::new(request.source, request.token, 0, bytes).unwrap())
         .unwrap();
     assert!(matches!(
         parser
