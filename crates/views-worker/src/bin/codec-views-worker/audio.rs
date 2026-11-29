@@ -464,18 +464,18 @@ fn downmix(
     info: &DownmixInfo,
 ) -> Result<(), String> {
     let mode = match info.preferred_downmix_type {
-        Some(DownmixType::LoRo) => 1,
-        Some(DownmixType::LtRt) => 2,
-        Some(DownmixType::DplII) => 3,
-        _ => 0,
+        DownmixType::Unknown => 0,
+        DownmixType::LoRo => 1,
+        DownmixType::LtRt => 2,
+        DownmixType::DplII => 3,
     };
     let fields = [
         mode,
-        info.center_mix_level.map_or(u64::MAX, gain),
-        info.center_mix_level_ltrt.map_or(u64::MAX, gain),
-        info.surround_mix_level.map_or(u64::MAX, gain),
-        info.surround_mix_level_ltrt.map_or(u64::MAX, gain),
-        info.lfe_mix_level.map_or(u64::MAX, gain),
+        gain(info.center_mix_level),
+        gain(info.center_mix_level_ltrt),
+        gain(info.surround_mix_level),
+        gain(info.surround_mix_level_ltrt),
+        gain(info.lfe_mix_level),
     ];
     work.record_trace(trace, 3, &fields, &[])
 }

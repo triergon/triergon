@@ -73,8 +73,9 @@ Further independent programs are skipped.
   and a truncated AC-3 frame, whose CRC words are missing, with `DecodeError::Truncated`;
   `CrcPolicy::Report`, the default, decodes them and reports the failure.
 - Not applied, as in FFmpeg: dialnorm, compr, transient pre-noise processing (parsed).
-- `FrameInfo::downmix` mirrors FFmpeg's downmix side data: exported only for programs
-  with more than two channels, taken from the last syncframe of the access unit.
+- `FrameInfo::downmix` supplies complete stereo downmix gains for a multichannel
+  program. The specification policy uses the independent substream's metadata.
+  The reference policy uses the last decoded syncframe's metadata.
 - Memory: about 80 KB per active substream plus about 30 KB of tables and buffers; no
   steady-state allocation. Each dependent substream's state and the output frame the
   decoder sizes are charged to its budget first (`Limits::live_storage_bytes`, 4 MiB by

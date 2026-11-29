@@ -120,16 +120,14 @@ fn main() {
 
 fn fmt_downmix(d: Option<triergon_codec_ac3::DownmixInfo>) -> String {
     let Some(d) = d else { return "none".into() };
-    let f = |v: Option<f64>| v.map_or_else(|| "-".into(), |x| format!("{x:.6}"));
     format!(
-        "pref={:?} center={} center_ltrt={} surround={} surround_ltrt={} lfe={}",
-        d.preferred_downmix_type
-            .unwrap_or(triergon_codec_ac3::DownmixType::Unknown),
-        f(d.center_mix_level),
-        f(d.center_mix_level_ltrt),
-        f(d.surround_mix_level),
-        f(d.surround_mix_level_ltrt),
-        f(d.lfe_mix_level)
+        "pref={:?} center={:.6} center_ltrt={:.6} surround={:.6} surround_ltrt={:.6} lfe={:.6}",
+        d.preferred_downmix_type,
+        d.center_mix_level,
+        d.center_mix_level_ltrt,
+        d.surround_mix_level,
+        d.surround_mix_level_ltrt,
+        d.lfe_mix_level
     )
 }
 
