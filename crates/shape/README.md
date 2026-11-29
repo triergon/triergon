@@ -175,7 +175,8 @@ by `cargo xtask shape ucd` from HarfBuzz's `hb-ot-tag-table.hh`.
 - Malformed layout tables are read leniently (an out-of-range structure reads as
   absent, a count as the records that are present) where HarfBuzz's sanitizer
   would reject them, so results on damaged fonts can differ; they never panic.
-  `OtMetrics` takes a `cmap` with any subtable or variation-sequence table outside
+  An Extension lookup applies only the subtables of the type its first one
+  names. `OtMetrics` takes a `cmap` with any subtable or variation-sequence table outside
   it, or whose checks exceed its operation budget, for no table, as HarfBuzz's
   sanitizer does.
 
