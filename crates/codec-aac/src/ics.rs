@@ -464,17 +464,14 @@ fn parse_section_data(br: &mut CachedBitReader<'_>, ch: &mut ChannelData) -> Res
     Ok(())
 }
 
-// The common band-index walk adds 0.091% instructions on the back-pair program.
 fn parse_scalefactors(br: &mut CachedBitReader<'_>, ch: &mut ChannelData) -> Result<()> {
     let vlc = &books().scalefactor;
     let mut sf = ch.global_gain as i32;
     let mut is_pos = 0i32;
     let mut noise = ch.global_gain as i32 - 90;
     let mut noise_pcm = true;
-    let info = &ch.info;
-    for g in 0..info.num_window_groups {
-        for sfb in 0..info.max_sfb {
-            let i = g * MAX_SFB + sfb;
+    for group in ch.info.groups() {
+        for i in group.indices() {
             match ch.band_type[i] {
                 ZERO_HCB => ch.sf[i] = 0,
                 INTENSITY_HCB | INTENSITY_HCB2 => {
