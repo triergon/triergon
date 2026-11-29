@@ -40,6 +40,7 @@ use header::AudioCodingMode;
 use header::{Eac3Prefix, check_crc, peek_eac3_prefix};
 use quant::{GROUP_TABLES, GroupTables};
 use substream::{BlockFailure, BlockSink, LFE, NCH, PlaneMap, Substream};
+use triergon_codec::SampleFormat;
 use triergon_codec::{AudioDecoder, Charged, Concealment, Decoded, Reservation};
 
 /// Maximum number of output channels (A/52 Annex E 3.8.2: at most 16 per program).
@@ -281,6 +282,7 @@ impl Decoder {
         out.layout = *layout;
         out.sample_rate = rate;
         out.samples_per_channel = len;
+        out.sample_format = SampleFormat::Float;
         Ok(())
     }
 

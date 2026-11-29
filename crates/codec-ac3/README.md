@@ -58,7 +58,8 @@ Further independent programs are skipped.
 
 ## Behaviour and limits
 
-- `decode` replaces `out`; a refusal leaves `samples_per_channel == 0`.
+- `decode` replaces `out` and reports `SampleFormat::Float` for decoded
+  samples. A refusal leaves `samples_per_channel == 0`.
   `reset` drops delay lines, concealment history and noise state.
 - Planes follow the triergon-codec [channel order](../codec/README.md#channel-order); 7.1
   is FL FR FC LFE BL BR SL SR.

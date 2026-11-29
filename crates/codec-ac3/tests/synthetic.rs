@@ -435,7 +435,9 @@ fn decoding_replaces_output_and_a_refusal_empties_it() {
     let mono = dec.decode(&frame, &mut out).unwrap();
     out.layout =
         triergon_codec_ac3::ChannelLayout::new([Speaker::FrontLeft, Speaker::FrontRight]).unwrap();
+    out.sample_format = triergon_codec::SampleFormat::S32;
     let again = dec.decode(&frame, &mut out).unwrap();
+    assert_eq!(out.sample_format, triergon_codec::SampleFormat::Float);
     assert_eq!(
         (out.layout, out.samples_per_channel),
         (mono.layout, again.samples)
