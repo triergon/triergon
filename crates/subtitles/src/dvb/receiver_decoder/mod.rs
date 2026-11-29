@@ -351,7 +351,7 @@ pub struct Decoder {
     suspended: Option<Suspended>,
     /// The suspended packet's bytes. Its capacity is reserved for each packet
     /// before the packet changes anything, so keeping a packet cannot fail.
-    held_packet: BudgetVec<u8>,
+    held_packet: Option<BudgetVec<u8>>,
     /// The regions a packet's memory plan changes.
     planned: BudgetVec<RegionHoldings>,
     /// Work granted to calls on the current packet and left unspent.
@@ -386,7 +386,7 @@ impl Decoder {
             slots: BudgetVec::new(pool),
             presented: None,
             suspended: None,
-            held_packet: BudgetVec::new(pool),
+            held_packet: Some(BudgetVec::new(pool)),
             planned: BudgetVec::new(pool),
             credit: WorkCredit::default(),
             owed: 0,
@@ -455,7 +455,11 @@ impl Decoder {
             Err(error) => return Err(error),
         };
         // Room to keep the packet, while what the copy replaces is held.
-        let kept = if packet.len() > self.held_packet.capacity() {
+        let held_packet = self
+            .held_packet
+            .as_ref()
+            .ok_or(Error::Internal("DVB packet storage missing"))?;
+        let kept = if packet.len() > held_packet.capacity() {
             packet.len()
         } else {
             0
@@ -476,8 +480,9 @@ impl Decoder {
                 })
             })
         } else {
-            self.held_packet.clear();
-            self.held_packet.try_reserve_exact(packet.len()).err()
+            let held = self.packet_buffer()?;
+            held.clear();
+            held.try_reserve_exact(packet.len()).err()
         };
         // The check's work is spent whether or not the packet is admitted.
         if let Some(error) = refusal {
@@ -490,6 +495,12 @@ impl Decoder {
         self.credit.clear();
         self.owed = plan.work;
         self.step(Some(packet), 0, pts, work, cancel)
+    }
+
+    fn packet_buffer(&mut self) -> Result<&mut BudgetVec<u8>> {
+        self.held_packet
+            .as_mut()
+            .ok_or(Error::Internal("DVB packet storage missing"))
     }
 
     /// Continue the kept packet before its next segment.
@@ -510,8 +521,11 @@ impl Decoder {
     /// offers each packet until it is decoded, to resume it rather than
     /// decode another.
     pub fn keeps(&self, packet: &[u8], pts: Option<i64>) -> bool {
-        self.suspended
-            .is_some_and(|kept| kept.pts == pts && self.held_packet.as_slice() == packet)
+        self.suspended.is_some_and(|kept| kept.pts == pts)
+            && self
+                .held_packet
+                .as_ref()
+                .is_some_and(|held| held.as_slice() == packet)
     }
 
     /// Drop the rest of the kept packet. The segments decoded before it
@@ -537,9 +551,12 @@ impl Decoder {
         let progress = if let Some(packet) = packet {
             self.run(packet, start, pts, &mut banked, cancel)
         } else {
-            let held = std::mem::replace(&mut self.held_packet, BudgetVec::new(&self.budget));
+            let held = self
+                .held_packet
+                .take()
+                .ok_or(Error::Internal("DVB packet storage missing"))?;
             let progress = self.run(held.as_slice(), start, pts, &mut banked, cancel);
-            self.held_packet = held;
+            self.held_packet = Some(held);
             progress
         };
         let Progress::Halted { at, why, paid } = progress else {
@@ -553,7 +570,7 @@ impl Decoder {
         work.take(granted);
         self.credit.0 = banked.remaining().saturating_add(paid);
         if let Some(packet) = packet {
-            self.held_packet.try_extend_from_slice(packet)?;
+            self.packet_buffer()?.extend_reserved(packet)?;
         }
         self.suspended = Some(Suspended { pts, offset: at });
         match why {
@@ -575,7 +592,7 @@ impl Decoder {
             + bytes(&self.slots)
             + slots
             + self.census.bytes()
-            + bytes(&self.held_packet)
+            + self.held_packet.as_ref().map_or(0, BudgetVec::capacity)
             + bytes(&self.planned)
     }
 
