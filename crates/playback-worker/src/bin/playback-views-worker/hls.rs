@@ -25,7 +25,7 @@ use triergon_mpegts::{
     AssemblyStep, ParseLimits,
     compat::pes::{Carriage, FeedPacket, RegisteredCarriage},
 };
-use triergon_playback::pes_feed::{FeedStep, ProgressiveFeed};
+use triergon_playback::pes_feed::{FeedSignal, FeedStep, ProgressiveFeed};
 
 const SOURCE: SourceId = SourceId(1);
 const MAXIMUM_UNITS: usize = 8192;
@@ -591,9 +591,22 @@ fn compact(input: InputCursor, read: &ReadBody<'_>, trace: bool) -> Result<Total
     let (mut pictures, mut frames) = (BudgetVec::new(&pool), BudgetVec::new(&pool));
     let avc_step = AvcTsReader::step;
     let aac_step = HlsAac::poll;
+    let mut event = None;
     loop {
         let mut work = WorkBudget::new(1 << 18);
-        match engine.poll(&mut work, read.cancel)? {
+        match engine.poll(&mut work, read.cancel, &mut event)? {
+            FeedSignal::NeedInput(request) => {
+                read.answer(&request, |r| engine.provide(r))?;
+                continue;
+            }
+            FeedSignal::Yield => continue,
+            FeedSignal::End => break,
+            FeedSignal::Event => {}
+        }
+        match event
+            .take()
+            .ok_or(Error::Internal("missing compact TS feed event"))?
+        {
             FeedStep::Configuration(config) => match config.carriage {
                 Carriage::Registered(RegisteredCarriage::Avc) => {
                     avc = Some((
@@ -630,9 +643,7 @@ fn compact(input: InputCursor, read: &ReadBody<'_>, trace: bool) -> Result<Total
                 }
             }
             FeedStep::Refusal { error, .. } => return Err(error.into()),
-            FeedStep::NeedInput(request) => read.answer(&request, |r| engine.provide(r))?,
-            FeedStep::Yield | FeedStep::Event(_) | FeedStep::EntityEnd(_) => {}
-            FeedStep::End => break,
+            FeedStep::Event(_) | FeedStep::EntityEnd(_) => {}
             _ => return Err("unexpected compact TS feed step".into()),
         }
     }

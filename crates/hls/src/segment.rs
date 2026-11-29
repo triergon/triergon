@@ -19,7 +19,7 @@ use triergon_mpegts::{
 use triergon_playback::compat::pes::AdmittedCarriage;
 use triergon_playback::{
     TrackKey,
-    pes_feed::{FeedStep, SegmentFeed, SegmentProfile, SegmentSignal},
+    pes_feed::{FeedSignal, FeedStep, SegmentFeed, SegmentProfile},
 };
 
 mod lanes;
@@ -1094,7 +1094,7 @@ impl<S: Source> SegmentTransport<S> {
             let skipped = self.feed.take_suppressed_events();
             self.count_events(skipped)?;
             match step? {
-                SegmentSignal::Event => {
+                FeedSignal::Event => {
                     let bytes = self
                         .event
                         .as_ref()
@@ -1112,16 +1112,16 @@ impl<S: Source> SegmentTransport<S> {
                     }
                     return Ok(SegmentPoll::Yield);
                 }
-                SegmentSignal::NeedInput(mut request) => {
+                FeedSignal::NeedInput(mut request) => {
                     limit_request(&mut request, self.maximum_bytes)?;
                     self.request = Some(request);
                     if work.remaining() == 0 {
                         return Ok(SegmentPoll::NeedInput);
                     }
                 }
-                SegmentSignal::Yield if work.remaining() < before => {}
-                SegmentSignal::Yield => return Ok(SegmentPoll::Yield),
-                SegmentSignal::End => return Ok(SegmentPoll::End),
+                FeedSignal::Yield if work.remaining() < before => {}
+                FeedSignal::Yield => return Ok(SegmentPoll::Yield),
+                FeedSignal::End => return Ok(SegmentPoll::End),
             }
         }
         Ok(SegmentPoll::Yield)

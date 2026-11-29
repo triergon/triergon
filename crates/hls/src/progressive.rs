@@ -18,7 +18,7 @@ use triergon_mpegts::{AssemblyStep, ParseLimits};
 use triergon_playback::compat::pes::AdmittedCarriage;
 use triergon_playback::{
     TrackKey,
-    pes_feed::{FeedStep, ProgressiveFeed},
+    pes_feed::{FeedSignal, FeedStep, ProgressiveFeed},
 };
 
 /// Bounds of a [`TsProgressiveReader`].
@@ -203,33 +203,35 @@ impl<S: Source> Transport<S> {
                 continue;
             }
             let before = work.remaining();
-            let step = self.engine.poll(work, cancel);
+            let signal = self.engine.poll(work, cancel, &mut self.pending);
             self.engine.take_suppressed_events();
-            let step = step?;
-            if let Some(bytes) = step.payload_bytes() {
-                if bytes > maximum_payload_bytes {
-                    return Err(Error::Limit {
-                        requested: bytes,
-                        maximum: maximum_payload_bytes,
-                    });
+            match signal? {
+                FeedSignal::Event => {
+                    let bytes = self
+                        .pending
+                        .as_ref()
+                        .and_then(FeedStep::payload_bytes)
+                        .unwrap_or(0);
+                    if bytes > maximum_payload_bytes {
+                        self.pending = None;
+                        return Err(Error::Limit {
+                            requested: bytes,
+                            maximum: maximum_payload_bytes,
+                        });
+                    }
+                    if work.try_charge(1) {
+                        return Ok(TransportStep::Event);
+                    }
                 }
-                self.pending = Some(step);
-                if work.try_charge(1) {
-                    return Ok(TransportStep::Event);
-                }
-                continue;
-            }
-            match step {
-                FeedStep::NeedInput(request) => {
+                FeedSignal::NeedInput(request) => {
                     self.request = Some(carrier_aligned_request(request));
                     if work.remaining() == 0 {
                         return Ok(TransportStep::NeedInput);
                     }
                 }
-                FeedStep::Yield if work.remaining() < before => {}
-                FeedStep::Yield => return Ok(TransportStep::Yield),
-                FeedStep::End => return Ok(TransportStep::End),
-                _ => return Err(Error::Invalid("unexpected TS entity boundary")),
+                FeedSignal::Yield if work.remaining() < before => {}
+                FeedSignal::Yield => return Ok(TransportStep::Yield),
+                FeedSignal::End => return Ok(TransportStep::End),
             }
         }
         Ok(TransportStep::Yield)

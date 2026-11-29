@@ -125,20 +125,9 @@ impl TsStepProjection for EngineStep {
     }
 }
 
-impl TsStepProjection for FeedStep {
-    // Only a `ProgressiveFeed` polls through this projection.
-    const PROGRESSIVE: bool = true;
-    type Storage = ();
-
-    #[inline]
-    fn project(_storage: &mut (), step: Self) -> Result<Self> {
-        Ok(step)
-    }
-}
-
-/// One advance of an owned-payload segment feed.
+/// One advance of a PES feed.
 #[derive(Debug)]
-pub enum SegmentSignal {
+pub enum FeedSignal {
     /// A source or PES event is ready in the caller's event slot.
     Event,
     /// The cursor needs this source reply.
@@ -149,25 +138,32 @@ pub enum SegmentSignal {
     End,
 }
 
-impl TsStepProjection for SegmentSignal {
-    const PROGRESSIVE: bool = false;
-    const SEGMENT: bool = true;
+// Both feeds write events to the same storage at the point of delivery.
+pub(crate) struct InPlace<const PROGRESSIVE: bool>(pub FeedSignal);
+
+impl<const PROGRESSIVE: bool> TsStepProjection for InPlace<PROGRESSIVE> {
+    const PROGRESSIVE: bool = PROGRESSIVE;
+    const SEGMENT: bool = !PROGRESSIVE;
     type Storage = Option<FeedStep>;
 
     #[inline(always)]
     fn project(storage: &mut Self::Storage, step: FeedStep) -> Result<Self> {
-        Ok(match step {
-            FeedStep::NeedInput(request) => Self::NeedInput(request),
-            FeedStep::Yield => Self::Yield,
-            FeedStep::End => Self::End,
+        Ok(Self(match step {
+            FeedStep::NeedInput(request) => FeedSignal::NeedInput(request),
+            FeedStep::Yield => FeedSignal::Yield,
+            FeedStep::End => FeedSignal::End,
             FeedStep::AwaitEntity | FeedStep::EntityEnd(_) => {
-                return Err(Error::Invalid("unexpected HLS player state"));
+                return Err(Error::Invalid(if PROGRESSIVE {
+                    "unexpected TS entity boundary"
+                } else {
+                    "unexpected HLS player state"
+                }));
             }
             event => {
                 *storage = Some(event);
-                Self::Event
+                FeedSignal::Event
             }
-        })
+        }))
     }
 
     #[inline(always)]
@@ -177,6 +173,6 @@ impl TsStepProjection for SegmentSignal {
         clock: DemuxTimeView,
     ) -> Result<Self> {
         *storage = Some(FeedStep::Packet { packet, clock });
-        Ok(Self::Event)
+        Ok(Self(FeedSignal::Event))
     }
 }

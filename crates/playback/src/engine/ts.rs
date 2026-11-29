@@ -665,8 +665,8 @@ impl TsEngine {
     }
 
     // One function on purpose: the measured per-carrier loop, compiled once for a
-    // player (`EngineStep`) and once for a `ProgressiveFeed` (`FeedStep`, in which
-    // `T::PROGRESSIVE` folds the mode tests). Its rare parts are the cold functions
+    // player and for each feed delivery mode. The feed projections fold the
+    // delivery mode checks at compile time. Its rare parts are the cold functions
     // around it.
     pub(crate) fn poll<T: TsStepProjection>(
         &mut self,
@@ -820,7 +820,7 @@ impl TsEngine {
                 }
                 self.event_ordinal = self.event_ordinal.checked_add(1).ok_or(Error::Overflow)?;
                 self.suppressed_events += 1;
-                // Return periodically to the player's cancellation and event cap.
+                // Return periodically for cancellation and event counting.
                 if !drained
                     || self.life.ended()
                     || w.remaining() == 0
@@ -1053,6 +1053,7 @@ impl TsEngine {
 mod projection_tests {
     use super::*;
     use crate::event::{EngineStep, Event};
+    use feed::{FeedSignal, InPlace};
     use ts::compat::pes::DemuxTimeView;
     use ts::{
         SourceEpochs,
@@ -1098,7 +1099,10 @@ mod projection_tests {
             clock_key: Some(key),
         };
         let expected = format!("{event:?}");
-        let step = FeedStep::project(&mut (), FeedStep::Event(event)).unwrap();
+        let mut slot = None;
+        let InPlace(signal) = InPlace::<true>::project(&mut slot, FeedStep::Event(event)).unwrap();
+        assert!(matches!(signal, FeedSignal::Event));
+        let step = slot.take().unwrap();
         assert_eq!(step.payload_bytes(), Some(0));
         let EngineStep::Event(Event::Ts(event)) = EngineStep::project(&mut (), step).unwrap()
         else {
@@ -1111,8 +1115,8 @@ mod projection_tests {
             pid: 257,
         };
         let error = Error::Unsupported("test carriage");
-        let step = FeedStep::project(
-            &mut (),
+        let InPlace(signal) = InPlace::<true>::project(
+            &mut slot,
             FeedStep::Refusal {
                 track,
                 error,
@@ -1120,6 +1124,8 @@ mod projection_tests {
             },
         )
         .unwrap();
+        assert!(matches!(signal, FeedSignal::Event));
+        let step = slot.take().unwrap();
         assert_eq!(step.payload_bytes(), Some(0));
         assert!(
             matches!(EngineStep::project(&mut (), step), Ok(EngineStep::Event(Event::PesRefusal {
