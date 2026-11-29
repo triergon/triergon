@@ -1,9 +1,10 @@
 use super::super::{
-    Encoding, Extractor, Format, Input, Modifier,
+    Encoding, Format, Input, Modifier,
     charset::{Charset, CharsetJob, CharsetStatus},
     session::Session,
     tx3g_config::{ConfigJob, ConfigLayout, ConfigStatus},
     unicode::{Cursor, Poll, Resolved},
+    validate_input,
 };
 use super::parse::{Item, Reader};
 use super::*;
@@ -207,7 +208,7 @@ impl SemanticJob {
         if track_timescale == Some(0) {
             return Err(Error::Invalid("zero tx3g track timescale"));
         }
-        Extractor::tx3g_iso_boxes(pool, limits.text, generation).check_input(input)?;
+        validate_input(pool, limits.text, generation, input)?;
         let description = match layout {
             Some(layout) => Some(ConfigJob::new_unicode_fonts(
                 pool,

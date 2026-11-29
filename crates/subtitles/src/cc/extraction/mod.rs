@@ -61,7 +61,7 @@ use super::video::nal::{Codec, Framing};
 use mpeg2::Mpeg2Decode;
 use nal::NalDecode;
 use queue::FrameQueue;
-use triergon_core::{Budget, Error, Result, TimeBase, WorkBudget};
+use triergon_core::{Budget, Bytes, Error, Result, TimeBase, WorkBudget};
 
 /// The time base of a raw MPEG video elementary stream, as FFmpeg's demuxer sets it.
 const RAW_MPEG2_TIME_BASE: (u32, u32) = (1, 1_200_000);
@@ -75,6 +75,34 @@ pub struct CaptionFrame<'a> {
     pub duration: Option<i64>,
     /// The frame's `cc_data` constructs, three bytes each, in decode order.
     pub data: &'a [u8],
+}
+
+/// The borrowed form of [`VideoInput`] accepted by the extractor.
+pub type VideoPacket<'a> = VideoInput<&'a [u8]>;
+
+impl<B: AsRef<[u8]>> VideoInput<B> {
+    /// Borrows the input bytes and keeps their clock fields as supplied.
+    #[must_use]
+    pub fn as_packet(&self) -> VideoPacket<'_> {
+        VideoInput {
+            data: self.data.as_ref(),
+            pts: self.pts,
+            dts: self.dts,
+            duration: self.duration,
+        }
+    }
+}
+
+impl VideoInput<Bytes> {
+    /// Checks an owned packet's pool and byte limit before admission.
+    /// Returns `Error::ForeignPool` or `Error::Limit` while the caller still
+    /// owns the input.
+    pub fn check_storage(&self, pool: &Budget, max_bytes: usize) -> Result<()> {
+        if !self.data.belongs_to(pool) {
+            return Err(Error::ForeignPool);
+        }
+        crate::bound_bytes(self.data.len(), max_bytes)
+    }
 }
 
 /// Whether the extractor applied an input.
@@ -105,9 +133,9 @@ pub enum VideoCoding {
 /// `duration` are not used). H.264 and HEVC: one access unit with its
 /// container times.
 #[derive(Clone, Copy, Debug)]
-pub struct VideoPacket<'a> {
-    /// The packet's bytes.
-    pub data: &'a [u8],
+pub struct VideoInput<B> {
+    /// The packet's bytes, borrowed or owned by the caller.
+    pub data: B,
     /// Presentation time in the extractor's time base, if known.
     pub pts: Option<i64>,
     /// Decode time in the extractor's time base, if known.

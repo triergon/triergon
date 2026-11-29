@@ -232,6 +232,11 @@ reports its colour, canvas and selection settings through `options()`.
   `compat::dvb::PesParser` cuts a DVB PES data field into codec packets as FFmpeg's
   demuxer does). An empty packet is an event, not end of stream; only `finish_input` ends
   input.
+  Use `text::Receiver` to carry a caller's metadata with a demuxed packet.
+  Its cue keeps the exact sample times. A packet refused for syntax or a
+  configured limit returns its original bytes and metadata. The next packet
+  can proceed. `compat::cc::VideoInput` holds borrowed or owned video bytes
+  with their packet times and lends them to the caption extractor.
 - **Bounds.** Operations with configurable bounds take a `Limits` struct
   (input bytes, cues, modifiers, planes, objects, palettes). The remaining
   operations use format-specific bounds and the caller's storage budget.

@@ -38,30 +38,38 @@ pub use self::model::{
 
 use self::session::Session;
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Backpressure, Budget, Error, Refused, Result, WorkBudget};
+use triergon_core::{Backpressure, Budget, Error, Refused, Result, SourceId, WorkBudget};
 
 // Failure must return the exact input even when no output budget is available.
 // The Result envelope permits one extra 16-byte alignment unit for its tag.
 const _: () = assert!(size_of::<Refused<Input>>() <= 432);
 const _: () = assert!(size_of::<std::result::Result<(), Refused<Input>>>() <= 448);
 
-/// What [`Extractor::step`] produced.
+/// What [`Extractor::step`] or [`Receiver::poll`] produced.
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Exclusive delivery states move charged output inline, preserving allocation-free UTF-8 publication; guarded at 672 bytes."
-)]
-pub enum Status {
+pub enum Status<T = Cue> {
     /// No input is pending; provide the next.
     NeedInput,
     /// The work budget ran out; step again.
     Yield,
-    /// The pending input's cue; the extractor takes the next input.
-    Ready(Cue),
+    /// An outcome for the pending input. The next input can be provided.
+    Ready(T),
     /// The pool could not hold the output; step again once memory is free.
     Backpressure(Backpressure),
     /// Input is finished and none is pending.
     End,
+}
+
+impl<T> Status<T> {
+    fn map<U>(self, output: impl FnOnce(T) -> U) -> Status<U> {
+        match self {
+            Self::NeedInput => Status::NeedInput,
+            Self::Yield => Status::Yield,
+            Self::Ready(cue) => Status::Ready(output(cue)),
+            Self::Backpressure(pressure) => Status::Backpressure(pressure),
+            Self::End => Status::End,
+        }
+    }
 }
 
 const _: () = assert!(size_of::<Status>() <= 672);
@@ -72,45 +80,21 @@ const _: () = assert!(size_of::<Result<Status>>() <= 688);
 /// fields. Transport assembly, charset selection and container discovery
 /// stay with the caller.
 #[derive(Debug)]
-pub struct Extractor {
-    pool: Budget,
-    iso_tx3g: bool,
-    limits: Limits,
-    generation: u64,
-    pending: Option<Pending>,
-    finished: bool,
-}
-
-/// The input being read: its session, or the error that ended it, which
-/// stays until [`Extractor::reset`].
-#[derive(Debug)]
-struct Pending {
-    input: Input,
-    session: std::result::Result<Session, Error>,
-}
+pub struct Extractor(Reading<()>);
 
 impl Extractor {
     /// [`new`](Self::new), with tx3g modifier boxes also read in their ISO
     /// forms: size 0 (to the end of the sample), size 1 (a 64-bit size) and
     /// `uuid` boxes.
     pub fn tx3g_iso_boxes(pool: &Budget, limits: Limits, generation: u64) -> Self {
-        let mut result = Self::new(pool, limits, generation);
-        result.iso_tx3g = true;
-        result
+        Self(Reading::new(pool, limits, generation, true))
     }
 
     /// An extractor charging `pool`, bounded by `limits`, that accepts
     /// inputs of `generation`. A tx3g modifier box of size 0 or 1 is
     /// `Error::Unsupported`.
     pub fn new(pool: &Budget, limits: Limits, generation: u64) -> Self {
-        Self {
-            pool: pool.clone(),
-            iso_tx3g: false,
-            limits,
-            generation,
-            pending: None,
-            finished: false,
-        }
+        Self(Reading::new(pool, limits, generation, false))
     }
 
     /// Takes the next input. It is handed back unchanged with
@@ -120,76 +104,200 @@ impl Extractor {
     /// bytes beyond their limit.
     #[expect(
         clippy::result_large_err,
-        reason = "A refused input goes back to the caller inline, without an allocation; its size is guarded above."
+        reason = "A refusal returns the original input inline."
     )]
     pub fn provide(&mut self, input: Input) -> std::result::Result<(), Refused<Input>> {
-        match self.check_input(&input) {
+        self.0
+            .provide(Packet {
+                input,
+                metadata: (),
+            })
+            .map_err(|rejected| Refused {
+                error: rejected.error,
+                value: rejected.value.input,
+            })
+    }
+
+    /// Ends input. [`step`](Self::step) returns [`Status::End`] once no
+    /// input is pending.
+    pub fn finish_input(&mut self) {
+        self.0.finished = true;
+    }
+
+    /// Drops the pending input and any sticky error, and accepts inputs
+    /// of `generation`. Cues already returned stay valid.
+    pub fn reset(&mut self, generation: u64) {
+        self.0.reset(generation);
+    }
+
+    /// Reads the pending input, spending `work`. Cancellation and backpressure
+    /// keep the input pending. Other errors stay until [`reset`](Self::reset).
+    pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
+        Ok(self.0.step(work, cancel)?.map(|(cue, ())| cue))
+    }
+}
+
+/// A demuxed text input with its caller's owner or metadata.
+#[derive(Debug)]
+pub struct Packet<M> {
+    /// The text input, with original bytes and timing.
+    pub input: Input,
+    /// Returned beside the cue or with a refusal.
+    pub metadata: M,
+}
+
+/// How a packet's reading ended.
+#[derive(Debug)]
+pub enum PacketOutcome<M> {
+    /// The decoded cue and the supplied metadata.
+    Cue {
+        /// The cue's text and exact times.
+        cue: Cue,
+        /// The metadata supplied with the input.
+        metadata: M,
+    },
+    /// The original packet and metadata, with the reason it was refused.
+    Refused(Refused<Packet<M>>),
+}
+
+/// Reads one demuxed text packet at a time. A packet refused for its format
+/// or configured limits goes back to the caller and later packets can proceed.
+#[derive(Debug)]
+pub struct Receiver<M> {
+    source: SourceId,
+    reading: Reading<M>,
+}
+
+impl<M> Receiver<M> {
+    /// A receiver for `source` and `generation`, with ISO tx3g modifier boxes.
+    pub fn new(pool: &Budget, source: SourceId, generation: u64, limits: Limits) -> Self {
+        Self {
+            source,
+            reading: Reading::new(pool, limits, generation, true),
+        }
+    }
+
+    /// Takes the packet or returns it intact for `Error::SourceMismatch` or
+    /// a refusal under [`Extractor::provide`]'s rules.
+    #[expect(
+        clippy::result_large_err,
+        reason = "A refusal returns the original packet and metadata inline."
+    )]
+    pub fn provide(&mut self, packet: Packet<M>) -> std::result::Result<(), Refused<Packet<M>>> {
+        if packet.input.source_id != self.source {
+            return Err(Refused {
+                error: Error::SourceMismatch,
+                value: packet,
+            });
+        }
+        self.reading.provide(packet)
+    }
+
+    /// Whether a packet is waiting to be decoded or returned.
+    #[must_use]
+    pub fn is_pending(&self) -> bool {
+        self.reading.pending.is_some()
+    }
+
+    /// Ends the input after the pending packet.
+    pub fn finish_input(&mut self) {
+        self.reading.finished = true;
+    }
+
+    /// Discards the pending packet and reopens input for `generation`.
+    pub fn reset(&mut self, generation: u64) {
+        self.reading.reset(generation);
+    }
+
+    /// Reads within `work`. Completion returns the cue or a packet refusal.
+    /// Cancellation and backpressure keep the packet pending.
+    pub fn poll(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Status<PacketOutcome<M>>> {
+        match self.reading.step(work, cancel) {
+            Ok(status) => Ok(status.map(|(cue, metadata)| PacketOutcome::Cue { cue, metadata })),
+            Err(
+                error @ (Error::Invalid(_)
+                | Error::Truncated
+                | Error::Overflow
+                | Error::Limit { .. }
+                | Error::Policy(_)),
+            ) => {
+                let pending = self.reading.pending.take().ok_or(error)?;
+                Ok(Status::Ready(PacketOutcome::Refused(Refused {
+                    error,
+                    value: pending.packet,
+                })))
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Reading<M> {
+    pool: Budget,
+    iso_tx3g: bool,
+    limits: Limits,
+    generation: u64,
+    pending: Option<Pending<M>>,
+    finished: bool,
+}
+
+#[derive(Debug)]
+struct Pending<M> {
+    packet: Packet<M>,
+    session: std::result::Result<Session, Error>,
+}
+
+impl<M> Reading<M> {
+    fn new(pool: &Budget, limits: Limits, generation: u64, iso_tx3g: bool) -> Self {
+        Self {
+            pool: pool.clone(),
+            iso_tx3g,
+            limits,
+            generation,
+            pending: None,
+            finished: false,
+        }
+    }
+
+    #[expect(
+        clippy::result_large_err,
+        reason = "A refusal returns the original packet and metadata inline."
+    )]
+    fn provide(&mut self, packet: Packet<M>) -> std::result::Result<(), Refused<Packet<M>>> {
+        let refusal = if self.finished {
+            Err(Error::Invalid("text input after finish"))
+        } else if self.pending.is_some() {
+            Err(Error::Invalid("text input already pending"))
+        } else {
+            validate_input(&self.pool, self.limits, self.generation, &packet.input)
+        };
+        match refusal {
             Ok(()) => {
                 self.pending = Some(Pending {
-                    session: Ok(Session::new(&input, self.iso_tx3g)),
-                    input,
+                    session: Ok(Session::new(&packet.input, self.iso_tx3g)),
+                    packet,
                 });
                 Ok(())
             }
             Err(error) => Err(Refused {
                 error,
-                value: input,
+                value: packet,
             }),
         }
     }
 
-    fn check_input(&self, input: &Input) -> Result<()> {
-        if self.finished {
-            return Err(Error::Invalid("text input after finish"));
-        }
-        if self.pending.is_some() {
-            return Err(Error::Invalid("text input already pending"));
-        }
-        if input.generation != self.generation {
-            return Err(Error::StaleGeneration {
-                expected: self.generation,
-                received: input.generation,
-            });
-        }
-        for (bytes, maximum) in [
-            (Some(&input.payload), self.limits.max_input_bytes),
-            (input.codec_private.as_ref(), self.limits.max_config_bytes),
-            (input.codec_id.as_ref(), self.limits.max_label_bytes),
-            (input.charset_label.as_ref(), self.limits.max_label_bytes),
-            (
-                input.addition.as_ref().map(|addition| &addition.bytes),
-                self.limits.max_addition_bytes,
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(bytes, maximum)| bytes.map(|bytes| (bytes, maximum)))
-        {
-            if !bytes.belongs_to(&self.pool) {
-                return Err(Error::ForeignPool);
-            }
-            crate::bound_bytes(bytes.len(), maximum)?;
-        }
-        Ok(())
-    }
-
-    /// Ends input: once no input is pending, [`step`](Self::step) returns
-    /// [`Status::End`].
-    pub fn finish_input(&mut self) {
-        self.finished = true;
-    }
-
-    /// Drops the pending input and any sticky error, reopens input and
-    /// accepts inputs of `generation`. Cues already returned stay valid.
-    pub fn reset(&mut self, generation: u64) {
+    fn reset(&mut self, generation: u64) {
         self.pending = None;
         self.generation = generation;
         self.finished = false;
     }
 
-    /// Reads the pending input, spending `work`. Cancellation and
-    /// backpressure keep the input pending. Other errors are returned by
-    /// every later call until [`reset`](Self::reset).
-    pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
+    fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status<(Cue, M)>> {
         crate::cancelled(cancel)?;
         let Some(pending) = self.pending.as_mut() else {
             return Ok(if self.finished {
@@ -205,11 +313,16 @@ impl Extractor {
         if work.remaining() == 0 {
             return Ok(Status::Yield);
         }
-        match session.step(&pending.input, &self.pool, self.limits, work, cancel) {
+        match session.step(&pending.packet.input, &self.pool, self.limits, work, cancel) {
             Ok(None) => Ok(Status::Yield),
             Ok(Some(cue)) => {
-                self.pending = None;
-                Ok(Status::Ready(cue))
+                let metadata = self
+                    .pending
+                    .take()
+                    .ok_or(Error::Internal("text input missing"))?
+                    .packet
+                    .metadata;
+                Ok(Status::Ready((cue, metadata)))
             }
             Err(Error::Backpressure(pressure)) => Ok(Status::Backpressure(pressure)),
             Err(Error::Cancelled) => Err(Error::Cancelled),
@@ -221,4 +334,32 @@ impl Extractor {
             }
         }
     }
+}
+
+fn validate_input(pool: &Budget, limits: Limits, generation: u64, input: &Input) -> Result<()> {
+    if input.generation != generation {
+        return Err(Error::StaleGeneration {
+            expected: generation,
+            received: input.generation,
+        });
+    }
+    for (bytes, maximum) in [
+        (Some(&input.payload), limits.max_input_bytes),
+        (input.codec_private.as_ref(), limits.max_config_bytes),
+        (input.codec_id.as_ref(), limits.max_label_bytes),
+        (input.charset_label.as_ref(), limits.max_label_bytes),
+        (
+            input.addition.as_ref().map(|addition| &addition.bytes),
+            limits.max_addition_bytes,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(bytes, maximum)| bytes.map(|bytes| (bytes, maximum)))
+    {
+        if !bytes.belongs_to(pool) {
+            return Err(Error::ForeignPool);
+        }
+        crate::bound_bytes(bytes.len(), maximum)?;
+    }
+    Ok(())
 }

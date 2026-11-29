@@ -146,7 +146,7 @@ pub mod cc {
     //!
     //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
     pub use crate::cc::extraction::{
-        CaptionExtractor, CaptionFrame, InputProgress, VideoCoding, VideoPacket,
+        CaptionExtractor, CaptionFrame, InputProgress, VideoCoding, VideoInput, VideoPacket,
     };
     pub use crate::cc::receiver::{
         ASS_HEADER, Clock, DataField, Decoder, Options, ReportLatency, Status, Subtitle,
