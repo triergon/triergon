@@ -78,6 +78,10 @@ assert_eq!((placed.width, placed.height, placed.x, placed.y), (1920, 1080, 0, 0)
 | Palette Y'CbCr → RGB | `YcbcrMatrix::BT601` and `BT709`, studio range in, full range out, `ChannelRounding::Nearest` or `HalfDown`; `rgb(y, cr, cb, rounding)` gives `0xRRGGBB` |
 | Letterbox matrices | H.273 codes 1 (BT.709), 4 (FCC), 7 (SMPTE 240M) and 9 (BT.2020 NCL) select their coefficients; every other code uses BT.601. The same-size 8-bit path also maps code 10 to BT.2020 |
 
+A decoded picture's `ColourDescription` converts to the core container
+vocabulary with bitstream or specification-default provenance. Its
+conversion to `Colour` supplies the matrix and range used by the scaler.
+
 ## Behaviour and limits
 
 **Decoded storage.** `Frame::packed` uses tightly packed rows and

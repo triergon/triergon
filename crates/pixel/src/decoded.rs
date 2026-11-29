@@ -1,4 +1,5 @@
 use crate::{Colour, FrameRef, PictureView, Plane, SampleAspectRatio};
+use triergon_core::container::{ColourDescription as MediaColour, ColourRange, Origin, Sourced};
 
 /// Colour information from a video stream's usability information.
 /// Colour code points follow Rec. ITU-T H.273 (2 means unspecified).
@@ -27,6 +28,42 @@ impl Default for ColourDescription {
             full_range: false,
             video_signal_type_present: false,
             colour_description_present: false,
+        }
+    }
+}
+
+impl From<ColourDescription> for Colour {
+    #[inline]
+    fn from(colour: ColourDescription) -> Self {
+        Self {
+            matrix: colour.matrix,
+            full_range: colour.full_range,
+        }
+    }
+}
+
+impl From<ColourDescription> for MediaColour {
+    fn from(colour: ColourDescription) -> Self {
+        let code = |value| {
+            if colour.colour_description_present {
+                Sourced::new(u64::from(value), Origin::Bitstream)
+            } else {
+                Sourced::new(2, Origin::SpecificationDefault)
+            }
+        };
+        let range = match (colour.video_signal_type_present, colour.full_range) {
+            (true, true) => Sourced::new(ColourRange::Full, Origin::Bitstream),
+            (true, false) => Sourced::new(ColourRange::Limited, Origin::Bitstream),
+            (false, _) => Sourced::new(ColourRange::Limited, Origin::SpecificationDefault),
+        };
+        Self {
+            primaries: code(colour.primaries),
+            transfer: code(colour.transfer),
+            matrix: code(colour.matrix),
+            range,
+            chroma_siting: None,
+            mastering: None,
+            content_light: None,
         }
     }
 }
@@ -260,10 +297,7 @@ impl Picture {
             ],
             pts: self.pts,
             sar: self.sar,
-            colour: Colour {
-                matrix: self.colour.matrix,
-                full_range: self.colour.full_range,
-            },
+            colour: self.colour.into(),
         }
     }
 
