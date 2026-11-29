@@ -370,11 +370,7 @@ pub(super) fn begin_blocks(stream: &mut Stream, first: &ClusterCheckpoint) -> Re
 impl Stream {
     /// Restart the envelope and clear the packet state of its previous range.
     #[inline(always)]
-    pub(super) fn restart_cluster(
-        &mut self,
-        first: &ClusterCheckpoint,
-        offset: u64,
-    ) -> Result<()> {
+    pub(super) fn restart_cluster(&mut self, first: &ClusterCheckpoint, offset: u64) -> Result<()> {
         self.envelope.begin_internal_cluster_range(first, offset)?;
         self.state = State::Envelope;
         self.cluster_time = None;
