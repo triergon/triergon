@@ -5,7 +5,7 @@ use std::{fs, path::Path};
 use crate::{
     corpus::Paths,
     files,
-    fixtures::{Row, Rows, bmff::atom},
+    fixtures::{Input, Rows, Writer, bmff::atom},
     json::{self, Value},
 };
 
@@ -21,35 +21,26 @@ const FRAGMENTED: &str = "crates/isobmff/tests/fixtures/f-tfra-mfra.mp4";
 
 struct Corpus<'a> {
     paths: &'a Paths,
-    directory: &'a Path,
+    writer: Writer,
     cases: Rows,
 }
 
 impl Corpus<'_> {
     fn add(&mut self, id: &str, profile: &str, file: &str, arguments: Vec<String>) -> R<()> {
-        let path = if file.starts_with(".research/") {
-            self.paths.out.join(file)
+        let root = if file.starts_with(".research/") {
+            &self.paths.out
         } else {
-            self.paths.root.join(file)
+            &self.paths.root
         };
-        self.cases.push(
-            Row {
-                id,
-                profile,
-                file,
-                sha256: &files::sha256(&path)?,
-                rights: "authored-synthetic",
-                required: None,
-            },
-            arguments,
-        );
+        self.cases
+            .case(&Input::committed(root, file)?, id, profile, arguments);
         Ok(())
     }
 
-    fn write(&mut self, id: &str, bytes: &[u8]) -> R<String> {
-        let name = format!("{id}.bin");
-        files::write_if_changed(&self.directory.join(&name), bytes)?;
-        Ok(format!(".research/{DIRECTORY}/{name}"))
+    fn write(&self, id: &str, bytes: &[u8]) -> R<String> {
+        self.writer
+            .write(&format!("{id}.bin"), bytes)
+            .map(|input| input.file)
     }
 
     fn wire(&mut self, id: &str, kind: &str, bytes: &[u8], offset: usize, len: usize) -> R<()> {
@@ -72,7 +63,7 @@ const AUTHORS: [fn(&mut Corpus<'_>) -> R<()>; 3] = [wire, landings, trace];
 fn rows(paths: &Paths, directory: &Path, index: usize) -> R<Rows> {
     let mut corpus = Corpus {
         paths,
-        directory,
+        writer: Writer::new(directory.to_path_buf(), format!(".research/{DIRECTORY}")),
         cases: Rows::default(),
     };
     AUTHORS[index](&mut corpus)?;

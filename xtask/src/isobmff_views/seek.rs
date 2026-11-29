@@ -5,9 +5,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::corpus::Paths;
-use crate::files::{sha256, write_if_changed};
 use crate::fixtures::bmff::{boxes, find, locate, number, patch_marker};
-use crate::fixtures::{Row, Rows};
+use crate::fixtures::{Input, Rows, Writer};
 use crate::isobmff_bench::{strings, text};
 use crate::json::Value;
 
@@ -67,12 +66,6 @@ const SOURCE_TABLES: &[&str] = &[
     "r-elst-v1.mov",
 ];
 
-#[derive(Clone, PartialOrd, Ord, PartialEq, Eq)]
-struct Input {
-    file: String,
-    sha: String,
-}
-
 #[derive(Default)]
 struct Cases {
     rows: Rows,
@@ -81,18 +74,8 @@ struct Cases {
 
 impl Cases {
     fn add(&mut self, input: &Input, id: &str, profile: &str, args: Vec<String>) {
-        if self.seen.insert((input.sha.clone(), args.clone())) {
-            self.rows.push(
-                Row {
-                    id,
-                    profile,
-                    file: &input.file,
-                    sha256: &input.sha,
-                    rights: "authored-synthetic",
-                    required: None,
-                },
-                args,
-            );
+        if self.seen.insert((input.sha256.clone(), args.clone())) {
+            self.rows.case(input, id, profile, args);
         }
     }
 }
@@ -125,10 +108,10 @@ fn rows(root: &Path, out: &Path) -> R<[Rows; 2]> {
     let mut existing = BTreeMap::new();
     for row in listing.list("cases")? {
         let entry = row.get("input").ok_or("seek input absent")?;
-        let input = Input {
-            file: format!("{}/{}", text(entry, "directory")?, text(entry, "path")?),
-            sha: text(entry, "sha256")?.into(),
-        };
+        let input = Input::authored(
+            format!("{}/{}", text(entry, "directory")?, text(entry, "path")?),
+            text(entry, "sha256")?,
+        );
         let id = text(row, "id")?;
         let label = text(row, "case")?
             .rsplit_once("-t")
@@ -169,7 +152,7 @@ fn rows(root: &Path, out: &Path) -> R<[Rows; 2]> {
             if !seek
                 .seen
                 .iter()
-                .any(|(sha, args)| *sha == input.sha && args[0] == track.id.to_string())
+                .any(|(sha, args)| *sha == input.sha256 && args[0] == track.id.to_string())
             {
                 add_track(&mut seek, &input, &label, track, false);
             }
@@ -181,10 +164,7 @@ fn rows(root: &Path, out: &Path) -> R<[Rows; 2]> {
 
     for name in PLAIN_AND_INDEX {
         let file = format!("{TESTS}/{name}");
-        let input = Input {
-            sha: sha256(&root.join(&file))?,
-            file,
-        };
+        let input = Input::committed(root, &file)?;
         let data = read(root, &input.file)?;
         let layout = layout(&data)?.ok_or_else(|| format!("{name}: no movie box"))?;
         let label = name.split('.').next().ok_or("missing fixture label")?;
@@ -473,10 +453,9 @@ fn tied_composition(root: &Path, out: &Path) -> R<(Input, Layout)> {
 }
 
 fn write_control(out: &Path, label: &str, data: &[u8]) -> R<Input> {
-    fs::create_dir_all(out.join(CONTROLS)).map_err(|error| error.to_string())?;
-    let file = format!("{CONTROLS}/{label}.mov");
-    let sha = write_if_changed(&out.join(&file), data)?;
-    Ok(Input { file, sha })
+    let directory = out.join(CONTROLS);
+    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    Writer::new(directory, CONTROLS).write(&format!("{label}.mov"), data)
 }
 
 fn variants(root: &Path, out: &Path) -> R<Vec<(Input, &'static str)>> {

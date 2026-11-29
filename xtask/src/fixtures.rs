@@ -32,6 +32,13 @@ impl Input {
             rights: "fetched-not-redistributed",
         }
     }
+
+    pub fn committed(root: &Path, file: &str) -> Result<Self, String> {
+        Ok(Self::authored(
+            file,
+            crate::files::sha256(&root.join(file))?,
+        ))
+    }
 }
 
 /// Writes authored files under `dir` and names them under `prefix` in rows.
@@ -333,8 +340,7 @@ mod tests {
     fn verification_requires_matching_rows_and_comparison_pins() {
         let contract = json::parse(r#"{"worker_operation":"test-"}"#).unwrap();
         let authored = json::parse(r#"{"id":"one","required":true}"#).unwrap();
-        let mut rows = Rows::default();
-        rows.0.push(authored);
+        let rows = Rows::from(vec![authored]);
         let listed = json::parse(r#"{"cases":[{"id":"one","required":false}]}"#).unwrap();
         assert!(!rows.verify(&listed, &contract).unwrap());
 
