@@ -1,61 +1,20 @@
-//! The picture output of H.264 and HEVC decoding as far as captions go: which
-//! pictures' caption bytes become frames, in which order and with which times.
+//! Caption extraction from AVC and HEVC access units. Parameter sets and
+//! slice headers drive `DecodedPictures`. Only registered user data in AVC
+//! SEI and HEVC prefix SEI contributes caption bytes.
 //!
-//! Each access unit (one packet) is one picture, or one field of a field pair.
-//! Its slice header and parameter sets drive [`DecodedPictures`], the picture
-//! output model of ITU-T H.264 Annex C.4 and H.265 Annex C.5.2, with the steps
-//! that reproduce the reference's output where it was observed to differ; the
-//! picture's caption bytes are its payload. Captions come from
-//! `user_data_registered_itu_t_t35` messages of H.264 SEI and HEVC prefix SEI
-//! NAL units; the reference takes none from HEVC suffix SEI. Each observed rule
-//! names the `subtitle-cc` corpus case that shows it. The output rules of each
-//! codec are in [`avc`] and [`hevc`].
+//! Frames retain their packet PTS. Duration comes from a positive packet
+//! duration, the SPS clock (two ticks for AVC frames and one for AVC fields
+//! and HEVC pictures), or the initial packet rate estimate in `rate`.
+//! Periods at or below 1 ms report zero. Length-prefixed AVC without
+//! durations or VUI uses presentation order for its estimate.
 //!
-//! **Times.** A frame keeps its packet's PTS. It lasts its packet's duration
-//! when the container gives one above 0; otherwise the frame period of its
-//! SPS's VUI timing (H.264 frames: two ticks; H.264 fields and HEVC: one tick),
-//! truncated to the time base, or 0 when that period is 1/1000 s or less
-//! (`h264-vui-fast-ts`); without VUI timing, the duration estimated from the
-//! times of the first packets ([`RateEstimate`]: 21 times, or 41 in a time
-//! base coarser than 1/2000 s; a common divisor of their steps, else the frame
-//! rate whose grid they fit best, one tick with fewer than three;
-//! `h264-estimate-ts`, `h264-rate-*-ts`). A packet's time is its DTS, else its
-//! PTS. In H.264 without a bitstream restriction, once the start hold's depth
-//! rises from 0 to 1 (by an order count step or a B picture in order or one
-//! below), the packets after it until the hold ends give the estimate no time
-//! when their DTS is absent or equals their PTS, but for those of B pictures;
-//! a rise above 1 ends the run (`h264-rate-jump-ts`, `h264-rate-pts-b-ts`,
-//! `h264-rate-pts-run-ts`). Frames that need the estimate wait, with those
-//! after them, until it has its times, 5,000,000 bytes of packets have been
-//! read or the stream ends; without any time it is one tick
-//! (`h264-untimed-ts`, `h264-untimed-far-ts`, `h264-untimed-bytes-ts`).
-//!
-//! H.264 in length-prefixed framing without packet durations or VUI timing
-//! (Matroska) takes the presentation times of the packets after the first
-//! picture output, in presentation order ([`Shown`]); until that estimate is
-//! settled each frame lasts 0, or one tick in a time base coarser than
-//! 1/1000 s, and at least one picture waits in the buffer (`h264-nodur-mkv`,
-//! `h264-nodur-fine-mkv`, `h264-nodur-coarse-mkv`). Not reproduced: start
-//! holds displaced by three or more pictures settle 1 to 5 packets later in
-//! the reference, a second B picture dropped as late adds a packet, and at
-//! ticks between 1 and 2 ms the reference picks a multiple of a 10 fps rate.
-//!
-//! A picture whose parameter sets are missing or invalid is not decoded. The
-//! sets come from the access units or, before the first, from the track's
-//! decoder configuration record (`avcC`, `hvcC`), as the reference's decoders
-//! take the container's extradata.
-//!
-//! A push or the finish either succeeds or leaves the decoder and its output as
-//! they were. A step first reads its access unit, which only adds caption bytes
-//! and parameter sets (cut back and put back when the step fails), then
-//! reserves all the memory the rest of it can need: room for its pictures, for
-//! every picture to leave, and for their frames. Only then does it change the
-//! picture buffer and the output, and from there on nothing can fail.
+//! A step gathers data and parameter sets, then reserves room for the
+//! pictures and the frames they can release before changing picture output.
 
 mod avc;
 mod hevc;
 
-use super::queue::FrameQueue;
+use super::queue::{FrameQueue, Publication};
 use super::rate::{RateEstimate, Shown};
 use super::{VideoPacket, captions::Gathered};
 use crate::cc::video;
@@ -67,7 +26,7 @@ use crate::cc::video::nal::{
 use avc::{AvcState, BWindow};
 use hevc::HevcState;
 use triergon_bitstream::{BitSource, Rbsp};
-use triergon_core::{Budget, BudgetVec, Result};
+use triergon_core::{Budget, BudgetVec, Error, Refused, Result};
 use triergon_framing::picture_output::{DecodedPictures, Leave};
 use triergon_framing::{avc as avc_kind, hevc as hevc_kind};
 
@@ -180,9 +139,9 @@ trait Coding: Sized {
         packet: VideoPacket<'_>,
         recovery: Option<u32>,
         out: &mut FrameQueue,
-    ) -> Option<bool>;
+    ) -> Result<Option<bool>>;
     fn before_finish(_decode: &mut Decode<Self>) {}
-    fn finish_output(decode: &mut Decode<Self>, out: &mut FrameQueue);
+    fn finish_output(decode: &mut Decode<Self>, out: &mut FrameQueue) -> Result<()>;
     fn after_end(&self) -> bool {
         false
     }
@@ -214,6 +173,7 @@ struct Decode<C: Coding> {
     replaced: BudgetVec<C::Set>,
     leaving: BudgetVec<(i32, Held<C::Fields>)>,
     sei: BudgetVec<u8>,
+    leaving_full: bool,
 }
 
 #[derive(Debug)]
@@ -293,6 +253,7 @@ impl<C: Coding> Decode<C> {
             replaced: BudgetVec::new(pool),
             leaving: BudgetVec::new(pool),
             sei: BudgetVec::new(pool),
+            leaving_full: false,
         }
     }
 
@@ -301,7 +262,7 @@ impl<C: Coding> Decode<C> {
             let (unit, recovery) = decode.read(packet.data)?;
             let bytes = decode.captions.bytes.len() - unit.start;
             decode.reserve(bytes, out)?;
-            if let Some(untimed) = C::apply(decode, unit, packet, recovery, out) {
+            if let Some(untimed) = C::apply(decode, unit, packet, recovery, out)? {
                 let distinct_dts = packet.dts.is_some_and(|dts| Some(dts) != packet.pts);
                 let time = packet
                     .dts
@@ -320,9 +281,10 @@ impl<C: Coding> Decode<C> {
             C::before_finish(decode);
             decode.progress.timing.end();
             decode.settle(out);
-            decode.pictures.flush(collect(&mut decode.leaving));
-            C::finish_output(decode, out);
-            Ok(())
+            decode
+                .pictures
+                .flush(collect(&mut decode.leaving, &mut decode.leaving_full));
+            C::finish_output(decode, out)
         })
     }
 
@@ -331,6 +293,14 @@ impl<C: Coding> Decode<C> {
     fn step(&mut self, step: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
         let captions = self.captions.mark();
         let result = step(self);
+        let exhausted = std::mem::take(&mut self.leaving_full);
+        let result = result.and_then(|()| {
+            if exhausted {
+                Err(Error::Internal("caption picture reservation exhausted"))
+            } else {
+                Ok(())
+            }
+        });
         if result.is_err() {
             self.captions.rollback(captions);
             self.restore();
@@ -395,8 +365,11 @@ impl<C: Coding> Decode<C> {
         let [sps, pps] = C::SETS;
         if kind == sps || kind == pps {
             self.replaced.try_reserve(1)?;
-            if let Some(set) = self.codec.replace(kind == sps, payload, changed)? {
-                keep(&mut self.replaced, set);
+            if let Some(set) = self.codec.replace(kind == sps, payload, changed)?
+                && let Err(refusal) = push_reserved(&mut self.replaced, set)
+            {
+                self.codec.restore(refusal.value);
+                return Err(refusal.error);
             }
         }
         Ok(())
@@ -477,17 +450,18 @@ impl<C: Coding> Decode<C> {
     }
 
     /// Outputs the pictures that left.
-    fn emit(&mut self, out: &mut FrameQueue) {
+    fn emit(&mut self, out: &mut FrameQueue) -> Result<()> {
         for at in 0..self.leaving.len() {
             let (_, held) = self.leaving[at];
-            self.output(held, out);
+            self.output(held, out)?;
         }
         self.leaving.clear();
+        Ok(())
     }
 
     /// Outputs a frame, or keeps it (and those after it) in the output until
     /// the duration estimate it may need is settled and the start choice made.
-    fn output(&mut self, held: Held<C::Fields>, out: &mut FrameQueue) {
+    fn output(&mut self, held: Held<C::Fields>, out: &mut FrameQueue) -> Result<()> {
         let bytes = &self.captions.bytes.as_bytes()[held.start..held.end];
         let progress = &mut self.progress;
         let shown = self.codec.shown();
@@ -498,13 +472,12 @@ impl<C: Coding> Decode<C> {
             if !bytes.is_empty() {
                 self.codec.record_kept(held.fields, out.kept());
             }
-            out.push_kept(held.pts, held.duration, bytes);
-            return;
+            return out.push_reserved(held.pts, held.duration, bytes, Publication::Withheld);
         }
         let duration = held
             .duration
             .unwrap_or_else(|| estimate(progress, self.codec.shown(), self.time_base));
-        out.push_reserved(held.pts, Some(duration), bytes);
+        out.push_reserved(held.pts, Some(duration), bytes, Publication::Ready)
     }
 
     /// Releases the frames kept once the duration estimate they need is
@@ -588,22 +561,29 @@ impl<C: Coding> Decode<C> {
 
 /// A sink that adds the pictures output to `list`, whose capacity the step
 /// reserved.
-fn collect<F: Copy>(list: &mut BudgetVec<(i32, Held<F>)>) -> impl FnMut(Leave<'_, Held<F>>) + '_ {
-    |leave| {
+fn collect<'a, F: Copy>(
+    list: &'a mut BudgetVec<(i32, Held<F>)>,
+    full: &'a mut bool,
+) -> impl FnMut(Leave<'_, Held<F>>) + 'a {
+    move |leave| {
         if let Leave::Output { poc, picture } = leave {
-            debug_assert!(list.len() < list.capacity());
-            // Within the reserved capacity, the push neither allocates nor
-            // fails.
-            let _ = list.try_push((poc, *picture));
+            *full |= list
+                .extend_reserved(std::slice::from_ref(&(poc, *picture)))
+                .is_err();
         }
     }
 }
 
-/// Adds `item` to `list`, whose capacity the caller reserved.
-fn keep<T>(list: &mut BudgetVec<T>, item: T) {
-    debug_assert!(list.len() < list.capacity());
-    // Within the reserved capacity, the push neither allocates nor fails.
-    let _ = list.try_push(item);
+/// Adds one owned entry without growing the vector.
+#[inline]
+fn push_reserved<T>(list: &mut BudgetVec<T>, value: T) -> std::result::Result<(), Refused<T>> {
+    if list.len() == list.capacity() {
+        return Err(Refused {
+            error: Error::Internal("caption reservation exhausted"),
+            value,
+        });
+    }
+    list.try_push(value)
 }
 
 /// The settled duration estimate, worked out once.
@@ -689,12 +669,14 @@ impl Coding for Avc {
         packet: VideoPacket<'_>,
         recovery: Option<u32>,
         out: &mut FrameQueue,
-    ) -> Option<bool> {
+    ) -> Result<Option<bool>> {
         let Some(AvcPicture { first, second }) = unit.picture else {
             decode.captions.bytes.truncate(unit.start);
-            return Some(false);
+            return Ok(Some(false));
         };
-        let sps = decode.codec.tables.sps(first.sps_id)?;
+        let Some(sps) = decode.codec.tables.sps(first.sps_id) else {
+            return Ok(None);
+        };
         let ticks = if first.header.bottom_field.is_some() {
             1
         } else {
@@ -710,7 +692,7 @@ impl Coding for Avc {
         if let Some(shown) = &decode.codec.shown {
             held.duration = held.duration.or(shown.early());
         }
-        let untimed = decode.avc_picture(first, recovery, held, out);
+        let untimed = decode.avc_picture(first, recovery, held, out)?;
         if let Some(shown) = &mut decode.codec.shown {
             shown.settle(decode.time_base);
         }
@@ -725,9 +707,9 @@ impl Coding for Avc {
                     ..held
                 },
                 out,
-            );
+            )?;
         }
-        Some(untimed)
+        Ok(Some(untimed))
     }
 
     fn before_finish(decode: &mut Decode<Self>) {
@@ -740,9 +722,10 @@ impl Coding for Avc {
         }
     }
 
-    fn finish_output(decode: &mut Decode<Self>, out: &mut FrameQueue) {
-        decode.emit_avc(out);
+    fn finish_output(decode: &mut Decode<Self>, out: &mut FrameQueue) -> Result<()> {
+        decode.emit_avc(out)?;
         decode.codec.output.first_field = None;
+        Ok(())
     }
 
     fn shown(&self) -> Option<&Shown> {
@@ -841,25 +824,29 @@ impl Coding for Hevc {
         packet: VideoPacket<'_>,
         _: Option<u32>,
         out: &mut FrameQueue,
-    ) -> Option<bool> {
+    ) -> Result<Option<bool>> {
         decode.codec.output.after_end = unit.after_end;
         decode.codec.changed(unit.changed_sps);
         let Some(HevcPicture { slice, end_after }) = unit.picture else {
             decode.codec.pending = Some(unit.start);
-            return Some(false);
+            return Ok(Some(false));
         };
-        let fields = decode.codec.tables.sps(slice.sps_id)?.fields;
+        let Some(sps) = decode.codec.tables.sps(slice.sps_id) else {
+            return Ok(None);
+        };
+        let fields = sps.fields;
         let held = decode.hold(packet, unit.start, fields.timing, 1);
-        decode.hevc_picture(slice, fields, unit.after_end, held, out);
+        decode.hevc_picture(slice, fields, unit.after_end, held, out)?;
         if end_after {
             decode.codec.output.after_end = true;
         }
-        Some(false)
+        Ok(Some(false))
     }
 
-    fn finish_output(decode: &mut Decode<Self>, out: &mut FrameQueue) {
-        decode.emit(out);
+    fn finish_output(decode: &mut Decode<Self>, out: &mut FrameQueue) -> Result<()> {
+        decode.emit(out)?;
         decode.codec.pending = None;
+        Ok(())
     }
 
     fn after_end(&self) -> bool {

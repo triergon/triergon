@@ -21,6 +21,11 @@ pub mod compat;
 #[cfg(feature = "reference-trace")]
 pub mod reference_trace;
 
+#[cfg(test)]
+#[expect(dead_code, reason = "The fixture writer also serves the stream tests.")]
+#[path = "../tests/nal_streams/bits.rs"]
+mod test_nal_bits;
+
 mod c_text;
 mod canvas;
 mod clock;

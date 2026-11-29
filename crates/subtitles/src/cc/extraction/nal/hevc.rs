@@ -1,35 +1,11 @@
-//! HEVC picture output: which pictures are decoded, and when the pictures
-//! waiting leave or are discarded.
+//! HEVC caption ordering uses H.265 §8.3 and Annex C. Decoding starts
+//! at the first IRAP. RASL pictures of a new sequence pass their captions
+//! to the next decoded picture.
 //!
-//! Order counts follow 8.3.1 and the reference picture sets 8.3.2. A picture is
-//! decoded from the first IRAP picture on; RASL pictures of an IRAP picture
-//! with NoRaslOutputFlag equal to 1 are not. NoRaslOutputFlag is 1 for an IDR
-//! or BLA picture, the first picture, and the first after an end of sequence or
-//! end of bitstream NAL unit (8.1.3), and, observed, for an IRAP picture that
-//! activates another SPS or one whose content changed, the pictures waiting
-//! being output first (`hevc-sps-change-ts`). An SPS has changed when it comes
-//! with other content than the last SPS of its id: sets of two ids repeated in
-//! turn change nothing, and a changed set of an id the IRAP picture does not
-//! activate starts no sequence (`hevc-sps-ids-ts`). A picture that is not
-//! decoded, or an access unit without a picture, passes its caption bytes on to
-//! the next picture decoded. Output follows C.5.2.2 and C.5.2.3 with
-//! `sps_max_num_reorder_pics`, `sps_max_latency_increase_plus1` and
-//! NoOutputOfPriorPicsFlag: an IRAP picture with NoRaslOutputFlag equal to 1
-//! discards the pictures still waiting, with their captions, when it is a CRA
-//! picture (C.5.2.2) or has `no_output_of_prior_pics_flag` set, and outputs
-//! them otherwise (`hevc-eos-ts`). Observed: the buffer makes room before the
-//! current picture's reference picture set is applied, while it holds
-//! `sps_max_dec_pic_buffering_minus1 + 2` pictures (C.5.2.2 checks `+ 1` after
-//! it); `sps_max_dec_pic_buffering_minus1` is raised to
-//! `sps_max_num_reorder_pics` where it is lower, and an SPS where it is then
-//! above 15 is not taken (`hevc-dpb-ts`, `hevc-dpb-raise-ts`). A picture that
-//! is not an IRAP picture but follows an end of sequence or end of bitstream
-//! NAL unit outputs every picture waiting before it is decoded
-//! (`hevc-eos-rasl-ts`). Pictures already output or not to be output are
-//! removed, oldest first, once more are stored than the SPS's buffer size and
-//! 2: a conforming stream stores no more than its buffer size (C.4), but
-//! reference picture sets naming pictures by their order count LSBs can keep
-//! any number.
+//! A new or changed SPS at an IRAP starts another sequence. An IRAP with
+//! NoRaslOutputFlag releases queued pictures unless it is a CRA or
+//! requests discarding the prior pictures. A non-IRAP after a sequence
+//! or bitstream end releases the queue before decoding.
 
 use super::{Decode, Held, Hevc, collect};
 use crate::cc::extraction::queue::FrameQueue;
@@ -70,7 +46,7 @@ impl Decode<Hevc> {
         after_end: bool,
         held: Held<()>,
         out: &mut FrameQueue,
-    ) {
+    ) -> triergon_core::Result<()> {
         let state = &mut self.codec.output;
         let kind = slice.nal_type;
         let irap = kinds::is_irap(kind);
@@ -91,7 +67,7 @@ impl Decode<Hevc> {
         if !state.started && !irap || kinds::is_rasl(kind) && state.no_rasl_output {
             // Not decoded: its bytes go to the next picture decoded.
             self.codec.pending = Some(held.start);
-            return;
+            return Ok(());
         }
         self.codec.pending = None;
         let first = !state.started;
@@ -116,7 +92,7 @@ impl Decode<Hevc> {
         let holding = sps.max_dec_pic_buffering as usize + 1;
         // Observed: room is made before the reference picture set applies.
         self.pictures
-            .bump_while_holding(holding, collect(&mut self.leaving));
+            .bump_while_holding(holding, collect(&mut self.leaving, &mut self.leaving_full));
         if no_rasl_output {
             self.pictures.mark_unused();
         } else {
@@ -133,7 +109,10 @@ impl Decode<Hevc> {
             });
         }
         if after_end && !irap || new_sps {
-            while self.pictures.bump(collect(&mut self.leaving)) {}
+            while self
+                .pictures
+                .bump(collect(&mut self.leaving, &mut self.leaving_full))
+            {}
         }
         self.pictures.hevc_remove(
             HevcPicture {
@@ -143,20 +122,21 @@ impl Decode<Hevc> {
                 no_output_of_prior_pics: slice.no_output_of_prior_pics,
             },
             limits,
-            collect(&mut self.leaving),
+            collect(&mut self.leaving, &mut self.leaving_full),
         );
         self.pictures.remove_oldest_beyond(
             sps.max_dec_pic_buffering as usize + HEVC_SLACK,
-            collect(&mut self.leaving),
+            collect(&mut self.leaving, &mut self.leaving_full),
         );
-        // Within the room reserved, the store neither allocates nor fails.
-        let _ = self.pictures.hevc_store(
-            poc,
-            slice.pic_output,
-            held,
-            limits,
-            collect(&mut self.leaving),
-        );
-        self.emit(out);
+        self.pictures
+            .hevc_store(
+                poc,
+                slice.pic_output,
+                held,
+                limits,
+                collect(&mut self.leaving, &mut self.leaving_full),
+            )
+            .map_err(|refusal| refusal.error)?;
+        self.emit(out)
     }
 }

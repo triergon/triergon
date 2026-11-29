@@ -17,6 +17,10 @@ impl<const GROW_WITH_SLACK: bool> TextBuffer<GROW_WITH_SLACK> {
         self.0.try_extend_from_slice(bytes)
     }
 
+    pub(crate) fn put_reserved(&mut self, bytes: &[u8]) -> Result<()> {
+        self.0.extend_reserved(bytes)
+    }
+
     /// Makes room for `additional` more bytes: putting them then neither
     /// allocates nor fails.
     #[inline]

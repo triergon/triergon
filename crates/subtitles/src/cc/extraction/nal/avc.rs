@@ -1,83 +1,21 @@
-//! H.264 picture output: order counts, the reorder depth, the start hold, field
-//! pairs and the recovery of a stream that does not start at an IDR picture.
+//! AVC caption ordering uses H.264 §8.2.1 and Annex C. A frame number
+//! gap adds no inferred picture. Operation 5 resets output order but the
+//! next LSB comparison uses the previous coded LSB. IDR pictures release
+//! prior pictures, regardless of the discard flag.
 //!
-//! Order counts follow 8.2.1 with two observed exceptions. After a reference
-//! picture with `memory_management_control_operation` 5, the next pictures take
-//! its coded `pic_order_cnt_lsb` as prevPicOrderCntLsb where 8.2.1.1 takes 0
-//! (`h264-mmco5-ts`); that picture orders as 0 among those after it, and the
-//! pictures before it leave first, as at an IDR picture. After a gap in
-//! `frame_num` (order count types 1 and 2), the previous `frame_num` is the one
-//! before the picture's and FrameNumOffset stays that of the last picture: no
-//! frame is inferred (`h264-gap-ts`). The `no_output_of_prior_pics_flag` of an
-//! IDR picture is not honoured: the pictures waiting are output
-//! (`h264-noout-ts`). Pictures do not wait for a full buffer (C.4.5): one
-//! leaves, lowest order count first, as soon as more pictures wait than the
-//! reorder depth (`h264-reorder-ts`). With a bitstream restriction that is its
-//! `max_num_reorder_frames` (an SPS stating more than 16 is not taken); among
-//! the first 21 pictures a B picture below an earlier one raises a stated 0 to
-//! 1 (`h264-stated-b20-ts`; a step does not: `h264-jump-stated-ts`), and up to
-//! the twenty-first a reference picture first lets the pictures beyond the
-//! depth leave. Without a bitstream restriction the depth starts at 0 and
-//! becomes the number of the last 16 pictures decoded above a picture, when
-//! that is more (`h264-grow-ts`, `h264-depth-grow-ts`); after a B picture at
-//! least one picture waits (`h264-b-in-order-ts`), and at depth 0 a picture
-//! more than 2 above the one before it raises the depth to 1, unless a gap in
-//! `frame_num` comes before it in an SPS with
-//! `gaps_in_frame_num_value_allowed_flag` 0 (`h264-jump-depth-ts`,
-//! `h264-gap-jump-ts`, `h264-gap-allowed-ts`; `h264-depth-two-ts`). When
-//! MaxDpbFrames (Table A-1) is 2 or more, nothing leaves at first: the hold
-//! ends once a decoder outputting from the first picture would have output 7
-//! pictures at a depth below 3 (its depth growing as above, a B picture or such
-//! a step raising 0 to 1, and a picture below the last it output dropped), at
-//! the twenty-first picture at a deeper depth, or at the picture whose depth
-//! equals MaxDpbFrames (`h264-start-hold-ts`, `h264-hold-depth1-ts`,
-//! `h264-hold-jump-ts`, `h264-hold-step3-ts`, `h264-hold-dpb-ts`). Where those
-//! outputs keep being dropped, the hold ends once more pictures are stored than
-//! MaxDpbFrames and 32 (order counts 0, 600, 620, then 100 up by two, where the
-//! reference outputs every picture in order; no observation pins the 32). The
-//! output of a first picture that is a non-IDR intra picture with `frame_num` 0
-//! does not count (`h264-start-fn0-ts`). Among the first 20 pictures at least
-//! one waits. A picture below each of the last 16 decoded makes those waiting
-//! leave first, does not raise the depth and is not dropped for being below the
-//! first intra picture of a stream without an IDR picture (`h264-far-back-ts`).
-//! A picture leaving after a picture with a higher order count has been output
-//! (since the last IDR picture or operation 5) is dropped with its captions
-//! (`h264-reorder-ts`). The two fields of a pair, in one packet or two, make
-//! one frame carrying both fields' captions in decode order, with the first
-//! field's times; its VUI frame period is one tick (`h264-fields-ts`). Pictures
-//! leave by frames, none while a first field waits for its second
-//! (`h264-fields-packed-ts`). A field without its pair is not output; its
-//! caption bytes go to the next picture (`h264-fields-lone-ts`).
+//! The decoder buffers by reorder depth. It tracks early reordering and
+//! may hold startup pictures until the depth and recovery are settled.
+//! Late pictures are dropped. A field pair yields one frame in field decode
+//! order, with the first field's time. An unpaired field passes its bytes
+//! to the next picture.
 //!
-//! A stream that does not start at an IDR picture outputs nothing until it
-//! recovers (`h264-recovery-*`): at an IDR picture, or by the pictures above
-//! its first intra picture: those up to the reorder depth are not recovered,
-//! and the stream recovers at the last of them (`h264-start-intra-r2-ts`), the
-//! depth counted when each of them is decoded, so pictures below the intra
-//! picture decoded before them can raise it (`h264-norestr-ts`), and during the
-//! start hold the depth at its end (`h264-start-jump-ts`). A B picture among
-//! the first 21 pictures makes that depth at least 1, also when it comes after
-//! the pictures concerned have left: frames wait until it is known
-//! (`h264-start-b-window-ts`). At depth 0 the stream recovers at the first
-//! picture above, and the intra picture is dropped unless it is the stream's
-//! first picture with a `frame_num` other than 0 (`h264-start-intra-ts`).
-//! Reference intra pictures decoded before recovery are output, also among
-//! those not recovered (`h264-start-intra-run-ts`), and recovery also comes
-//! when one of them leaves. A non-reference intra picture is the first only as
-//! the stream's first picture with a `frame_num` other than 0, and then
-//! recovers the stream only at depth 0 (`h264-start-nonref-ts`). A recovery
-//! point SEI names a reference picture by its `frame_num` (`recovery_frame_cnt`
-//! after the SEI's picture). Before any intra picture, at the first or below
-//! it, that picture recovers the stream and the pictures waiting; above it, it
-//! recovers the pictures from its order count on, waiting or later, while those
-//! below it still count above the intra picture (`h264-recovery-above-ts`).
-//! Pictures decoded before recovery, and pictures with a lower order count than
-//! the first intra picture or the recovery point (as stored, so 0 after
-//! operation 5: `h264-mmco5-start-ts`), are dropped with their captions.
+//! Recovery can start at an IDR, a reference picture named by a recovery
+//! point, or at the end of the reorder window above the first intra picture.
 
 use super::{Avc, AvcHeld, Decode, Held, collect};
 use crate::cc::extraction::queue::FrameQueue;
 use crate::cc::video::avc::{self, Sps};
+use triergon_core::Result;
 use triergon_framing::avc::{AvcPocSyntax, AvcSliceHeader, AvcSps};
 use triergon_framing::picture_output::levels::max_dpb_frames;
 use triergon_framing::picture_output::order::{
@@ -477,23 +415,23 @@ impl Decode<Avc> {
         recovery: Option<u32>,
         mut held: Held,
         out: &mut FrameQueue,
-    ) -> bool {
+    ) -> Result<bool> {
         let Some(sps) = self.codec.tables.sps(slice.sps_id) else {
-            return false;
+            return Ok(false);
         };
         let fields = sps.fields;
         let (order, gap, parity) = self.codec.output.order_count(&slice, sps);
-        if self.avc_second_field(&slice, order, parity, &mut held, out) {
-            return false;
+        if self.avc_second_field(&slice, order, parity, &mut held, out)? {
+            return Ok(false);
         }
         self.codec.output.configure(&fields);
         if slice.idr || slice.header.mmco5 {
-            self.avc_output_waiting(out);
+            self.avc_output_waiting(out)?;
             self.codec.output.recent.clear();
         }
         self.avc_count(&slice.header);
         let (displaced, far) =
-            self.avc_reorder_depth(&slice.header, &fields, gap, order, &held, out);
+            self.avc_reorder_depth(&slice.header, &fields, gap, order, &held, out)?;
         let stored = self.pictures.len();
         let untimed = self
             .codec
@@ -510,8 +448,8 @@ impl Decode<Avc> {
             far,
             held,
             out,
-        );
-        untimed
+        )?;
+        Ok(untimed)
     }
 
     /// The second field of a pair joins the first's frame: `true` once it
@@ -525,9 +463,9 @@ impl Decode<Avc> {
         parity: Option<Parity>,
         held: &mut Held,
         out: &mut FrameQueue,
-    ) -> bool {
+    ) -> Result<bool> {
         let Some(first) = self.codec.output.first_field.take() else {
-            return false;
+            return Ok(false);
         };
         if let Some(parity) = parity
             && parity != first.parity
@@ -545,7 +483,7 @@ impl Decode<Avc> {
                 first.id,
                 store,
                 *held,
-                collect(&mut self.leaving),
+                collect(&mut self.leaving, &mut self.leaving_full),
                 |frame, second| {
                     if frame.end == second.start {
                         frame.end = second.end;
@@ -553,27 +491,31 @@ impl Decode<Avc> {
                 },
             );
             if joined.is_ok() {
-                self.emit_avc(out);
-                self.bump_avc(out);
-                return true;
+                self.emit_avc(out)?;
+                self.bump_avc(out)?;
+                return Ok(true);
             }
         } else if let Some(lone) = self.pictures.take(first.id)
             && lone.end == held.start
         {
             held.start = lone.start;
         }
-        false
+        Ok(false)
     }
 
     /// Outputs every picture waiting and starts the late-output and floor
     /// rules again.
     #[inline(always)]
-    fn avc_output_waiting(&mut self, out: &mut FrameQueue) {
-        while self.pictures.bump(collect(&mut self.leaving)) {}
-        self.emit_avc(out);
+    fn avc_output_waiting(&mut self, out: &mut FrameQueue) -> Result<()> {
+        while self
+            .pictures
+            .bump(collect(&mut self.leaving, &mut self.leaving_full))
+        {}
+        self.emit_avc(out)?;
         let state = &mut self.codec.output;
         state.late.restart();
         state.floor = None;
+        Ok(())
     }
 
     /// Counts the picture decoded, and closes the [`BWindow`] at its first B
@@ -605,7 +547,7 @@ impl Decode<Avc> {
         order: i32,
         held: &Held,
         out: &mut FrameQueue,
-    ) -> (u32, bool) {
+    ) -> Result<(u32, bool)> {
         let state = &mut self.codec.output;
         let displaced = state.recent.above(order);
         // Far below the last pictures decoded: the pictures waiting leave
@@ -613,7 +555,7 @@ impl Decode<Avc> {
         // with a B picture below the intra picture).
         let far = state.recent.len >= FAR_BACK && state.recent.last(FAR_BACK).all(|q| order < q);
         if far {
-            self.avc_output_waiting(out);
+            self.avc_output_waiting(out)?;
         } else if state.stated.is_none() {
             state.depth = state.depth.max(displaced);
             if header.bipredictive() {
@@ -639,7 +581,7 @@ impl Decode<Avc> {
         if let Some(shown) = &mut self.codec.shown {
             shown.picture(held.pts, header.bipredictive().then_some(displaced > 0));
         }
-        (displaced, far)
+        Ok((displaced, far))
     }
 
     /// Recovery of a stream that did not start at an IDR picture, as the
@@ -772,13 +714,15 @@ impl Decode<Avc> {
         far: bool,
         mut held: Held,
         out: &mut FrameQueue,
-    ) {
+    ) -> Result<()> {
         let state = &self.codec.output;
         if !far && state.stated.is_some() && slice.reference && state.decoded <= START_WINDOW + 1 {
             let depth = state.depth as usize;
-            self.pictures
-                .bump_while_waiting_more_than(depth, collect(&mut self.leaving));
-            self.emit_avc(out);
+            self.pictures.bump_while_waiting_more_than(
+                depth,
+                collect(&mut self.leaving, &mut self.leaving_full),
+            );
+            self.emit_avc(out)?;
         }
         let state = &self.codec.output;
         held.fields.recovered = state.recovery == Recovery::Complete && !unrecovered
@@ -790,10 +734,10 @@ impl Decode<Avc> {
             field: parity,
             hold: parity.is_some(),
         };
-        // Within the room reserved, the store neither allocates nor fails.
-        let Ok(id) = self.pictures.store(new, held) else {
-            return;
-        };
+        let id = self
+            .pictures
+            .store(new, held)
+            .map_err(|refusal| refusal.error)?;
         if first_key && let Some(key) = &mut self.codec.output.key {
             key.id = Some(id);
         }
@@ -804,7 +748,8 @@ impl Decode<Avc> {
                 parity,
             });
         }
-        self.bump_avc(out);
+        self.bump_avc(out)?;
+        Ok(())
     }
 
     /// Decides the recovery of the pictures above the first intra picture
@@ -906,12 +851,12 @@ impl Decode<Avc> {
     /// while the start is held or a first field waits for its second, and at
     /// least one waits in the start window and, without a bitstream
     /// restriction, after a B picture.
-    fn bump_avc(&mut self, out: &mut FrameQueue) {
+    fn bump_avc(&mut self, out: &mut FrameQueue) -> Result<()> {
         let state = &self.codec.output;
         // Pictures leave by frames: none while a first field waits for its
         // second (`h264-fields-packed-ts`).
         if state.first_field.is_some() || state.holds && !state.early.ended {
-            return;
+            return Ok(());
         }
         let index = state.decoded.saturating_sub(1);
         let mut depth = state.depth as usize;
@@ -919,14 +864,16 @@ impl Decode<Avc> {
         if index < START_WINDOW || state.b_seen && state.stated.is_none() || analysing {
             depth = depth.max(1);
         }
-        self.pictures
-            .bump_while_waiting_more_than(depth, collect(&mut self.leaving));
-        self.emit_avc(out);
+        self.pictures.bump_while_waiting_more_than(
+            depth,
+            collect(&mut self.leaving, &mut self.leaving_full),
+        );
+        self.emit_avc(out)
     }
 
     /// Outputs the H.264 pictures that left, dropping those not recovered,
     /// below the floor or late.
-    pub(super) fn emit_avc(&mut self, out: &mut FrameQueue) {
+    pub(super) fn emit_avc(&mut self, out: &mut FrameQueue) -> Result<()> {
         let mut at = 0;
         while at < self.leaving.len() {
             let (poc, held) = self.leaving[at];
@@ -949,9 +896,10 @@ impl Decode<Avc> {
             if let Some(shown) = &mut self.codec.shown {
                 shown.output();
             }
-            self.output(held, out);
+            self.output(held, out)?;
         }
         self.leaving.clear();
+        Ok(())
     }
 }
 

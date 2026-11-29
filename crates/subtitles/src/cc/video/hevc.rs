@@ -434,6 +434,7 @@ fn read_pps(bits: &mut Bits<'_>) -> std::result::Result<(u8, Pps), BitError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_nal_bits::Bits;
     use triergon_harness_protocol::unhex;
 
     /// Whether an SPS NAL unit is taken, and its timing.
@@ -568,51 +569,6 @@ mod tests {
         assert!(matches!(tables.put_sps(&zero[2..]), Ok(None)));
     }
 
-    /// Writes RBSP bits and frames them as a NAL unit.
-    #[derive(Default)]
-    struct BitWriter {
-        bits: Vec<bool>,
-    }
-
-    impl BitWriter {
-        fn put(&mut self, value: u64, width: u32) -> &mut Self {
-            self.bits
-                .extend((0..width).rev().map(|bit| value >> bit & 1 == 1));
-            self
-        }
-
-        fn flag(&mut self, set: bool) -> &mut Self {
-            self.put(u64::from(set), 1)
-        }
-
-        fn ue(&mut self, value: u32) -> &mut Self {
-            let code = u64::from(value) + 1;
-            let width = 64 - code.leading_zeros();
-            self.put(0, width - 1).put(code, width)
-        }
-
-        /// The NAL unit: `header`, the bits with their stop bit, and emulation
-        /// prevention bytes.
-        fn nal(&mut self, header: &[u8]) -> Vec<u8> {
-            self.flag(true);
-            while !self.bits.len().is_multiple_of(8) {
-                self.flag(false);
-            }
-            let mut nal = header.to_vec();
-            let mut zeros = 0;
-            for byte in self.bits.chunks(8) {
-                let byte = byte.iter().fold(0u8, |b, &bit| b << 1 | u8::from(bit));
-                if zeros == 2 && byte <= 3 {
-                    nal.push(3);
-                    zeros = 0;
-                }
-                zeros = if byte == 0 { zeros + 1 } else { 0 };
-                nal.push(byte);
-            }
-            nal
-        }
-    }
-
     /// An HEVC sequence parameter set with VUI timing 1001/60000 whose
     /// `log2_max_pic_order_cnt_lsb_minus4` is coded as `poc_lsb_minus4`, with one
     /// long-term reference picture whose POC LSBs take that many bits plus four.
@@ -622,22 +578,22 @@ mod tests {
 
     /// [`hevc_sps`] with SPS id `id`.
     fn hevc_sps_of(poc_lsb_minus4: u32, id: u32) -> Vec<u8> {
-        let mut bits = BitWriter::default();
-        bits.put(0, 4).put(0, 3).flag(true); // VPS, one sub-layer, nesting
-        bits.put(0x0160_0000, 32).put(0, 32).put(0, 24).put(93, 8); // profile_tier_level
+        let mut bits = Bits::default();
+        bits.u(0, 4).u(0, 3).flag(true); // VPS, one sub-layer, nesting
+        bits.u(0x0160_0000, 32).u(0, 32).u(0, 24).u(93, 8); // profile_tier_level
         bits.ue(id).ue(1).ue(1920).ue(1080).flag(false); // id, 4:2:0, size, no window
         bits.ue(0).ue(0).ue(poc_lsb_minus4);
         bits.flag(true).ue(4).ue(0).ue(0); // sub-layer ordering
         for _ in 0..6 {
             bits.ue(0); // block sizes and transform depths
         }
-        bits.flag(false).put(0, 2).flag(false); // no scaling lists, AMP, SAO, PCM
+        bits.flag(false).u(0, 2).flag(false); // no scaling lists, AMP, SAO, PCM
         bits.ue(0); // no short-term reference picture sets
         let poc_lsb_bits = poc_lsb_minus4.wrapping_add(4).min(16);
-        bits.flag(true).ue(1).put(1, poc_lsb_bits).flag(true); // one long-term picture
-        bits.put(0, 2).flag(true); // TMVP, strong intra smoothing; VUI
-        bits.put(0, 4).put(0, 3).flag(false); // VUI flags up to the display window
-        bits.flag(true).put(1001, 32).put(60_000, 32).flag(false);
+        bits.flag(true).ue(1).u(1, poc_lsb_bits).flag(true); // one long-term picture
+        bits.u(0, 2).flag(true); // TMVP, strong intra smoothing; VUI
+        bits.u(0, 4).u(0, 3).flag(false); // VUI flags up to the display window
+        bits.flag(true).u(1001, 32).u(60_000, 32).flag(false);
         bits.flag(false).flag(false); // no bitstream restriction; no extensions
         bits.nal(&[0x42, 0x01])
     }

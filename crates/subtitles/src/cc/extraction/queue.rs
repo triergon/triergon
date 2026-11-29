@@ -6,15 +6,31 @@
 
 use super::CaptionFrame;
 use crate::text_buffer::TextBuffer as Text;
-use triergon_core::{Budget, BudgetVec, Result};
+use triergon_core::{Budget, BudgetVec, Error, Result};
 
 /// One queued frame: its times and its bytes in the arena.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Entry {
-    pub(super) pts: Option<i64>,
-    pub(super) duration: Option<i64>,
+struct Entry {
+    pts: Option<i64>,
+    duration: Option<i64>,
     start: usize,
     end: usize,
+}
+
+impl Entry {
+    fn frame(self, data: &[u8]) -> CaptionFrame<'_> {
+        CaptionFrame {
+            pts: self.pts,
+            duration: self.duration,
+            data: &data[self.start..self.end],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Publication {
+    Ready,
+    Withheld,
 }
 
 /// Frames in order. Frames leave from the front, those kept back not before
@@ -64,8 +80,7 @@ impl FrameQueue {
             return Ok(());
         }
         self.reserve(1, bytes.len())?;
-        self.push_reserved(pts, duration, bytes);
-        Ok(())
+        self.push_reserved(pts, duration, bytes, Publication::Ready)
     }
 
     /// Makes room for `frames` more frames with `bytes` caption bytes in all:
@@ -87,37 +102,43 @@ impl FrameQueue {
     }
 
     /// Queues a frame in the room [`reserve`](Self::reserve) made; a frame
-    /// without caption bytes is left out.
+    /// without caption bytes is left out. Withheld frames block publication
+    /// of subsequent frames until `release`.
     #[inline]
-    pub(super) fn push_reserved(&mut self, pts: Option<i64>, duration: Option<i64>, bytes: &[u8]) {
+    pub(super) fn push_reserved(
+        &mut self,
+        pts: Option<i64>,
+        duration: Option<i64>,
+        bytes: &[u8],
+        publication: Publication,
+    ) -> Result<()> {
         if bytes.is_empty() {
-            return;
+            return Ok(());
         }
-        debug_assert!(self.entries.len() < self.entries.capacity());
-        debug_assert_eq!(self.kept, 0, "a frame after one kept back is kept too");
+        if publication == Publication::Ready && self.kept != 0 {
+            return Err(Error::Internal("caption frame follows withheld output"));
+        }
         let start = self.data.len();
-        // Within the room reserved, neither push allocates nor fails.
-        let _ = self.data.put(bytes);
-        let _ = self.entries.try_push(Entry {
+        self.data
+            .put_reserved(bytes)
+            .map_err(|_| Error::Internal("caption byte reservation exhausted"))?;
+        let entry = Entry {
             pts,
             duration,
             start,
             end: self.data.len(),
-        });
-        self.live += bytes.len();
-    }
-
-    /// Queues a frame in the room [`reserve`](Self::reserve) made, kept back
-    /// until [`release`](Self::release); a frame without caption bytes is left
-    /// out.
-    pub(super) fn push_kept(&mut self, pts: Option<i64>, duration: Option<i64>, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
+        };
+        if self
+            .entries
+            .extend_reserved(std::slice::from_ref(&entry))
+            .is_err()
+        {
+            self.data.truncate(start);
+            return Err(Error::Internal("caption entry reservation exhausted"));
         }
-        let kept = self.kept;
-        self.kept = 0;
-        self.push_reserved(pts, duration, bytes);
-        self.kept = kept + 1;
+        self.live += bytes.len();
+        self.kept += usize::from(publication == Publication::Withheld);
+        Ok(())
     }
 
     /// Lets the frames kept back leave, those without a duration with
@@ -139,12 +160,8 @@ impl FrameQueue {
 
     /// The front frame, left in the queue.
     pub(super) fn front(&self) -> Option<CaptionFrame<'_>> {
-        let entry = self.leaving()?;
-        Some(CaptionFrame {
-            pts: entry.pts,
-            duration: entry.duration,
-            data: &self.data.as_bytes()[entry.start..entry.end],
-        })
+        self.leaving()
+            .map(|entry| entry.frame(self.data.as_bytes()))
     }
 
     /// The front entry, unless it is kept back.
@@ -157,11 +174,7 @@ impl FrameQueue {
         let entry = self.leaving()?;
         self.head += 1;
         self.live -= entry.end - entry.start;
-        Some(CaptionFrame {
-            pts: entry.pts,
-            duration: entry.duration,
-            data: &self.data.as_bytes()[entry.start..entry.end],
-        })
+        Some(entry.frame(self.data.as_bytes()))
     }
 
     /// Keeps the first `len` live frames, dropping the newer ones.
@@ -256,7 +269,9 @@ mod tests {
         queue.reserve(20, 20 * 7).expect("room");
         let used = pool.used();
         for n in 0..20u8 {
-            queue.push_reserved(Some(n.into()), None, &[n; 7]);
+            queue
+                .push_reserved(Some(n.into()), None, &[n; 7], Publication::Ready)
+                .unwrap();
         }
         assert_eq!(pool.used(), used);
         assert_eq!((queue.len(), queue.live), (20, 140));
@@ -264,15 +279,46 @@ mod tests {
     }
 
     #[test]
+    fn an_unreserved_frame_leaves_the_queue_unchanged() {
+        let pool = Budget::new(1 << 20).expect("pool");
+        let mut queue = FrameQueue::new(&pool);
+        let used = pool.used();
+        assert!(
+            queue
+                .push_reserved(None, None, b"frame", Publication::Ready)
+                .is_err()
+        );
+        assert_eq!(pool.used(), used);
+        assert_eq!((queue.len(), queue.live, queue.data.len()), (0, 0, 0));
+
+        queue.reserve(1, 5).expect("room");
+        queue
+            .push_reserved(None, None, b"frame", Publication::Ready)
+            .unwrap();
+        assert_eq!(queue.pop_front().unwrap().data, b"frame");
+    }
+
+    #[test]
     fn frames_kept_back_leave_when_released() {
         let pool = Budget::new(1 << 24).expect("pool");
         let mut queue = FrameQueue::new(&pool);
         queue.reserve(4, 4).expect("room");
-        queue.push_reserved(Some(0), Some(5), &[0]);
+        queue
+            .push_reserved(Some(0), Some(5), &[0], Publication::Ready)
+            .unwrap();
         for n in 1..4u8 {
-            queue.push_kept(Some(n.into()), (n == 2).then_some(7), &[n]);
+            queue
+                .push_reserved(
+                    Some(n.into()),
+                    (n == 2).then_some(7),
+                    &[n],
+                    Publication::Withheld,
+                )
+                .unwrap();
         }
-        queue.push_kept(Some(9), None, &[]);
+        queue
+            .push_reserved(Some(9), None, &[], Publication::Withheld)
+            .unwrap();
         assert_eq!(queue.kept(), 3);
         assert_eq!(queue.pop_front().map(|f| f.data[0]), Some(0));
         assert!(queue.front().is_none());
