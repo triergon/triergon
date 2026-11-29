@@ -114,7 +114,8 @@ pub fn inspect(data: &[u8]) -> StreamFeatures {
                     f.scaling_matrices |= s.seq_scaling_matrix_present;
                     f.gaps_allowed |= s.gaps_in_frame_num_allowed;
                     f.lossless |= s.qpprime_y_zero_transform_bypass;
-                    f.crop |= s.crop != [0; 4];
+                    f.crop |= s.crop.width != s.pic_width_in_mbs * 16
+                        || s.crop.height != s.frame_height_in_mbs() * 16;
                     if let Some(r) = s.vui.and_then(|v| v.restriction) {
                         f.bitstream_restriction =
                             Some((r.max_num_reorder_frames, r.max_dec_frame_buffering));

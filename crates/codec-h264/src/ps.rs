@@ -33,6 +33,15 @@ pub(crate) struct Restriction {
     pub(crate) max_dec_frame_buffering: u32,
 }
 
+/// Cropped picture rectangle in luma samples (7.4.2.1.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Crop {
+    pub(crate) left: u32,
+    pub(crate) top: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
 impl Vui {
     pub(crate) fn inferred() -> Self {
         Self {
@@ -68,7 +77,7 @@ pub(crate) struct Sps {
     pub(crate) frame_mbs_only: bool,
     pub(crate) mb_adaptive_frame_field: bool,
     pub(crate) direct_8x8_inference: bool,
-    pub(crate) crop: [u32; 4], // left, right, top, bottom in frame_crop_*_offset units
+    pub(crate) crop: Crop,
     pub(crate) vui: Option<Vui>,
 }
 
@@ -113,26 +122,35 @@ impl Sps {
             self.chroma_format_idc
         }
     }
-    /// Cropped output rectangle (x, y, w, h) in luma samples, equations 7-19 .. 7-22.
-    pub(crate) fn crop_rect(&self) -> (u32, u32, u32, u32) {
+    fn read_crop(&self, r: &mut BitReader<'_>) -> R<Crop> {
+        let width = self.pic_width_in_mbs * 16;
+        let height = self.frame_height_in_mbs() * 16;
+        if !r.bit() {
+            return Ok(Crop {
+                width,
+                height,
+                ..Crop::default()
+            });
+        }
+        // CropUnitX and CropUnitY (7-19 to 7-22).
         let (sub_w, sub_h) = match self.chroma_array_type() {
-            0 => (1, 1),
             1 => (2, 2),
             2 => (2, 1),
             _ => (1, 1),
         };
-        let crop_unit_x = sub_w;
-        let crop_unit_y = sub_h * (2 - self.frame_mbs_only as u32);
-        let w = self.pic_width_in_mbs * 16;
-        let h = self.frame_height_in_mbs() * 16;
-        let x0 = crop_unit_x * self.crop[0];
-        let x1 = w.saturating_sub(crop_unit_x * self.crop[1]);
-        let y0 = crop_unit_y * self.crop[2];
-        let y1 = h.saturating_sub(crop_unit_y * self.crop[3]);
-        if x1 <= x0 || y1 <= y0 {
-            return (0, 0, w, h);
+        let unit_y = sub_h * (2 - self.frame_mbs_only as u32);
+        let [left, right, top, bottom] = std::array::from_fn(|_| r.ue());
+        let horizontal = left.saturating_add(right);
+        let vertical = top.saturating_add(bottom);
+        if horizontal >= width / sub_w || vertical >= height / unit_y {
+            return Err(inval("frame cropping offsets"));
         }
-        (x0, y0, x1 - x0, y1 - y0)
+        Ok(Crop {
+            left: left * sub_w,
+            top: top * unit_y,
+            width: width - horizontal * sub_w,
+            height: height - vertical * unit_y,
+        })
     }
     pub(crate) fn max_frame_num(&self) -> u32 {
         1 << self.log2_max_frame_num
@@ -358,7 +376,7 @@ pub(crate) fn parse_sps(r: &mut BitReader<'_>) -> R<Sps> {
         frame_mbs_only: true,
         mb_adaptive_frame_field: false,
         direct_8x8_inference: false,
-        crop: [0; 4],
+        crop: Crop::default(),
         vui: None,
     };
     if matches!(
@@ -423,23 +441,20 @@ pub(crate) fn parse_sps(r: &mut BitReader<'_>) -> R<Sps> {
         return Err(inval("max_num_ref_frames"));
     }
     sps.gaps_in_frame_num_allowed = r.bit();
-    sps.pic_width_in_mbs = r.ue().wrapping_add(1);
-    sps.pic_height_in_map_units = r.ue().wrapping_add(1);
+    sps.pic_width_in_mbs = r.ue().saturating_add(1);
+    sps.pic_height_in_map_units = r.ue().saturating_add(1);
     sps.frame_mbs_only = r.bit();
     if !sps.frame_mbs_only {
         sps.mb_adaptive_frame_field = r.bit();
     }
     sps.direct_8x8_inference = r.bit();
-    if r.bit() {
-        for c in &mut sps.crop {
-            *c = r.ue();
-        }
+    let max_map_units = if sps.frame_mbs_only { 1024 } else { 512 };
+    if sps.pic_width_in_mbs > 1024 || sps.pic_height_in_map_units > max_map_units {
+        return Err(DecodeError::Policy("picture dimensions"));
     }
+    sps.crop = sps.read_crop(r)?;
     if r.bit() {
         sps.vui = Some(parse_vui(r)?);
-    }
-    if sps.pic_width_in_mbs > 1024 || sps.frame_height_in_mbs() > 1024 {
-        return Err(DecodeError::Policy("picture dimensions"));
     }
     Ok(sps)
 }

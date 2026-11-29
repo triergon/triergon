@@ -65,6 +65,8 @@ The `decode_h264` example writes raw yuv420p and one JSON line per picture.
 
 ## Behaviour and limits
 
+- Sequence parameter sets are refused when frame cropping offsets leave no visible
+  samples along either axis (§7.4.2.1.1).
 - `Picture` carries cropped `width`/`height`, three `Plane`s that share the decoder's
   frame buffer (no copy; `row(y)`, `data()`, `raw()`), `bit_depth`, `pts`, `poc`, `sar`,
   `colour` and `interlaced`. Each picture keeps the timestamp of the access unit that

@@ -16,7 +16,7 @@ mod cabac;
 mod cavlc;
 mod deblock;
 mod dpb;
-/// Stream feature inspection for classifying conformance vectors (research tooling).
+/// Stream features used to classify conformance vectors.
 #[cfg(feature = "inspect")]
 pub mod inspect;
 mod inter;
@@ -741,7 +741,7 @@ impl Decoder {
             fs.idr = sh.is_idr();
             let vui = sps.vui.unwrap_or_else(Vui::inferred);
             fs.info = OutputInfo {
-                crop: sps.crop_rect(),
+                crop: sps.crop,
                 sar: vui.sar,
                 colour: ColourDescription {
                     primaries: vui.colour_primaries,

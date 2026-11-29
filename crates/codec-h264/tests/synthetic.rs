@@ -49,6 +49,28 @@ const SPS: [u8; 6] = [0x67, 66, 0, 30, 0xda, 0x79];
 const PPS: [u8; 4] = [0x68, 0xce, 0x38, 0x80];
 
 #[test]
+fn cropping_offsets_must_leave_samples_inside_the_frame() {
+    let mut decoder = Decoder::new();
+    // One 4:2:0 macroblock with left/right offsets of 7/0, 7/1, and 2^31/0.
+    assert!(
+        decoder
+            .send_nal(&[0x67, 0x42, 0, 0x1e, 0xda, 0x7c, 0x47, 0x40], None)
+            .is_ok()
+    );
+    for nal in [
+        &[0x67, 0x42, 0, 0x1e, 0xda, 0x7c, 0x42, 0xd0][..],
+        &[
+            0x67, 0x42, 0, 0x1e, 0xda, 0x7c, 0, 0, 3, 0, 4, 0, 0, 3, 0, 0x0f, 0x40,
+        ],
+    ] {
+        assert_eq!(
+            decoder.send_nal(nal, None),
+            Err(DecodeError::Invalid("frame cropping offsets"))
+        );
+    }
+}
+
+#[test]
 fn the_parameter_sets_of_these_tests_are_valid() {
     let mut decoder = Decoder::new();
     assert!(decoder.send_nal(&SPS, None).is_ok());

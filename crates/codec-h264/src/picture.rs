@@ -266,7 +266,7 @@ pub(crate) enum Coding {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct OutputInfo {
-    pub(crate) crop: (u32, u32, u32, u32),
+    pub(crate) crop: crate::ps::Crop,
     pub(crate) sar: (u32, u32),
     pub(crate) colour: crate::ColourDescription,
 }
