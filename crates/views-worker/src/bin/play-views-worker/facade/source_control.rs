@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
-use triergon::source::Provide;
+use triergon::source::InputReceiver;
 use triergon::{
     AnyReader, Budget, ContainerReader, Error, InputRequest, SourceCapabilities, SourceFailure,
     SourceFormat, SourceId, Step, WorkBudget,

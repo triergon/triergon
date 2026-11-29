@@ -7,7 +7,7 @@
 //! [`RandomAccess::Unknown`] unless the source or a documented rule supplies
 //! it. No value is a sentinel. A specification default is marked as one by its
 //! [`Origin`].
-use crate::source::Provide;
+use crate::source::InputReceiver;
 use crate::{
     Backpressure, InputRequest, Result, SourceCapabilities, Step, Time, TimeBase, WorkBudget,
 };
@@ -340,7 +340,7 @@ pub type ReaderStep<R> =
 /// The one resumable reader interface. Readers are concrete types used through
 /// generics or one closed enum at the consumer boundary; there is no registry
 /// and no dynamic dispatch on the packet path.
-pub trait ContainerReader: Provide {
+pub trait ContainerReader: InputReceiver {
     /// The reader's packet.
     type Packet: PacketInfo;
     /// The reader's track. `dyn TrackInfo` for a closed enum over several

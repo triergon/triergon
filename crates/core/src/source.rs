@@ -1,6 +1,6 @@
 //! The caller-owned source protocol a player or probe drives without blocking: a
 //! [`Source`] answers an [`InputRequest`] at once with a [`SourceReply`], which
-//! [`SourceReply::provide_to`] hands to whatever asked ([`Provide`]). A
+//! [`SourceReply::provide_to`] hands to whatever asked ([`InputReceiver`]). A
 //! [`SourceOwner`] aborts and closes a source exactly once, and [`ByteSource`] serves
 //! immutable local bytes. HTTP, authentication and retries stay outside.
 use crate::container::{ContainerReader, ReaderStep, SeekRequest};
@@ -57,9 +57,8 @@ pub enum SourceReply {
     Pending,
 }
 
-/// What takes a source's replies: an [`InputCursor`], or a reader that answers its own
-/// input requests.
-pub trait Provide {
+/// An [`InputCursor`] or reader that accepts replies to its input requests.
+pub trait InputReceiver {
     /// Answers the last request with `window`.
     fn provide(&mut self, window: &InputWindow) -> Result<()>;
     /// Answers it with the end of the source.
@@ -68,7 +67,7 @@ pub trait Provide {
     fn fail(&mut self, source: SourceId, token: InputToken, failure: SourceFailure) -> Result<()>;
 }
 
-impl Provide for InputCursor {
+impl InputReceiver for InputCursor {
     #[inline]
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         InputCursor::provide(self, window)
@@ -86,7 +85,7 @@ impl Provide for InputCursor {
 impl SourceReply {
     /// Hands the reply to `input`, and returns whether it made progress: `false` for
     /// `Pending` or empty data. A failure reply fails with `Transport` or `Cancelled`.
-    pub fn provide_to<P: Provide + ?Sized>(&self, input: &mut P) -> Result<bool> {
+    pub fn provide_to<P: InputReceiver + ?Sized>(&self, input: &mut P) -> Result<bool> {
         match self {
             Self::Pending => Ok(false),
             Self::Data(window) => {

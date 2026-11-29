@@ -3,7 +3,7 @@
 use crate::{Result, SeekIntent, TrackKey};
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{MediaKind, TrackInfo};
-use triergon_core::source::Provide;
+use triergon_core::source::InputReceiver;
 use triergon_core::{
     Backpressure, Error, InputToken, InputWindow, SourceFailure, SourceId, Step, WorkBudget,
 };
@@ -89,7 +89,7 @@ impl MkvEngine {
     }
 }
 
-impl Provide for MkvEngine {
+impl InputReceiver for MkvEngine {
     #[inline]
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         self.reader.provide(window)

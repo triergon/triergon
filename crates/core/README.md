@@ -60,7 +60,7 @@ assert_eq!(base.rescale(183_003, TimeBase::MILLISECONDS, Rounding::Floor)?, 2033
 | Time | `Time` (reduced `i128`/`u128` seconds), `TimeBase` (reduced positive `u64` ratio), `TickScale`, `Rounding` |
 | Storage | `Budget`, `Reservation`, `Charged<T>`, `Bytes`, `BytesWriter`, `BudgetVec<T>`, `BudgetVecIntoIter`, `BytesView`, `OwnedInputBytes`, `ByteStorageAddress` |
 | Input | `InputCursor`, `InputRequest`, `InputWindow`, `InputToken`, `SourceId`, `SourceCapabilities`, `SourceLocation`, `SourceFailure` |
-| Sources | module `source`: `Source` (a caller's transport, polled without blocking), `SourceReader` (drives a container reader), `SourceReply` and `provide_to`, `Provide` (what takes replies: `InputCursor` or a reader), `SourceOwner`, `ByteSource` |
+| Sources | module `source`: `Source` (a caller's transport, polled without blocking), `SourceReader` (drives a container reader), `SourceReply` and `provide_to`, `InputReceiver` (what takes replies: `InputCursor` or a reader), `SourceOwner`, `ByteSource` |
 | Source signatures | Module `signature` exposes the EBML and Ogg markers, the opening box type and the three sync bytes for each transport packet spacing. Each caller chooses its accepted boxes, how to resolve ambiguous transport and whether four-byte audio markers request a fifth byte. |
 | Steps | `Step<T, B>`, `Backpressure` |
 | Blocking I/O | module `blocking`: `Blocking` drives a `ContainerReader` from a `std::io::Read` (and `Seek`) source, `Feed` supplies an `InputCursor`, `SINGLE_SOURCE` identifies the source in a single-source opener, `seekable_capabilities` finds the length |
@@ -173,7 +173,7 @@ type.
 | `ColourDescription` | ITU-T H.273 primaries, transfer, matrix and `ColourRange`, chroma siting, `MasteringDisplay` (SMPTE ST 2086), `ContentLight` (CTA-861.3) |
 | `Sourced<T>`, `Origin` | a value with its provenance: `Container`, `Bitstream` or `SpecificationDefault` |
 
-A `ContainerReader` implements `source::Provide`. Import that trait to call
+A `ContainerReader` implements `source::InputReceiver`. Import that trait to call
 `provide`, `finish` or `fail` directly on a concrete reader. A `SourceReply`
 can answer any reader through `provide_to`.
 

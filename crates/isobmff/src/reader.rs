@@ -841,7 +841,7 @@ impl Seeking {
     }
 }
 
-impl triergon_core::source::Provide for Reader {
+impl triergon_core::source::InputReceiver for Reader {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         self.input.provide(window)
     }

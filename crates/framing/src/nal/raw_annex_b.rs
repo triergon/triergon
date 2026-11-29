@@ -563,7 +563,7 @@ impl RawAnnexBReader {
     }
 }
 
-impl triergon_core::source::Provide for RawAnnexBReader {
+impl triergon_core::source::InputReceiver for RawAnnexBReader {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         RawAnnexBReader::provide(self, window)
     }

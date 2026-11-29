@@ -1357,7 +1357,7 @@ impl<F: Format> Reader<F> {
     }
 }
 
-impl<F: Format> triergon_core::source::Provide for Reader<F> {
+impl<F: Format> triergon_core::source::InputReceiver for Reader<F> {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         self.input.cursor_mut().provide(window)
     }

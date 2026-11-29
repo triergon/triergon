@@ -80,7 +80,7 @@ cargo run -p triergon --features codecs,render --example play -- \
 
 For caller-driven input, use `AnyReader::open` with the source prefix and
 capabilities, or `AnyReader::of` with a format already selected by `probe`.
-Use `source::Provide` to answer the ranges requested by `ContainerReader::step`. After
+Use `source::InputReceiver` to answer the ranges requested by `ContainerReader::step`. After
 `reader.request_seek(SeekRequest { track, target, policy })`, the reader delivers
 `Event::Seek(SeekReceipt)` before the next packet.
 

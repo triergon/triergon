@@ -38,7 +38,7 @@ Read every packet through the neutral container reader:
 ```rust
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{ContainerReader, Event, PacketInfo};
-use triergon_core::source::Provide;
+use triergon_core::source::InputReceiver;
 use triergon_core::{Budget, Bytes, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget};
 use triergon_isobmff::{Reader, ReaderLimits};
 

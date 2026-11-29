@@ -4,7 +4,7 @@ use triergon_core::blocking::Blocking;
 use triergon_core::container::{
     ContainerReader, PacketInfo, RandomAccess, ReaderStep, SeekRequest, TrackId, TrackInfo,
 };
-use triergon_core::source::Provide;
+use triergon_core::source::InputReceiver;
 use triergon_core::{
     Budget, Error, InputCursor, InputRequest, InputToken, InputWindow, Result, SourceCapabilities,
     SourceFailure, SourceId, Step, TimeBase, WorkBudget,
@@ -71,7 +71,7 @@ impl ContainerReader for NeedsRange {
     }
 }
 
-impl Provide for NeedsRange {
+impl InputReceiver for NeedsRange {
     fn provide(&mut self, _: &InputWindow) -> Result<()> {
         unreachable!()
     }

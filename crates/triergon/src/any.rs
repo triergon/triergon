@@ -14,7 +14,7 @@ use triergon_core::container::{
     ContainerReader, Event, PacketInfo, RandomAccess, ReaderStep, SeekRequest, TrackId, TrackInfo,
     Trim,
 };
-use triergon_core::source::Provide;
+use triergon_core::source::InputReceiver;
 use triergon_core::{
     Budget, Error, InputRequest, InputToken, InputWindow, Result, SourceCapabilities,
     SourceFailure, SourceId, Step, TimeBase, WorkBudget,
@@ -317,7 +317,7 @@ impl PacketInfo for AnyPacket {
     }
 }
 
-impl Provide for AnyReader {
+impl InputReceiver for AnyReader {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         each!(self, r => r.provide(window))
     }

@@ -262,7 +262,7 @@ pub enum ReaderEvent {
     Document(SharedDocument),
 }
 
-impl triergon_core::source::Provide for Reader {
+impl triergon_core::source::InputReceiver for Reader {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         Reader::provide(self, window)
     }

@@ -281,7 +281,7 @@ impl ContinuityReader {
     }
 }
 
-impl triergon_core::source::Provide for ContinuityReader {
+impl triergon_core::source::InputReceiver for ContinuityReader {
     fn provide(&mut self, window: &InputWindow) -> Result<()> {
         self.reader.provide(window)
     }
