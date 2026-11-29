@@ -365,15 +365,7 @@ impl TransportStream {
             }
             Route::Clock | Route::Ignore => Ok(true),
         };
-        match result {
-            Ok(true) => {
-                self.set_stage(Stage::Release);
-                Ok(None)
-            }
-            Ok(false) => Ok(None),
-            Err(error) if retryable(error) => Err(error),
-            Err(error) => Ok(Some(self.discard_faulted_route(error))),
-        }
+        self.finish_drain(result)
     }
 
     /// The assemble stage on the PAT or PMT route.
@@ -400,6 +392,10 @@ impl TransportStream {
             AssemblyStep::Yield => false,
             _ => true,
         });
+        self.finish_drain(result)
+    }
+    #[inline]
+    fn finish_drain(&mut self, result: Result<bool>) -> Result<Option<TraceEvent>> {
         match result {
             Ok(true) => {
                 self.set_stage(Stage::Release);
