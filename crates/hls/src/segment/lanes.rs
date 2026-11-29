@@ -56,7 +56,7 @@ impl LaneAssembler for AvcTsReader {
     }
 
     fn push(&mut self, packet: &mut Option<DemuxPacket>, clock: DemuxTimeView) -> Result<bool> {
-        Self::push(self, packet, clock)
+        Self::push(self, packet, &clock)
     }
 
     fn finish(&mut self) {
@@ -88,7 +88,7 @@ impl LaneAssembler for HlsAac {
     }
 
     fn push(&mut self, packet: &mut Option<DemuxPacket>, clock: DemuxTimeView) -> Result<bool> {
-        Self::push(self, packet, clock)
+        Self::push(self, packet, &clock)
     }
 
     fn finish(&mut self) {
@@ -202,7 +202,7 @@ impl LaneAssembler for VideoAssembler {
 
     fn push(&mut self, packet: &mut Option<DemuxPacket>, clock: DemuxTimeView) -> Result<bool> {
         match self {
-            Self::Avc(reader) => reader.push(packet, clock),
+            Self::Avc(reader) => reader.push(packet, &clock),
             Self::Hevc(reader) => reader.push(packet, clock),
         }
     }
@@ -289,7 +289,7 @@ impl LaneAssembler for AudioAssembler {
 
     fn push(&mut self, packet: &mut Option<DemuxPacket>, clock: DemuxTimeView) -> Result<bool> {
         match self {
-            Self::Aac(reader) => reader.push(packet, clock),
+            Self::Aac(reader) => reader.push(packet, &clock),
             Self::Dolby(reader) => reader.push(packet, clock),
         }
     }

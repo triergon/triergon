@@ -12,9 +12,7 @@ use triergon_mpegts::compat::pes::Carriage;
 use triergon_mpegts::compat::pes::{PesInput, SpentLists};
 use triergon_mpegts::{
     AssemblyStep,
-    compat::pes::{
-        CompactDemuxPacket, DemuxPacket, DemuxTimeView, PayloadCursor, RegisteredCarriage,
-    },
+    compat::pes::{DemuxTimeView, PayloadCursor, RegisteredCarriage},
     transport::pid,
 };
 use triergon_playback::TrackKey;
@@ -218,25 +216,8 @@ impl HlsAac {
     /// Takes the PES from the mailbox only on acceptance. Returns `false` for an
     /// empty mailbox or while a previous PES is pending. Drain to `NeedPayload`
     /// before retrying an occupied mailbox.
-    pub fn push(
-        &mut self,
-        mailbox: &mut Option<DemuxPacket>,
-        clock: DemuxTimeView,
-    ) -> Result<bool> {
-        self.push_packet(mailbox, &clock)
-    }
-
-    /// Offers a PES through logical carrier ranges. Uses the same admission checks
-    /// and mailbox rules as [`Self::push`].
-    pub fn push_compact(
-        &mut self,
-        mailbox: &mut Option<CompactDemuxPacket>,
-        clock: &DemuxTimeView,
-    ) -> Result<bool> {
-        self.push_packet(mailbox, clock)
-    }
-
-    pub(crate) fn push_packet<P: PesInput>(
+    /// The mailbox may hold a PES with owned spans or a compact carrier payload.
+    pub fn push<P: PesInput>(
         &mut self,
         mailbox: &mut Option<P>,
         clock: &DemuxTimeView,
@@ -539,6 +520,7 @@ mod tests {
     use crate::pes_fixture::{self, PesFixture};
     use triergon_core::SourceId;
     use triergon_mpegts::compat::pes::DemuxPayloadKind;
+    use triergon_mpegts::compat::pes::{CompactDemuxPacket, DemuxPacket};
     use triergon_mpegts::pes::stream_id;
     use triergon_mpegts::{
         ParseLimits, SourceEpochs,
@@ -621,9 +603,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                wrong_track
-                    .push_packet(&mut packet, &wrong_clock)
-                    .unwrap_err(),
+                wrong_track.push(&mut packet, &wrong_clock).unwrap_err(),
                 Error::Invalid("HLS AAC PES track or configuration")
             );
             assert!(packet.is_some());
@@ -631,12 +611,12 @@ mod tests {
 
             let mut reader = HlsAac::new(pool, CONFIG, MAXIMUM_ADTS_BYTES).unwrap();
             assert_eq!(
-                reader.push_packet(&mut packet, &wrong_clock).unwrap_err(),
+                reader.push(&mut packet, &wrong_clock).unwrap_err(),
                 Error::Invalid("HLS AAC clock does not describe this PES")
             );
             assert!(packet.is_some());
             assert_eq!(pool.used(), used);
-            assert!(reader.push_packet(&mut packet, &clock).unwrap());
+            assert!(reader.push(&mut packet, &clock).unwrap());
             assert!(packet.is_none());
             let mut frames = Vec::new();
             assert!(matches!(
@@ -748,7 +728,7 @@ mod tests {
         let parts: Vec<_> = wire.chunks(120).collect();
         let (mut packet, clock) = fragmented_packet(&mut fixture, &parts);
         let mut reader = reader(&fixture);
-        assert!(reader.push(&mut packet, clock).unwrap());
+        assert!(reader.push(&mut packet, &clock).unwrap());
         let (frames, spent) = collect(&mut reader, 4096);
         assert_eq!(frames.len(), 3);
         // Copy the whole PES, inspect and retire its five remaining spans,
@@ -785,7 +765,7 @@ mod tests {
         let parts: Vec<_> = wire.chunks(120).collect();
         let (mut packet, clock) = fragmented_packet(&mut fixture, &parts);
         let mut reader = reader(&fixture);
-        assert!(reader.push(&mut packet, clock).unwrap());
+        assert!(reader.push(&mut packet, &clock).unwrap());
         let cancel = AtomicBool::new(false);
         let required = wire.len() as u64 + 2 * 5 + 2;
         let mut work = WorkBudget::new(PREFIX_BYTES as u64 + 1 + required);
@@ -821,7 +801,7 @@ mod tests {
             let parts: Vec<_> = wire.chunks(120).collect();
             let (mut packet, clock) = fragmented_packet(&mut fixture, &parts);
             let mut reader = reader(&fixture);
-            assert!(reader.push(&mut packet, clock).unwrap());
+            assert!(reader.push(&mut packet, &clock).unwrap());
             let cancel = AtomicBool::new(false);
             assert!(matches!(
                 reader.poll(&mut WorkBudget::new(8), &cancel).unwrap(),
@@ -937,7 +917,7 @@ mod tests {
                 packet.spans.try_push(tail.spans.pop().unwrap()).unwrap();
             }
             let mut reader = reader(&fixture);
-            assert!(reader.push(&mut packet, clock).unwrap());
+            assert!(reader.push(&mut packet, &clock).unwrap());
             let cancel = AtomicBool::new(false);
             let mut work = WorkBudget::new(128);
             let AssemblyStep::Output(output) = reader.poll(&mut work, &cancel).unwrap() else {
@@ -965,7 +945,7 @@ mod tests {
             let parts: Vec<_> = wire.chunks(120).collect();
             let (mut packet, clock) = fragmented_packet(&mut fixture, &parts);
             let mut reader = HlsAac::new(&fixture.pool, CONFIG, maximum).unwrap();
-            assert!(reader.push(&mut packet, clock).unwrap());
+            assert!(reader.push(&mut packet, &clock).unwrap());
             let (frames, spent) = collect(&mut reader, quantum);
             // With a 240-byte bound only the last frame's tail can join: its
             // copy and four setup/metadata units replace one span boundary.
@@ -990,14 +970,14 @@ mod tests {
         let wire = [&F48[..], &F48[..], &F48[..5]].concat();
         let (mut packet, clock) = fragmented_packet(&mut fixture, &[&wire[..8], &wire[8..]]);
         let mut reader = reader(&fixture);
-        assert!(reader.push(&mut packet, clock).unwrap());
+        assert!(reader.push(&mut packet, &clock).unwrap());
         let (mut frames, _) = collect(&mut reader, 4096);
         assert_eq!(frames.len(), 2);
         assert!(frames[0].bytes.shares_storage_with(&frames[1].bytes));
         assert_eq!(reader.prefix_used, 5);
         let (mut packet, clock) =
             fixture.chunk(&[&F48[5..], &F48[..]].concat(), 180_000, Some(179_000));
-        assert!(reader.push(&mut packet, clock).unwrap());
+        assert!(reader.push(&mut packet, &clock).unwrap());
         frames.extend(collect(&mut reader, 4096).0);
         assert_eq!(frames.len(), 4);
         for output in &frames {
@@ -1019,7 +999,7 @@ mod tests {
             .backing_bytes()
             .clone();
         let mut reader = HlsAac::new(&fixture.pool, CONFIG, backing.retained_capacity()).unwrap();
-        assert!(reader.push(&mut packet, clock).unwrap());
+        assert!(reader.push(&mut packet, &clock).unwrap());
         let pressure = fixture.pool.reserve(fixture.pool.available()).unwrap();
         let cancel = AtomicBool::new(false);
         let mut frames = Vec::new();
@@ -1062,7 +1042,7 @@ mod tests {
                 .backing_bytes()
                 .clone();
             let mut reader = HlsAac::new(&fixture.pool, CONFIG, maximum).unwrap();
-            assert!(reader.push(&mut packet, clock).unwrap());
+            assert!(reader.push(&mut packet, &clock).unwrap());
             let cancel = AtomicBool::new(false);
             let mut work = WorkBudget::new(units);
             let step = reader.poll(&mut work, &cancel).unwrap();
@@ -1095,7 +1075,7 @@ mod tests {
         // begins with a different complete ADTS frame.
         let prefix = [0xff, 0xf1, 0x4c, 0x40, 1];
         let (mut first, clock) = fixture.chunk(&prefix, 90_000, None);
-        assert!(reader.push(&mut first, clock).unwrap());
+        assert!(reader.push(&mut first, &clock).unwrap());
         let cancel = AtomicBool::new(false);
         assert!(matches!(
             reader.poll(&mut WorkBudget::new(64), &cancel).unwrap(),
@@ -1105,7 +1085,7 @@ mod tests {
         let backing = second.as_ref().unwrap().spans.as_slice()[0]
             .backing_bytes()
             .clone();
-        assert!(reader.push(&mut second, clock).unwrap());
+        assert!(reader.push(&mut second, &clock).unwrap());
         let AssemblyStep::Output(frame) = reader.poll(&mut WorkBudget::new(64), &cancel).unwrap()
         else {
             panic!("split prefix must complete its original frame");
@@ -1121,7 +1101,7 @@ mod tests {
         let mut fixture = aac_fixture();
         let mut reader = HlsAac::new(&fixture.pool, CONFIG, F44_CRC.len() - 1).unwrap();
         let (mut packet, clock) = fixture.chunk(&F44_CRC, 90_000, None);
-        assert!(reader.push(&mut packet, clock).unwrap());
+        assert!(reader.push(&mut packet, &clock).unwrap());
         let mut work = WorkBudget::new(64);
         assert_eq!(
             reader.poll(&mut work, &AtomicBool::new(false)).unwrap_err(),
@@ -1143,9 +1123,9 @@ mod tests {
             180_000,
             Some(179_000),
         );
-        assert!(reader.push(&mut first, clock_a).unwrap());
+        assert!(reader.push(&mut first, &clock_a).unwrap());
         assert!(first.is_none());
-        assert!(!reader.push(&mut second, clock_b).unwrap());
+        assert!(!reader.push(&mut second, &clock_b).unwrap());
         assert!(second.is_some());
         let mut out = Vec::new();
         assert!(matches!(
@@ -1153,7 +1133,7 @@ mod tests {
             AssemblyStep::NeedPayload
         ));
         assert_eq!(out.len(), 1);
-        assert!(reader.push(&mut second, clock_b).unwrap());
+        assert!(reader.push(&mut second, &clock_b).unwrap());
         reader.finish();
         assert!(matches!(
             drain(&mut reader, &mut out),
@@ -1184,7 +1164,7 @@ mod tests {
         let mut out = Vec::new();
         for (part, pts) in [(&F48[..8], 90_000), (&F48[8..], 180_000)] {
             let (mut packet, clock) = fixture.chunk(part, pts, None);
-            assert!(reader.push(&mut packet, clock).unwrap());
+            assert!(reader.push(&mut packet, &clock).unwrap());
             assert!(matches!(
                 drain(&mut reader, &mut out),
                 AssemblyStep::NeedPayload
@@ -1197,7 +1177,7 @@ mod tests {
         headerless.time_header_applies = false;
         headerless.payload_kind = DemuxPayloadKind::HeaderlessContinuation;
         let absent = fixture.project(None, &mut WorkBudget::new(1), &AtomicBool::new(false));
-        assert!(reader.push(&mut packet, absent).unwrap());
+        assert!(reader.push(&mut packet, &absent).unwrap());
         reader.finish();
         assert!(matches!(
             drain(&mut reader, &mut out),
@@ -1223,7 +1203,7 @@ mod tests {
         head.payload_len += tail.payload_len;
         head.spans.try_push(tail.spans.pop().unwrap()).unwrap();
         drop(tail);
-        assert!(reader.push(&mut packet, clock).unwrap());
+        assert!(reader.push(&mut packet, &clock).unwrap());
 
         let cancel = AtomicBool::new(false);
         let mut work = WorkBudget::new(10);
@@ -1271,7 +1251,7 @@ mod tests {
                 head.payload_len += tail.payload_len;
             }
             head.spans.try_push(tail.spans.pop().unwrap()).unwrap();
-            assert!(reader.push(&mut packet, clock).unwrap());
+            assert!(reader.push(&mut packet, &clock).unwrap());
 
             let cancel = AtomicBool::new(false);
             let mut work = WorkBudget::new(64);
@@ -1288,7 +1268,7 @@ mod tests {
         let mut fixture = aac_fixture();
         let mut reader = reader(&fixture);
         let (mut packet, clock) = fixture.chunk(&F48, 90_000, None);
-        assert!(reader.push(&mut packet, clock).unwrap());
+        assert!(reader.push(&mut packet, &clock).unwrap());
         let cancel = AtomicBool::new(false);
         assert!(matches!(
             reader.poll(&mut WorkBudget::new(0), &cancel).unwrap(),
@@ -1338,7 +1318,7 @@ mod tests {
             let mut fixture = aac_fixture();
             let mut reader = reader(&fixture);
             let (mut packet, clock) = fixture.chunk(bytes, 90_000, None);
-            assert!(reader.push(&mut packet, clock).unwrap());
+            assert!(reader.push(&mut packet, &clock).unwrap());
             reader.finish();
             let cancel = AtomicBool::new(false);
             assert_eq!(
@@ -1353,7 +1333,7 @@ mod tests {
         let mut fixture = aac_fixture();
         let mut reader = reader(&fixture);
         let (mut packet, clock) = fixture.chunk(&F48, 90_000, None);
-        assert!(reader.push(&mut packet, clock).unwrap());
+        assert!(reader.push(&mut packet, &clock).unwrap());
         assert!(matches!(
             reader
                 .poll(&mut WorkBudget::new(3), &AtomicBool::new(false))

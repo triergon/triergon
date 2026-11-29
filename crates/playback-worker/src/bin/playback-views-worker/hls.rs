@@ -629,12 +629,12 @@ fn compact(input: InputCursor, read: &ReadBody<'_>, trace: bool) -> Result<Total
                 let mut packet = Some(packet);
                 if let Some((key, reader)) = avc.as_mut()
                     && *key == track
-                    && reader.push_compact(&mut packet, &clock)?
+                    && reader.push(&mut packet, &clock)?
                 {
                     drain(reader, avc_step, read.cancel, &mut pictures, false, "AVC")?;
                 } else if let Some((key, reader)) = aac.as_mut()
                     && *key == track
-                    && reader.push_compact(&mut packet, &clock)?
+                    && reader.push(&mut packet, &clock)?
                 {
                     drain(reader, aac_step, read.cancel, &mut frames, false, "AAC")?;
                 } else {

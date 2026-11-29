@@ -204,11 +204,11 @@ fn check_segment(raw: &[u8], expected: &str, service: u16, raster: AvcRaster) {
                         let mut mailbox = Some(packet);
                         if is_video {
                             let reader = video.as_mut().expect("AVC announced before its PES");
-                            assert!(reader.push(&mut mailbox, clock).unwrap());
+                            assert!(reader.push(&mut mailbox, &clock).unwrap());
                             drain_video(reader, &mut video_rows, work, false, raster);
                         } else {
                             let reader = audio.as_mut().expect("AAC announced before its PES");
-                            assert!(reader.push(&mut mailbox, clock).unwrap());
+                            assert!(reader.push(&mut mailbox, &clock).unwrap());
                             drain_audio(reader, &mut audio_frames, work, false);
                         }
                         assert!(mailbox.is_none());

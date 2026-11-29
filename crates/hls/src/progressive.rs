@@ -399,7 +399,7 @@ impl<S: Source> TsProgressiveReader<S> {
                 .video
                 .as_mut()
                 .ok_or(Error::Invalid("missing AVC configuration"))?;
-            if !video.push_packet(mailbox, clock)? {
+            if !video.push(mailbox, clock)? {
                 return Err(Error::Invalid("progressive AVC mailbox is busy"));
             }
             self.phase = Phase::Video;
@@ -408,7 +408,7 @@ impl<S: Source> TsProgressiveReader<S> {
                 .audio
                 .as_mut()
                 .ok_or(Error::Invalid("missing AAC configuration"))?;
-            if !audio.push_packet(mailbox, clock)? {
+            if !audio.push(mailbox, clock)? {
                 return Err(Error::Invalid("progressive AAC mailbox is busy"));
             }
             self.phase = Phase::Audio;

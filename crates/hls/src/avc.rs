@@ -12,9 +12,7 @@ use triergon_framing::{
 };
 use triergon_mpegts::AssemblyStep;
 use triergon_mpegts::compat::pes::Carriage;
-use triergon_mpegts::compat::pes::{
-    CompactDemuxPacket, DemuxPacket, DemuxTimeView, PayloadCursor, RegisteredCarriage,
-};
+use triergon_mpegts::compat::pes::{DemuxTimeView, PayloadCursor, RegisteredCarriage};
 use triergon_mpegts::compat::pes::{PesInput, SpentLists};
 use triergon_mpegts::transport::pid;
 use triergon_playback::TrackKey;
@@ -319,25 +317,8 @@ impl AvcTsReader {
     /// Takes the PES from the mailbox only on acceptance. Returns `false` for an
     /// empty mailbox or while a previous PES is pending. Drain to `NeedPayload`
     /// before retrying an occupied mailbox.
-    pub fn push(
-        &mut self,
-        mailbox: &mut Option<DemuxPacket>,
-        clock: DemuxTimeView,
-    ) -> Result<bool> {
-        self.push_packet(mailbox, &clock)
-    }
-
-    /// Offers a PES through logical carrier ranges. Uses the same admission checks
-    /// and mailbox rules as [`Self::push`].
-    pub fn push_compact(
-        &mut self,
-        mailbox: &mut Option<CompactDemuxPacket>,
-        clock: &DemuxTimeView,
-    ) -> Result<bool> {
-        self.push_packet(mailbox, clock)
-    }
-
-    pub(crate) fn push_packet<P: PesInput>(
+    /// The mailbox may hold a PES with owned spans or a compact carrier payload.
+    pub fn push<P: PesInput>(
         &mut self,
         mailbox: &mut Option<P>,
         clock: &DemuxTimeView,

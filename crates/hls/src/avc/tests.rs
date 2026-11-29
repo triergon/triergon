@@ -66,7 +66,7 @@ fn push_span(reader: &mut AvcTsReader, bytes: &[u8]) {
     .unwrap();
     let (mut packet, clock) =
         PesFixture::new(reader.pool.clone(), scope, observer).packet(bytes, None, None);
-    assert!(reader.push(&mut packet, clock).unwrap());
+    assert!(reader.push(&mut packet, &clock).unwrap());
 }
 
 fn drain(reader: &mut AvcTsReader, out: &mut Vec<AvcTsAccessUnit>) {

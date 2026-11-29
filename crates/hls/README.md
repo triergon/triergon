@@ -118,9 +118,10 @@ Input requests prefer a TS188 boundary within the cursor's window limit. Short
 replies continue through the ordinary packet carry path.
 On 64-bit targets, several carriers in a progressive PES packet can share an
 allocation. An AAC frame that borrows those bytes keeps the full allocation
-charged while you hold it. The standalone AVC and AAC readers accept both
-`CompactDemuxPacket` through `push_compact` and ordinary PES packets through
-`push`, with the same track, configuration and clock checks.
+charged while you hold it. The standalone AVC and AAC `push` methods take a
+mailbox holding either `DemuxPacket` or `CompactDemuxPacket` and borrow its
+clock. Both representations use the same track, configuration and clock checks.
+Drain to `NeedPayload` before retrying a mailbox that was left occupied.
 
 **ADTS AAC.** Complete frames contained in one source span can share its charged
 backing storage when its capacity fits the configured maximum frame size. After
