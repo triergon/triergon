@@ -1,5 +1,5 @@
 //! The reader's step loop: polling the transport and admitting each source event to the lanes.
-use super::lane::{Lane, LaneStep, NoCause, PesRun, StorageScan};
+use super::lane::{FramedCopy, Lane, LaneStep, NoCause, PesRun, StorageScan};
 use super::model::{ClockContext, Shared};
 use super::{
     AccessUnit, EntityTransition, IncompleteVideo, Packet, Reader, ReaderEvent, SourceEvent,
@@ -12,7 +12,7 @@ use crate::stream::{CarrierObservation, FaultKind, TraceEvent, TransportStream};
 use crate::transport::ContinuityOutcome;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::container::{Event, ReaderStep, TrackId};
-use triergon_core::{BudgetVec, Error, Result, SourceLocation, Step, WorkBudget};
+use triergon_core::{Backpressure, BudgetVec, Error, Result, SourceLocation, Step, WorkBudget};
 
 /// A transport event on its way to the caller.
 #[expect(
@@ -57,6 +57,12 @@ pub(super) enum Admission {
         /// A drained lane holds an unfinished tail that needs a storage audit.
         deferred_fragment: bool,
     },
+    /// A final framed unit's copy was refused while draining at logical EOF.
+    FinalCopy {
+        index: usize,
+        deferred_fragment: bool,
+        pressure: Backpressure,
+    },
     /// Build or reuse the lane of stream `index` of `map`.
     Build { index: usize, map: SourceEvent },
     /// Publish an unframed run of lane `index` and restart the lane for a new PES run, then
@@ -88,6 +94,8 @@ pub(super) enum LaneWork {
     Unsupported(usize),
     /// Step this lane until it wants more payload.
     Step(usize),
+    /// A refused framed-unit copy must be classified before retrying it.
+    Copy { lane: usize, pressure: Backpressure },
 }
 
 /// What the step loop does next.
@@ -550,10 +558,21 @@ impl Reader {
             } => {
                 if *index < self.run.lanes.len() {
                     if matches!(source.event(), TraceEvent::Finished) {
-                        match self.lane_step(*index, true, work, cancel)? {
-                            LaneOutput::Ready(step) => return keep(Flow::Return(step)),
-                            LaneOutput::Deferred => *deferred_fragment = true,
-                            LaneOutput::Done => (),
+                        match self.lane_step(*index, true, work, cancel) {
+                            Ok(LaneOutput::Ready(step)) => return keep(Flow::Return(step)),
+                            Ok(LaneOutput::Deferred) => *deferred_fragment = true,
+                            Ok(LaneOutput::Done) => (),
+                            Err(Error::Backpressure(pressure))
+                                if self.run.lanes.as_slice()[*index].copies_framed_video() =>
+                            {
+                                *step = Admission::FinalCopy {
+                                    index: *index,
+                                    deferred_fragment: *deferred_fragment,
+                                    pressure,
+                                };
+                                return keep(Flow::Continue);
+                            }
+                            Err(error) => return Err(error),
                         }
                     } else {
                         if self.ends_unframed_run(*index, source) {
@@ -589,6 +608,22 @@ impl Reader {
                     Some(map) => Admission::Build { index: 0, map },
                     None => Admission::Publish { rebuilt: None },
                 };
+            }
+            Admission::FinalCopy {
+                index,
+                deferred_fragment,
+                pressure,
+            } => {
+                if let Err(error) = self.audit_framed_copy(Some(source), *pressure, work, cancel) {
+                    *step = Admission::DrainAll {
+                        index: *index,
+                        retained: 0,
+                        rebuild: None,
+                        deferred_fragment: *deferred_fragment,
+                    };
+                    return Err(error);
+                }
+                return yielded();
             }
             Admission::Build { index, map } => {
                 if *index < map.map().streams.len() {
@@ -968,7 +1003,7 @@ impl Reader {
     ) -> Result<Admitted> {
         let scan = match self.run.storage.take() {
             Some(scan) if scan.is_in_stream() => Some(scan),
-            _ => StorageScan::in_stream(self, cause)?,
+            _ => StorageScan::in_stream(self, Some(cause))?,
         };
         let Some(mut scan) = scan else {
             return Err(pressure);
@@ -979,6 +1014,40 @@ impl Reader {
         }
         self.run.lanes.as_mut_slice()[index].set_reader_storage(scan.bytes())?;
         Ok(Admitted::Kept(Flow::Continue))
+    }
+
+    /// Audits a refused copy at the instant the allocation failed. The work slot
+    /// holds the refusal until the audit can distinguish caller pressure from a limit.
+    #[cold]
+    #[inline(never)]
+    fn audit_framed_copy(
+        &mut self,
+        cause: Option<&SourceEvent>,
+        pressure: Backpressure,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let scan = match self.run.storage.take() {
+            Some(scan) if scan.is_in_stream() => Some(scan),
+            _ => StorageScan::in_stream(self, cause)?,
+        };
+        let Some(mut scan) = scan else {
+            return Err(Error::Backpressure(pressure));
+        };
+        if !scan.step(self, FramedCopy(cause), work, cancel)? {
+            self.run.storage = Some(scan);
+            return Ok(());
+        }
+        let required = scan
+            .bytes()
+            .checked_add(pressure.requested)
+            .ok_or(Error::Overflow)?;
+        let maximum = self.session.pool.limit();
+        Err(if required > maximum {
+            crate::limit(required, maximum)
+        } else {
+            Error::Backpressure(pressure)
+        })
     }
 
     /// Audits the storage the unfinished tail of lane `index` may use; `false` when the audit
@@ -1148,11 +1217,25 @@ impl Reader {
                     Ok(Flow::Return(step))
                 }
                 Ok(LaneOutput::Deferred | LaneOutput::Done) => Ok(Flow::Continue),
+                Err(Error::Backpressure(pressure))
+                    if self.run.lanes.as_slice()[lane].copies_framed_video() =>
+                {
+                    self.run.lane_work = LaneWork::Copy { lane, pressure };
+                    Ok(Flow::Continue)
+                }
                 Err(error) => {
                     self.run.lane_work = LaneWork::Step(lane);
                     Err(error)
                 }
             },
+            LaneWork::Copy { lane, pressure } => {
+                if let Err(error) = self.audit_framed_copy(None, pressure, work, cancel) {
+                    self.run.lane_work = LaneWork::Step(lane);
+                    return Err(error);
+                }
+                self.run.lane_work = LaneWork::Copy { lane, pressure };
+                Ok(Flow::Return(Step::Yield))
+            }
         }
     }
 

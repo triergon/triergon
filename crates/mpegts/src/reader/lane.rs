@@ -34,7 +34,7 @@ use std::{
     ops::Range,
     sync::atomic::{AtomicBool, Ordering},
 };
-pub(super) use storage::{NoCause, StorageScan};
+pub(super) use storage::{FramedCopy, NoCause, StorageScan};
 use triergon_core::container::CodecId;
 use triergon_core::{
     Budget, BudgetVec, Bytes, Charged, Error, InputRequest, InputWindow, Refused, Result,
@@ -45,7 +45,7 @@ use triergon_framing::{
     aac::{AacAdtsCarrierLimits, AacAdtsCarrierReader, AacAdtsStreamLimits, AacAdtsStreamReader},
     ac3::{Ac3FrameLimits, Ac3FrameReader, Ac3StreamSelection},
     dts,
-    nal::{Codec, RawAnnexBReader},
+    nal::{Codec, RawAccessUnit, RawAnnexBReader},
 };
 
 /// The access-unit reader of a lane's track.
@@ -460,6 +460,10 @@ pub(super) struct Lane {
 const _: () = assert!(size_of::<Lane>() == 2272 && align_of::<Lane>() == 16);
 
 impl Lane {
+    pub(super) fn copies_framed_video(&self) -> bool {
+        self.build.as_ref().and_then(Build::video_copy).is_some()
+    }
+
     pub(super) fn is_probing_dts(&self) -> bool {
         self.probe.is_some()
     }

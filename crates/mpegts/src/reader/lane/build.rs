@@ -42,6 +42,17 @@ pub(super) struct Build {
 }
 
 impl Build {
+    pub(super) fn video_copy(&self) -> Option<&RawAccessUnit> {
+        match &self.unit {
+            BuildUnit::Packet(AccessUnit::Video(unit)) if self.bytes.is_none() => Some(unit),
+            _ => None,
+        }
+    }
+
+    pub(super) fn copy_buffer_capacity(&self) -> usize {
+        self.buffer.capacity()
+    }
+
     pub(super) fn new(unit: AccessUnit, pool: &Budget, last_anchor: u64) -> Self {
         Self::with_unit(BuildUnit::Packet(unit), None, pool, last_anchor)
     }

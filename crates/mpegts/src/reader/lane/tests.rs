@@ -92,3 +92,74 @@ fn coalescing_freeze_and_packet_publication_retry_without_duplicate_bytes_or_ori
     }
     panic!("publication checkpoints not reached");
 }
+
+#[test]
+fn a_framed_copy_that_cannot_fit_beside_its_source_is_a_limit() {
+    fn at_copy(maximum: usize) -> (Reader, Budget, usize) {
+        let raw = include_bytes!("../../../../playback/tests/fixtures/hls/baseline-stereo.ts");
+        let pool = Budget::new(maximum).unwrap();
+        let mut reader = Reader::new(
+            &pool,
+            SourceId(302),
+            SourceCapabilities {
+                length: Some(raw.len() as u64),
+                random_access: false,
+            },
+            ReaderLimits::default(),
+            188,
+        )
+        .unwrap();
+        let cancel = AtomicBool::new(false);
+        for _ in 0..100_000 {
+            for lane in reader.run.lanes.as_slice() {
+                if let Some(build) = &lane.build
+                    && build.bytes.is_none()
+                    && build.nal == 0
+                    && build.copied == 0
+                    && let BuildUnit::Packet(AccessUnit::Video(unit)) = &build.unit
+                {
+                    let size = usize::try_from(unit.range.end - unit.range.start).unwrap();
+                    return (reader, pool, size);
+                }
+            }
+            match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
+                Step::NeedInput(r) => {
+                    let start = r.offset as usize;
+                    let end = raw.len().min(start + r.maximum);
+                    if start == end {
+                        reader.finish(r.source, r.token).unwrap();
+                    } else {
+                        let bytes = Bytes::copy_from_slice(&pool, &raw[start..end]).unwrap();
+                        reader
+                            .provide(&InputWindow::new(r.source, r.token, r.offset, bytes).unwrap())
+                            .unwrap();
+                    }
+                }
+                Step::Ready(_) | Step::Yield => (),
+                other => panic!("video copy was not staged: {other:?}"),
+            }
+        }
+        panic!("video copy was not staged");
+    }
+
+    let (_probe, pool, size) = at_copy(32 << 20);
+    let maximum = pool.used() + size - 1;
+    let (mut reader, pool, size) = at_copy(maximum);
+    let requested = pool.used() + size;
+    assert_eq!(requested, maximum + 1);
+    let cancel = AtomicBool::new(false);
+    for _ in 0..100_000 {
+        match reader.step(&mut WorkBudget::new(1), &cancel) {
+            Ok(Step::Yield) => (),
+            Err(Error::Limit {
+                requested: need,
+                maximum: cap,
+            }) => {
+                assert_eq!((need, cap), (requested, maximum));
+                return;
+            }
+            other => panic!("expected a permanent limit for the framed copy: {other:?}"),
+        }
+    }
+    panic!("framed copy audit did not finish");
+}
