@@ -458,7 +458,7 @@ mod worker {
                     }
                     if first {
                         let rate = match &packet.configuration {
-                            Some(config) => frame_rate(config, views.trace)?,
+                            Some(active) => frame_rate(&active.value, views.trace)?,
                             None => None,
                         };
                         let (num, den) =
@@ -466,7 +466,7 @@ mod worker {
                         views.field(&[4, num, den]);
                         first = false;
                     }
-                    views.field(&[3, signed(packet.queue_timestamp_ns())]);
+                    views.field(&[3, signed(packet.submission_timestamp_ns().unwrap_or(0))]);
                 }
                 Step::End(_) if raw_config && first => {
                     return Err(Error::Invalid("no active raw configuration"));
@@ -481,13 +481,12 @@ mod worker {
         packet: &triergon_raw_video::RawVideoFeedPacket,
         views: &mut Views<'_>,
     ) -> triergon_core::Result<()> {
-        let config = packet
+        let active = packet
             .configuration
             .as_ref()
             .ok_or(Error::Invalid("configuration change has no value"))?;
-        let revision = packet
-            .configuration_revision
-            .ok_or(Error::Invalid("configuration change has no revision"))?;
+        let revision = active.revision;
+        let config = &active.value;
         let (codec, timing) = match config.codec {
             Codec::Avc => (
                 0,

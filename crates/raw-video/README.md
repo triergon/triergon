@@ -57,9 +57,10 @@ sets, charging one work unit per scanned byte. A probe that exceeds its
 configured NAL count returns `Error::Policy`. `SignatureProbe` can look
 for container signatures before it scans for Annex B. It replays every
 byte it read to the selected source.
-The packet carries its active SPS timing. An optional submission clock uses
-the caller's cadence. Borrow the NAL slices in order with
-`triergon_framing::nal::RawAccessUnit::segments`.
+Each packet carries the active configuration with its revision, once known.
+A caller-supplied cadence assigns submission times to coded pictures. A packet
+without an assigned time returns `None` from `submission_timestamp_ns`.
+Borrow the NAL slices in order with `triergon_framing::nal::RawAccessUnit::segments`.
 
 ## Conformance
 

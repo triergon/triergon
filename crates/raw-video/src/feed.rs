@@ -28,6 +28,15 @@ struct SubmissionClock {
     picture_duration: Time,
 }
 
+/// A raw video configuration and the feed's revision of it.
+#[derive(Clone, Debug)]
+pub struct FeedConfiguration {
+    /// The active parameter-set chain and its picture facts.
+    pub value: RawVideoConfiguration,
+    /// Number of configuration changes, starting at one.
+    pub revision: u64,
+}
+
 /// A raw Annex B access unit with its decoder configuration, retained across
 /// later updates. Borrow its NAL slices through `RawAccessUnit::segments` and
 /// join them for decoders that take contiguous input.
@@ -36,21 +45,19 @@ pub struct RawVideoFeedPacket {
     /// The access unit, aliasing the reader's NAL owners.
     pub unit: RawAccessUnit,
     /// The active configuration after this unit, once one is known.
-    pub configuration: Option<RawVideoConfiguration>,
-    /// The number of configuration changes so far, from 1; present with `configuration`.
-    pub configuration_revision: Option<u64>,
+    pub configuration: Option<FeedConfiguration>,
     /// Whether this unit changed the configuration.
     pub configuration_changed: bool,
     /// Present only for a coded picture under an explicit submission policy.
     pub submission_time: Option<Time>,
-    queue_timestamp_ns: i64,
+    submission_timestamp_ns: Option<i64>,
 }
 
 impl RawVideoFeedPacket {
     /// Submission time rounded to the nearest nanosecond, with ties away from zero.
-    /// Returns zero when no submission time was assigned.
-    pub const fn queue_timestamp_ns(&self) -> i64 {
-        self.queue_timestamp_ns
+    /// Returns `None` when no submission time was assigned.
+    pub const fn submission_timestamp_ns(&self) -> Option<i64> {
+        self.submission_timestamp_ns
     }
 }
 
@@ -59,8 +66,7 @@ struct Active<S: Source> {
     source: RawVideoSource<S>,
     tracker: RawVideoConfigTracker,
     pending: Option<RawAccessUnit>,
-    configuration: Option<RawVideoConfiguration>,
-    revision: u64,
+    configuration: Option<FeedConfiguration>,
     clock: Option<SubmissionClock>,
 }
 
@@ -124,7 +130,6 @@ impl<S: Source> RawVideoSource<S> {
                 tracker,
                 pending: None,
                 configuration: None,
-                revision: 0,
                 clock,
             }),
         })
@@ -188,10 +193,9 @@ impl<S: Source> Active<S> {
         Ok(Step::Ready(RawVideoFeedPacket {
             unit,
             configuration: self.configuration.clone(),
-            configuration_revision: self.configuration.as_ref().map(|_| self.revision),
             configuration_changed: changed,
             submission_time: schedule.map(|(at, _)| at),
-            queue_timestamp_ns: schedule.map_or(0, |(_, nanos)| nanos),
+            submission_timestamp_ns: schedule.map(|(_, nanos)| nanos),
         }))
     }
 
@@ -213,11 +217,20 @@ impl<S: Source> Active<S> {
         };
         let configuration = self.tracker.observe(unit)?;
         let mut changed = false;
-        if let Some(configuration) = configuration
-            && self.configuration.as_ref() != Some(&configuration)
+        if let Some(value) = configuration
+            && self
+                .configuration
+                .as_ref()
+                .is_none_or(|active| active.value != value)
         {
-            self.revision = self.revision.checked_add(1).ok_or(Error::Overflow)?;
-            self.configuration = Some(configuration);
+            let revision = self
+                .configuration
+                .as_ref()
+                .map_or(0, |active| active.revision);
+            self.configuration = Some(FeedConfiguration {
+                value,
+                revision: revision.checked_add(1).ok_or(Error::Overflow)?,
+            });
             changed = true;
         }
         if let (Some(clock), Some((_, _, next))) = (&mut self.clock, schedule) {
@@ -295,8 +308,11 @@ mod tests {
             panic!("configuration retry did not publish the waiting packet");
         };
         assert_eq!(packet.submission_time, Some(start));
-        assert_eq!(packet.queue_timestamp_ns(), 1_500_000_000);
-        assert_eq!(packet.configuration_revision, Some(1));
+        assert_eq!(packet.submission_timestamp_ns(), Some(1_500_000_000));
+        assert_eq!(
+            packet.configuration.as_ref().map(|active| active.revision),
+            Some(1)
+        );
         assert!(packet.configuration_changed);
         assert!(
             packet

@@ -25,7 +25,7 @@ pub mod hevc_startup {
     };
 }
 pub use config::{AvcVuiTiming, HevcVuiTiming, RawVideoConfigTracker, RawVideoConfiguration};
-pub use feed::{RawFeedClock, RawVideoFeed, RawVideoFeedPacket};
+pub use feed::{FeedConfiguration, RawFeedClock, RawVideoFeed, RawVideoFeedPacket};
 pub use probe::{
     InputSignature, ProbeReplay, RawVideoProbe, RawVideoProbeLimits, RawVideoProbeStep,
     SignatureProbe, SignatureStep,

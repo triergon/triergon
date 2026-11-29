@@ -588,7 +588,7 @@ fn open_raw_feed(
 }
 
 #[test]
-fn raw_feed_delivers_annex_b_and_configuration_with_the_unstamped_queue_value() {
+fn raw_feed_delivers_annex_b_and_configuration_without_an_unassigned_timestamp() {
     use triergon_raw_video::RawFeedClock;
     for (codec, bytes) in RAW_FIXTURES {
         let pool = Budget::new(1 << 20).unwrap();
@@ -609,9 +609,12 @@ fn raw_feed_delivers_annex_b_and_configuration_with_the_unstamped_queue_value() 
                             .copied()
                             .eq(bytes[start..offset as usize].iter().copied())
                     );
-                    assert_eq!(packet.configuration_revision, Some(1));
+                    assert_eq!(
+                        packet.configuration.as_ref().map(|active| active.revision),
+                        Some(1)
+                    );
                     assert_eq!(packet.configuration_changed, count == 0);
-                    let config = packet.configuration.as_ref().unwrap();
+                    let config = &packet.configuration.as_ref().unwrap().value;
                     assert_eq!(config.codec, codec);
                     let expected_hevc =
                         (codec == Codec::Hevc).then_some(triergon_raw_video::HevcVuiTiming {
@@ -622,7 +625,7 @@ fn raw_feed_delivers_annex_b_and_configuration_with_the_unstamped_queue_value() 
                         });
                     assert_eq!(config.hevc_timing().unwrap(), expected_hevc);
                     assert_eq!(packet.submission_time, None);
-                    assert_eq!(packet.queue_timestamp_ns(), 0);
+                    assert_eq!(packet.submission_timestamp_ns(), None);
                     count += 1;
                 }
                 Step::End(at) => {
@@ -669,13 +672,16 @@ fn raw_feed_fixed_submission_clock_and_reconfiguration_are_independent() {
                     Some(Time::new(seen * 1001, 24000).unwrap())
                 );
                 assert_eq!(
-                    i128::from(packet.queue_timestamp_ns()),
+                    i128::from(packet.submission_timestamp_ns().unwrap()),
                     (seen * 1001 * 1_000_000_000 + 12000) / 24000
                 );
                 let revision = if seen < 12 { 1 } else { 2 };
-                assert_eq!(packet.configuration_revision, Some(revision));
+                assert_eq!(
+                    packet.configuration.as_ref().map(|active| active.revision),
+                    Some(revision)
+                );
                 assert_eq!(packet.configuration_changed, seen == 0 || seen == 12);
-                let config = packet.configuration.as_ref().unwrap();
+                let config = &packet.configuration.as_ref().unwrap().value;
                 assert_eq!(
                     (config.width, config.height),
                     if seen < 12 { (64, 64) } else { (80, 48) }
@@ -690,7 +696,10 @@ fn raw_feed_fixed_submission_clock_and_reconfiguration_are_independent() {
                 seen_prefix = true;
                 assert_eq!(packet.submission_time, None);
                 assert!(!packet.configuration_changed);
-                assert_eq!(packet.configuration_revision, Some(2));
+                assert_eq!(
+                    packet.configuration.as_ref().map(|active| active.revision),
+                    Some(2)
+                );
                 assert!(packet.unit.segments().flatten().copied().eq(trailing_aud));
             }
             Step::End(at) => {
@@ -703,8 +712,10 @@ fn raw_feed_fixed_submission_clock_and_reconfiguration_are_independent() {
     assert_eq!(seen, 14);
     assert!(seen_prefix);
     let first_packet = first_packet.unwrap();
-    assert_eq!(first_packet.configuration.unwrap().width, 64);
-    assert_eq!(first_packet.configuration_revision, Some(1));
+    let active = first_packet.configuration.unwrap();
+    assert_eq!(active.value.width, 64);
+    assert_eq!(active.revision, 1);
+    drop(active);
     drop(feed);
     drop(first_packet.unit);
     assert_eq!(pool.used(), Budget::control_storage_bytes());

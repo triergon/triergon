@@ -88,7 +88,8 @@ fn operation(pool: &Budget, raw: &Bytes, codec: Codec, mut work: Work) -> Result
         match feed.poll(&mut WorkBudget::new(WORK), &cancel)? {
             Step::Ready(packet) => {
                 if packet.configuration_changed {
-                    duration = picture_ticks(packet.configuration.as_ref())?;
+                    duration =
+                        picture_ticks(packet.configuration.as_ref().map(|active| &active.value))?;
                 }
                 let unit = &packet.unit;
                 let size = usize::try_from(unit.range.end - unit.range.start)?;
