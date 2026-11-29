@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, Result, Rounding, SourceId, TimeBase, WorkBudget};
 use triergon_subtitles::compat::cc::{
     CaptionExtractor, Clock, Decoder, InputProgress, Options, Status, Subtitle, VideoCoding,
-    VideoPacket,
+    VideoInput,
 };
 
 /// The video the captions come from.
@@ -29,20 +29,8 @@ pub struct CaptionVideo {
     pub max_packet_bytes: usize,
 }
 
-/// One video packet in decode order, its times in the video's time base: an
-/// H.264 or HEVC access unit, or a run of MPEG-2 video such as a PES payload.
-#[derive(Clone, Debug)]
-pub struct CaptionUnit {
-    /// The packet bytes, charged to the bridge's pool.
-    pub data: Bytes,
-    /// Presentation time in ticks of the bridge's video time base, if known.
-    pub pts: Option<i64>,
-    /// The decode time, where the container states one. A TS PES without a
-    /// DTS decodes at its PTS (H.222.0 §2.4.3.7); Matroska states none.
-    pub dts: Option<i64>,
-    /// The packet duration, where the container states one.
-    pub duration: Option<i64>,
-}
+/// One owned video packet in decode order, with times in the video's time base.
+pub type CaptionUnit = VideoInput<Bytes>;
 
 /// A refused unit, returned with the reason.
 #[derive(Debug)]
@@ -159,13 +147,8 @@ impl CaptionBridge {
     pub fn provide(&mut self, unit: CaptionUnit) -> std::result::Result<(), CaptionRejection> {
         let error = if self.pending.is_some() || self.end != End::Open {
             Error::Invalid("caption unit pending or finished")
-        } else if !unit.data.belongs_to(&self.pool) {
-            Error::ForeignPool
-        } else if unit.data.len() > self.max_packet_bytes {
-            Error::Limit {
-                requested: unit.data.len(),
-                maximum: self.max_packet_bytes,
-            }
+        } else if let Err(error) = unit.check_storage(&self.pool, self.max_packet_bytes) {
+            error
         } else {
             self.pending = Some(Pending { unit, paid: 0 });
             return Ok(());
@@ -204,13 +187,9 @@ impl CaptionBridge {
                 if *paid < size {
                     return Ok(CaptionStep::Yield);
                 }
-                let packet = VideoPacket {
-                    data: &unit.data,
-                    pts: unit.pts,
-                    dts: unit.dts,
-                    duration: unit.duration,
-                };
-                let pushed = self.extractor.push(packet, &mut WorkBudget::new(size));
+                let pushed = self
+                    .extractor
+                    .push(unit.as_packet(), &mut WorkBudget::new(size));
                 if matches!(pushed, Ok(InputProgress::Yield)) {
                     return Ok(CaptionStep::Yield);
                 }

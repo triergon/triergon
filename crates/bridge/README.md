@@ -242,7 +242,8 @@ fn submit_pgs(
 }
 ```
 
-**Captions.** `CaptionBridge` takes H.264 or HEVC access units or MPEG-2 PES
+**Captions.** `CaptionBridge` takes owned `CaptionUnit` packets as H.264
+or HEVC access units or MPEG-2 PES
 payloads in decode order and decodes the caption frames FFmpeg's extraction
 settles, in its order. It is made with the track's `avcC` or `hvcC` record when
 its samples are length-prefixed, again after a seek: samples often carry no
