@@ -1,10 +1,11 @@
 //! DTS-HD program signalling required for a seek entry.
 mod xll;
-use xll::UNSUPPORTED;
 pub(super) use xll::XllEntryProbe;
 
 use super::Packet;
-use triergon_core::Result;
+use triergon_core::{Error, Result};
+
+const UNSUPPORTED: Error = Error::Unsupported("MPEG-TS DTS-HD seek recovery layout");
 
 /// The framer already checked the extension header CRC and complete extent.
 /// Refuse other layouts rather than treating a core HFLAG as extension proof.
@@ -41,5 +42,11 @@ pub(super) fn entry(packet: &Packet) -> Result<Option<XllEntryProbe>> {
             return Err(UNSUPPORTED);
         }
     }
-    XllEntryProbe::new(bytes, core)
+    XllEntryProbe::new(bytes, core).map_err(|error| {
+        if error == xll::UNSUPPORTED {
+            UNSUPPORTED
+        } else {
+            error
+        }
+    })
 }

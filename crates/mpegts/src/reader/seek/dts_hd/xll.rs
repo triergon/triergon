@@ -9,7 +9,7 @@ use triergon_bitstream::{BitCursor, BitSource};
 use triergon_core::{Error, Result, WorkBudget};
 use triergon_framing::dts::{self, DtsFrameExtentLimits};
 
-pub(super) const UNSUPPORTED: Error = Error::Unsupported("MPEG-TS DTS-HD seek recovery layout");
+pub(super) const UNSUPPORTED: Error = Error::Unsupported("DTS-HD XLL entry layout");
 
 // The common header is at most 256 bytes (Table 8-1). Keep its CRC cooperative
 // even when the caller supplies one work unit per step. The AU owns the bytes.
