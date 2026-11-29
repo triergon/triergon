@@ -123,6 +123,7 @@ pub struct TransportStream {
     program: u16,
     format: PacketFormat,
     discover_program: bool,
+    // Specializing the progressive mode adds 82,750 instructions on a PSI pointer overrun.
     feed_validated_carriers: bool,
     unbounded_adts: bool,
     clock_flag: DiscontinuityFlag,
