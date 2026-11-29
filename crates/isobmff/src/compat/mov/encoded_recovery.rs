@@ -50,10 +50,7 @@ pub struct RecoveryFacts {
 impl RecoveryFacts {
     /// The group of `kind`; empty when the table has no box of that type.
     pub fn group(&self, kind: RecoveryKind) -> &RecoveryGroup {
-        &self.groups[match kind {
-            RecoveryKind::Roll => 0,
-            RecoveryKind::Prol => 1,
-        }]
+        &self.groups[kind.slot()]
     }
     /// The group of `kind` as a [`RecoveryScope`] over every sample of the table, from
     /// ordinal 1.
@@ -105,7 +102,6 @@ fn source_result<T>(
 pub(crate) struct RecoveryWalk {
     children: BoxChildren,
     pending: Option<Pending>,
-    seen: u8,
     facts: RecoveryFacts,
     maximum_indices: [u32; 2],
     limits: RecoveryLimits,
@@ -116,7 +112,6 @@ impl RecoveryWalk {
         Ok(Self {
             children: table.raw().children(0, Limits::default())?,
             pending: None,
-            seen: 0,
             facts: RecoveryFacts {
                 groups: Default::default(),
                 samples: table.sample_count(),
@@ -274,9 +269,9 @@ impl RecoveryWalk {
                         &raw,
                         &mut self.error_backing,
                     )?;
-                    let slot = match kind {
-                        x if x == *b"roll" => 0,
-                        x if x == *b"prol" => 1,
+                    let kind = match kind {
+                        x if x == *b"roll" => RecoveryKind::Roll,
+                        x if x == *b"prol" => RecoveryKind::Prol,
                         x if x == *b"sync" || (!description && x == *b"rap ") => {
                             return source_result(
                                 Err(Error::Unsupported(
@@ -288,21 +283,27 @@ impl RecoveryWalk {
                         }
                         _ => continue,
                     };
-                    let bit = 1u8 << (slot + if description { 0 } else { 2 });
-                    if self.seen & bit != 0 {
+                    let group = self.facts.group(kind);
+                    let duplicate = if description {
+                        group.descriptions.is_some()
+                    } else {
+                        group.mappings.is_some()
+                    };
+                    if duplicate {
                         return source_result(
                             Err(Error::Invalid("encoded duplicate recovery context")),
                             &raw,
                             &mut self.error_backing,
                         );
                     }
-                    self.seen |= bit;
+                    let slot = kind.slot();
                     self.pending = Some(if description {
                         let source = source_result(
-                            RecoveryDescriptions::parse(
+                            RecoveryDescriptions::parse_with_kind(
                                 raw.clone(),
                                 RecoverySyntax::Versions0And1,
                                 self.limits,
+                                Some(kind),
                             ),
                             &raw,
                             &mut self.error_backing,
@@ -327,7 +328,7 @@ impl RecoveryWalk {
                         }
                     } else {
                         let source = source_result(
-                            RecoveryMappings::parse(raw.clone(), self.limits),
+                            RecoveryMappings::parse_with_kind(raw.clone(), self.limits, Some(kind)),
                             &raw,
                             &mut self.error_backing,
                         )?;

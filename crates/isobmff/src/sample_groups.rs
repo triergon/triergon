@@ -25,6 +25,13 @@ pub enum RecoveryKind {
     Prol,
 }
 impl RecoveryKind {
+    pub(crate) const fn slot(self) -> usize {
+        match self {
+            Self::Roll => 0,
+            Self::Prol => 1,
+        }
+    }
+
     fn parse(value: [u8; 4]) -> Result<Self> {
         match &value {
             b"roll" => Ok(Self::Roll),
@@ -94,6 +101,15 @@ impl RecoveryDescriptions {
     /// when the entries do not fit, and `Error::Policy` for more entries than
     /// `limits.max_descriptions`.
     pub fn parse(raw: BoxView, syntax: RecoverySyntax, limits: RecoveryLimits) -> Result<Self> {
+        Self::parse_with_kind(raw, syntax, limits, None)
+    }
+
+    pub(crate) fn parse_with_kind(
+        raw: BoxView,
+        syntax: RecoverySyntax,
+        limits: RecoveryLimits,
+        kind: Option<RecoveryKind>,
+    ) -> Result<Self> {
         if raw.header().kind != *b"sgpd" {
             return Err(Error::Invalid("not sgpd"));
         }
@@ -107,7 +123,10 @@ impl RecoveryDescriptions {
                 "sgpd version 2 needs the 2026 draft syntax",
             ));
         }
-        let kind = RecoveryKind::parse(fields::fourcc(body, 4)?)?;
+        let kind = match kind {
+            Some(kind) => kind,
+            None => RecoveryKind::parse(fields::fourcc(body, 4)?)?,
+        };
         let length = if version == 0 {
             2
         } else {
@@ -351,6 +370,14 @@ impl RecoveryMappings {
     /// for another box or runs that do not fill the box exactly, and `Error::Policy`
     /// for more runs than `limits.max_runs`.
     pub fn parse(raw: BoxView, limits: RecoveryLimits) -> Result<Self> {
+        Self::parse_with_kind(raw, limits, None)
+    }
+
+    pub(crate) fn parse_with_kind(
+        raw: BoxView,
+        limits: RecoveryLimits,
+        kind: Option<RecoveryKind>,
+    ) -> Result<Self> {
         if raw.header().kind != *b"sbgp" {
             return Err(Error::Invalid("not sbgp"));
         }
@@ -359,7 +386,10 @@ impl RecoveryMappings {
         if version > 1 || flags != 0 {
             return Err(Error::Unsupported("recovery mapping version/flags"));
         }
-        let kind = RecoveryKind::parse(fields::fourcc(body, 4)?)?;
+        let kind = match kind {
+            Some(kind) => kind,
+            None => RecoveryKind::parse(fields::fourcc(body, 4)?)?,
+        };
         let parameter = if version == 1 {
             Some(fields::u32_at(body, 8)?)
         } else {
