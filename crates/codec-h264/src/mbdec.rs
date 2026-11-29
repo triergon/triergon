@@ -8,6 +8,7 @@ use crate::mbinfo::{
     BLOCK_CB_DC, BLOCK_LUMA_DC, BlockPattern, CBF_ALL, CBF_CB_DC, CBF_CR_DC, CBF_LUMA_DC,
     CodedBlocks, Kind, NonzeroLuma,
 };
+use crate::picture::RefIndex;
 use crate::slice::SliceType;
 use crate::slicedec::SliceDecoder;
 use crate::tables::{
@@ -850,7 +851,7 @@ impl SliceDecoder<'_> {
                     } else {
                         let m = &self.pic.mbs[n];
                         (
-                            self.pic.motion.ref_idx[list][n * 4 + b8] as i32,
+                            self.pic.motion.ref_idx[list][n * 4 + b8].signed(),
                             m.direct8.contains(b8),
                             m.kind.is_skip() || m.kind.is_intra(),
                             m.field,
@@ -1193,7 +1194,7 @@ impl SliceDecoder<'_> {
         let m = &mut self.pic.motion;
         for l in 0..2 {
             m.mv[l][cur * 16..cur * 16 + 16].fill([0, 0]);
-            m.ref_idx[l][cur * 4..cur * 4 + 4].fill(-1);
+            m.ref_idx[l][cur * 4..cur * 4 + 4].fill(RefIndex::default());
             m.ref_id[l][cur * 4..cur * 4 + 4].fill(-1);
         }
         m.mb_flags[cur] = crate::picture::MacroblockFlags::new(true, self.pic.mbs[cur].field);

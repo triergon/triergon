@@ -6,7 +6,9 @@ use crate::mbinfo::{DirectPartitions, Kind};
 use crate::mc::{
     NARROW_IN_SCRATCH, PlaneRef, chroma_mc, luma_mc, weight_bi, weight_bi_narrow, weight_uni,
 };
-use crate::picture::{Coding, Field, FrameBuf, MacroblockFlags, Motion, RefPic, Structure, ref_id};
+use crate::picture::{
+    Coding, Field, FrameBuf, MacroblockFlags, Motion, RefIndex, RefPic, Structure, ref_id,
+};
 use crate::slicedec::{MbGeom, MbMotion, SliceCtx, SliceDecoder, SpatialMotion, Wp};
 use crate::tables::{B_SUB_TYPES, SUB_PARTS};
 
@@ -47,8 +49,8 @@ impl Colocated {
             return Ok(unavailable());
         }
         let b8 = mb * 4 + ((y / 8) * 2 + x / 8) as usize;
-        let list = usize::from(motion.ref_idx[0][b8] < 0);
-        let ref_idx = i32::from(motion.ref_idx[list][b8]);
+        let list = usize::from(motion.ref_idx[0][b8].is_unused());
+        let ref_idx = motion.ref_idx[list][b8].signed();
         if ref_idx < 0 {
             return Ok(unavailable());
         }
@@ -103,7 +105,7 @@ impl SliceDecoder<'_> {
         let b4 = ((yw / 4) * 4 + xw / 4) as usize;
         let b8 = ((yw / 8) * 2 + xw / 8) as usize;
         let m = &self.pic.motion;
-        let r = m.ref_idx[list][n * 4 + b8] as i32;
+        let r = m.ref_idx[list][n * 4 + b8].signed();
         if n != self.cur && self.pic.mbs[n].kind.is_intra() {
             return Some(([0, 0], -1));
         }
@@ -237,7 +239,7 @@ impl SliceDecoder<'_> {
             -1
         };
         let m = &mut self.pic.motion;
-        m.ref_idx[list][cur * 4 + b8] = r as i8;
+        m.ref_idx[list][cur * 4 + b8] = RefIndex::from_signed(r);
         m.ref_id[list][cur * 4 + b8] = id;
     }
 
@@ -282,7 +284,7 @@ impl SliceDecoder<'_> {
         // Reset motion of the MB.
         for l in 0..2 {
             for b8 in 0..4 {
-                self.pic.motion.ref_idx[l][cur * 4 + b8] = -1;
+                self.pic.motion.ref_idx[l][cur * 4 + b8] = RefIndex::default();
                 self.pic.motion.ref_id[l][cur * 4 + b8] = -1;
             }
             self.pic.motion.mv[l][cur * 16..cur * 16 + 16].fill([0, 0]);
@@ -450,7 +452,7 @@ impl SliceDecoder<'_> {
             let mbs = &self.pic.mbs;
             let get = |list: usize, (n, b4): (Option<usize>, usize)| -> NbMv {
                 let n = n?;
-                let r = m.ref_idx[list][n * 4 + (b4 / 8) * 2 + (b4 % 4) / 2] as i32;
+                let r = m.ref_idx[list][n * 4 + (b4 / 8) * 2 + (b4 % 4) / 2].signed();
                 if r < 0 || mbs[n].kind.is_intra() {
                     return Some(([0, 0], -1));
                 }
@@ -508,7 +510,7 @@ impl SliceDecoder<'_> {
                 -1
             };
             let m = &mut self.pic.motion;
-            m.ref_idx[list][cur * 4..cur * 4 + 4].fill(refs[list] as i8);
+            m.ref_idx[list][cur * 4..cur * 4 + 4].fill(RefIndex::from_signed(refs[list]));
             m.ref_id[list][cur * 4..cur * 4 + 4].fill(id);
         }
         if zero || (refs[0] < 0 && refs[1] < 0) {
@@ -541,13 +543,13 @@ impl SliceDecoder<'_> {
             if !motion.mb_flags[cur].is_intra() {
                 for (i, b4) in [0usize, 3, 12, 15].into_iter().enumerate() {
                     let b8 = cur * 4 + i;
-                    let (l, r) = if motion.ref_idx[0][b8] >= 0 {
+                    let (l, r) = if !motion.ref_idx[0][b8].is_unused() {
                         (0, motion.ref_idx[0][b8])
                     } else {
                         (1, motion.ref_idx[1][b8])
                     };
                     let mv = motion.mv_at(l, cur, b4);
-                    if r == 0 && (-1..=1).contains(&mv[0]) && (-1..=1).contains(&mv[1]) {
+                    if r.signed() == 0 && (-1..=1).contains(&mv[0]) && (-1..=1).contains(&mv[1]) {
                         colz |= 0x33 << ((i >> 1) * 8 + (i & 1) * 2);
                     }
                 }
@@ -904,7 +906,7 @@ impl SliceDecoder<'_> {
             (0..2).all(|l| {
                 let r = &m.ref_idx[l][cur * 4..cur * 4 + 4];
                 let mv = &m.mv[l][cur * 16..cur * 16 + 16];
-                r.iter().all(|&x| x == r[0]) && (r[0] < 0 || mv.iter().all(|&v| v == mv[0]))
+                r.iter().all(|&x| x == r[0]) && (r[0].is_unused() || mv.iter().all(|&v| v == mv[0]))
             })
         };
         let kind = if uniform { Kind::P16x16 } else { kind };
@@ -1043,7 +1045,7 @@ impl SliceDecoder<'_> {
         let b8 = ((y / 8) * 2 + x / 8) as usize;
         let b4 = ((y / 4) * 4 + x / 4) as usize;
         let m = &self.pic.motion;
-        let r = [0, 1].map(|l| m.ref_idx[l][cur * 4 + b8] as i32);
+        let r = [0, 1].map(|l| m.ref_idx[l][cur * 4 + b8].signed());
         let mv = [0, 1].map(|l| {
             let v = m.mv[l][cur * 16 + b4];
             [v[0] as i32, v[1] as i32]

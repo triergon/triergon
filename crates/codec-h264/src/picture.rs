@@ -1,6 +1,7 @@
 //! Frame buffers, per-picture motion storage, the frame stores of the decoded picture
 //! buffer, and fixed-size views of their rows.
 
+use std::num::NonZeroU8;
 use triergon_codec::{Budget, BudgetVec, Error};
 use triergon_framing::picture_output::Parity;
 
@@ -45,12 +46,35 @@ pub(crate) struct Motion {
     /// Only the corner 4x4 block of each 8x8 is kept (a stored reference of a frame-only
     /// stream with direct_8x8_inference_flag, whose co-located blocks are always corners).
     pub(crate) corners: bool,
+    pub(crate) ref_idx: [BudgetVec<RefIndex>; 2],
     // Encoding both reference arrays as niche options adds 0.059229% instructions on interlaced AVC.
-    pub(crate) ref_idx: [BudgetVec<i8>; 2],
     pub(crate) ref_id: [BudgetVec<i32>; 2],
     /// Per MB: bit 0 intra, bit 1 field macroblock.
     pub(crate) mb_flags: BudgetVec<MacroblockFlags>,
     pub(crate) mbs: usize,
+}
+
+/// A reference-list entry index; zero in storage means the list is unused.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(transparent)]
+pub(crate) struct RefIndex(Option<NonZeroU8>);
+
+impl RefIndex {
+    #[inline(always)]
+    pub(crate) const fn from_signed(index: i32) -> Self {
+        debug_assert!(index >= -1 && index < 128);
+        Self(NonZeroU8::new((index + 1) as u8))
+    }
+
+    #[inline(always)]
+    pub(crate) fn signed(self) -> i32 {
+        self.0.map_or(0, |index| i32::from(index.get())) - 1
+    }
+
+    #[inline(always)]
+    pub(crate) const fn is_unused(self) -> bool {
+        self.0.is_none()
+    }
 }
 
 /// Coding flags retained with each macroblock's motion.
@@ -101,8 +125,8 @@ impl Motion {
             ],
             corners,
             ref_idx: [
-                BudgetVec::try_filled(&budget, -1, blocks)?,
-                BudgetVec::try_filled(&budget, -1, blocks)?,
+                BudgetVec::try_filled(&budget, RefIndex::default(), blocks)?,
+                BudgetVec::try_filled(&budget, RefIndex::default(), blocks)?,
             ],
             ref_id: [
                 BudgetVec::try_filled(&budget, -1, blocks)?,
