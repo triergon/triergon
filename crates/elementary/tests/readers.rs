@@ -960,6 +960,32 @@ fn an_eac3_access_unit_holds_its_dependent_substream() {
 }
 
 #[test]
+fn native_flac_refuses_a_forbidden_block_and_a_second_streaminfo() {
+    for (header, body, expected) in [
+        (
+            [0xff, 0, 0, 0],
+            &[][..],
+            "forbidden FLAC metadata block type",
+        ),
+        (
+            [0x80, 0, 0, 34],
+            &streaminfo(4096)[..],
+            "duplicate FLAC STREAMINFO",
+        ),
+    ] {
+        let mut file = b"fLaC\0\0\0\x22".to_vec();
+        file.extend(streaminfo(4096));
+        file.extend(header);
+        file.extend_from_slice(body);
+        file.extend((0..3).flat_map(|i| flac_frame(i, 300)));
+        assert_eq!(
+            read_file::<Flac>(&file, 100, 1, false).unwrap_err(),
+            Error::Invalid(expected),
+        );
+    }
+}
+
+#[test]
 fn a_native_flac_stream_needs_a_complete_first_streaminfo() {
     let mut file = b"fLaC\x80\0\0\0".to_vec();
     file.extend((0..3).flat_map(|i| flac_frame(i, 300)));

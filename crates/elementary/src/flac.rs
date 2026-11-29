@@ -131,7 +131,7 @@ impl Flac {
             return Err(Error::Internal("FLAC metadata body out of place"));
         };
         match (kind, body.as_ref()) {
-            (FlacBlockKind::StreamInfo, Some(bytes)) if self.stream_info.is_none() => {
+            (FlacBlockKind::StreamInfo, Some(bytes)) => {
                 self.stream_info = Some(FlacStreamInfo::parse(bytes)?);
             }
             (FlacBlockKind::StreamInfo, None) => {
@@ -290,16 +290,24 @@ impl Syntax for Flac {
                 };
                 let kind = FlacBlockKind::from_code(header[0] & 0x7f);
                 let len = u32::from_be_bytes([0, header[1], header[2], header[3]]);
-                // RFC 9639 section 8 places a complete STREAMINFO first.
-                if self.metadata.is_empty() {
-                    if kind != FlacBlockKind::StreamInfo {
+                let first = self.metadata.is_empty();
+                match kind {
+                    FlacBlockKind::Reserved(127) => {
+                        return Err(Error::Invalid("forbidden FLAC metadata block type"));
+                    }
+                    FlacBlockKind::StreamInfo if !first => {
+                        return Err(Error::Invalid("duplicate FLAC STREAMINFO"));
+                    }
+                    FlacBlockKind::StreamInfo if len < FlacStreamInfo::BYTES as u32 => {
+                        return Err(Error::Truncated);
+                    }
+                    FlacBlockKind::StreamInfo => {}
+                    _ if first => {
                         return Err(Error::Invalid(
                             "FLAC first metadata block is not STREAMINFO",
                         ));
                     }
-                    if len < FlacStreamInfo::BYTES as u32 {
-                        return Err(Error::Truncated);
-                    }
+                    _ => {}
                 }
                 self.expect = Expect::Body {
                     kind,

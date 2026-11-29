@@ -63,8 +63,9 @@ coded rate. Use each packet's own time base when converting its timestamps.
 
 FLAC metadata blocks are kept up to the retention limit (PADDING by length only). A
 paused metadata read resumes at the same block when the pool has room for it.
-SEEKTABLE and STREAMINFO are read. A stream beginning with `fLaC` needs a first
-STREAMINFO block. A body shorter than 34 bytes is truncated. A stream without the
+SEEKTABLE and STREAMINFO are read. A stream beginning with `fLaC` needs exactly
+one STREAMINFO block, before other metadata. A body shorter than 34 bytes is
+truncated. Metadata block type 127 is invalid. A stream without the
 `fLaC` marker (joined mid-way)
 starts at the first frame header that a CRC-16-confirmed frame follows, after any bytes
 before it; its track comes from that header and its configuration is empty.
