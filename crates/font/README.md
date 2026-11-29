@@ -224,7 +224,8 @@ Private DICTs, variation region scalars, kern subtable records) and, once hinted
 loads need them, the auto-hinter's per-face metrics and scratch and the TrueType
 interpreter's definitions and per-size state, sized by `maxp` as FreeType sizes
 them. An `Outline` charges its points and contour ends to its own budget and
-keeps its capacity across glyphs.
+keeps its capacity across glyphs. The auto-hinter stores measured stem widths
+in font units. Latin fitting scales the standard stem width for each size.
 
 `Limits` bounds one parse and one glyph load: `work` (default 2²⁴ units, which a
 hinted load's instructions also count against; the font and control value

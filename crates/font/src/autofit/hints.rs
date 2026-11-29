@@ -160,41 +160,40 @@ impl Width {
 /// Sorts the widths and replaces each cluster no wider than `threshold` by
 /// one width. Each sum is divided by the index after the cluster. An empty
 /// list produces a single zero width.
-pub(super) fn sort_and_quantize_widths(widths: &mut FixedList<Width, 16>, threshold: i64) {
+pub(super) fn sort_and_quantize_widths(widths: &mut FixedList<i64, 16>, threshold: i64) {
     if widths.is_empty() {
-        widths.push(Width::ZERO);
+        widths.push(0);
     }
     if widths.len() == 1 {
         return;
     }
     let count = widths.len();
     let table = widths.as_mut_slice();
-    // Stable: equal widths keep their order.
-    table[..count].sort_by_key(|w| w.org);
+    table.sort();
     let mut start = 0;
-    let mut current = table[0].org;
+    let mut current = table[0];
     let mut i = 1;
     while i < count {
-        if table[i].org - current > threshold || i == count - 1 {
-            if table[i].org - current <= threshold && i == count - 1 {
+        if table[i] - current > threshold || i == count - 1 {
+            if table[i] - current <= threshold && i == count - 1 {
                 i += 1;
             }
             let mut sum = 0;
             for width in &mut table[start..i] {
-                sum += width.org;
-                width.org = 0;
+                sum += *width;
+                *width = 0;
             }
-            table[start].org = sum / i as i64;
+            table[start] = sum / i as i64;
             if i + 1 < count {
                 start = i + 1;
-                current = table[start].org;
+                current = table[start];
             }
         }
         i += 1;
     }
     let mut kept = 1;
     for i in 1..count {
-        if table[i].org != 0 {
+        if table[i] != 0 {
             table[kept] = table[i];
             kept += 1;
         }
@@ -1078,7 +1077,7 @@ fn corner_is_flat(in_x: i64, in_y: i64, out_x: i64, out_y: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        Dimension, Direction, GlyphHints, Point as HintPoint, PointFlags, Width, corner_is_flat,
+        Dimension, Direction, GlyphHints, Point as HintPoint, PointFlags, corner_is_flat,
         direction_of, interpolate, sort_and_quantize_widths,
     };
     use crate::outline::{Outline, Point, PointKind};
@@ -1098,34 +1097,25 @@ mod tests {
     #[test]
     fn widths_quantize_as_freetype_divides() {
         let widths = |values: &[i64]| {
-            let mut table = crate::fixed_list::FixedList::new(Width::ZERO);
-            for &org in values {
-                table.push(Width { org, ..Width::ZERO });
+            let mut table = crate::fixed_list::FixedList::new(0);
+            for &value in values {
+                table.push(value);
             }
             table
         };
         // Two close widths, as from an 'o', merge to their mean.
         let mut pair = widths(&[90, 80]);
         sort_and_quantize_widths(&mut pair, 10);
-        assert_eq!(
-            pair.as_slice().iter().map(|w| w.org).collect::<Vec<_>>(),
-            [85]
-        );
+        assert_eq!(pair.as_slice(), &[85]);
         // 80 and 90 merge to 170 / 2; the next cluster starts after 200,
         // the width that ended the first, so 200 stays and 205 alone ends up
         // divided by its index plus one.
         let mut table = widths(&[90, 80, 200, 205]);
         sort_and_quantize_widths(&mut table, 10);
-        assert_eq!(
-            table.as_slice().iter().map(|w| w.org).collect::<Vec<_>>(),
-            [85, 200, 51]
-        );
+        assert_eq!(table.as_slice(), &[85, 200, 51]);
         let mut empty = widths(&[]);
         sort_and_quantize_widths(&mut empty, 10);
-        assert_eq!(
-            empty.as_slice().iter().map(|w| w.org).collect::<Vec<_>>(),
-            [0]
-        );
+        assert_eq!(empty.as_slice(), &[0]);
     }
 
     #[test]

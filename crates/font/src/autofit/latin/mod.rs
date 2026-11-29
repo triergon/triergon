@@ -59,7 +59,7 @@ pub(super) fn constant(units_per_em: u16, value: i64) -> i64 {
 /// latin and CJK writing systems measure alike.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Stems {
-    pub(super) widths: FixedList<Width, MAX_WIDTHS>,
+    pub(super) widths: FixedList<i64, MAX_WIDTHS>,
     /// Segments closer than this, in font units, share an edge.
     pub(super) edge_distance_threshold: i64,
     pub(super) standard: i64,
@@ -68,12 +68,12 @@ pub(super) struct Stems {
 impl Stems {
     /// None measured, as without a Unicode charmap.
     pub(super) const EMPTY: Self = Self {
-        widths: FixedList::new(Width::ZERO),
+        widths: FixedList::new(0),
         edge_distance_threshold: 0,
         standard: 0,
     };
 
-    pub(super) fn widths(&self) -> &[Width] {
+    pub(super) fn widths(&self) -> &[i64] {
         self.widths.as_slice()
     }
 
@@ -119,10 +119,7 @@ impl Stems {
                     };
                     if segments[link].link == Some(index) {
                         let distance = i64::from(segment.pos) - i64::from(segments[link].pos);
-                        axis.widths.push(Width {
-                            org: distance.abs(),
-                            ..Width::ZERO
-                        });
+                        axis.widths.push(distance.abs());
                     }
                 }
                 let threshold = i64::from(units_per_em / 100);
@@ -133,7 +130,8 @@ impl Stems {
             axis.standard = axis
                 .widths()
                 .first()
-                .map_or(constant(units_per_em, 50), |width| width.org);
+                .copied()
+                .unwrap_or_else(|| constant(units_per_em, 50));
             axis.edge_distance_threshold = axis.standard / 5;
         }
         Ok(stems)
@@ -176,6 +174,8 @@ struct Blue {
 struct Axis {
     scale: i64,
     stems: Stems,
+    /// The standard stem width at the current scale.
+    standard_scaled: i64,
     /// Whether the standard width is under 5/8 pixel at the size.
     extra_light: bool,
     blues: FixedList<Blue, MAX_BLUES>,
@@ -185,6 +185,7 @@ impl Axis {
     const EMPTY: Self = Self {
         scale: 0,
         stems: Stems::EMPTY,
+        standard_scaled: 0,
         extra_light: false,
         blues: FixedList::new(Blue {
             reference: Width::ZERO,
@@ -404,11 +405,8 @@ impl Metrics {
         }
         let axis = &mut self.axis[dim.index()];
         axis.scale = scale;
-        for width in axis.stems.widths.as_mut_slice() {
-            width.cur = mul_fix(width.org, scale);
-            width.fit = width.cur;
-        }
-        axis.extra_light = mul_fix(axis.stems.standard, scale) < 32 + 8;
+        axis.standard_scaled = mul_fix(axis.stems.standard, scale);
+        axis.extra_light = axis.standard_scaled < 32 + 8;
         if dim == Dimension::Horizontal {
             return;
         }

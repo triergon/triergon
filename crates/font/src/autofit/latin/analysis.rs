@@ -6,7 +6,7 @@
 
 use super::super::hints::{
     AxisHints, Dimension, Direction, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, Point,
-    PointFlags, Segment, SegmentId, SegmentSliceMut, Width,
+    PointFlags, Segment, SegmentId, SegmentSliceMut,
 };
 use super::{Axis, BlueFlags, Metrics, constant};
 use crate::fixed::wrap32::{abs, div_fix, mul_fix, wrap};
@@ -327,14 +327,14 @@ pub(super) fn link_segments(
     hints: &mut GlyphHints,
     dim: Dimension,
     units_per_em: u16,
-    widths: &[Width],
+    widths: &[i64],
     work: &mut WorkBudget,
 ) -> Result<()> {
     let axis = &mut hints.axis[dim.index()];
     let major_dir = axis.major_dir;
     let mut segments = axis.segments.view_mut();
     charge_pairs(work, segments.len(), 1, 0)?;
-    let max_width = widths.last().map_or(0, |w| w.org);
+    let max_width = widths.last().copied().unwrap_or(0);
     let len_threshold = constant(units_per_em, 8).max(1);
     let len_score = constant(units_per_em, 6000);
     let dist_score = 3000;

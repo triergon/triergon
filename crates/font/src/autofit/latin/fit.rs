@@ -140,9 +140,9 @@ fn stem_width(
         } else if dist < 56 {
             dist = 56;
         }
-        if let Some(standard) = axis.stems.widths().first() {
-            if abs(dist - standard.cur) < 40 {
-                dist = standard.cur.max(48);
+        if !axis.stems.widths.is_empty() {
+            if abs(dist - axis.standard_scaled) < 40 {
+                dist = axis.standard_scaled.max(48);
             } else if dist < 3 * 64 {
                 let fraction = dist & 63;
                 let kept = if fraction < 10 {
@@ -446,7 +446,7 @@ fn hint_edges(
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::hints::{Dimension, EdgeFlags, PixelDelta, Width};
+    use super::super::super::hints::{Dimension, EdgeFlags, PixelDelta};
     use super::super::Axis;
     fn stem_width(
         axis: &Axis,
@@ -472,11 +472,8 @@ mod tests {
     fn axis(standard: Option<i64>, extra_light: bool) -> Axis {
         let mut axis = Axis::EMPTY;
         if let Some(cur) = standard {
-            axis.stems.widths.push(Width {
-                org: 0,
-                cur,
-                fit: cur,
-            });
+            axis.stems.widths.push(0);
+            axis.standard_scaled = cur;
         }
         axis.extra_light = extra_light;
         axis

@@ -359,7 +359,7 @@ mod tests {
     fn axis(with_widths: bool) -> Axis {
         let mut axis = Axis::EMPTY;
         if with_widths {
-            axis.stems.widths.push(crate::autofit::hints::Width::ZERO);
+            axis.stems.widths.push(0);
         }
         axis
     }
