@@ -358,3 +358,81 @@ fn a_third_unfinished_pat_version_reaches_the_version_policy() {
         }
     }
 }
+
+#[test]
+fn large_pat_checks_unique_programs_with_charged_resumable_work() {
+    let count = 65u16;
+    let limits = ParseLimits {
+        programs: usize::from(count),
+        ..ParseLimits::default()
+    };
+    let cancel = AtomicBool::new(false);
+    for duplicate in [false, true] {
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut collector = PatCollector::new(budget.clone(), limits).unwrap();
+        for section_number in 0..2 {
+            let end = if section_number == 0 { 65 } else { 66 };
+            let start = if section_number == 0 { 1 } else { 65 };
+            let length = 9 + 4 * (end - start);
+            let mut raw = vec![
+                0,
+                0xb0 | (length >> 8) as u8,
+                length as u8,
+                0,
+                1,
+                0xc1,
+                section_number,
+                1,
+            ];
+            for number in start..end {
+                let program: u16 = if duplicate && section_number == 1 {
+                    1
+                } else {
+                    number
+                };
+                raw.extend_from_slice(&program.to_be_bytes());
+                raw.extend_from_slice(&[0xf0, 0]);
+            }
+            let source = checked_section(0, raw, &budget);
+            let mut reader = PatReader::new(&source, &budget, limits).unwrap();
+            let TableStep::Output(section) =
+                reader.poll(&mut WorkBudget::new(256), &cancel).unwrap()
+            else {
+                panic!("PAT section did not decode")
+            };
+            collector.submit(section).unwrap();
+            if section_number == 0 {
+                assert!(matches!(
+                    collector.poll(&mut WorkBudget::new(1), &cancel),
+                    Ok(TableStep::Done)
+                ));
+            }
+        }
+        assert!(matches!(
+            collector.poll(&mut WorkBudget::new(128), &cancel),
+            Ok(TableStep::Yield)
+        ));
+        let mut completed = false;
+        for _ in 0..1100 {
+            match collector.poll(&mut WorkBudget::new(1), &cancel) {
+                Ok(TableStep::Yield) => continue,
+                Ok(TableStep::Output(table)) if !duplicate => {
+                    assert_eq!(
+                        table
+                            .programs
+                            .as_slice()
+                            .iter()
+                            .map(|entry| entry.program_number)
+                            .collect::<Vec<_>>(),
+                        (1..=count).collect::<Vec<_>>()
+                    );
+                }
+                Err(Error::Invalid("PAT duplicate program across sections")) if duplicate => {}
+                other => panic!("unexpected PAT collection {other:?}"),
+            }
+            completed = true;
+            break;
+        }
+        assert!(completed);
+    }
+}

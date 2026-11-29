@@ -4,6 +4,13 @@ use crate::{ParseLimits, SourceRange};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Refused, Result, WorkBudget};
 
+// Small tables check against the ordered result without a second allocation.
+const SMALL_PROGRAM_COUNT: usize = 64;
+const PROGRAM_WORD_BITS: usize = u64::BITS as usize;
+const PROGRAM_WORDS: usize = (u16::MAX as usize + 1) / PROGRAM_WORD_BITS;
+const MISSING: Error = Error::Invalid("complete PAT missing section");
+const DUPLICATE_PROGRAM: Error = Error::Invalid("PAT duplicate program across sections");
+
 /// Where part of one PAT section lies in the source.
 #[derive(Clone, Copy, Debug)]
 pub struct PatSourceRange {
@@ -31,7 +38,70 @@ struct Version {
     program_count: usize,
 }
 #[derive(Debug)]
-struct Build {
+enum Build {
+    Publishing(Publication),
+    Checking(UniquePrograms),
+}
+
+#[derive(Debug)]
+struct UniquePrograms {
+    slot: usize,
+    number: usize,
+    entry: usize,
+    seen: BudgetVec<u64>,
+}
+
+impl UniquePrograms {
+    // Large PATs charge bitmap initialization and every checked program.
+    #[cold]
+    #[inline(never)]
+    fn poll(
+        &mut self,
+        version: &Version,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<bool> {
+        let initialized = self.seen.len();
+        if initialized < PROGRAM_WORDS {
+            let count = work.take((PROGRAM_WORDS - initialized) as u64) as usize;
+            if count == 0 {
+                return Ok(false);
+            }
+            if initialized == 0 {
+                self.seen.try_reserve_exact(PROGRAM_WORDS)?;
+            }
+            self.seen.try_resize(initialized + count, 0)?;
+        }
+        while let Some(section) = version.sections.as_slice().get(self.number) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            if !work.try_charge(1) {
+                return Ok(false);
+            }
+            if usize::from(section.header.section_number) != self.number {
+                return Err(MISSING);
+            }
+            if let Some(entry) = section.programs.as_slice().get(self.entry) {
+                let number = usize::from(entry.program_number);
+                let word = &mut self.seen.as_mut_slice()[number / PROGRAM_WORD_BITS];
+                let mask = 1 << (number % PROGRAM_WORD_BITS);
+                if *word & mask != 0 {
+                    return Err(DUPLICATE_PROGRAM);
+                }
+                *word |= mask;
+                self.entry += 1;
+            } else {
+                self.number += 1;
+                self.entry = 0;
+            }
+        }
+        Ok(true)
+    }
+}
+
+#[derive(Debug)]
+struct Publication {
     slot: usize,
     number: u16,
     entry: usize,
@@ -40,10 +110,21 @@ struct Build {
     sources: BudgetVec<Bytes>,
     ranges: BudgetVec<PatSourceRange>,
 }
-impl Build {
+impl Publication {
+    fn new(slot: usize, budget: &Budget) -> Self {
+        Self {
+            slot,
+            number: 0,
+            entry: 0,
+            range: 0,
+            programs: BudgetVec::new(budget),
+            sources: BudgetVec::new(budget),
+            ranges: BudgetVec::new(budget),
+        }
+    }
+
     /// Retain the section, its source ranges and program entries in wire order.
     fn append(&mut self, version: &Version) -> Result<()> {
-        const MISSING: Error = Error::Invalid("complete PAT missing section");
         let number = usize::from(self.number);
         let section = version.sections.as_slice().get(number).ok_or(MISSING)?;
         if self.sources.len() == number {
@@ -66,13 +147,14 @@ impl Build {
             return Ok(());
         }
         if let Some(entry) = section.programs.as_slice().get(self.entry) {
-            if self
-                .programs
-                .as_slice()
-                .iter()
-                .any(|old| old.program_number == entry.program_number)
+            if version.program_count <= SMALL_PROGRAM_COUNT
+                && self
+                    .programs
+                    .as_slice()
+                    .iter()
+                    .any(|old| old.program_number == entry.program_number)
             {
-                return Err(Error::Invalid("PAT duplicate program across sections"));
+                return Err(DUPLICATE_PROGRAM);
             }
             self.programs
                 .try_push(*entry)
@@ -182,16 +264,15 @@ impl PatCollector {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if let Some(build) = self.building.as_mut() {
+            if let Some(Build::Publishing(build)) = self.building.as_mut() {
                 let version = self.versions[build.slot]
                     .as_ref()
                     .ok_or(Error::Internal("PAT build lost version"))?;
                 if build.number > u16::from(version.header.last_section_number) {
                     let header = version.header;
-                    let build = self
-                        .building
-                        .take()
-                        .ok_or(Error::Internal("PAT build missing"))?;
+                    let Some(Build::Publishing(build)) = self.building.take() else {
+                        return Err(Error::Internal("PAT build missing"));
+                    };
                     match self.active {
                         Some(old) if old != build.slot => self.versions[old] = None,
                         _ => {}
@@ -208,6 +289,19 @@ impl PatCollector {
                     return Ok(TableStep::Yield);
                 }
                 build.append(version)?;
+                continue;
+            }
+            if let Some(Build::Checking(check)) = &mut self.building {
+                let version = self.versions[check.slot]
+                    .as_ref()
+                    .ok_or(Error::Internal("PAT check lost version"))?;
+                if !check.poll(version, work, cancel)? {
+                    return Ok(TableStep::Yield);
+                }
+                self.building = Some(Build::Publishing(Publication::new(
+                    check.slot,
+                    &self.budget,
+                )));
                 continue;
             }
             let Some(section) = self.input.as_ref() else {
@@ -289,14 +383,15 @@ impl PatCollector {
             version.sections.as_mut_slice()[section_index..].rotate_right(1);
             version.program_count = total;
             if version.sections.len() == usize::from(version.header.last_section_number) + 1 {
-                self.building = Some(Build {
-                    slot,
-                    number: 0,
-                    entry: 0,
-                    range: 0,
-                    programs: BudgetVec::new(&self.budget),
-                    sources: BudgetVec::new(&self.budget),
-                    ranges: BudgetVec::new(&self.budget),
+                self.building = Some(if total <= SMALL_PROGRAM_COUNT {
+                    Build::Publishing(Publication::new(slot, &self.budget))
+                } else {
+                    Build::Checking(UniquePrograms {
+                        slot,
+                        number: 0,
+                        entry: 0,
+                        seen: BudgetVec::new(&self.budget),
+                    })
                 });
             } else {
                 return Ok(TableStep::Done);

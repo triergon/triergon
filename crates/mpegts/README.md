@@ -29,6 +29,9 @@ The `compat::pes` packet types expose feed ownership and admission facts for
 owned spans and compact carrier runs. Use `is_corrupt()` to identify damage or
 an incomplete payload.
 
+Complete PAT collection checks program numbers in section order. Versions with
+more than 64 program entries use a pool-charged, resumable uniqueness check.
+
 ## Usage
 
 ```rust
