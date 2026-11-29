@@ -113,6 +113,10 @@ units, y up, as FreeType loads it with `FT_LOAD_NO_SCALE`, with its advance:
 DICTs. A truncated operand leaves the cursor after its first byte and
 identifies the missing integer or fixed-point tail.
 
+`CffIndex::read_at` reads the offsets and end of a CFF or CFF2 INDEX.
+`get` reads an object from the same table. Pass the table prefix up to
+the end offset to require the object to stay inside the INDEX.
+
 `Font::control_box` reads a glyph's box without building its outline: the `glyf`
 header box as stored, or the box of every point a charstring draws, control
 points included, in unrounded 16.16 before the FontMatrix.

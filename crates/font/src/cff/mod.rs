@@ -28,7 +28,7 @@ use dict::{
     CFF_PRIVATE_STACK, CFF_TOP_STACK, CFF2_PRIVATE_STACK, CFF2_TOP_STACK, Entry, Kind, Weights, op,
 };
 use hint::{Blues, HintDict, HintScale};
-use index::Index;
+pub use index::Index;
 use matrix::FontMatrix;
 use number::Operand;
 use path::{Fixed, Scaling};
@@ -262,7 +262,7 @@ impl Cff {
                 r = r.moved_to(header)?;
                 let names = Index::parse(&mut r, version)?;
                 let tops = Index::parse(&mut r, version)?;
-                if names.len() == 0 || tops.len() == 0 {
+                if names.is_empty() || tops.is_empty() {
                     return Err(Error::Invalid("CFF without a font"));
                 }
                 if let Keying::Name { charset, .. } = &mut cff.keying {
@@ -366,7 +366,7 @@ impl Cff {
             Version::Cff1 => MAX_CFF_FONT_DICTS,
             Version::Cff2 => MAX_CFF2_FONT_DICTS,
         };
-        if fonts.len() == 0 || fonts.len() > ceiling {
+        if fonts.is_empty() || fonts.len() > ceiling {
             return Err(Error::Invalid("CFF FDArray size"));
         }
         let count = usize::try_from(fonts.len()).map_err(|_| Error::Overflow)?;

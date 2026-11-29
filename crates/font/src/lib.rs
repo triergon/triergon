@@ -39,7 +39,7 @@ mod store;
 mod synthesis;
 mod work;
 
-pub use cff::CharstringBounds;
+pub use cff::{CharstringBounds, Index as CffIndex};
 pub use cmap::{
     CharEncoding, Charmap, CharmapKind, CmapFormat, Mappings, Variant, VariationSequences,
 };

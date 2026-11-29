@@ -17,7 +17,7 @@
 use triergon_core::{Error, Result, WorkBudget};
 use triergon_font::read::{u16_at, u32_at};
 use triergon_font::type2::{Opcode as Op, Operand, dict_integer, float_operand};
-use triergon_font::{CFF_STANDARD_ENCODING, Font, GlyphId, OutlineFormat};
+use triergon_font::{CFF_STANDARD_ENCODING, CffIndex, Font, GlyphId, OutlineFormat};
 
 /// The argument stack's capacity, CFF2's limit, which HarfBuzz applies to CFF
 /// too. probe: cff-stack, cff2-stack
@@ -76,7 +76,7 @@ impl std::fmt::Debug for Face<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Face")
             .field("cff2", &self.version.is_cff2())
-            .field("glyphs", &self.charstrings.count)
+            .field("glyphs", &self.charstrings.index.len())
             .finish_non_exhaustive()
     }
 }
@@ -139,7 +139,7 @@ impl<'a> Face<'a> {
         let charset = (!cid).then(|| Charset {
             table,
             at: dict_find(top, 15).map_or(0, |v| v[1]),
-            glyphs: charstrings.count,
+            glyphs: charstrings.index.len(),
         });
         Some(Self {
             table,
@@ -252,57 +252,27 @@ fn offset_at(data: &[u8], at: usize, size: usize) -> Option<usize> {
     Some(bytes.iter().fold(0, |v, &b| (v << 8) | usize::from(b)))
 }
 
-/// An INDEX (TN 5176 §5): a count, then count + 1 offsets of `size` bytes
-/// from the byte before the object data. A CFF2 INDEX has a 32-bit count.
+/// An INDEX whose objects must lie within its declared extent.
 #[derive(Clone, Copy, Default)]
 struct Index<'a> {
-    count: u32,
-    size: usize,
-    offsets: &'a [u8],
-    objects: &'a [u8],
+    index: CffIndex,
+    table: &'a [u8],
 }
 
 impl<'a> Index<'a> {
-    /// The INDEX at `at` and the offset just past it.
     fn read(table: &'a [u8], at: usize, cff2: bool) -> Option<(Self, usize)> {
-        let (count, header) = if cff2 {
-            (u32_at(table, at)?, 4)
-        } else {
-            (u32::from(u16_at(table, at)?), 2)
-        };
-        let at = at.checked_add(header)?;
-        if count == 0 {
-            return Some((Self::default(), at));
-        }
-        let size = usize::from(*table.get(at)?);
-        if !(1..=4).contains(&size) {
-            return None;
-        }
-        let start = at + 1;
-        let len = (count as usize).checked_add(1)?.checked_mul(size)?;
-        let offsets = table.get(start..start.checked_add(len)?)?;
-        let last = offset_at(offsets, len - size, size)?;
-        let data = start + len;
-        let objects = table.get(data..data.checked_add(last.checked_sub(1)?)?)?;
+        let (index, end) = CffIndex::read_at(table, at, cff2).ok()?;
         Some((
             Self {
-                count,
-                size,
-                offsets,
-                objects,
+                index,
+                table: &table[..end],
             },
-            data + objects.len(),
+            end,
         ))
     }
 
     fn get(&self, i: u32) -> Option<&'a [u8]> {
-        if i >= self.count {
-            return None;
-        }
-        let at = i as usize * self.size;
-        let start = offset_at(self.offsets, at, self.size)?.checked_sub(1)?;
-        let end = offset_at(self.offsets, at + self.size, self.size)?.checked_sub(1)?;
-        self.objects.get(start..end)
+        self.index.get(self.table, i).ok()
     }
 }
 
@@ -741,7 +711,7 @@ impl<'a> Run<'_, 'a, '_> {
             return Err(Fault::Limit(Error::Policy("charstring subroutine depth")));
         }
         s.len -= 1;
-        let index = (s.stack[s.len].trunc() as i64).saturating_add(bias(subroutines.count));
+        let index = (s.stack[s.len].trunc() as i64).saturating_add(bias(subroutines.index.len()));
         u32::try_from(index)
             .ok()
             .and_then(|i| subroutines.get(i))
