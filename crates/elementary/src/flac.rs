@@ -126,10 +126,27 @@ impl Flac {
         &self.seek_points
     }
 
-    fn record(&mut self, kind: FlacBlockKind, len: u32, body: Option<Bytes>) -> Result<()> {
+    fn finish_block(&mut self, body: Option<Bytes>) -> Result<()> {
+        let Expect::Body { kind, len, last } = self.expect else {
+            return Err(Error::Internal("FLAC metadata body out of place"));
+        };
+        match (kind, body.as_ref()) {
+            (FlacBlockKind::StreamInfo, Some(bytes)) if self.stream_info.is_none() => {
+                self.stream_info = Some(FlacStreamInfo::parse(bytes)?);
+            }
+            (FlacBlockKind::StreamInfo, None) => {
+                return Err(Error::Invalid("FLAC STREAMINFO beyond the retention limit"));
+            }
+            (FlacBlockKind::SeekTable, Some(bytes)) if self.seek_points.is_empty() => {
+                self.read_seek_table(bytes)?;
+            }
+            _ => {}
+        }
         self.metadata
             .try_push(FlacMetadata { kind, len, body })
-            .map_err(|pushed| pushed.error)
+            .map_err(|pushed| pushed.error)?;
+        self.expect = if last { Expect::Frames } else { Expect::Block };
+        Ok(())
     }
 
     fn read_seek_table(&mut self, body: &[u8]) -> Result<()> {
@@ -152,10 +169,6 @@ impl Flac {
                 .map_err(|pushed| pushed.error)?;
         }
         Ok(())
-    }
-
-    fn after_block(&mut self, last: bool) {
-        self.expect = if last { Expect::Frames } else { Expect::Block };
     }
 
     /// Whether a frame's coded number counts samples rather than frames (RFC 9639
@@ -277,12 +290,16 @@ impl Syntax for Flac {
                 };
                 let kind = FlacBlockKind::from_code(header[0] & 0x7f);
                 let len = u32::from_be_bytes([0, header[1], header[2], header[3]]);
-                // RFC 9639 section 8: STREAMINFO comes first; FFmpeg refuses the stream
-                // otherwise.
-                if self.metadata.is_empty() && kind != FlacBlockKind::StreamInfo {
-                    return Err(Error::Invalid(
-                        "FLAC first metadata block is not STREAMINFO",
-                    ));
+                // RFC 9639 section 8 places a complete STREAMINFO first.
+                if self.metadata.is_empty() {
+                    if kind != FlacBlockKind::StreamInfo {
+                        return Err(Error::Invalid(
+                            "FLAC first metadata block is not STREAMINFO",
+                        ));
+                    }
+                    if len < FlacStreamInfo::BYTES as u32 {
+                        return Err(Error::Truncated);
+                    }
                 }
                 self.expect = Expect::Body {
                     kind,
@@ -291,10 +308,9 @@ impl Syntax for Flac {
                 };
                 Prelude::Skip(4)
             }
-            Expect::Body { kind, len, last } => {
+            Expect::Body { kind, len, .. } => {
                 if kind == FlacBlockKind::Padding || len == 0 {
-                    self.record(kind, len, None)?;
-                    self.after_block(last);
+                    self.finish_block(None)?;
                     Prelude::Skip(u64::from(len))
                 } else {
                     Prelude::Keep(u64::from(len))
@@ -322,33 +338,11 @@ impl Syntax for Flac {
     }
 
     fn keep(&mut self, bytes: Bytes) -> Result<()> {
-        let Expect::Body { kind, len, last } = self.expect else {
-            return Err(Error::Invalid("FLAC metadata body out of place"));
-        };
-        match kind {
-            FlacBlockKind::StreamInfo if self.stream_info.is_none() => {
-                self.stream_info = Some(FlacStreamInfo::parse(&bytes)?);
-            }
-            FlacBlockKind::SeekTable if self.seek_points.is_empty() => {
-                self.read_seek_table(&bytes)?;
-            }
-            _ => {}
-        }
-        self.record(kind, len, Some(bytes))?;
-        self.after_block(last);
-        Ok(())
+        self.finish_block(Some(bytes))
     }
 
-    fn omit(&mut self, len: u64) -> Result<()> {
-        let Expect::Body { kind, last, .. } = self.expect else {
-            return Err(Error::Invalid("FLAC metadata body out of place"));
-        };
-        if kind == FlacBlockKind::StreamInfo {
-            return Err(Error::Invalid("FLAC STREAMINFO beyond the retention limit"));
-        }
-        self.record(kind, u32::try_from(len).map_err(|_| Error::Overflow)?, None)?;
-        self.after_block(last);
-        Ok(())
+    fn omit(&mut self) -> Result<()> {
+        self.finish_block(None)
     }
 
     fn adopt(&mut self, header: &FlacFrameHeader, budget: &Budget) -> Result<TrackFacts> {

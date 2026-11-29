@@ -188,8 +188,8 @@ pub(crate) mod sealed {
         fn keep(&mut self, _bytes: Bytes) -> Result<()> {
             Ok(())
         }
-        /// A [`Prelude::Keep`] the retention limit refused, by length.
-        fn omit(&mut self, _len: u64) -> Result<()> {
+        /// A [`Prelude::Keep`] the retention limit refused.
+        fn omit(&mut self) -> Result<()> {
             Ok(())
         }
         /// Adopt the first confirmed header as the stream's.

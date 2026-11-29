@@ -960,6 +960,16 @@ fn an_eac3_access_unit_holds_its_dependent_substream() {
 }
 
 #[test]
+fn a_native_flac_stream_needs_a_complete_first_streaminfo() {
+    let mut file = b"fLaC\x80\0\0\0".to_vec();
+    file.extend((0..3).flat_map(|i| flac_frame(i, 300)));
+    assert_eq!(
+        read_file::<Flac>(&file, 100, 1, false).unwrap_err(),
+        Error::Truncated
+    );
+}
+
+#[test]
 fn flac_without_its_marker_starts_at_the_first_confirmed_frame() {
     let frames: Vec<Vec<u8>> = (0..5).map(|i| flac_frame(40 + i, 400)).collect();
     let mut file = id3v2(20);

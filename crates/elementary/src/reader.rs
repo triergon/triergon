@@ -463,7 +463,7 @@ impl<F: Format> Reader<F> {
                 Prelude::Keep(len) => {
                     let phase = self.keep(len, Owner::Format, Then::Prelude)?;
                     if matches!(phase, Phase::Discard { .. }) {
-                        self.format.omit(len)?;
+                        self.format.omit()?;
                     }
                     self.phase = phase;
                     return Ok(Flow::Ready(None));
