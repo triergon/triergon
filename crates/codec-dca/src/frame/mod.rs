@@ -46,10 +46,25 @@ fn perfect_bank(policy: Policy) -> &'static Qmf<512> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Config {
     audio_mode: ArrangementMode,
-    nch: usize,
     lfe_mode: LfeInterpolation,
     perfect_reconstruction: bool,
     rate: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DecodedExtension {
+    #[default]
+    None,
+    Xch,
+    X96,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PreviousFrame {
+    config: Config,
+    extension: DecodedExtension,
+    /// Largest frame since the last configuration change in compatibility mode.
+    max_blocks: u8,
 }
 
 /// 32-band synthesis history of one slot.
@@ -106,10 +121,8 @@ struct X96Frame<'a> {
 pub(crate) struct FrameDecoder {
     sub: SubBuf,
     side: Box<SideInfo>,
-    prev: Option<Config>,
-    prev_xch: bool,
+    previous: Option<PreviousFrame>,
     policy: Policy,
-    max_blocks: usize,
     x96: X96Decoder,
     synthesis: Synthesis,
     budget: Budget,
@@ -124,7 +137,6 @@ struct Synthesis {
     lfe_dec: [f32; 128],
     /// Time-major synthesis input of one slot (blocks x bands).
     tbuf: BudgetVec<f32>,
-    prev_x96: bool,
     lfe2x: Lfe2x,
     lfe48: BudgetVec<f32>,
     output_charge: Reservation,
@@ -154,9 +166,7 @@ impl FrameDecoder {
         Self {
             sub: SubBuf::new(budget, MAX_SLOTS, 32),
             side: Box::new(SideInfo::new()),
-            prev: None,
-            prev_xch: false,
-            max_blocks: 0,
+            previous: None,
             policy,
             x96: X96Decoder {
                 rows: None,
@@ -170,7 +180,6 @@ impl FrameDecoder {
                 lfe_state: LfeState::default(),
                 lfe_dec: [0.0; 128],
                 tbuf: BudgetVec::new(budget),
-                prev_x96: false,
                 lfe2x: Lfe2x::default(),
                 lfe48: BudgetVec::new(budget),
                 output_charge: Reservation::empty(budget),
@@ -202,8 +211,7 @@ impl FrameDecoder {
         self.synthesis.lfe_state.reset();
         self.synthesis.lfe2x.reset();
         self.x96.noise = x96::Noise::INITIAL;
-        self.prev = None;
-        self.max_blocks = 0;
+        self.previous = None;
     }
 }
 
@@ -220,6 +228,8 @@ struct CoreFrame<'a> {
     sf_nssc: [usize; 16],
     config: Config,
     config_changed: bool,
+    previous_extension: DecodedExtension,
+    max_blocks: u8,
     grows: bool,
     /// The subband history of the previous frame continues.
     keep: bool,
@@ -267,10 +277,7 @@ impl FrameDecoder {
             .then(|| find_x96(f.data, core_end))
             .flatten();
         let x96 = match x96_pos {
-            Some(pos) => {
-                self.x96
-                    .decode(&f, pos, &self.budget, self.synthesis.prev_x96, self.policy)?
-            }
+            Some(pos) => self.x96.decode(&f, pos, &self.budget, self.policy)?,
             None => None,
         };
         let have_x96 = x96.is_some();
@@ -288,7 +295,7 @@ impl FrameDecoder {
             &mut self.sub,
             &f,
             nslots,
-            (xch && !self.prev_xch).then_some(f.set.nch),
+            (xch && f.previous_extension != DecodedExtension::Xch).then_some(f.set.nch),
             x96.as_mut().map(|(ready, _)| ready),
         )?;
         synthesis::postprocess_subbands(
@@ -306,18 +313,22 @@ impl FrameDecoder {
             x96.map(|(ready, _)| ready),
             &plane_of,
         );
-        if f.config_changed {
-            self.max_blocks = 0;
-            self.x96.noise = x96::Noise::INITIAL;
-        }
-        if f.grows {
-            self.max_blocks = f.h.blocks;
-        }
         if let Some(noise) = next_noise {
             self.x96.noise = noise;
+        } else if f.config_changed {
+            self.x96.noise = x96::Noise::INITIAL;
         }
-        self.prev = Some(f.config);
-        self.prev_xch = xch;
+        self.previous = Some(PreviousFrame {
+            config: f.config,
+            extension: if xch {
+                DecodedExtension::Xch
+            } else if have_x96 {
+                DecodedExtension::X96
+            } else {
+                DecodedExtension::None
+            },
+            max_blocks: f.max_blocks,
+        });
         if let Some(lp) = lfe_plane {
             self.synthesis
                 .synthesize_lfe(out, lp, &f, have_x96, self.policy);
@@ -375,17 +386,18 @@ impl FrameDecoder {
         }
         let cfg = Config {
             audio_mode: h.audio_mode,
-            nch: set.nch,
             lfe_mode: h.lfe_mode,
             perfect_reconstruction: h.perfect_reconstruction,
             rate: h.sample_rate,
         };
-        let config_changed = self.prev != Some(cfg);
+        let previous = self.previous.filter(|frame| frame.config == cfg);
+        let config_changed = previous.is_none();
+        let previous_extension = previous.map_or(DecodedExtension::None, |frame| frame.extension);
+        let max_blocks = previous.map_or(0, |frame| frame.max_blocks);
         // FFmpeg (reference) loses the ADPCM and LFE histories whenever a frame needs more
         // subband samples than any frame since the last reset (observed with the
         // `lfe_mixed` / `size_changes_adpcm` synthetic streams).
-        let grows =
-            (config_changed || h.blocks > self.max_blocks) && self.policy == Policy::Reference;
+        let grows = h.blocks > usize::from(max_blocks) && self.policy == Policy::Reference;
         let keep = !config_changed && h.predictor_history && !grows;
         self.sub.start_frame(0..set.nch, h.blocks, keep)?;
 
@@ -406,6 +418,8 @@ impl FrameDecoder {
             sf_nssc: [0; 16],
             config: cfg,
             config_changed,
+            previous_extension,
+            max_blocks: if grows { h.blocks as u8 } else { max_blocks },
             grows,
             keep,
             params,
@@ -479,7 +493,7 @@ impl FrameDecoder {
         }
         // History for the XCh slot follows the core's continuity rule.
         nsubs_all[set.nch] = xset.nsubs[0];
-        let xkeep = f.keep && self.prev_xch;
+        let xkeep = f.keep && f.previous_extension == DecodedExtension::Xch;
         self.sub
             .start_frame(set.nch..set.nch + 1, h.blocks, xkeep)?;
         let mut xt0 = 0;
@@ -515,7 +529,6 @@ impl X96Decoder {
         f: &CoreFrame<'_>,
         pos: usize,
         budget: &Budget,
-        previous: bool,
         policy: Policy,
     ) -> Result<Option<X96Frame<'_>>, DecodeError> {
         let (h, set) = (&f.h, &f.set);
@@ -528,8 +541,11 @@ impl X96Decoder {
             rows: SubBuf::new(budget, 5, 64),
             bank: None,
         });
-        x96.rows
-            .start_frame(0..set.nch, h.blocks, f.keep && previous)?;
+        x96.rows.start_frame(
+            0..set.nch,
+            h.blocks,
+            f.keep && f.previous_extension == DecodedExtension::X96,
+        )?;
         let mut noise = if f.config_changed {
             x96::Noise::INITIAL
         } else {
