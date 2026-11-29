@@ -141,95 +141,9 @@ impl RangeLeafJob {
             input.read_into(&mut [], work, cancel)?;
             match self.phase {
                 Phase::Header => {
-                    if self.have < self.target {
-                        let maximum = self.read_left.map_or(self.target - self.have, |left| {
-                            (self.target - self.have)
-                                .min(usize::try_from(left).unwrap_or(usize::MAX))
-                        });
-                        if maximum == 0 {
-                            return Err(Error::Limit {
-                                requested: self.target - self.have,
-                                maximum: 0,
-                            });
-                        }
-                        match input.read_into(
-                            &mut self.bytes[self.have..self.have + maximum],
-                            work,
-                            cancel,
-                        )? {
-                            Step::Ready(count) => {
-                                self.have += count;
-                                if let Some(left) = &mut self.read_left {
-                                    *left =
-                                        left.checked_sub(count as u64).ok_or(Error::Overflow)?;
-                                }
-                            }
-                            Step::Yield => return Ok(ParseStep::Yield),
-                            Step::NeedInput(mut request) => {
-                                request.maximum = request.maximum.min(maximum);
-                                return Ok(ParseStep::NeedInput(request));
-                            }
-                            Step::End(_) => return Err(Error::Truncated),
-                        }
-                        if self.have < self.target {
-                            continue;
-                        }
+                    if let Some(step) = self.step_header(input, work, cancel)? {
+                        return Ok(step);
                     }
-                    if self.id_width == 0 {
-                        self.id_width = ebml::id_width(self.bytes[0])?;
-                        self.target = self.id_width + 1;
-                        continue;
-                    }
-                    if self.target == self.id_width + 1 {
-                        let target = self.id_width + ebml::size_width(self.bytes[self.id_width])?;
-                        if target != self.target {
-                            self.target = target;
-                            continue;
-                        }
-                    }
-                    if !work.try_charge(1) {
-                        return Ok(ParseStep::Yield);
-                    }
-                    let (id, _, _) = ebml::vint(&self.bytes[..self.id_width], true)?;
-                    let (size, _, unknown) =
-                        ebml::vint(&self.bytes[self.id_width..self.target], false)?;
-                    if id != self.expected {
-                        return Err(Error::Invalid("SeekID disagrees with target"));
-                    }
-                    if self.header_only {
-                        if self.parent_end.is_some_and(|end| input.position() > end) {
-                            return Err(Error::Invalid("element exceeds parent"));
-                        }
-                        if !unknown
-                            && self.parent_end.is_some_and(|end| {
-                                input
-                                    .position()
-                                    .checked_add(size)
-                                    .is_none_or(|value| value > end)
-                            })
-                        {
-                            return Err(Error::Invalid("element exceeds parent"));
-                        }
-                        self.header.id = id;
-                        self.header.size = (!unknown).then_some(size);
-                        self.header.data = input.position();
-                        self.result = SharedBytes::default();
-                        self.phase = Phase::Done;
-                        continue;
-                    }
-                    if unknown {
-                        return Err(Error::Invalid("unknown metadata size"));
-                    }
-                    let end = input.position().checked_add(size).ok_or(Error::Overflow)?;
-                    if self.parent_end.is_some_and(|parent| end > parent) {
-                        return Err(Error::Invalid("element exceeds parent"));
-                    }
-                    self.size = usize::try_from(size).map_err(|_| Error::Overflow)?;
-                    crate::step::check_byte_limit(self.size, self.limit)?;
-                    self.header.id = id;
-                    self.header.size = Some(size);
-                    self.header.data = input.position();
-                    self.phase = Phase::Reserve;
                 }
                 Phase::Reserve => {
                     if !work.try_charge(1) {
@@ -307,6 +221,102 @@ impl RangeLeafJob {
                 }
             }
         }
+    }
+    // Keep header decoding out of the range-body copy loop.
+    #[inline(never)]
+    fn step_header(
+        &mut self,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<ParseStep<RangeLeaf>>> {
+        if self.have < self.target {
+            let maximum = self.read_left.map_or(self.target - self.have, |left| {
+                (self.target - self.have).min(usize::try_from(left).unwrap_or(usize::MAX))
+            });
+            if maximum == 0 {
+                return Err(Error::Limit {
+                    requested: self.target - self.have,
+                    maximum: 0,
+                });
+            }
+            match input.read_into(
+                &mut self.bytes[self.have..self.have + maximum],
+                work,
+                cancel,
+            )? {
+                Step::Ready(count) => {
+                    self.have += count;
+                    if let Some(left) = &mut self.read_left {
+                        *left = left.checked_sub(count as u64).ok_or(Error::Overflow)?;
+                    }
+                }
+                Step::Yield => return Ok(Some(ParseStep::Yield)),
+                Step::NeedInput(mut request) => {
+                    request.maximum = request.maximum.min(maximum);
+                    return Ok(Some(ParseStep::NeedInput(request)));
+                }
+                Step::End(_) => return Err(Error::Truncated),
+            }
+            if self.have < self.target {
+                return Ok(None);
+            }
+        }
+        if self.id_width == 0 {
+            self.id_width = ebml::id_width(self.bytes[0])?;
+            self.target = self.id_width + 1;
+            return Ok(None);
+        }
+        if self.target == self.id_width + 1 {
+            let target = self.id_width + ebml::size_width(self.bytes[self.id_width])?;
+            if target != self.target {
+                self.target = target;
+                return Ok(None);
+            }
+        }
+        if !work.try_charge(1) {
+            return Ok(Some(ParseStep::Yield));
+        }
+        let (id, _, _) = ebml::vint(&self.bytes[..self.id_width], true)?;
+        let (size, _, unknown) = ebml::vint(&self.bytes[self.id_width..self.target], false)?;
+        if id != self.expected {
+            return Err(Error::Invalid("SeekID disagrees with target"));
+        }
+        if self.header_only {
+            if self.parent_end.is_some_and(|end| input.position() > end) {
+                return Err(Error::Invalid("element exceeds parent"));
+            }
+            if !unknown
+                && self.parent_end.is_some_and(|end| {
+                    input
+                        .position()
+                        .checked_add(size)
+                        .is_none_or(|value| value > end)
+                })
+            {
+                return Err(Error::Invalid("element exceeds parent"));
+            }
+            self.header.id = id;
+            self.header.size = (!unknown).then_some(size);
+            self.header.data = input.position();
+            self.result = SharedBytes::default();
+            self.phase = Phase::Done;
+            return Ok(None);
+        }
+        if unknown {
+            return Err(Error::Invalid("unknown metadata size"));
+        }
+        let end = input.position().checked_add(size).ok_or(Error::Overflow)?;
+        if self.parent_end.is_some_and(|parent| end > parent) {
+            return Err(Error::Invalid("element exceeds parent"));
+        }
+        self.size = usize::try_from(size).map_err(|_| Error::Overflow)?;
+        crate::step::check_byte_limit(self.size, self.limit)?;
+        self.header.id = id;
+        self.header.size = Some(size);
+        self.header.data = input.position();
+        self.phase = Phase::Reserve;
+        Ok(None)
     }
 }
 
