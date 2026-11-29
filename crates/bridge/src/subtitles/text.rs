@@ -134,20 +134,7 @@ pub struct TextOutput {
     pub cue: text::Cue,
 }
 /// One step of a [`TextBridge`].
-#[derive(Debug)]
-pub enum TextStep {
-    /// The work budget ran out: step again.
-    Yield,
-    /// A cue.
-    Cue(TextOutput),
-    /// The pending packet or document was refused, and is returned with the
-    /// reason: its cue is lost, and the bridge takes the next.
-    Refused(TextRejection),
-    /// Provide the next packet, or `finish`.
-    NeedPacket,
-    /// After `finish`, every cue was returned.
-    Finished,
-}
+pub type TextStep = super::ReceiverStep<TextOutput, TextRejection>;
 /// A refused source, returned with the reason.
 #[derive(Debug)]
 pub struct TextRejection {
@@ -523,7 +510,7 @@ impl TextBridge {
                 self.pending = None;
                 TextStep::Finished
             }
-            text::Status::Ready(cue) => TextStep::Cue(TextOutput {
+            text::Status::Ready(cue) => TextStep::Output(TextOutput {
                 source: self
                     .pending
                     .as_ref()

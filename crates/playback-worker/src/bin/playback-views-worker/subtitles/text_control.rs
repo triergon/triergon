@@ -130,7 +130,7 @@ fn check(case: &Case<'_>, pool: &Budget, bytes: &Bytes, trace: bool) -> Result<T
 
     bridge.reset(generation);
     bridge.provide(source).map_err(|failure| failure.error)?;
-    let TextStep::Cue(output) = step(&mut bridge)? else {
+    let TextStep::Output(output) = step(&mut bridge)? else {
         return Err("reset did not reopen the text bridge".into());
     };
     validate_source(&output.source, case.codec, track, generation, payload)?;
@@ -151,7 +151,7 @@ fn check(case: &Case<'_>, pool: &Budget, bytes: &Bytes, trace: bool) -> Result<T
     }
     bridge.reset(new_generation);
     bridge.provide(document).map_err(|failure| failure.error)?;
-    let TextStep::Cue(output) = step(&mut bridge)? else {
+    let TextStep::Output(output) = step(&mut bridge)? else {
         return Err("text document did not emit a cue".into());
     };
     if output.source.mp4().is_some()

@@ -53,17 +53,7 @@ pub struct CaptionRejection {
 }
 
 /// What a poll did.
-#[derive(Debug)]
-pub enum CaptionStep {
-    /// Provide the next packet.
-    NeedUnit,
-    /// The work budget ran out; poll again.
-    Yield,
-    /// One event line for the text bridge.
-    Cue(TextSource),
-    /// Input finished and every caption was delivered.
-    Finished,
-}
+pub type CaptionStep = super::ReceiverStep<TextSource>;
 
 /// The packet being read, and the work paid towards it (one unit per byte).
 #[derive(Debug)]
@@ -207,7 +197,7 @@ impl CaptionBridge {
                 return Ok(CaptionStep::Yield);
             }
             if let Some(cue) = self.next_line()? {
-                return Ok(CaptionStep::Cue(cue));
+                return Ok(CaptionStep::Output(cue));
             }
             if let Some(Pending { unit, paid }) = &mut self.pending {
                 let size = unit.data.len() as u64;
@@ -232,7 +222,7 @@ impl CaptionBridge {
                 Decoding::Idle => {}
             }
             match self.end {
-                End::Open => return Ok(CaptionStep::NeedUnit),
+                End::Open => return Ok(CaptionStep::NeedPacket),
                 End::Finishing => {
                     self.extractor.finish()?;
                     self.end = End::Extracted;

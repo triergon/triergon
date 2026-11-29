@@ -185,9 +185,9 @@ impl Captions {
     fn drain(&mut self, records: &mut Records) -> Result<()> {
         loop {
             match self.decoder.poll(&mut WorkBudget::new(GRANT), &CANCEL)? {
-                CaptionStep::Cue(source) => cue_from(&mut self.text, source, records)?,
+                CaptionStep::Output(source) => cue_from(&mut self.text, source, records)?,
                 CaptionStep::Yield => {}
-                CaptionStep::NeedUnit | CaptionStep::Finished => return Ok(()),
+                CaptionStep::NeedPacket | CaptionStep::Finished => return Ok(()),
             }
         }
     }

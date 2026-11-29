@@ -37,7 +37,7 @@ fn tx3g_real_reader_handoff_retains_source_sample_and_exact_clock_after_teardown
     ));
     assert_eq!(b.used(), before);
     let result = loop {
-        if let TextStep::Cue(o) = bridge.step(&mut WorkBudget::new(1), &off()).unwrap() {
+        if let TextStep::Output(o) = bridge.step(&mut WorkBudget::new(1), &off()).unwrap() {
             break o;
         }
     };
@@ -103,7 +103,7 @@ fn matroska_utf8_text_bridge_reads_the_real_reader_without_field_repair() {
     );
     bridge.provide(source).unwrap();
     let result = loop {
-        if let TextStep::Cue(o) = bridge.step(&mut WorkBudget::new(1), &off()).unwrap() {
+        if let TextStep::Output(o) = bridge.step(&mut WorkBudget::new(1), &off()).unwrap() {
             break o;
         }
     };
@@ -143,7 +143,7 @@ fn authored_ass_documents_keep_exact_source_bytes() {
     let mut cues = 0;
     for _ in 0..100_000 {
         match bridge.step(&mut WorkBudget::new(1), &off()).unwrap() {
-            TextStep::Cue(o) => {
+            TextStep::Output(o) => {
                 assert_eq!(o.cue.input.payload.as_ref(), bytes);
                 assert!(o.cue.decoded_utf8.is_none());
                 cues += 1;
@@ -190,7 +190,7 @@ fn text_steps(
     for _ in 0..100_000 {
         match bridge.step(&mut WorkBudget::new(1), &off())? {
             TextStep::Yield => {}
-            TextStep::Cue(o) => seen.push(Ok(o.cue.decoded_utf8.unwrap().to_vec())),
+            TextStep::Output(o) => seen.push(Ok(o.cue.decoded_utf8.unwrap().to_vec())),
             TextStep::Refused(rejection) => seen.push(Err(rejection)),
             TextStep::NeedPacket | TextStep::Finished => return Ok(seen),
         }

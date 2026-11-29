@@ -228,17 +228,7 @@ impl<M> PgsOutput<M> {
 }
 
 /// One step of a [`PgsBridge`].
-#[derive(Debug)]
-pub enum PgsStep<M> {
-    /// The work budget ran out, or input was pushed: step again.
-    Yield,
-    /// Provide the next packet, or `finish`.
-    NeedPacket,
-    /// One decoded packet.
-    Output(PgsOutput<M>),
-    /// After `finish`, the receiver drained.
-    Finished,
-}
+pub type PgsStep<M> = super::ReceiverStep<PgsOutput<M>>;
 impl<M> PgsBridge<M> {
     /// A receiver for packets of `scope`.
     pub fn new(
@@ -520,17 +510,7 @@ impl<M> DvdOutput<M> {
 }
 
 /// One step of a [`DvdReceiver`].
-#[derive(Debug)]
-pub enum DvdReceiverStep<M> {
-    /// The work budget ran out: step again.
-    Yield,
-    /// Provide the next packet, or `finish`.
-    NeedPacket,
-    /// One decoded packet.
-    Output(DvdOutput<M>),
-    /// After `finish`, the receiver drained.
-    Finished,
-}
+pub type DvdReceiverStep<M> = super::ReceiverStep<DvdOutput<M>>;
 
 /// FFmpeg's DVD receiver ([`compat::dvd::Decoder`]) over one track's packets,
 /// in order, with one pending packet. Units are reassembled across packets

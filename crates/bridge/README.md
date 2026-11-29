@@ -96,7 +96,7 @@ fn submit_text(bridge: &mut TextBridge, packet: Output) -> Result<()> {
     let cancel = AtomicBool::new(false);
     loop {
         match bridge.step(&mut WorkBudget::new(16_384), &cancel)? {
-            TextStep::Cue(output) => {
+            TextStep::Output(output) => {
                 // Pass the cue to the subtitle renderer.
                 let _ = output.cue;
             }
@@ -107,6 +107,10 @@ fn submit_text(bridge: &mut TextBridge, packet: Output) -> Result<()> {
     }
 }
 ```
+
+The text, caption and bitmap receivers report their progress through
+`subtitles::ReceiverStep`. `Output` carries the cue or decoded packet.
+`NeedPacket` asks for the next input, including a caption access unit.
 
 **Refusals.** A subtitle packet that cannot be read costs only its own output:
 `TextStep::Refused` returns a text packet or document whose bytes break its

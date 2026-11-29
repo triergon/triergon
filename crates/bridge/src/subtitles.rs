@@ -14,7 +14,23 @@ pub mod mp4_dvd;
 pub mod text;
 pub mod ts;
 
+use std::convert::Infallible;
 use triergon_core::{BudgetVec, Result, WorkBudget};
+
+/// Progress of a receiver driven by complete packets or access units.
+#[derive(Debug)]
+pub enum ReceiverStep<T, R = Infallible> {
+    /// Continue the receiver with more work.
+    Yield,
+    /// Provide the next packet or mark the end of input.
+    NeedPacket,
+    /// A decoded output.
+    Output(T),
+    /// The receiver declined an input and can take the next one.
+    Refused(R),
+    /// The receiver drained its input and outputs.
+    Finished,
+}
 
 #[inline(always)]
 fn copy_prefix(output: &mut BudgetVec<u8>, bytes: &[u8], work: &mut WorkBudget) -> Result<usize> {

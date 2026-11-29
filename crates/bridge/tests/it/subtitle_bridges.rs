@@ -128,7 +128,7 @@ fn cues(text: &mut TextBridge, source: TextSource) -> Vec<(Vec<u8>, Option<Time>
         match text.step(&mut WorkBudget::new(64), &off()).unwrap() {
             TextStep::Yield => {}
             TextStep::NeedPacket => return out,
-            TextStep::Cue(event) => {
+            TextStep::Output(event) => {
                 let cue = event.cue;
                 assert_eq!(cue.input.format, text::Format::OpaqueAss);
                 out.push((cue.input.payload.to_vec(), cue.start, cue.duration));
@@ -471,9 +471,9 @@ fn caption_cues(
     let mut drive = |bridge: &mut CaptionBridge, seen: &mut Vec<_>| loop {
         match bridge.poll(&mut WorkBudget::new(97), &off()).unwrap() {
             CaptionStep::Yield => {}
-            CaptionStep::NeedUnit => return false,
+            CaptionStep::NeedPacket => return false,
             CaptionStep::Finished => return true,
-            CaptionStep::Cue(source) => seen.extend(cues(&mut text, source)),
+            CaptionStep::Output(source) => seen.extend(cues(&mut text, source)),
         }
     };
     for unit in units {

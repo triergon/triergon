@@ -337,7 +337,7 @@ fn next(player: &mut Player<ByteSource>) -> Result<Option<Output>> {
 fn drain_text(bridge: &mut TextBridge, records: &mut Records) -> Result<()> {
     loop {
         match bridge.step(&mut WorkBudget::new(GRANT), &CANCEL)? {
-            TextStep::Cue(event) => records.cue(&event.cue)?,
+            TextStep::Output(event) => records.cue(&event.cue)?,
             TextStep::Refused(rejection) => records.refused(&rejection.error),
             TextStep::Yield => {}
             TextStep::NeedPacket | TextStep::Finished => return Ok(()),
