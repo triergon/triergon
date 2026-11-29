@@ -88,6 +88,14 @@ impl NeighbourMotion {
 
 type NbMv = Option<NeighbourMotion>;
 
+/// The partition shapes that can prefer a particular neighbour (8.4.1.3.2).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum MacroblockSplit {
+    Horizontal = 1,
+    Vertical = 2,
+}
+
 /// A motion vector as stored in the 16-bit motion arrays.
 #[inline(always)]
 fn clip_mv(mv: [i32; 2]) -> [i32; 2] {
@@ -169,8 +177,7 @@ impl SliceDecoder<'_> {
         (a, b, c)
     }
 
-    /// Luma motion vector prediction (8.4.1.3). `shape`: 0 generic, 1 16x8, 2 8x16 with
-    /// partition index `p`.
+    /// Luma motion vector prediction (8.4.1.3) for partition `p`.
     fn mvp(
         &self,
         list: usize,
@@ -178,16 +185,21 @@ impl SliceDecoder<'_> {
         x: i32,
         y: i32,
         w: i32,
-        shape: u8,
+        split: Option<MacroblockSplit>,
         p: usize,
     ) -> [i32; 2] {
         let abc = self.nb_abc(list, x, y, w);
-        Self::mvp_from(abc, ref_idx, shape, p)
+        Self::mvp_from(abc, ref_idx, split, p)
     }
 
     /// 8.4.1.3 from already derived neighbours A, B, C.
     #[inline]
-    fn mvp_from(abc: (NbMv, NbMv, NbMv), ref_idx: i32, shape: u8, p: usize) -> [i32; 2] {
+    fn mvp_from(
+        abc: (NbMv, NbMv, NbMv),
+        ref_idx: i32,
+        split: Option<MacroblockSplit>,
+        p: usize,
+    ) -> [i32; 2] {
         let (a, b, c) = abc;
         let ra = a.map_or(-1, |v| v.reference);
         let rb = b.map_or(-1, |v| v.reference);
@@ -195,14 +207,14 @@ impl SliceDecoder<'_> {
         let ma = a.map_or([0, 0], |v| v.vector);
         let mb = b.map_or([0, 0], |v| v.vector);
         let mc = c.map_or([0, 0], |v| v.vector);
-        if shape == 1 {
+        if split == Some(MacroblockSplit::Horizontal) {
             if p == 0 && rb == ref_idx {
                 return mb;
             }
             if p == 1 && ra == ref_idx {
                 return ma;
             }
-        } else if shape == 2 {
+        } else if split == Some(MacroblockSplit::Vertical) {
             if p == 0 && ra == ref_idx {
                 return ma;
             }
@@ -322,16 +334,12 @@ impl SliceDecoder<'_> {
                 self.store_mv(0, 0, 0, 16, 16, mv);
             }
             Kind::P16x16 | Kind::P16x8 | Kind::P8x16 | Kind::B16x16 | Kind::B16x8 | Kind::B8x16 => {
-                let nparts = if matches!(kind, Kind::P16x16 | Kind::B16x16) {
-                    1
-                } else {
-                    2
+                let split = match kind {
+                    Kind::P16x8 | Kind::B16x8 => Some(MacroblockSplit::Horizontal),
+                    Kind::P8x16 | Kind::B8x16 => Some(MacroblockSplit::Vertical),
+                    _ => None,
                 };
-                let shape = match kind {
-                    Kind::P16x8 | Kind::B16x8 => 1,
-                    Kind::P8x16 | Kind::B8x16 => 2,
-                    _ => 0,
-                };
+                let nparts = 1 + usize::from(split.is_some());
                 let mut whole = MbMotion {
                     ref_idx: [-1; 2],
                     vectors: [[0; 2]; 2],
@@ -349,7 +357,7 @@ impl SliceDecoder<'_> {
                                 self.store_ref(list, b8 + (by * 2 + bx) as usize, r);
                             }
                         }
-                        let mvp = self.mvp(list, r, x, y, w, shape, p);
+                        let mvp = self.mvp(list, r, x, y, w, split, p);
                         let d = self.mb.mvd[list][((y / 4) * 4 + x / 4) as usize];
                         let mv = [mvp[0] + d[0], mvp[1] + d[1]];
                         self.store_mv(list, x, y, w, h, mv);
@@ -382,7 +390,7 @@ impl SliceDecoder<'_> {
                             let (sx, sy) = shape.offset(sub);
                             let x = x0 + sx;
                             let y = y0 + sy;
-                            let mvp = self.mvp(list, r, x, y, sw, 0, 0);
+                            let mvp = self.mvp(list, r, x, y, sw, None, 0);
                             let d = self.mb.mvd[list][((y / 4) * 4 + x / 4) as usize];
                             self.store_mv(list, x, y, sw, sh_, [mvp[0] + d[0], mvp[1] + d[1]]);
                         }
@@ -416,7 +424,7 @@ impl SliceDecoder<'_> {
                 {
                     [0, 0]
                 } else {
-                    Self::mvp_from(abc, 0, 0, 0)
+                    Self::mvp_from(abc, 0, None, 0)
                 }
             }
         }
@@ -481,7 +489,7 @@ impl SliceDecoder<'_> {
         }
         for list in 0..2 {
             if !zero && refs[list] >= 0 {
-                mvps[list] = Self::mvp_from(abcs[list], refs[list], 0, 0);
+                mvps[list] = Self::mvp_from(abcs[list], refs[list], None, 0);
             }
         }
         let v = SpatialMotion {
