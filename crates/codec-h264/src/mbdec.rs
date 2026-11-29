@@ -712,13 +712,7 @@ impl SliceDecoder<'_> {
                     continue;
                 }
                 let (x, y, w, h) = self.part_rect(p);
-                let mvd = self.read_mvd(e, list, x, y)?;
-                // Store mvd for all 4x4 blocks of the partition.
-                for by in y / 4..(y + h) / 4 {
-                    for bx in x / 4..(x + w) / 4 {
-                        self.mb.mvd[list][(by * 4 + bx) as usize] = mvd;
-                    }
-                }
+                self.read_mvd(e, list, x, y, w, h)?;
             }
         }
         Ok(())
@@ -789,14 +783,7 @@ impl SliceDecoder<'_> {
                 let (sw, sh_) = shape.dimensions();
                 for sub in 0..shape.count() {
                     let (sx, sy) = shape.offset(sub);
-                    let x = x0 + sx;
-                    let y = y0 + sy;
-                    let mvd = self.read_mvd(e, list, x, y)?;
-                    for by in y / 4..(y + sh_) / 4 {
-                        for bx in x / 4..(x + sw) / 4 {
-                            self.mb.mvd[list][(by * 4 + bx) as usize] = mvd;
-                        }
-                    }
+                    self.read_mvd(e, list, x0 + sx, y0 + sy, sw, sh_)?;
                 }
             }
         }
@@ -842,23 +829,31 @@ impl SliceDecoder<'_> {
         inc
     }
 
-    /// Read mvd_lX for the (sub-)partition with top-left (x, y) (CAVLC se(v) / CABAC UEG3).
-    /// 7.4.5.1 bounds its horizontal component to -8192..8191.75 luma samples, and its
-    /// vertical one to less; a component outside the horizontal bound is refused. Motion
-    /// vectors are stored in 16 bits, so a prediction plus such a difference stays in range.
+    /// Read mvd_lX for the `w`×`h` (sub-)partition with top-left (x, y) (CAVLC se(v) / CABAC
+    /// UEG3) and store it for each of its 4x4 blocks. 7.4.5.1 bounds its horizontal component
+    /// to -8192..8191.75 luma samples, and its vertical one to less; a component outside the
+    /// horizontal bound is refused. Motion vectors are stored in 16 bits, so a prediction plus
+    /// such a difference stays in range.
     fn read_mvd<E: Entropy>(
         &mut self,
         e: &mut E,
         list: usize,
         x: i32,
         y: i32,
-    ) -> Result<[i32; 2], SliceError> {
+        w: i32,
+        h: i32,
+    ) -> Result<(), SliceError> {
         const RANGE: core::ops::RangeInclusive<i32> = -(8192 * 4)..=8192 * 4 - 1;
         let mvd = e.mv_difference(self, list, x, y);
         if !(RANGE.contains(&mvd[0]) && RANGE.contains(&mvd[1])) {
             return Err(inval("mvd out of range"));
         }
-        Ok(mvd)
+        for by in y / 4..(y + h) / 4 {
+            for bx in x / 4..(x + w) / 4 {
+                self.mb.mvd[list][(by * 4 + bx) as usize] = mvd;
+            }
+        }
+        Ok(())
     }
 
     fn read_cabac_mvd(&self, c: &mut Cabac<'_>, list: usize, x: i32, y: i32) -> [i32; 2] {
@@ -1116,7 +1111,7 @@ impl SliceDecoder<'_> {
         // mb_qp_delta is not present: QPY unchanged; I_PCM uses qP = 0 for deblocking.
         self.prev_qp_delta_nz = false;
         let cur = self.cur;
-        let qpc0 = [self.qpc_for(0, 0) as i8, self.qpc_for(0, 1) as i8];
+        let qpc0 = self.qpc_pair(0);
         let info = &mut self.pic.mbs[cur];
         info.kind = Kind::IPcm;
         info.cbp = BlockPattern(0x2F);
@@ -1133,6 +1128,11 @@ impl SliceDecoder<'_> {
     pub(crate) fn qpc_for(&self, qp: i32, comp: usize) -> i32 {
         let qpi = (qp + self.s.chroma_qp_off[comp]).clamp(0, 51);
         QPC_TABLE[qpi as usize] as i32
+    }
+
+    /// QPc of both chroma components, as the macroblock records them.
+    fn qpc_pair(&self, qp: i32) -> [i8; 2] {
+        [self.qpc_for(qp, 0) as i8, self.qpc_for(qp, 1) as i8]
     }
 
     /// Store "intra" in the motion arrays for the current MB.
@@ -1164,8 +1164,7 @@ impl SliceDecoder<'_> {
             info.nz = self.mb.total;
             info.cbf = self.mb.cbf;
         }
-        let qpc = [self.qpc_for(qp, 0), self.qpc_for(qp, 1)];
-        self.pic.mbs[cur].qpc = [qpc[0] as i8, qpc[1] as i8];
+        self.pic.mbs[cur].qpc = self.qpc_pair(qp);
         if kind.is_intra() {
             self.mark_intra_motion();
             self.pic.mbs[cur].mvd = [[[0; 2]; 16]; 2];
@@ -1231,8 +1230,7 @@ impl SliceDecoder<'_> {
             info.kind = kind;
             info.qp = qp as i8;
         }
-        let qpc = [self.qpc_for(qp, 0), self.qpc_for(qp, 1)];
-        self.pic.mbs[cur].qpc = [qpc[0] as i8, qpc[1] as i8];
+        self.pic.mbs[cur].qpc = self.qpc_pair(qp);
         self.inter_mb()?;
         self.pic.mbs[cur].nzmask = NonzeroLuma::default();
         Ok(())
