@@ -3,7 +3,7 @@ use super::{
     Arena, CompactDemuxPacket, CompactPayload, DemuxBoundary, DemuxObserver, DemuxPayloadKind,
     DemuxSpan, Emission, Growth, PES_CORRUPT,
 };
-use crate::pes::{HEADER_MAX, HeaderBuffer};
+use crate::pes::HEADER_MAX;
 use crate::{AssemblyStep, SourceRange};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, SourceLocation, WorkBudget};
@@ -132,8 +132,7 @@ impl DemuxObserver {
             offset: pending.carrier.source_offset,
         });
         self.active = true;
-        // Resetting only the header position and target added 55,855 instructions to continuous 44.1 kHz playback.
-        self.raw_header = HeaderBuffer::new();
+        self.raw_header.reset();
         self.header = None;
         self.declared_total = None;
         self.body_limit = None;
