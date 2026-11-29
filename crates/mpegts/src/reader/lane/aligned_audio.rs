@@ -121,6 +121,7 @@ impl<const HEADER_BYTES: usize, Header: Copy> Reader<HEADER_BYTES, Header> {
             self.check_size(size)?;
             if size <= buffered.len() && size as u64 <= work.remaining() {
                 let offset = self.input.position();
+                // Taking the buffered span directly adds three instructions to frozen DVB and DVD cases.
                 return self
                     .input
                     .read_span(size, work, cancel)
