@@ -99,97 +99,6 @@ impl CceState {
     }
 }
 
-pub(crate) fn parse_cce<F: Framing>(
-    core: &mut Core,
-    br: &mut CachedBitReader<'_>,
-    cfg: &CoreCfg,
-) -> Result<()> {
-    let tag = br.read(4) as u8;
-    let ci = if let Some(i) = core.cce.iter().position(|c| c.tag == tag) {
-        i
-    } else {
-        if core.cce.len() >= 16 {
-            return Err(DecodeError::Policy("coupling channel elements"));
-        }
-        let mut c = CceState::new(&core.budget, tag)?;
-        if F::RAW {
-            c.targets.try_reserve_exact(8)?;
-        }
-        core.cce.push(Charged::boxed(&core.budget, c)?);
-        core.cce.len() - 1
-    };
-    let c: &mut CceState = &mut core.cce[ci];
-    let independent = br.bit();
-    let n = br.read(3) as usize + 1;
-    c.targets.clear();
-    c.targets.try_resize(n, Target::default())?;
-    let mut lists = 0;
-    for target in c.targets.iter_mut() {
-        *target = Target::read(br);
-        lists += 1 + usize::from(target.gains == Gains::Separate);
-    }
-    let after_tns = br.bit();
-    let point = match (independent, after_tns) {
-        (true, _) => CouplingPoint::AfterFilterbank,
-        (false, true) => CouplingPoint::AfterTns,
-        (false, false) => CouplingPoint::BeforeTns,
-    };
-    let sign = br.bit();
-    let scale = CC_SCALE[br.read(2) as usize];
-    parse_ics(br, cfg, false, &mut c.cd, &mut core.random)?;
-    let vlc = &books().scalefactor;
-    let info = c.cd.info;
-    for list in 0..lists {
-        let g0 = &mut c.gains[list];
-        if list == 0 {
-            for v in g0.iter_mut() {
-                *v = 1.0;
-            }
-            continue;
-        }
-        let cge = independent || br.bit();
-        if cge {
-            let a = vlc
-                .decode(br)
-                .ok_or(DecodeError::Invalid("cce gain code"))? as i32
-                - 60;
-            let gain = scale.powi(-a) as f32;
-            for v in g0.iter_mut() {
-                *v = gain;
-            }
-        } else {
-            let mut acc = 0i32;
-            let mut cur = 1.0f32;
-            for group in info.groups() {
-                for i in group.indices() {
-                    if c.cd.band_type[i] == BandType::Zero {
-                        continue;
-                    }
-                    let t = vlc
-                        .decode(br)
-                        .ok_or(DecodeError::Invalid("cce gain code"))?
-                        as i32
-                        - 60;
-                    if t != 0 {
-                        acc += t;
-                        let (mut a, mut s) = (acc, 1.0f32);
-                        if sign {
-                            if a & 1 != 0 {
-                                s = -1.0;
-                            }
-                            a >>= 1;
-                        }
-                        cur = s * scale.powi(-a) as f32;
-                    }
-                    g0[i] = cur;
-                }
-            }
-        }
-    }
-    c.point = Some(point);
-    Ok(())
-}
-
 /// Gain list of the first target matching the element and tag.
 fn list_for(c: &CceState, channel: Channel) -> Option<usize> {
     let mut index = 0;
@@ -260,26 +169,119 @@ pub(crate) fn apply_time(cce: &[Charged<Box<CceState>>], channel: Channel, out: 
     }
 }
 
-/// Process the coupling channels themselves (TNS, and the filterbank for independent ones).
-pub(crate) fn process_cces(core: &mut Core) {
-    let cfg = core.spectral_config();
-    for c in &mut core.cce {
-        let c: &mut CceState = c;
-        let Some(point) = c.point else {
-            continue;
+impl Core {
+    pub(crate) fn parse_coupling<F: Framing>(
+        &mut self,
+        br: &mut CachedBitReader<'_>,
+        cfg: &CoreCfg,
+    ) -> Result<()> {
+        let tag = br.read(4) as u8;
+        let ci = if let Some(i) = self.cce.iter().position(|c| c.tag == tag) {
+            i
+        } else {
+            if self.cce.len() >= 16 {
+                return Err(DecodeError::Policy("coupling channel elements"));
+            }
+            let mut c = CceState::new(&self.budget, tag)?;
+            if F::RAW {
+                c.targets.try_reserve_exact(8)?;
+            }
+            self.cce.push(Charged::boxed(&self.budget, c)?);
+            self.cce.len() - 1
         };
-        crate::ics::apply_tns(&mut c.cd, &cfg);
-        if point == CouplingPoint::AfterFilterbank {
-            let info = c.cd.info;
-            core.fb.synth(
-                &c.cd.coef,
-                info.window_sequence,
-                info.window_shape,
-                c.prev_shape,
-                &mut c.overlap,
-                &mut c.time,
-            );
-            c.prev_shape = info.window_shape;
+        let c: &mut CceState = &mut self.cce[ci];
+        let independent = br.bit();
+        let n = br.read(3) as usize + 1;
+        c.targets.clear();
+        c.targets.try_resize(n, Target::default())?;
+        let mut lists = 0;
+        for target in c.targets.iter_mut() {
+            *target = Target::read(br);
+            lists += 1 + usize::from(target.gains == Gains::Separate);
+        }
+        let after_tns = br.bit();
+        let point = match (independent, after_tns) {
+            (true, _) => CouplingPoint::AfterFilterbank,
+            (false, true) => CouplingPoint::AfterTns,
+            (false, false) => CouplingPoint::BeforeTns,
+        };
+        let sign = br.bit();
+        let scale = CC_SCALE[br.read(2) as usize];
+        parse_ics(br, cfg, false, &mut c.cd, &mut self.random)?;
+        let vlc = &books().scalefactor;
+        let info = c.cd.info;
+        for list in 0..lists {
+            let g0 = &mut c.gains[list];
+            if list == 0 {
+                for v in g0.iter_mut() {
+                    *v = 1.0;
+                }
+                continue;
+            }
+            let cge = independent || br.bit();
+            if cge {
+                let a = vlc
+                    .decode(br)
+                    .ok_or(DecodeError::Invalid("cce gain code"))? as i32
+                    - 60;
+                let gain = scale.powi(-a) as f32;
+                for v in g0.iter_mut() {
+                    *v = gain;
+                }
+            } else {
+                let mut acc = 0i32;
+                let mut cur = 1.0f32;
+                for group in info.groups() {
+                    for i in group.indices() {
+                        if c.cd.band_type[i] == BandType::Zero {
+                            continue;
+                        }
+                        let t = vlc
+                            .decode(br)
+                            .ok_or(DecodeError::Invalid("cce gain code"))?
+                            as i32
+                            - 60;
+                        if t != 0 {
+                            acc += t;
+                            let (mut a, mut s) = (acc, 1.0f32);
+                            if sign {
+                                if a & 1 != 0 {
+                                    s = -1.0;
+                                }
+                                a >>= 1;
+                            }
+                            cur = s * scale.powi(-a) as f32;
+                        }
+                        g0[i] = cur;
+                    }
+                }
+            }
+        }
+        c.point = Some(point);
+        Ok(())
+    }
+
+    /// Synthesizes independently switched coupling channels after their TNS.
+    pub(crate) fn process_coupling(&mut self) {
+        let cfg = self.spectral_config();
+        for c in &mut self.cce {
+            let c: &mut CceState = c;
+            let Some(point) = c.point else {
+                continue;
+            };
+            crate::ics::apply_tns(&mut c.cd, &cfg);
+            if point == CouplingPoint::AfterFilterbank {
+                let info = c.cd.info;
+                self.fb.synth(
+                    &c.cd.coef,
+                    info.window_sequence,
+                    info.window_shape,
+                    c.prev_shape,
+                    &mut c.overlap,
+                    &mut c.time,
+                );
+                c.prev_shape = info.window_shape;
+            }
         }
     }
 }

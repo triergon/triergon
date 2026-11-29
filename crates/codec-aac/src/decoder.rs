@@ -780,7 +780,7 @@ impl Core {
                     last_elem = Some(ei);
                 }
                 ElementId::Cce => {
-                    crate::cce::parse_cce::<F>(self, br, &cfg)?;
+                    self.parse_coupling::<F>(br, &cfg)?;
                     last_elem = None;
                 }
                 ElementId::Dse => {
@@ -1014,7 +1014,7 @@ impl Core {
 
     fn finish_raw(&mut self, frame: &mut AudioFrame) {
         let cfg = self.spectral_config();
-        crate::cce::process_cces(self);
+        self.process_coupling();
         for (element, slot) in self.elements.iter_mut().zip(&self.slots) {
             let element: &mut ElementState = element;
             // A fixed slot identifies its output planes in coded order.
@@ -1039,7 +1039,7 @@ impl Core {
 
     fn finish_adts(&mut self) {
         let cfg = self.spectral_config();
-        crate::cce::process_cces(self);
+        self.process_coupling();
         for entry in &mut self.elements {
             let e: &mut ElementState = entry;
             if e.decoded == DecodedChannels::None {
