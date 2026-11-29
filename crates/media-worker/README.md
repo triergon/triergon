@@ -1,10 +1,8 @@
 # media-worker
 
-Matroska measurement worker for the harness. It runs one operation of
-[triergon-matroska](../matroska/README.md) on one input, as the FFmpeg reference
-worker in `harness/` does with FFmpeg's Matroska demuxer, and is the candidate of the
-Matroska features that name no other. It is tooling (`publish = false`), not part of
-the library.
+The Matroska candidate for the comparison harness. It reads one input with
+[triergon-matroska](../matroska/README.md) and emits the trace, digest or memory
+record for the selected operation. The package is unpublished.
 
 ## Command line
 

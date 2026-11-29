@@ -154,9 +154,9 @@ fn trace_source<R: Read>(mut demux: Demuxer<R>) -> Outcome {
     Ok(())
 }
 
-// Optional decoder-input comparison view. The source-frame API and default trace
-// retain every event. Empty PCM without packet trim side data contains no samples;
-// FFmpeg delivers no AVPacket for it. Other codecs and side-only events stay visible.
+// The decoder-input view omits empty PCM packets that carry no sample trim.
+// Side-only PCM packets and other codecs remain visible in that view.
+// The default trace retains every source packet.
 fn decoder_packet(track: &Track, packet: &triergon_matroska::Packet) -> bool {
     !(track.kind == Track::AUDIO
         && track.codec == "A_PCM/INT/LIT"
