@@ -17,15 +17,15 @@ const MAX_CH: usize = 5;
 
 /// X96 channel set header (Table 6-4, DTS_BCCORE_X96 form).
 pub(crate) struct X96Header {
-    pub nch: usize,
+    pub channels: usize,
     pub highres: bool,
-    pub sbs: usize,
-    pub sbe: [usize; MAX_CH],
-    pub joinx: [u8; MAX_CH],
-    pub shuff: [u8; MAX_CH],
-    pub bhuff: [u8; MAX_CH],
+    pub first_band: usize,
+    pub end_bands: [usize; MAX_CH],
+    pub joint_sources: [u8; MAX_CH],
+    pub scale_books: [u8; MAX_CH],
+    pub allocation_books: [u8; MAX_CH],
     /// SEL96 by ABITS96 - 2 (ABITS96 2..=11).
-    pub sel: [[u8; 10]; MAX_CH],
+    pub sample_books: [[u8; 10]; MAX_CH],
 }
 
 impl X96Header {
@@ -34,7 +34,7 @@ impl X96Header {
     /// core decodes at its own rate, as FFmpeg does.
     pub(crate) fn parse(
         br: &mut BitReader<'_>,
-        nch: usize,
+        channels: usize,
         crc_present: bool,
     ) -> Result<Option<Self>, DecodeError> {
         let _fsize96 = br.read(12);
@@ -42,11 +42,11 @@ impl X96Header {
         if revno == 0 || revno > 8 {
             return Ok(None);
         }
-        if nch > MAX_CH {
+        if channels > MAX_CH {
             return Err(DecodeError::Unsupported("X96 with more than 5 channels"));
         }
         let highres = br.bit();
-        let sbs = if revno < 8 {
+        let first_band = if revno < 8 {
             let v = br.read(5) as usize;
             if v > 27 {
                 return Err(DecodeError::Invalid("X96 nSBS96"));
@@ -56,36 +56,36 @@ impl X96Header {
             32
         };
         let mut h = X96Header {
-            nch,
+            channels,
             highres,
-            sbs,
-            sbe: [0; MAX_CH],
-            joinx: [0; MAX_CH],
-            shuff: [0; MAX_CH],
-            bhuff: [0; MAX_CH],
-            sel: [[0; 10]; MAX_CH],
+            first_band,
+            end_bands: [0; MAX_CH],
+            joint_sources: [0; MAX_CH],
+            scale_books: [0; MAX_CH],
+            allocation_books: [0; MAX_CH],
+            sample_books: [[0; 10]; MAX_CH],
         };
-        for ch in 0..nch {
-            h.sbe[ch] = br.read(6) as usize + 1;
-            if h.sbe[ch] < 32 {
+        for ch in 0..channels {
+            h.end_bands[ch] = br.read(6) as usize + 1;
+            if h.end_bands[ch] < 32 {
                 return Err(DecodeError::Invalid("X96 SBE96 below 31"));
             }
         }
-        for ch in 0..nch {
-            h.joinx[ch] = br.read(3) as u8;
-            let j = h.joinx[ch] as usize;
+        for ch in 0..channels {
+            h.joint_sources[ch] = br.read(3) as u8;
+            let j = h.joint_sources[ch] as usize;
             if j > ch {
                 return Err(DecodeError::Invalid("X96 JOINX96 source channel"));
             }
         }
-        for ch in 0..nch {
-            h.shuff[ch] = br.read(3) as u8;
-            if h.shuff[ch] > 5 {
+        for ch in 0..channels {
+            h.scale_books[ch] = br.read(3) as u8;
+            if h.scale_books[ch] > 5 {
                 return Err(DecodeError::Invalid("X96 SHUFF96"));
             }
         }
-        for ch in 0..nch {
-            h.bhuff[ch] = br.read(3) as u8;
+        for ch in 0..channels {
+            h.allocation_books[ch] = br.read(3) as u8;
         }
         // SEL96: ABITS96 2 -> 1 bit, 3..=6 -> 2 bits, 7 -> 3 bits, 8..=11 (high res) -> 3 bits.
         let count = if highres { 10 } else { 6 };
@@ -95,8 +95,8 @@ impl X96Header {
                 1..=4 => 2,
                 _ => 3,
             };
-            for ch in 0..nch {
-                h.sel[ch][n] = br.read(w) as u8;
+            for ch in 0..channels {
+                h.sample_books[ch][n] = br.read(w) as u8;
             }
         }
         if crc_present {
@@ -108,21 +108,21 @@ impl X96Header {
 
 #[derive(Debug)]
 pub(crate) struct X96Side {
-    pmode: [[bool; 64]; MAX_CH],
-    pvq: [[u16; 64]; MAX_CH],
-    abits: [[u8; 64]; MAX_CH],
+    prediction: [[bool; 64]; MAX_CH],
+    predictors: [[u16; 64]; MAX_CH],
+    allocation: [[u8; 64]; MAX_CH],
     scale: [[f32; 64]; MAX_CH],
-    jscale: [[f32; 64]; MAX_CH],
+    joint_scale: [[f32; 64]; MAX_CH],
 }
 
 impl X96Side {
     pub(crate) fn new() -> Self {
         Self {
-            pmode: [[false; 64]; MAX_CH],
-            pvq: [[0; 64]; MAX_CH],
-            abits: [[0; 64]; MAX_CH],
+            prediction: [[false; 64]; MAX_CH],
+            predictors: [[0; 64]; MAX_CH],
+            allocation: [[0; 64]; MAX_CH],
             scale: [[0.0; 64]; MAX_CH],
-            jscale: [[0.0; 64]; MAX_CH],
+            joint_scale: [[0.0; 64]; MAX_CH],
         }
     }
 }
@@ -151,9 +151,9 @@ impl Noise {
         buf: &mut SubBuf,
         span: core::ops::Range<usize>,
     ) {
-        for ch in 0..h.nch {
-            for band in h.sbs..h.sbe[ch] {
-                if side.abits[ch][band] == 0 {
+        for ch in 0..h.channels {
+            for band in h.first_band..h.end_bands[ch] {
+                if side.allocation[ch][band] == 0 {
                     let scale = side.scale[ch][band];
                     for sample in &mut buf.row_mut(ch, band)[span.clone()] {
                         *sample = sat24(self.sample() * scale);
@@ -178,18 +178,18 @@ pub(crate) fn decode_subframe(
     read_side_information(br, h, side, p)?;
     read_audio_arrays(br, h, side, p, buf, t0)?;
     let nsamp = p.nssc * 8;
-    let nch = h.nch;
+    let channels = h.channels;
     if let Some(noise) = noise {
         noise.fill_zero_bit_bands(h, side, buf, HIST + t0..HIST + t0 + nsamp);
     }
     // Inverse ADPCM over the subframe.
-    for ch in 0..nch {
-        for n in h.sbs..h.sbe[ch] {
-            if side.pmode[ch][n] {
+    for ch in 0..channels {
+        for n in h.first_band..h.end_bands[ch] {
+            if side.prediction[ch][n] {
                 adpcm(
                     buf.row_mut(ch, n),
                     HIST + t0..HIST + t0 + nsamp,
-                    side.pvq[ch][n],
+                    side.predictors[ch][n],
                 );
             }
         }
@@ -206,20 +206,20 @@ fn read_side_information(
     side: &mut X96Side,
     p: &SubframeParams,
 ) -> Result<(), DecodeError> {
-    let nch = h.nch;
+    let channels = h.channels;
     let maxabits = if h.highres { 15 } else { 7 };
     read_prediction(
         br,
-        &mut side.pmode[..nch],
-        &mut side.pvq[..nch],
-        h.sbs,
-        |ch| h.sbe[ch],
+        &mut side.prediction[..channels],
+        &mut side.predictors[..channels],
+        h.first_band,
+        |ch| h.end_bands[ch],
     );
-    for ch in 0..nch {
-        side.abits[ch] = [0; 64];
-        let sel = h.bhuff[ch] as usize;
+    for ch in 0..channels {
+        side.allocation[ch] = [0; 64];
+        let sel = h.allocation_books[ch] as usize;
         let mut sum = 0i32;
-        for n in h.sbs..h.sbe[ch] {
+        for n in h.first_band..h.end_bands[ch] {
             let v = if sel < 7 {
                 let book = if h.highres {
                     books::ABITS96_BOOKS_HI[sel]
@@ -236,16 +236,16 @@ fn read_side_information(
             if v < 0 || v > maxabits {
                 return Err(DecodeError::Invalid("X96 ABITS96"));
             }
-            side.abits[ch][n] = v as u8;
+            side.allocation[ch][n] = v as u8;
         }
     }
-    for ch in 0..nch {
+    for ch in 0..channels {
         side.scale[ch] = [0.0; 64];
-        let shuff = h.shuff[ch];
+        let scale_book = h.scale_books[ch];
         let mut sum = 0i32;
-        for n in h.sbs..h.sbe[ch] {
-            if shuff < 5 {
-                sum += br.huff(books::SCALE_BOOKS[shuff as usize]);
+        for n in h.first_band..h.end_bands[ch] {
+            if scale_book < 5 {
+                sum += br.huff(books::SCALE_BOOKS[scale_book as usize]);
             } else {
                 sum = br.read(6) as i32;
             }
@@ -257,10 +257,10 @@ fn read_side_information(
     }
     read_joint_information::<64, true>(
         br,
-        &h.joinx[..nch],
-        &mut side.jscale,
-        |ch| h.sbe[ch],
-        |src| h.sbe[src],
+        &h.joint_sources[..channels],
+        &mut side.joint_scale,
+        |ch| h.end_bands[ch],
+        |src| h.end_bands[src],
     )?;
     if p.crc_present {
         let _sicrc96 = br.read(16);
@@ -282,20 +282,20 @@ fn read_audio_arrays(
     buf: &mut SubBuf,
     t0: usize,
 ) -> Result<(), DecodeError> {
-    let nch = h.nch;
+    let channels = h.channels;
     let nssc = p.nssc;
     let nsamp = nssc * 8;
     // Clear the subframe span of every band.
-    for ch in 0..nch {
+    for ch in 0..channels {
         for b in 0..64 {
             let row = buf.row_mut(ch, b);
             row[HIST + t0..HIST + t0 + nsamp].fill(0.0);
         }
     }
     // High-frequency VQ (ABITS96 = 1): one 10-bit index per 16 samples; elements 0..16.
-    for ch in 0..nch {
-        for n in h.sbs..h.sbe[ch] {
-            if side.abits[ch][n] == 1 {
+    for ch in 0..channels {
+        for n in h.first_band..h.end_bands[ch] {
+            if side.allocation[ch][n] == 1 {
                 let s = side.scale[ch][n] * (1.0 / 16.0);
                 let row = buf.row_mut(ch, n);
                 let mut m = 0;
@@ -316,16 +316,16 @@ fn read_audio_arrays(
         &STEP_LOSSY
     };
     for ssf in 0..nssc {
-        for ch in 0..nch {
-            for n in h.sbs..h.sbe[ch] {
-                let a96 = u32::from(side.abits[ch][n]);
+        for ch in 0..channels {
+            for n in h.first_band..h.end_bands[ch] {
+                let a96 = u32::from(side.allocation[ch][n]);
                 if a96 < 2 {
                     continue;
                 }
                 let a = a96 - 1; // core quantizer group
                 let mut q = [0i32; 8];
                 let sel = if a96 <= 11 {
-                    u32::from(h.sel[ch][a96 as usize - 2])
+                    u32::from(h.sample_books[ch][a96 as usize - 2])
                 } else {
                     0
                 };
@@ -348,12 +348,12 @@ fn read_audio_arrays(
 
 #[inline(always)]
 fn apply_joint(h: &X96Header, side: &X96Side, buf: &mut SubBuf, t0: usize, nsamp: usize) {
-    let nch = h.nch;
-    for ch in 0..nch {
-        if h.joinx[ch] > 0 {
-            let src = h.joinx[ch] as usize - 1;
-            for n in h.sbe[ch]..h.sbe[src] {
-                joint_copy(buf, src, ch, n, side.jscale[ch][n], t0, nsamp);
+    let channels = h.channels;
+    for ch in 0..channels {
+        if h.joint_sources[ch] > 0 {
+            let src = h.joint_sources[ch] as usize - 1;
+            for n in h.end_bands[ch]..h.end_bands[src] {
+                joint_copy(buf, src, ch, n, side.joint_scale[ch][n], t0, nsamp);
             }
         }
     }

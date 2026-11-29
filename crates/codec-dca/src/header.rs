@@ -175,17 +175,17 @@ pub(crate) const MAX_SET_CH: usize = 8;
 /// Primary audio coding header of a channel set (Table 5-21 / 6-18).
 #[derive(Clone, Copy)]
 pub(crate) struct SetHeader {
-    pub nch: usize,
-    pub nsubs: [u8; MAX_SET_CH],
-    pub nvqsub: [u8; MAX_SET_CH],
-    pub joinx: [u8; MAX_SET_CH],
-    pub thuff: [u8; MAX_SET_CH],
-    pub shuff: [u8; MAX_SET_CH],
-    pub bhuff: [u8; MAX_SET_CH],
+    pub channels: usize,
+    pub coded_bands: [u8; MAX_SET_CH],
+    pub first_vq_band: [u8; MAX_SET_CH],
+    pub joint_sources: [u8; MAX_SET_CH],
+    pub transition_books: [u8; MAX_SET_CH],
+    pub scale_books: [u8; MAX_SET_CH],
+    pub allocation_books: [u8; MAX_SET_CH],
     /// SEL by ABITS-1 (ABITS 1..=10).
-    pub sel: [[u8; 10]; MAX_SET_CH],
+    pub sample_books: [[u8; 10]; MAX_SET_CH],
     /// Scale factor adjustment by ABITS-1 (Table 5-27).
-    pub adj: [[f32; 10]; MAX_SET_CH],
+    pub scale_adjustments: [[f32; 10]; MAX_SET_CH],
 }
 
 /// Table 5-27.
@@ -194,42 +194,42 @@ const ADJ_TABLE: [f32; 4] = [1.0, 1.125, 1.25, 1.4375];
 impl SetHeader {
     /// Parse from PCHS onwards (`SUBFS` is read by the caller for the core).
     pub(crate) fn parse(br: &mut BitReader<'_>, crc_present: bool) -> Result<Self, DecodeError> {
-        let nch = br.read(3) as usize + 1;
+        let channels = br.read(3) as usize + 1;
         let mut h = SetHeader {
-            nch,
-            nsubs: [0; MAX_SET_CH],
-            nvqsub: [0; MAX_SET_CH],
-            joinx: [0; MAX_SET_CH],
-            thuff: [0; MAX_SET_CH],
-            shuff: [0; MAX_SET_CH],
-            bhuff: [0; MAX_SET_CH],
-            sel: [[0; 10]; MAX_SET_CH],
-            adj: [[1.0; 10]; MAX_SET_CH],
+            channels,
+            coded_bands: [0; MAX_SET_CH],
+            first_vq_band: [0; MAX_SET_CH],
+            joint_sources: [0; MAX_SET_CH],
+            transition_books: [0; MAX_SET_CH],
+            scale_books: [0; MAX_SET_CH],
+            allocation_books: [0; MAX_SET_CH],
+            sample_books: [[0; 10]; MAX_SET_CH],
+            scale_adjustments: [[1.0; 10]; MAX_SET_CH],
         };
-        for ch in 0..nch {
-            h.nsubs[ch] = br.read(5) as u8 + 2;
-            if h.nsubs[ch] > 32 {
+        for ch in 0..channels {
+            h.coded_bands[ch] = br.read(5) as u8 + 2;
+            if h.coded_bands[ch] > 32 {
                 return Err(DecodeError::Invalid("SUBS above 32 subbands"));
             }
         }
-        for ch in 0..nch {
-            h.nvqsub[ch] = br.read(5) as u8 + 1;
+        for ch in 0..channels {
+            h.first_vq_band[ch] = br.read(5) as u8 + 1;
         }
-        for ch in 0..nch {
-            h.joinx[ch] = br.read(3) as u8;
+        for ch in 0..channels {
+            h.joint_sources[ch] = br.read(3) as u8;
         }
-        for ch in 0..nch {
-            h.thuff[ch] = br.read(2) as u8;
+        for ch in 0..channels {
+            h.transition_books[ch] = br.read(2) as u8;
         }
-        for ch in 0..nch {
-            h.shuff[ch] = br.read(3) as u8;
-            if h.shuff[ch] == 7 {
+        for ch in 0..channels {
+            h.scale_books[ch] = br.read(3) as u8;
+            if h.scale_books[ch] == 7 {
                 return Err(DecodeError::Invalid("SHUFF = 7"));
             }
         }
-        for ch in 0..nch {
-            h.bhuff[ch] = br.read(3) as u8;
-            if h.bhuff[ch] == 7 {
+        for ch in 0..channels {
+            h.allocation_books[ch] = br.read(3) as u8;
+            if h.allocation_books[ch] == 7 {
                 return Err(DecodeError::Invalid("BHUFF = 7"));
             }
         }
@@ -239,8 +239,8 @@ impl SetHeader {
                 1..=4 => 2,
                 _ => 3,
             };
-            for ch in 0..nch {
-                h.sel[ch][n] = br.read(w) as u8;
+            for ch in 0..channels {
+                h.sample_books[ch][n] = br.read(w) as u8;
             }
         }
         for n in 0..10 {
@@ -249,9 +249,9 @@ impl SetHeader {
                 1..=4 => 3,
                 _ => 7,
             };
-            for ch in 0..nch {
-                if h.sel[ch][n] < limit {
-                    h.adj[ch][n] = ADJ_TABLE[br.read(2) as usize];
+            for ch in 0..channels {
+                if h.sample_books[ch][n] < limit {
+                    h.scale_adjustments[ch][n] = ADJ_TABLE[br.read(2) as usize];
                 }
             }
         }

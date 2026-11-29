@@ -51,7 +51,7 @@ impl Synthesis {
             if !previous_x96 {
                 x96.bank.reset();
             }
-            x96.rows.save_history(0..f.set.nch, blocks);
+            x96.rows.save_history(0..f.set.channels, blocks);
         }
         Ok(())
     }
@@ -158,7 +158,7 @@ impl Synthesis {
             n += 1;
         }
         if xch {
-            order[n] = (Speaker::BackCenter, Some(set.nch as u8));
+            order[n] = (Speaker::BackCenter, Some(set.channels as u8));
             n += 1;
         }
         if h.lfe_mode != LfeInterpolation::Off {
@@ -201,7 +201,7 @@ pub(super) fn postprocess_subbands(
     let (h, set) = (&f.h, &f.set);
     let blocks = h.blocks;
     let (src, sbands) = if let Some(rows) = x96 {
-        for ch in 0..set.nch {
+        for ch in 0..set.channels {
             for b in 0..32 {
                 let core_row = core.row(ch, b);
                 let row = rows.row_mut(ch, b);
@@ -216,7 +216,7 @@ pub(super) fn postprocess_subbands(
             // Remove the centre-surround contribution from the core surrounds (6.4.1).
             for b in 0..32 {
                 for ch in [l, r] {
-                    let (row, cs) = core.row_pair_mut(ch, set.nch, b);
+                    let (row, cs) = core.row_pair_mut(ch, set.channels, b);
                     for (v, &c) in row[HIST..HIST + blocks]
                         .iter_mut()
                         .zip(&cs[HIST..HIST + blocks])
