@@ -197,7 +197,7 @@ fn source_and_native_clock_delivery_are_explicit_independent_views() {
         e.source_pts.unwrap().status,
         SourceTimeStatus::AnchorBoundMissing
     );
-    assert!(e.source_pts.unwrap().exact.is_none());
+    assert!(e.source_pts.unwrap().exact().is_none());
     assert_eq!(e.demux_clock.unwrap().pts90, Some((1_i128 << 33) - 2));
     assert_eq!(e.demux_clock.unwrap().dts90, Some(3));
     assert!(

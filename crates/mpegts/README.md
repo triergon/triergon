@@ -187,8 +187,9 @@ clock. Raw time accessors do not unwrap the source clock.
 
 A PES time anchor applies once, to the first access unit whose start code or sync
 byte is at or after that PES start. `PacketClock` retains raw timestamps, the
-source clock key and lifting status. The default `time_policy` lifts timestamps in
-period zero (`RelativeEpochZero`); `Unanchored` and bounded policies are available.
+source clock key and lifting status. `SourceTimestamp::exact()` exposes the
+resolved time. The default `time_policy` lifts timestamps in period zero
+(`RelativeEpochZero`). `Unanchored` and bounded policies are available.
 Missing DTS and unanchored per-frame timestamps stay absent; quarantined source
 clocks keep their raw fields with lifted values unresolved.
 

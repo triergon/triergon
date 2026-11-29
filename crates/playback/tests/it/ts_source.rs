@@ -33,7 +33,7 @@ fn ts188_and_m2ts_real_readers_preserve_complete_carriage_and_pes() {
             );
             assert_eq!(events[0].demux_clock.unwrap().pts90, Some(90_000));
             assert_eq!(
-                events[0].source_pts.unwrap().exact,
+                events[0].source_pts.unwrap().exact(),
                 Some(Time::new(1, 1).unwrap())
             );
             let carriers: Vec<_> = out
@@ -166,7 +166,7 @@ fn all_remaining_frozen_ts_cases_have_actual_terminal_owned_outcomes() {
             })
         )));
         for e in pes(&out) {
-            assert!(e.source_pts.unwrap().exact.is_none());
+            assert!(e.source_pts.unwrap().exact().is_none());
             assert!(e.demux_clock.is_some());
         }
         drop(out);

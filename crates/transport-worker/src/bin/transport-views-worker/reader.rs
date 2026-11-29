@@ -276,7 +276,7 @@ impl ClockCase {
         } else {
             8
         };
-        let exact = stamp.exact.map_or_else(
+        let exact = stamp.exact().map_or_else(
             || "-".into(),
             |time| format!("{}/{}", time.numerator(), time.denominator()),
         );

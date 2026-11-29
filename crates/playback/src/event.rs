@@ -251,7 +251,7 @@ impl Event {
                 };
                 Ok(p.source.sample.source_times(base)?.cts)
             }
-            Self::Ts(e) => Ok(e.source_pts.and_then(|p| p.exact)),
+            Self::Ts(e) => Ok(e.source_pts.and_then(|p| p.exact())),
             _ => Ok(None),
         }
     }

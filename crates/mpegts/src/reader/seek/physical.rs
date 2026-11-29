@@ -333,7 +333,7 @@ impl Capture {
         if consumed != pes.payload_len {
             return false;
         }
-        if packet.clock().and_then(|clock| clock.pts.exact).is_some()
+        if packet.clock().and_then(|clock| clock.pts.exact()).is_some()
             && let Some(pat) = first
                 .checked_sub((2 * self.width) as u64)
                 .and_then(|at| self.carrier(at))

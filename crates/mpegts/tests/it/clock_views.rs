@@ -146,7 +146,7 @@ fn source_absence_and_missing_anchor_are_not_zero_or_demux_inference() {
     let absent = source_timestamp(None, KEY, SourceTimePolicy::Unanchored).unwrap();
     assert_eq!(absent.status, SourceTimeStatus::Absent);
     assert_eq!(absent.ticks90, None);
-    assert_eq!(absent.exact, None);
+    assert_eq!(absent.exact(), None);
     let unknown = source_timestamp(Some(90000), KEY, SourceTimePolicy::Unanchored).unwrap();
     assert_eq!(unknown.raw33, Some(90000));
     assert_eq!(unknown.status, SourceTimeStatus::AnchorBoundMissing);
@@ -162,7 +162,7 @@ fn source_period_zero_is_an_explicit_relative_choice() {
     )
     .unwrap();
     assert_eq!(view.ticks90, Some(M - 7));
-    assert_eq!(view.exact, Some(Time::new(M - 7, 90000).unwrap()));
+    assert_eq!(view.exact(), Some(Time::new(M - 7, 90000).unwrap()));
     assert_eq!(view.status, SourceTimeStatus::RelativeEpochChoice);
 }
 
@@ -172,7 +172,7 @@ fn source_forward_wrap_uses_an_admitted_source_anchor_not_demux_minus_seven() {
     assert_eq!(view.raw33, Some(4));
     assert_eq!(view.ticks90, Some(M + 4));
     assert_eq!(view.status, SourceTimeStatus::Anchored);
-    assert_eq!(view.exact, Some(Time::new(M + 4, 90000).unwrap()));
+    assert_eq!(view.exact(), Some(Time::new(M + 4, 90000).unwrap()));
 }
 
 #[test]
@@ -210,7 +210,7 @@ fn source_negative_pts_and_demux_positive_pts_are_distinct_interpretations() {
     .unwrap();
     assert_eq!(view.raw33, Some((M - 2) as u64));
     assert_eq!(view.ticks90, Some(-2));
-    assert_eq!(view.exact, Some(Time::new(-2, 90000).unwrap()));
+    assert_eq!(view.exact(), Some(Time::new(-2, 90000).unwrap()));
 }
 
 #[test]

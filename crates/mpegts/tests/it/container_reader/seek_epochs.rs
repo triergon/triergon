@@ -315,10 +315,10 @@ fn clock_and_configuration_selection_preserves_the_exact_decode_suffix() {
                                 .clock()
                                 .unwrap()
                                 .pts
-                                .exact
+                                .exact()
                                 .is_some_and(|time| time <= target.target)
                     })
-                    .max_by_key(|(index, packet)| (packet.clock().unwrap().pts.exact, *index))
+                    .max_by_key(|(index, packet)| (packet.clock().unwrap().pts.exact(), *index))
                     .unwrap();
                 let expected: Vec<_> = packets[at..].iter().map(snapshot).collect();
                 seeking
@@ -333,7 +333,10 @@ fn clock_and_configuration_selection_preserves_the_exact_decode_suffix() {
                         Event::Seek(result) => {
                             assert!(!landed);
                             assert_eq!(result.requested, target.target);
-                            assert_eq!(result.landing, landing.clock().unwrap().pts.exact.unwrap());
+                            assert_eq!(
+                                result.landing,
+                                landing.clock().unwrap().pts.exact().unwrap()
+                            );
                             assert_eq!(result.discard_until, target.target);
                             assert_eq!(result.method, SeekMethod::BoundedScan);
                             assert_eq!(result.scanned_bytes, raw.len() as u64);

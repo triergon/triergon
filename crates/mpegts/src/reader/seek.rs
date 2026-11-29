@@ -326,7 +326,7 @@ fn mpeg_audio_entry(frame: &MpegAudioFrame) -> Result<bool> {
 
 fn packet_probe(packet: Packet, check_latm: impl FnOnce(Time) -> bool) -> Result<Probing> {
     let clock = packet.clock();
-    let time = clock.and_then(|clock| clock.pts.exact);
+    let time = clock.and_then(|clock| clock.pts.exact());
     let mut check = ProbeCheck::Complete;
     let (offset, random_access) = match packet.access_unit() {
         AccessUnit::Video(unit) => (unit.range.start, unit.random_access),

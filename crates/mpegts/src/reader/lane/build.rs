@@ -257,7 +257,7 @@ impl Lane {
                 (pts.map(i128::from), None)
             } else if random_access {
                 let stamp = source_timestamp(pts, anchor.clock.key, self.limits.time_policy)?;
-                (stamp.ticks90, stamp.exact)
+                (stamp.ticks90, stamp.exact())
             } else {
                 (None, None)
             }

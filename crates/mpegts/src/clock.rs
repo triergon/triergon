@@ -89,10 +89,16 @@ pub struct SourceTimestamp {
     pub raw33: Option<u64>,
     /// The unwrapped tick count in 90 kHz ticks, when `status` resolved one.
     pub ticks90: Option<i128>,
-    /// `ticks90` as an exact time, when resolved.
-    pub exact: Option<Time>,
+    exact: Option<Time>,
     /// Interpretation outcome. Only a resolved status provides `ticks90` and `exact`.
     pub status: SourceTimeStatus,
+}
+
+impl SourceTimestamp {
+    /// The resolved tick count as an exact time.
+    pub fn exact(&self) -> Option<Time> {
+        self.exact
+    }
 }
 
 fn unresolved(raw33: Option<u64>, status: SourceTimeStatus) -> SourceTimestamp {
