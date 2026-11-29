@@ -32,6 +32,13 @@ fn teletext_work_yield_consumes_nothing() {
     assert_eq!(work.spent(), 0);
 }
 
+#[test]
+fn page_options_hold_the_selected_numbers_inline() {
+    use super::receiver::Options;
+
+    assert!(!std::mem::needs_drop::<Options>());
+}
+
 /// The pages each packet completes.
 fn assemble(packets: &[[u8; 42]]) -> Vec<Page> {
     let mut assembler = Assembler::new();

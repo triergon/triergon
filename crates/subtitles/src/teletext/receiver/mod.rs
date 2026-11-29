@@ -16,7 +16,7 @@ mod settings;
 mod text;
 mod writer;
 
-pub use selection::PageSelection;
+pub use selection::{PageNumbers, PageSelection};
 
 use super::data_unit::{DATA_UNIT_BYTES, TELETEXT_UNIT_LENGTH, TeletextUnit, is_teletext_unit};
 use super::page::{Assembler, Reception};
@@ -48,7 +48,7 @@ pub enum Format {
 }
 
 /// The decoder options.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     /// `txt_format`: plain text or ASS.
     pub format: Format,

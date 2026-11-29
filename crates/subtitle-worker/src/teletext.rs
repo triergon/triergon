@@ -106,7 +106,6 @@ impl Prepared for Teletext {
     fn run(&self, sink: &mut Sink<'_>) -> Result<()> {
         let options = self
             .options
-            .clone()
             .ok_or("teletext: txt_format=bitmap is not supported")?;
         let mut decoder = Decoder::new(&self.pool, options)?;
         let count = self.track.packets.len();

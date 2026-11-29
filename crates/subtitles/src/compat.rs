@@ -165,6 +165,6 @@ pub mod teletext {
     //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch, with
     //! libzvbi 0.2.46.
     pub use crate::teletext::receiver::{
-        Decoded, Decoder, Format, Options, PageSelection, Refusal, Subtitle,
+        Decoded, Decoder, Format, Options, PageNumbers, PageSelection, Refusal, Subtitle,
     };
 }

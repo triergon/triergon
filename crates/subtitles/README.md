@@ -61,6 +61,7 @@ than `Decoder::MAX_PACKET_WORK`, and captions yield with less than
 `Decoder::packet_work(len)`. Both leave the input unapplied. For real-time
 captions, `ReportLatency::new` accepts intervals from 0 to 500 milliseconds
 between reports of new characters.
+Teletext resolves page lists once into a set of decimal page numbers.
 The caption extractor takes the video stream's `TimeBase` at construction.
 The SCC reader returns `None` when the work budget cannot pay for the
 document and consumes no work in that case.
