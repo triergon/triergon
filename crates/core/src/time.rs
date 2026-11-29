@@ -65,8 +65,10 @@ impl TimeBase {
         // Positive terms divided exactly by their gcd stay positive.
         // Cold invariant failures add 173 instructions on decorated ASS rendering.
         Ok(Self {
-            numerator: NonZeroU64::new(numerator).ok_or(Error::Invalid("timebase"))?,
-            denominator: NonZeroU64::new(denominator).ok_or(Error::Invalid("timebase"))?,
+            numerator: NonZeroU64::new(numerator)
+                .ok_or(Error::Internal("nonzero timebase quotient"))?,
+            denominator: NonZeroU64::new(denominator)
+                .ok_or(Error::Internal("nonzero timebase quotient"))?,
         })
     }
     /// The reduced numerator.
@@ -442,7 +444,7 @@ impl Time {
             return Ok(Self {
                 numerator: if numerator < 0 { -reduced } else { reduced },
                 denominator: NonZeroU128::new(u128::from(denominator))
-                    .ok_or(Error::Invalid("time denominator"))?,
+                    .ok_or(Error::Internal("nonzero time denominator"))?,
             });
         }
         Self::reduced_wide(magnitude, denominator, numerator < 0)
@@ -455,7 +457,7 @@ impl Time {
         Ok(Self {
             numerator: signed(magnitude / divisor, negative)?,
             denominator: NonZeroU128::new(denominator / divisor)
-                .ok_or(Error::Invalid("time denominator"))?,
+                .ok_or(Error::Internal("nonzero time denominator"))?,
         })
     }
     /// The exact time of a signed 64-bit tick count on `base`.
@@ -493,7 +495,8 @@ impl Time {
         // canonical zero; reducing the same result again is unnecessary.
         Ok(Self {
             numerator: signed(magnitude, ticks < 0)?,
-            denominator: NonZeroU128::new(denominator).ok_or(Error::Invalid("time denominator"))?,
+            denominator: NonZeroU128::new(denominator)
+                .ok_or(Error::Internal("nonzero time denominator"))?,
         })
     }
     /// The reduced numerator, which carries the sign.

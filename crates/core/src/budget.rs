@@ -201,7 +201,7 @@ impl Reservation {
     /// Grows the charge to `bytes`, which must not be less than it holds.
     pub(crate) fn grow_to(&mut self, bytes: usize) -> Result<()> {
         if bytes < self.bytes {
-            return Err(Error::Invalid("reservation growth shrinks"));
+            return Err(Error::Internal("reservation growth shrinks"));
         }
         if bytes != self.bytes {
             self.budget.claim(bytes - self.bytes)?;
