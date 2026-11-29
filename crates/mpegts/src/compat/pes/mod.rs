@@ -53,7 +53,7 @@ pub use fault::{
     PROGRAM_LEVEL_READER_REQUIRED, PesFaultCarrier, PesFaultHeader, PesFaultKind, PesFaultPacket,
     PesFaultPolicy, RecoveredPes, TransportFaultRecovery, TransportTailConfirmation,
 };
-pub use feed::{Carriage, FeedPacket, PesFacts, PesInput, SpentLists};
+pub use feed::{Carriage, FeedPacket, PesFacts, PesInput, SpentLists, TransportFeed};
 pub use observer::{
     CompactDemuxObserver, CompactDemuxPacket, CompactPayload, DemuxBoundary, DemuxObserver,
     DemuxPacket, DemuxPayloadKind, DemuxScope, DemuxSpan, DemuxSpanView, DemuxSpanViews,
@@ -62,7 +62,6 @@ pub use observer::{
     selected_track_kind,
 };
 
-pub use crate::stream::feed::TransportFeed;
 pub use crate::transport::PcrPolicy;
 
 pub use program_map::ProgramAudio;

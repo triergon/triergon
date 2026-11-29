@@ -297,13 +297,12 @@ impl PayloadFeed {
     fn with_compact_payloads(bytes: &[u8], compact: bool) -> Self {
         let pool = Budget::new(64 * 1024).unwrap();
         let limits = ParseLimits::default();
-        let mut stream = crate::compat::pes::TransportFeed::progressive(
+        let mut stream = TransportStream::new_feed::<true>(
             pool.clone(),
             limits,
             DescriptorNamespace::Unspecified,
         )
-        .unwrap()
-        .0;
+        .unwrap();
         // Enter the selected AVC route after program discovery.
         stream.program = 1;
         stream.pcr_pid = Some(PID);

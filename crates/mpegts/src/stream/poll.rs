@@ -243,7 +243,7 @@ impl TransportStream {
     // A stream runs one of the two variants, so neither is inlined into the
     // other's caller: the one that runs stays contiguous.
     #[inline(never)]
-    pub(super) fn poll_feed_inner<const DIRECT: bool, const RUNS: bool>(
+    pub(crate) fn poll_feed_inner<const DIRECT: bool, const RUNS: bool>(
         &mut self,
         input: &mut InputCursor,
         work: &mut WorkBudget,
