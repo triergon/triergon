@@ -93,11 +93,7 @@ pub fn corpus(root: &Path) -> Result<Vec<Case>, String> {
         ));
     }
     let mut cases = Vec::new();
-    for item in manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("corpus.json has no cases")?
-    {
+    for item in manifest.list("cases")? {
         let text = |key: &str| {
             item.get(key)
                 .and_then(Value::as_str)
@@ -472,10 +468,7 @@ fn parse_candidate(stdout: &str, bases: &[(i128, Ratio)]) -> Result<(Reading, Va
     let lines = python::splitlines(stdout);
     let (last, lines) = lines.split_last().ok_or("codec-worker printed nothing")?;
     let end = python::loads(last).ok_or("codec-worker: the last line is not JSON")?;
-    let tracks = end
-        .get("tracks")
-        .and_then(Value::as_array)
-        .ok_or("codec-worker: no track list")?;
+    let tracks = end.list("tracks")?;
     let mut reading = Reading {
         tracks: tracks.iter().filter_map(|t| int(t.get("id"))).collect(),
         error: match end.get("end").and_then(Value::as_str) {

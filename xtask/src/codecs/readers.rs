@@ -358,15 +358,8 @@ pub(super) fn disposition_list<Scope>(
     unique: bool,
 ) -> Result<Vec<NamedDisposition<Scope>>, String> {
     let mut dispositions = Vec::<NamedDisposition<Scope>>::new();
-    for item in document
-        .get("dispositions")
-        .and_then(Value::as_array)
-        .ok_or("no dispositions")?
-    {
-        let id = item
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or("disposition id")?;
+    for item in document.list("dispositions")? {
+        let id = item.text("id")?;
         if item
             .get("reason")
             .and_then(Value::as_str)
@@ -396,11 +389,7 @@ pub(super) fn review_list<Scope, View>(
         return Err(format!("differences schema is not {DIFFERENCES_SCHEMA}"));
     }
     let mut reviewed = Vec::<ReviewedCase<View>>::new();
-    for item in differences
-        .get("cases")
-        .and_then(Value::as_array)
-        .ok_or("no reviewed cases")?
-    {
+    for item in differences.list("cases")? {
         let name = review_text(item, "name")?;
         let view = view(item)?;
         let listed = text_list(item.get("dispositions"))
@@ -667,11 +656,7 @@ impl SeekCase {
             return Err("no contract".into());
         }
         let mut cases: Vec<SeekCase> = Vec::new();
-        for case in document
-            .get("cases")
-            .and_then(Value::as_array)
-            .ok_or("no cases")?
-        {
+        for case in document.list("cases")? {
             let text = |key: &str| {
                 case.get(key)
                     .and_then(Value::as_str)
@@ -733,10 +718,7 @@ impl SeekCase {
         };
         if let Some(open) = document.get("open_cases") {
             for row in open.as_array().ok_or("open_cases is not an array")? {
-                let name = row
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .ok_or("open seek without name")?;
+                let name = row.text("name")?;
                 let reason = row
                     .get("reason")
                     .and_then(Value::as_str)
@@ -783,10 +765,7 @@ impl SeekCase {
                 if row.get("compat").is_some() {
                     line("compat")?;
                 }
-                let ids = row
-                    .get("cases")
-                    .and_then(Value::as_array)
-                    .ok_or("missing seek case IDs")?;
+                let ids = row.list("cases")?;
                 let Some(expected @ Value::Object(observations)) = row.get("expected_by_case")
                 else {
                     return Err("missing seek deviation observations".into());
@@ -1122,10 +1101,7 @@ fn parse_candidate(stdout: &str, rules: &FormatRules, audio: &[i128]) -> Result<
     let lines = python::splitlines(stdout);
     let (last, lines) = lines.split_last().ok_or("codec-worker printed nothing")?;
     let end = python::loads(last).ok_or("codec-worker: the last line is not JSON")?;
-    let tracks = end
-        .get("tracks")
-        .and_then(Value::as_array)
-        .ok_or("codec-worker: no track list")?;
+    let tracks = end.list("tracks")?;
     let link = |index: i128| {
         tracks
             .iter()
@@ -2340,10 +2316,7 @@ fn seek_observation(row: &Value) -> Value {
 /// per lane and view; the unexplained differences go to `OUT.differences.json`.
 pub fn run(options: &Options) -> Result<(), String> {
     let manifest = json::read(&options.manifest)?;
-    let vectors = manifest
-        .get("vectors")
-        .and_then(Value::as_array)
-        .ok_or("manifest has no vectors")?;
+    let vectors = manifest.list("vectors")?;
     let only: Option<Vec<&str>> = options.only.as_deref().map(|o| o.split(',').collect());
     let mut out = fs::OpenOptions::new()
         .create(true)

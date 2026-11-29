@@ -115,13 +115,6 @@ fn write(path: &Path, value: &Value) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("workload without {key}"))
-}
-
 /// How long one observer run of `manifest`'s workloads may take on `target`: its
 /// `memory_timeout_seconds` for the target, a whole number of seconds from 1 to
 /// [`worker::MAXIMUM_TIMEOUT_SECONDS`], else [`worker::DEFAULT_TIMEOUT`].
@@ -204,12 +197,12 @@ pub fn run(options: &Options) -> Result<(), String> {
     // build's workers.
     let mut planned = Vec::new();
     for (index, w) in workloads.iter().enumerate() {
-        let id = text(w, "id")?;
+        let id = w.text("id")?;
         if !inputs.selected(id) || !in_part(index, options.part) {
             continue;
         }
-        let operation = text(w, "operation")?;
-        let input = inputs.root.join(text(w, "path")?);
+        let operation = w.text("operation")?;
+        let input = inputs.root.join(w.text("path")?);
         let mut record = vec![
             ("id".to_owned(), Value::str(id)),
             ("operation".to_owned(), Value::str(operation)),
@@ -264,7 +257,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             continue;
         };
         let workers = memory::WorkerPaths {
-            candidate: inputs.candidates.of(text(w, "operation")?),
+            candidate: inputs.candidates.of(w.text("operation")?),
             reference: &inputs.reference,
             registered: refusals.is_empty(),
         };

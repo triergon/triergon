@@ -84,11 +84,7 @@ impl Subtitles {
         let Some(spec) = vector.get("ass") else {
             return Ok(None);
         };
-        let fixture = root.join(
-            spec.get("path")
-                .and_then(Value::as_str)
-                .ok_or("missing play ASS script path")?,
-        );
+        let fixture = root.join(spec.text("path")?);
         let source =
             std::fs::read(&fixture).map_err(|error| format!("{}: {error}", fixture.display()))?;
         let hash = sha256::hex(&source);
@@ -279,10 +275,7 @@ fn matroska_trim(
     reference: &str,
 ) -> Result<usize, String> {
     let source = oracle::run(root, Kind::Timing, input)??;
-    let source = source
-        .get("packets")
-        .and_then(Value::as_array)
-        .ok_or("missing Matroska oracle packets")?;
+    let source = source.list("packets")?;
     let trace = std::fs::read_to_string(packets).map_err(|error| error.to_string())?;
     let mut trace = trace.lines();
     let mut selected = Vec::new();

@@ -1300,12 +1300,7 @@ pub(super) fn deviations(
 fn all_vectors(manifests: &[Value]) -> Result<Vec<Value>, String> {
     let mut vectors = Vec::new();
     for manifest in manifests {
-        vectors.extend_from_slice(
-            manifest
-                .get("vectors")
-                .and_then(Value::as_array)
-                .ok_or("manifest has no vectors")?,
-        );
+        vectors.extend_from_slice(manifest.list("vectors")?);
     }
     Ok(vectors)
 }

@@ -190,10 +190,7 @@ pub(super) fn base(lane: &str, vector: &Value) -> Result<String, String> {
     if let Some(base) = vector.get("base_lane").and_then(Value::as_str) {
         return Ok(base.to_owned());
     }
-    let base = vector
-        .get("lane")
-        .and_then(Value::as_str)
-        .ok_or("no vector lane")?;
+    let base = vector.text("lane")?;
     if self::lane(base) != Some(lane) {
         return Err(format!("{lane}: no session media lane for {base}"));
     }

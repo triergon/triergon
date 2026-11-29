@@ -28,20 +28,16 @@ pub(super) fn recipe_manifest(lane: &str) -> Option<&'static str> {
     })
 }
 
-fn field<'a>(row: &'a Value, key: &str) -> Result<&'a str, String> {
-    row.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("variant recipe is missing {key}"))
-}
-
 pub(super) fn damage(bytes: &mut [u8], packets: &[Value], seed: u64) -> Result<(), String> {
     let mut state = seed;
     let mut previous_end = 0;
     for packet in packets {
-        let offset = field(packet, "pos")?
+        let offset = packet
+            .text("pos")?
             .parse::<usize>()
             .map_err(|e| e.to_string())?;
-        let size = field(packet, "size")?
+        let size = packet
+            .text("size")?
             .parse::<usize>()
             .map_err(|e| e.to_string())?;
         let end = offset.checked_add(size).ok_or("packet range overflow")?;
@@ -96,8 +92,8 @@ fn pinned_source(
     key: &str,
     pin: &str,
 ) -> Result<std::path::PathBuf, String> {
-    let source = root.join(field(vector, key)?);
-    if crate::files::sha256(&source)? != field(vector, pin)? {
+    let source = root.join(vector.text(key)?);
+    if crate::files::sha256(&source)? != vector.text(pin)? {
         return Err(format!("{}: source SHA-256 mismatch", source.display()));
     }
     Ok(source)
@@ -129,7 +125,7 @@ fn generated(
         .and_then(python::int)
         .and_then(|value| u64::try_from(value).ok())
     {
-        let format = field(vector, "format")?;
+        let format = vector.text("format")?;
         let args = [
             tools.ffprobe,
             "-v",
@@ -213,7 +209,7 @@ pub(super) fn record(
         if vector.get("source").is_none() {
             continue;
         }
-        let output = scratch.0.join(field(vector, "name")?);
+        let output = scratch.0.join(vector.text("name")?);
         materialize(tools, vector, &output).map_err(|error| match error {
             Stop::Timeout(argv) => format!("generator timed out: {argv:?}"),
             Stop::Fatal(message) => message,

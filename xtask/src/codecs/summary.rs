@@ -145,10 +145,7 @@ fn video_refusals(manifest: &Value) -> Result<VideoRefusals<'_>, String> {
     if lists.is_empty() {
         return Ok(refusals);
     }
-    let vectors = manifest
-        .get("vectors")
-        .and_then(Value::as_array)
-        .ok_or("registered video refusals need pinned vectors")?;
+    let vectors = manifest.list("vectors")?;
     let groups = lists.into_iter().flat_map(|(list, groups)| {
         groups
             .as_array()
@@ -346,10 +343,6 @@ fn empty() -> Value {
     Value::Object(Vec::new())
 }
 
-fn get<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
-    value.get(key)
-}
-
 fn text(value: Option<&Value>) -> Option<&str> {
     value.and_then(Value::as_str)
 }
@@ -357,11 +350,12 @@ fn text(value: Option<&Value>) -> Option<&str> {
 /// The declared refusals a row's decoder errors name.
 fn refusal(row: &Value, lane: &str) -> Vec<&'static str> {
     let empty = empty();
-    let decoder = get(row, "decoder").unwrap_or(&empty);
-    let errors = get(decoder, "ours_errors")
+    let decoder = row.get("decoder").unwrap_or(&empty);
+    let errors = decoder
+        .get("ours_errors")
         .cloned()
         .unwrap_or(Value::Array(Vec::new()));
-    let tail = text(get(decoder, "ours_stderr_tail")).unwrap_or_default();
+    let tail = text(decoder.get("ours_stderr_tail")).unwrap_or_default();
     let all = format!("{}{tail}", json::to_python(&errors, None)).to_lowercase();
     declared_refusals(lane)
         .iter()
@@ -405,10 +399,10 @@ fn video_allows_refusal(decoder: &Value, output: &Value) -> bool {
 
 fn classify(row: &Value, lane: &str) -> String {
     let empty = empty();
-    let decoder = get(row, "decoder").unwrap_or(&empty);
-    let output = get(row, "output").unwrap_or(&empty);
-    let ds = get(decoder, "status").or_else(|| get(row, "status"));
-    let os = get(output, "status");
+    let decoder = row.get("decoder").unwrap_or(&empty);
+    let output = row.get("output").unwrap_or(&empty);
+    let ds = decoder.get("status").or_else(|| row.get("status"));
+    let os = output.get("status");
     let is = |v: Option<&Value>, s: &str| text(v) == Some(s);
     if super::correctness::output_only_lane(lane) {
         return if is(os, "pass") { "pass" } else { "FAIL" }.into();
@@ -419,24 +413,27 @@ fn classify(row: &Value, lane: &str) -> String {
     let os_none = matches!(os, None | Some(Value::Null));
     if is(ds, "ffmpeg-refused") && (is(os, "reference-produced-nothing") || os_none) {
         // ours_frames counts every non-error JSON line, the example's summary included.
-        let typed = get(decoder, "ours_errors")
+        let typed = decoder
+            .get("ours_errors")
             .and_then(Value::as_array)
             .unwrap_or_default()
             .iter()
             .any(|e| json::to_python(e, None).contains("nsupported"));
-        let frames = get(decoder, "ours_frames").map_or(0.0, |v| v.as_f64().unwrap_or(0.0));
+        let frames = decoder
+            .get("ours_frames")
+            .map_or(0.0, |v| v.as_f64().unwrap_or(0.0));
         return if typed || frames <= 1.0 {
             "refused-by-both".into()
         } else {
             "ffmpeg-refused-ours-decoded".into()
         };
     }
-    let info = get(decoder, "ours_info").unwrap_or(&empty);
+    let info = decoder.get("ours_info").unwrap_or(&empty);
     let zero = |v: Option<&Value>| v.is_some_and(|v| python::equals_int(v, 0));
     if lane == "dts"
-        && zero(get(info, "frames"))
-        && zero(get(decoder, "ours_rc"))
-        && !get(info, "errors").is_some_and(Value::truthy)
+        && zero(info.get("frames"))
+        && zero(decoder.get("ours_rc"))
+        && !info.get("errors").is_some_and(Value::truthy)
     {
         return "out-of-set (no core substream)".into();
     }
@@ -456,7 +453,8 @@ fn numbers(section: &Value, keys: &[&str]) -> Value {
     Value::Object(
         keys.iter()
             .filter_map(|&k| {
-                get(section, k)
+                section
+                    .get(k)
                     .filter(|v| !matches!(v, Value::Null))
                     .map(|v| (k.to_owned(), v.clone()))
             })
@@ -469,7 +467,7 @@ fn numbers(section: &Value, keys: &[&str]) -> Value {
 /// fail is returned as `Err` with its class.
 fn class_of(row: &Value, lane: &str) -> Result<String, String> {
     let c = classify(row, lane);
-    if !get(row, "open_case").is_some_and(Value::truthy) {
+    if !row.get("open_case").is_some_and(Value::truthy) {
         Ok(c)
     } else if c == "FAIL" || c == "refused-by-both" {
         Ok("open".into())
@@ -587,7 +585,7 @@ fn summarize_with(
     let target = super::memory::gate_target()?;
     let session_manifest = if rows
         .iter()
-        .any(|row| text(get(row, "lane")).is_some_and(|lane| lane.starts_with("session-")))
+        .any(|row| text(row.get("lane")).is_some_and(|lane| lane.starts_with("session-")))
     {
         json::read(Path::new(session::CASES))?
     } else {
@@ -597,7 +595,7 @@ fn summarize_with(
     let invalid_audio = invalid_audio_sessions(&session_manifest)?;
     let video_manifest = if rows
         .iter()
-        .any(|row| matches!(text(get(row, "lane")), Some("h264" | "hevc")))
+        .any(|row| matches!(text(row.get("lane")), Some("h264" | "hevc")))
     {
         json::read(&crate::root().join(super::derived::MANIFEST))?
     } else {
@@ -605,11 +603,11 @@ fn summarize_with(
     };
     let video_refusals = video_refusals(&video_manifest)?;
     for row in &rows {
-        let lane = text(get(row, "lane")).ok_or("row without lane")?.to_owned();
-        let name = get(row, "name").cloned().unwrap_or(Value::Null);
+        let lane = text(row.get("lane")).ok_or("row without lane")?.to_owned();
+        let name = row.get("name").cloned().unwrap_or(Value::Null);
         let empty = empty();
-        let decoder = get(row, "decoder").unwrap_or(&empty);
-        let output = get(row, "output").unwrap_or(&empty);
+        let decoder = row.get("decoder").unwrap_or(&empty);
+        let output = row.get("output").unwrap_or(&empty);
         let video = matches!(lane.as_str(), "h264" | "hevc");
         let expected = video_refusals.get(&(lane.as_str(), name.as_str().unwrap_or_default()));
         let session_refusal = session_refusals
@@ -662,7 +660,7 @@ fn summarize_with(
             });
             if require_pass
                 && video
-                && text(get(row, "sha256")).is_some()
+                && text(row.get("sha256")).is_some()
                 && !matches!(class.as_str(), "pass" | "open")
             {
                 "FAIL".into()
@@ -708,7 +706,7 @@ fn summarize_with(
             Some(slot) => slot.1 += 1,
             None => counts.push((class, 1)),
         }
-        let status = |v: &Value| get(v, "status").cloned().unwrap_or(Value::Null);
+        let status = |v: &Value| v.get("status").cloned().unwrap_or(Value::Null);
         if c == "FAIL" || c == "open" {
             let disposition = expected
                 .map(|expected| expected.reason)
@@ -771,7 +769,7 @@ fn summarize_with(
         let mut listed_row = vec![
             ("lane", Value::str(lane.as_str())),
             ("name", name),
-            ("sha256", get(row, "sha256").cloned().unwrap_or(Value::Null)),
+            ("sha256", row.get("sha256").cloned().unwrap_or(Value::Null)),
             ("classification", Value::str(c)),
             ("decoder", status(decoder)),
             ("output", status(output)),
@@ -807,18 +805,19 @@ fn summarize_with(
         println!("{lane} {}", python::repr(&counts(c)));
     }
     for f in &failures {
-        let numbers = get(f, "output_numbers").cloned().unwrap_or(Value::Null);
-        let worst = get(&numbers, "max_abs")
-            .or_else(|| get(&numbers, "max_abs_lsb"))
+        let numbers = f.get("output_numbers").cloned().unwrap_or(Value::Null);
+        let worst = numbers
+            .get("max_abs")
+            .or_else(|| numbers.get("max_abs_lsb"))
             .cloned()
             .unwrap_or(Value::Null);
-        let disposition: String = text(get(f, "disposition"))
+        let disposition: String = text(f.get("disposition"))
             .unwrap_or_default()
             .chars()
             .take(60)
             .collect();
-        let field = |k: &str| python::str(get(f, k).unwrap_or(&Value::Null));
-        let open = get(f, "open_case").is_some_and(Value::truthy);
+        let field = |k: &str| python::str(f.get(k).unwrap_or(&Value::Null));
+        let open = f.get("open_case").is_some_and(Value::truthy);
         println!(
             "{} {} {} {} {} {} {disposition}",
             if open { "OPEN" } else { "FAIL" },
@@ -864,8 +863,8 @@ fn summarize_with(
     }
     let failed: Vec<String> = failures
         .iter()
-        .filter(|f| !get(f, "open_case").is_some_and(Value::truthy))
-        .map(|f| python::str(get(f, "name").unwrap_or(&Value::Null)))
+        .filter(|f| !f.get("open_case").is_some_and(Value::truthy))
+        .map(|f| python::str(f.get("name").unwrap_or(&Value::Null)))
         .collect();
     if require_pass && !failed.is_empty() {
         return Err(format!(
