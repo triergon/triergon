@@ -586,10 +586,10 @@ impl DocumentJob {
                                 n.checked_add(size_of::<Document>() + 2 * size_of::<usize>())
                             })
                             .ok_or(Error::Overflow)?;
-                        crate::step::check_metadata_bytes(lower, self.storage_limit)?;
+                        crate::step::check_byte_limit(lower, self.storage_limit)?;
                         let mut replacement = BudgetVec::new(&self.pool);
                         replacement.try_reserve_exact(target)?;
-                        crate::step::check_metadata_bytes(
+                        crate::step::check_byte_limit(
                             self.retained_with_capacity(replacement.capacity())?,
                             self.storage_limit,
                         )?;
@@ -698,7 +698,7 @@ impl DocumentJob {
                                 .attachment_bytes
                                 .checked_add(payload.len())
                                 .ok_or(Error::Overflow)?;
-                            crate::step::check_metadata_bytes(
+                            crate::step::check_byte_limit(
                                 self.attachment_bytes,
                                 self.attachment_limit,
                             )?;
@@ -952,7 +952,7 @@ impl DocumentJob {
                             .uid_count
                             .checked_mul(size_of::<u64>())
                             .ok_or(Error::Overflow)?;
-                        crate::step::check_metadata_bytes(
+                        crate::step::check_byte_limit(
                             self.retained_with_capacity(self.nodes.capacity())?
                                 .checked_add(workspace)
                                 .ok_or(Error::Overflow)?,
@@ -1193,7 +1193,7 @@ fn catalogue_growth(catalogue: &Catalogue, storage_limit: usize) -> Result<Optio
     let pointers = target
         .checked_mul(size_of::<SharedDocument>())
         .ok_or(Error::Overflow)?;
-    crate::step::check_metadata_bytes(
+    crate::step::check_byte_limit(
         catalogue
             .retained
             .checked_add(pointers)
@@ -1382,7 +1382,7 @@ impl CatalogueJob {
                         .len()
                         .checked_sub(document.attachment_bytes)
                         .ok_or(Error::Overflow)?;
-                    crate::step::check_metadata_bytes(structural_bytes, self.structural_limit)?;
+                    crate::step::check_byte_limit(structural_bytes, self.structural_limit)?;
                     let nodes = catalogue
                         .nodes
                         .checked_add(document.node_count())

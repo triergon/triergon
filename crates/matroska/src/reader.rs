@@ -1034,7 +1034,7 @@ impl Stream {
             .checked_sub(credit)
             .and_then(|used| used.checked_add(structural))
             .ok_or(Error::Overflow)?;
-        crate::step::check_metadata_bytes(total, self.limits.metadata_bytes)?;
+        crate::step::check_byte_limit(total, self.limits.metadata_bytes)?;
         // Admission reserves a slot unless a deferred copy already owns one.
         if credit == 0 {
             self.loaded.push_precharged((header.start, header.id))?;
