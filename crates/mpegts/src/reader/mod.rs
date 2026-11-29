@@ -16,7 +16,7 @@ pub use model::{
     Ac3AccessUnit, AccessUnit, DtsAudioFrame, DtsExtensionFrame, DvbSubtitleUnit, FramedSource,
     LatmPes, LoasFrame, MpegAudioFrame, MpegPictureCoding, MpegVideoPicture, ObservationKind,
     Packet, PacketClock, PayloadSource, PesSource, ReaderEvent, SourceEvent, SourceEventView,
-    Track, UnframedAudio, UnframedVideo,
+    Track, UnframedAudio, UnframedVideo, VideoAccessUnit,
 };
 use model::{ProgramMapEvent, Shared};
 pub use seek::{SeekEntity, SeekOptions};

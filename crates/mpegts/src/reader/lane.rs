@@ -316,8 +316,15 @@ impl ByteFramer {
                 | Self::Eac3(_)
         )
     }
-    fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Step<AccessUnit>> {
-        fn map<T>(step: Step<T>, wrap: impl FnOnce(T) -> AccessUnit) -> Step<AccessUnit> {
+    fn step(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Step<AccessUnit<RawAccessUnit>>> {
+        fn map<T>(
+            step: Step<T>,
+            wrap: impl FnOnce(T) -> AccessUnit<RawAccessUnit>,
+        ) -> Step<AccessUnit<RawAccessUnit>> {
             match step {
                 Step::Ready(unit) => Step::Ready(wrap(unit)),
                 Step::Yield => Step::Yield,

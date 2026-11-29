@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) enum BuildUnit {
-    Packet(AccessUnit, PayloadSources),
+    Packet(AccessUnit<RawAccessUnit>, PayloadSources),
     Unframed {
         kind: UnframedKind,
         range: Range<u64>,
@@ -74,7 +74,7 @@ impl Build {
         self.buffer.capacity()
     }
 
-    pub(super) fn new(unit: AccessUnit, pool: &Budget, last_anchor: u64) -> Self {
+    pub(super) fn new(unit: AccessUnit<RawAccessUnit>, pool: &Budget, last_anchor: u64) -> Self {
         let sources = if matches!(unit, AccessUnit::DvbSubtitle(_)) {
             // The DVB storage check already accounts for a separate table.
             PayloadSources::Table(BudgetVec::new(pool))
@@ -191,7 +191,7 @@ impl Build {
 }
 
 impl Lane {
-    pub(super) fn start_build(&mut self, unit: AccessUnit) -> Result<()> {
+    pub(super) fn start_build(&mut self, unit: AccessUnit<RawAccessUnit>) -> Result<()> {
         self.check_output_limit()?;
         self.build = Some(Build::new(unit, &self.pool, self.last_anchor));
         Ok(())
@@ -437,8 +437,7 @@ impl Lane {
             BuildUnit::Packet(unit, sources) => Ok(LaneStep::Packet(FramedSource(Shared::new(
                 PacketData {
                     track,
-                    unit,
-                    video_bytes: build.bytes,
+                    unit: unit.publish(build.bytes)?,
                     sources,
                     clock: build.clock,
                     epochs,

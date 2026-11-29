@@ -179,7 +179,9 @@ duration stays absent when it cannot represent that span exactly.
 
 Framed observations carry a `FramedSource` with the bytes, track, source ranges
 and clock. Its `ObservationKind` identifies what the reader found. Complete
-access units expose the same provenance through `Packet`.
+access units expose the same provenance through `Packet`. An Annex B
+`AccessUnit::Video` carries the original NAL facts and the complete source
+envelope through `VideoAccessUnit::bytes()`.
 
 The raw PTS and DTS accessors return exact times in the 90 kHz clock when
 the fields are present. The raw PCR accessor returns exact time in the 27 MHz

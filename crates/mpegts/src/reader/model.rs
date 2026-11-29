@@ -673,13 +673,46 @@ impl MpegVideoPicture {
     }
 }
 
+/// An assembled Annex B access unit and the framer's original NAL facts.
+pub struct VideoAccessUnit {
+    source: RawAccessUnit,
+    bytes: Bytes,
+}
+
+impl std::fmt::Debug for VideoAccessUnit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.source.fmt(f)
+    }
+}
+
+impl VideoAccessUnit {
+    /// The full Annex B access unit, including its start codes and padding.
+    pub fn bytes(&self) -> &Bytes {
+        &self.bytes
+    }
+}
+
+impl Deref for VideoAccessUnit {
+    type Target = RawAccessUnit;
+
+    fn deref(&self) -> &RawAccessUnit {
+        &self.source
+    }
+}
+
+impl std::borrow::Borrow<RawAccessUnit> for VideoAccessUnit {
+    fn borrow(&self) -> &RawAccessUnit {
+        &self.source
+    }
+}
+
 /// Original framed bytes and syntax facts, before decoder-feed conversion.
 /// Framer offsets use a private concatenated elementary view (`SourceId(0)`);
 /// physical transport provenance is retained by [`FramedSource::sources`].
 #[derive(Debug)]
-pub enum AccessUnit {
+pub enum AccessUnit<V = VideoAccessUnit> {
     /// An AVC or HEVC access unit as framed from Annex B.
-    Video(RawAccessUnit),
+    Video(V),
     /// One MPEG-1 or MPEG-2 picture with sequence setup.
     MpegVideo(MpegVideoPicture),
     /// An AAC frame with its ADTS header.
@@ -710,9 +743,7 @@ pub enum AccessUnit {
 }
 
 impl AccessUnit {
-    // Holding every packet's bytes in `PacketData` (an `Arc` clone per audio frame) measured
-    // +0.63% on DTS-HD grouped reads.
-    fn stored_bytes(&self) -> &Bytes {
+    fn bytes(&self) -> &Bytes {
         match self {
             Self::MpegVideo(frame) => frame.bytes(),
             Self::Adts(frame) => frame.source_bytes(),
@@ -724,13 +755,44 @@ impl AccessUnit {
             Self::Ac3(frame) => frame.bytes(),
             Self::DvbSubtitle(unit) => unit.bytes(),
             Self::IncompleteAudio { bytes, .. } => bytes,
-            Self::Video(_) => unreachable!("video access units use assembled bytes"),
+            Self::Video(unit) => unit.bytes(),
         }
     }
+}
 
+impl AccessUnit<RawAccessUnit> {
+    pub(super) fn publish(self, bytes: Option<Bytes>) -> Result<AccessUnit> {
+        Ok(match self {
+            Self::Video(source) => AccessUnit::Video(VideoAccessUnit {
+                source,
+                bytes: bytes.ok_or(Error::Internal("MPEG-TS published video lacks bytes"))?,
+            }),
+            Self::MpegVideo(frame) => AccessUnit::MpegVideo(frame),
+            Self::Adts(frame) => AccessUnit::Adts(frame),
+            Self::AdtsFragment(fragment) => AccessUnit::AdtsFragment(fragment),
+            Self::Loas(frame) => AccessUnit::Loas(frame),
+            Self::MpegAudio(frame) => AccessUnit::MpegAudio(frame),
+            Self::Dts(frame) => AccessUnit::Dts(frame),
+            Self::DtsExtension(frame) => AccessUnit::DtsExtension(frame),
+            Self::Ac3(frame) => AccessUnit::Ac3(frame),
+            Self::DvbSubtitle(unit) => AccessUnit::DvbSubtitle(unit),
+            Self::IncompleteAudio {
+                range,
+                bytes,
+                reason,
+            } => AccessUnit::IncompleteAudio {
+                range,
+                bytes,
+                reason,
+            },
+        })
+    }
+}
+
+impl<V: std::borrow::Borrow<RawAccessUnit>> AccessUnit<V> {
     pub(super) fn range(&self) -> Range<u64> {
         match self {
-            Self::Video(unit) => unit.range.clone(),
+            Self::Video(unit) => unit.borrow().range.clone(),
             Self::MpegVideo(unit) => unit.range.clone(),
             Self::Adts(frame) => {
                 frame.source().offset..frame.source().offset + frame.source_bytes().len() as u64
@@ -752,10 +814,12 @@ impl AccessUnit {
     }
     pub(super) fn anchor_offset(&self) -> u64 {
         match self {
-            Self::Video(unit) => unit
-                .nals()
-                .first()
-                .map_or(unit.range.start, |nal| nal.facts().framing.offset),
+            Self::Video(unit) => {
+                let unit = unit.borrow();
+                unit.nals()
+                    .first()
+                    .map_or(unit.range.start, |nal| nal.facts().framing.offset)
+            }
             _ => self.range().start,
         }
     }
@@ -789,7 +853,6 @@ impl AccessUnit {
 pub(super) struct PacketData {
     pub track: Track,
     pub unit: AccessUnit,
-    pub video_bytes: Option<Bytes>,
     pub sources: PayloadSources,
     pub clock: Option<PacketClock>,
     pub epochs: SourceEpochs,
@@ -836,10 +899,7 @@ impl FramedSource {
     }
     /// The unit's bytes: the assembled access unit for video, the framed source bytes otherwise.
     pub fn bytes(&self) -> &Bytes {
-        self.0
-            .video_bytes
-            .as_ref()
-            .unwrap_or_else(|| self.0.unit.stored_bytes())
+        self.0.unit.bytes()
     }
 }
 
