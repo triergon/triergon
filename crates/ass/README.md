@@ -278,7 +278,8 @@ format fields, style lookups, ReadOrder scans, tags, glyphs and drawing commands
 a `Context` takes one call's work for its whole walk), the styles held
 (`styles`, default 2¹⁶) and the events held (`events`, default 2²²). Exceeding
 one is `Error::Policy`; an exhausted budget is `Error::Limit` or
-`Error::Backpressure`. Evaluating an event allocates nothing.
+`Error::Backpressure`. Evaluating an event allocates nothing. A packet that
+returns an error can be retried with the same ReadOrder.
 
 A `Renderer` charges its glyph lists, outlines, plans, fonts, bitmaps, images
 and scratch to its `Budget`. A refused vertical font description leaves no

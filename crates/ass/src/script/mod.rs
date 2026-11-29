@@ -208,7 +208,7 @@ impl Script {
     /// event format after its first three fields, timed by the container in
     /// milliseconds. A packet whose ReadOrder was seen is dropped while the
     /// check is on, as is one that ends before its text or arrives before an
-    /// event format.
+    /// event format. A returned error leaves the packet eligible for retry.
     ///
     /// # Errors
     ///
@@ -240,15 +240,20 @@ impl Script {
         let Some(token) = next_token(&mut rest, false) else {
             return Ok(());
         };
-        let layer = header_int(token);
-        if let Some(mut event) = self.event_tail(rest, 3, &mut work)? {
+        let event = self.event_tail(rest, 3, &mut work).and_then(|event| {
+            let Some(mut event) = event else {
+                return Ok(());
+            };
             event.read_order = read_order;
-            event.layer = layer;
+            event.layer = header_int(token);
             event.start = start;
             event.duration = duration;
-            self.push_event(event)?;
+            self.push_event(event)
+        });
+        if check && event.is_err() {
+            self.read_order.clear(read_order);
         }
-        Ok(())
+        event
     }
 
     /// Whether [`Script::process_chunk`] drops packets whose ReadOrder was
@@ -687,6 +692,34 @@ mod tests {
             Err(triergon_core::Error::Policy("ass work")),
         );
         assert_eq!(script.process_data(b"\r\n\xef\xbb\xbf\0skip"), Ok(()));
+    }
+
+    #[test]
+    fn a_refused_packet_can_be_retried_with_the_same_read_order() {
+        let budget = Budget::new(1 << 20).unwrap();
+        let options = Options {
+            limits: crate::Limits {
+                events: 1,
+                ..crate::Limits::default()
+            },
+            ..Options::default()
+        };
+        let mut script = Script::new(&budget, &options).unwrap();
+        script
+            .process_codec_private(b"[V4+ Styles]\n[Events]")
+            .unwrap();
+        script
+            .process_chunk(b"1,0,Default,,0,0,0,,one", 0, 1)
+            .unwrap();
+        let packet = b"2,0,Default,,0,0,0,,two";
+        assert_eq!(
+            script.process_chunk(packet, 2, 1),
+            Err(triergon_core::Error::Policy("ass events"))
+        );
+        script.prune_events(2);
+        script.process_chunk(packet, 2, 1).unwrap();
+        assert_eq!(script.events().len(), 1);
+        assert_eq!(script.events()[0].text(), b"two");
     }
 
     #[test]
