@@ -10,7 +10,7 @@
 
 mod coeff;
 
-use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 
 use crate::bitmap::Bitmap;
 use crate::geometry::Vector;
@@ -73,7 +73,8 @@ impl Blur {
             u64::from(times).saturating_mul(row_work(bitmap.width(), bitmap.height())),
         )?;
         self.lines.clear();
-        self.lines.try_resize(3 * bitmap.stride(), 0)?;
+        let samples = bitmap.stride().checked_mul(3).ok_or(Error::Overflow)?;
+        self.lines.try_resize(samples, 0)?;
         if times > 1 {
             for row in bitmap.rows_mut() {
                 for v in row {

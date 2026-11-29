@@ -88,6 +88,9 @@ bitmaps and places in the run, whose origin `Composite::origin_of` gives before
 the composite exists, as libass keys them. Use `triergon_core::ordered_max`
 when applying the same style policy to a pair of floating-point values.
 
+`Raster::blur` returns `Error::Overflow` when its scratch size cannot be
+represented on the target.
+
 ## Supported
 
 | Stage | What libass does | Here |

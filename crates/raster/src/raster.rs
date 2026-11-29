@@ -114,8 +114,9 @@ impl Raster {
     ///
     /// # Errors
     ///
-    /// `Policy` when `work` or the limits run out, and the budget's errors; the
-    /// bitmap is then unchanged or blurred by the Gaussian only.
+    /// `Policy` when `work` or the limits run out, `Overflow` when the blur's
+    /// scratch size is unrepresentable, and the budget's errors. The bitmap
+    /// is then unchanged or blurred by the Gaussian only.
     pub fn blur(
         &mut self,
         bitmap: &mut Bitmap,
