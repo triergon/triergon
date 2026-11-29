@@ -228,13 +228,22 @@ impl<C, V, A> ExactSizeIterator for FeedUnits<'_, C, V, A> {}
 /// One step of a segment reader. `Ready(())` signals that the segment can be taken.
 pub type HlsSegmentProgress = crate::ReaderStep<(), std::convert::Infallible>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
+#[derive(Clone, Copy, Debug)]
+enum Turn {
     Read,
-    Video,
-    Audio,
-    EndVideo,
-    EndAudio,
+    Assemble(Lane),
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the live transport is polled in place"
+)]
+enum Phase<S: Source> {
+    Live {
+        transport: Transport<S, false>,
+        turn: Turn,
+    },
+    Drain(Lane),
     Sealed {
         tracks: ProgramTracks,
         video_tail90: i64,
@@ -326,11 +335,10 @@ struct Lanes<V, A> {
 
 struct SegmentReader<S: Source, V: LaneAssembler, A: LaneAssembler> {
     pool: Budget,
-    transport: Option<Transport<S, false>>,
     limits: HlsSegmentLimits,
     selection: TrackSelection,
     lanes: Option<Lanes<V, A>>,
-    phase: Phase,
+    phase: Phase<S>,
     pending: Option<Unit<V::Unit, A::Unit>>,
     video: BudgetVec<V::Unit>,
     audio: BudgetVec<A::Unit>,
@@ -341,8 +349,15 @@ struct SegmentReader<S: Source, V: LaneAssembler, A: LaneAssembler> {
 
 impl<S: Source, V: LaneAssembler, A: LaneAssembler> std::fmt::Debug for SegmentReader<S, V, A> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let phase = match &self.phase {
+            Phase::Live { .. } => "Live",
+            Phase::Drain(_) => "Drain",
+            Phase::Sealed { .. } => "Sealed",
+            Phase::Taken => "Taken",
+            Phase::Failed => "Failed",
+        };
         f.debug_struct("SegmentReader")
-            .field("phase", &self.phase)
+            .field("phase", &phase)
             .field("limits", &self.limits)
             .field("feed_bytes", &self.feed_bytes)
             .finish_non_exhaustive()
@@ -472,12 +487,14 @@ where
             },
         )?;
         Ok(Self {
-            transport: Some(Transport::new(feed, source)),
             pool: pool.clone(),
             limits,
             selection,
             lanes: None,
-            phase: Phase::Read,
+            phase: Phase::Live {
+                transport: Transport::new(feed, source),
+                turn: Turn::Read,
+            },
             pending: None,
             video: BudgetVec::new(&pool),
             audio: BudgetVec::new(&pool),
@@ -491,7 +508,10 @@ where
     /// provide it. Stale replies leave the active attempt intact.
     fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
         validate_reply(reply, self.limits.maximum_source_bytes)?;
-        let result = self.transport.as_mut().ok_or(Error::Closed)?.provide(reply);
+        let Phase::Live { transport, .. } = &mut self.phase else {
+            return Err(Error::Closed);
+        };
+        let result = transport.provide(reply);
         if matches!(
             result,
             Err(Error::Transport | Error::Truncated | Error::Cancelled)
@@ -512,7 +532,9 @@ where
         }
         match self.step(work, cancel) {
             Err(Error::Backpressure(pressure)) => Ok(HlsSegmentProgress::Backpressure(pressure)),
-            Err(Error::Allocation) if self.phase != Phase::Failed => Err(Error::Allocation),
+            Err(Error::Allocation) if !matches!(self.phase, Phase::Failed) => {
+                Err(Error::Allocation)
+            }
             Err(error) => {
                 self.fail();
                 Err(error)
@@ -530,7 +552,7 @@ where
             self.fail();
             return Err(Error::Cancelled);
         }
-        if self.phase == Phase::Failed {
+        if matches!(self.phase, Phase::Failed) {
             return Err(Error::Closed);
         }
         let Phase::Sealed {
@@ -573,9 +595,11 @@ where
             }
             return Ok(HlsSegmentProgress::Yield);
         }
-        match self.phase {
-            Phase::Read => {
-                let transport = self.transport.as_mut().ok_or(Error::Closed)?;
+        match &mut self.phase {
+            Phase::Live {
+                transport,
+                turn: Turn::Read,
+            } => {
                 let progress = match transport.poll(work, cancel, self.limits.maximum_source_bytes)
                 {
                     Ok(progress) => progress,
@@ -603,7 +627,7 @@ where
                         return Ok(HlsSegmentProgress::NeedInput(request));
                     }
                     TransportStep::End => {
-                        self.transport = None;
+                        self.phase = Phase::Drain(Lane::Video);
                         const MISSING_VIDEO: Error =
                             Error::Invalid("HLS segment has no video configuration");
                         let lanes = self.lanes.as_mut().ok_or(MISSING_VIDEO)?;
@@ -611,44 +635,49 @@ where
                         if let Some(audio) = &mut lanes.audio {
                             audio.finish();
                         }
-                        self.phase = Phase::EndVideo;
                     }
                 }
             }
-            Phase::Video | Phase::EndVideo => {
+            Phase::Live {
+                turn: Turn::Assemble(Lane::Video),
+                ..
+            }
+            | Phase::Drain(Lane::Video) => {
                 const MISSING_LANE: Error = Error::Invalid("HLS video assembler unavailable");
                 let lanes = self.lanes.as_mut().ok_or(MISSING_LANE)?;
                 let video = lanes.video.as_mut().ok_or(MISSING_LANE)?;
                 match video.poll(work, cancel)? {
                     AssemblyStep::Output(unit) => self.pending = Some(Unit::Video(unit)),
                     AssemblyStep::Yield => {}
-                    AssemblyStep::NeedPayload if self.phase == Phase::Video => {
+                    AssemblyStep::NeedPayload if matches!(self.phase, Phase::Live { .. }) => {
                         let lists = video.take_spent();
                         let pid = lanes.tracks.video;
                         self.reuse_pes_lists(Some(pid), lists);
-                        self.phase = Phase::Read;
                     }
-                    AssemblyStep::Finished if self.phase == Phase::EndVideo => {
+                    AssemblyStep::Finished if matches!(self.phase, Phase::Drain(_)) => {
                         lanes.video = None;
-                        self.phase = Phase::EndAudio;
+                        self.phase = Phase::Drain(Lane::Audio);
                     }
                     _ => return Err(Error::Invalid("unexpected HLS video state")),
                 }
             }
-            Phase::Audio | Phase::EndAudio => {
+            Phase::Live {
+                turn: Turn::Assemble(Lane::Audio),
+                ..
+            }
+            | Phase::Drain(Lane::Audio) => {
                 if let Some(lanes) = &mut self.lanes
                     && let Some(audio) = &mut lanes.audio
                 {
                     match audio.poll(work, cancel)? {
                         AssemblyStep::Output(unit) => self.pending = Some(Unit::Audio(unit)),
                         AssemblyStep::Yield => {}
-                        AssemblyStep::NeedPayload if self.phase == Phase::Audio => {
+                        AssemblyStep::NeedPayload if matches!(self.phase, Phase::Live { .. }) => {
                             let lists = audio.take_spent();
                             let pid = lanes.tracks.audio;
                             self.reuse_pes_lists(pid, lists);
-                            self.phase = Phase::Read;
                         }
-                        AssemblyStep::Finished if self.phase == Phase::EndAudio => {
+                        AssemblyStep::Finished if matches!(self.phase, Phase::Drain(_)) => {
                             lanes.audio = None;
                             self.seal()?;
                         }
@@ -671,8 +700,11 @@ where
     /// The observer of a track allocates nothing for its next PES when it gets
     /// back the lists of the one a reader has just consumed.
     fn reuse_pes_lists(&mut self, pid: Option<u16>, lists: SpentLists) {
-        if let (Some(transport), Some(pid)) = (self.transport.as_mut(), pid) {
-            transport.engine.reuse_pes_lists(pid, lists);
+        if let Phase::Live { transport, turn } = &mut self.phase {
+            if let Some(pid) = pid {
+                transport.engine.reuse_pes_lists(pid, lists);
+            }
+            *turn = Turn::Read;
         }
     }
 
@@ -722,6 +754,9 @@ where
             .ok_or(Error::Invalid("HLS packet precedes PMT"))?;
         let lane = lanes.tracks.lane(packet.program, packet.pid);
         let mut mailbox = Some(packet);
+        let Phase::Live { turn, .. } = &mut self.phase else {
+            return Err(Error::Internal("segment payload outside the live phase"));
+        };
         match lane {
             Some(Lane::Video) => {
                 let reader = lanes
@@ -731,7 +766,7 @@ where
                 if !reader.push(&mut mailbox, clock)? {
                     return Err(Error::Invalid("HLS video mailbox still busy"));
                 }
-                self.phase = Phase::Video;
+                *turn = Turn::Assemble(Lane::Video);
             }
             Some(Lane::Audio) => {
                 let reader = lanes
@@ -741,7 +776,7 @@ where
                 if !reader.push(&mut mailbox, clock)? {
                     return Err(Error::Invalid("HLS audio mailbox still busy"));
                 }
-                self.phase = Phase::Audio;
+                *turn = Turn::Assemble(Lane::Audio);
             }
             None => {}
         }
@@ -873,13 +908,12 @@ where
     }
 
     fn fail(&mut self) {
-        self.transport = None;
+        self.phase = Phase::Failed;
         self.lanes = None;
         self.pending = None;
         self.video = BudgetVec::new(&self.pool);
         self.audio = BudgetVec::new(&self.pool);
         self.order = BudgetVec::new(&self.pool);
-        self.phase = Phase::Failed;
     }
 }
 
