@@ -360,29 +360,12 @@ impl Mp4Engine {
         }
     }
 
-    // Passing the pending reader directly from the caller raises gated MP4 range counts by up to 0.652%.
-    fn poll_packet(
+    fn publish_pending(
         &mut self,
-        w: &mut WorkBudget,
-        c: &AtomicBool,
         cursor: Option<&mut PacketCursor<'_>>,
+        at_track: usize,
+        step: Step<RecoverySampleRead>,
     ) -> Result<EngineStep> {
-        // The sample reader stays parked here while it waits for input or work.
-        let (at_track, reader) = self
-            .packet
-            .as_mut()
-            .ok_or(Error::Invalid("pending sample missing"))?;
-        let at_track = *at_track;
-        let step = if self.plan.demux_recovery && self.plan.demux_row(self.row).is_some() {
-            reader.poll_recovery(&mut self.input, w, c)?
-        } else {
-            match reader.poll(&mut self.input, w, c)? {
-                Step::Ready(packet) => Step::Ready(RecoverySampleRead::Complete(packet)),
-                Step::NeedInput(r) => Step::NeedInput(r),
-                Step::Yield => Step::Yield,
-                Step::End(at) => Step::End(at),
-            }
-        };
         match step {
             Step::Ready(RecoverySampleRead::Complete(source)) => {
                 let event = self.emit_packet(at_track, source, cursor)?;
@@ -414,6 +397,24 @@ impl Mp4Engine {
             Step::Yield => Ok(EngineStep::Yield),
             Step::End(_) => Err(Error::Truncated),
         }
+    }
+
+    fn read_pending(
+        reader: &mut SampleReader,
+        input: &mut InputCursor,
+        recover: bool,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Step<RecoverySampleRead>> {
+        if recover {
+            return reader.poll_recovery(input, work, cancel);
+        }
+        Ok(match reader.poll(input, work, cancel)? {
+            Step::Ready(packet) => Step::Ready(RecoverySampleRead::Complete(packet)),
+            Step::NeedInput(request) => Step::NeedInput(request),
+            Step::Yield => Step::Yield,
+            Step::End(end) => Step::End(end),
+        })
     }
 
     /// One packet of a run of empty demux packets at the front read boundary.
@@ -504,8 +505,11 @@ impl Mp4Engine {
         if self.media_cache_fill.is_some() {
             return self.fill_media_cache(w, c);
         }
-        if self.packet.is_some() {
-            return self.poll_packet(w, c, cursor);
+        if let Some((at, reader)) = &mut self.packet {
+            let at = *at;
+            let recover = self.plan.demux_recovery && self.plan.demux_row(self.row).is_some();
+            let step = Self::read_pending(reader, &mut self.input, recover, w, c)?;
+            return self.publish_pending(cursor, at, step);
         }
         match &mut self.seek {
             SeekReplay::Forward => {}
@@ -674,10 +678,12 @@ impl Mp4Engine {
                 )?,
             }
         };
-        self.packet = Some((at, packet));
+        let (_, reader) = self.packet.insert((at, packet));
         if w.remaining() == 0 {
             return Ok(EngineStep::Yield);
         }
-        self.poll_packet(w, c, cursor)
+        let recover = self.plan.demux_recovery && self.plan.demux_row(self.row).is_some();
+        let step = Self::read_pending(reader, &mut self.input, recover, w, c)?;
+        self.publish_pending(cursor, at, step)
     }
 }
