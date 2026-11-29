@@ -579,7 +579,7 @@ impl NalDecode {
 
     /// The VUI frame period of `ticks` clock ticks in the time base: 0 when it
     /// is 1/1000 s or less.
-    // A checked 64-bit fast path adds seven instructions per short AVC transport stream.
+    // A checked 64-bit division adds seven instructions on MPEG-2 caption workloads.
     fn frame_period(&self, timing: Timing, ticks: u32) -> i64 {
         let units = u128::from(timing.num_units_in_tick) * u128::from(ticks);
         let scale = u128::from(timing.time_scale);
