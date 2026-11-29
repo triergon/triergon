@@ -53,6 +53,16 @@ fn feed_before_finish(view: &mut Catalogue, run: &SourceRun) {
     }
 }
 
+fn finish(view: &mut Catalogue, run: &SourceRun) -> Result<bool> {
+    let cost = view.required_psi_compatibility_finish_work().unwrap();
+    view.finish_psi_compatibility(
+        &run.end,
+        &run.input,
+        &mut WorkBudget::new(cost),
+        &AtomicBool::new(false),
+    )
+}
+
 fn before_rejection(v: &mut Catalogue, run: &SourceRun) -> usize {
     let index = run
         .items
@@ -285,16 +295,7 @@ fn partial_pat_retains_source_incompleteness_and_real_demux_metadata() {
             ..
         }
     )));
-    let cost = v.required_psi_compatibility_finish_work().unwrap();
-    assert!(
-        v.finish_psi_compatibility(
-            &run.end,
-            &run.input,
-            &mut WorkBudget::new(cost),
-            &AtomicBool::new(false)
-        )
-        .unwrap()
-    );
+    assert!(finish(&mut v, &run).unwrap());
     assert!(
         v.has_pending_current_pat(),
         "demux EOF must leave the source PAT partial"
@@ -348,16 +349,7 @@ fn end_with_unconfirmed_actual_source_diagnostic_is_not_eof() {
     let run = source(BAD_DESC, &b);
     let mut v = view(&b, PsiCompatibilityPolicies::ALL);
     let _ = before_rejection(&mut v, &run);
-    let cost = v.required_psi_compatibility_finish_work().unwrap();
-    assert!(
-        v.finish_psi_compatibility(
-            &run.end,
-            &run.input,
-            &mut WorkBudget::new(cost),
-            &AtomicBool::new(false)
-        )
-        .is_err()
-    );
+    assert!(finish(&mut v, &run).is_err());
     assert!(!v.is_ended());
 }
 #[test]
@@ -456,16 +448,7 @@ fn zero_terminal_work_keeps_the_witness_retryable() {
         .unwrap()
     );
     assert!(!v.is_ended());
-    let cost = v.required_psi_compatibility_finish_work().unwrap();
-    assert!(
-        v.finish_psi_compatibility(
-            &run.end,
-            &run.input,
-            &mut WorkBudget::new(cost),
-            &AtomicBool::new(false)
-        )
-        .unwrap()
-    );
+    assert!(finish(&mut v, &run).unwrap());
 }
 #[test]
 fn compatibility_cannot_be_enabled_after_a_source_fact() {
