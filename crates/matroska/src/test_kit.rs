@@ -2,7 +2,8 @@
 use crate::BlockingSource;
 use crate::configuration::{Configuration, ConfigurationJob};
 use crate::ebml_kit::{element, mkv, track};
-use crate::{BlockingReader, Limits, Reader, element::ElementReader, step::ParseStep};
+use crate::element::{ClusterCheckpoint, ElementEvent, ElementReader};
+use crate::{BlockingReader, Limits, Reader, Result, step::ParseStep};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, BudgetVec, Bytes, InputRequest, InputWindow, SourceCapabilities, SourceId, WorkBudget,
@@ -80,4 +81,46 @@ pub(crate) fn reader(
         window,
     )
     .unwrap()
+}
+
+/// Fulfils the requested range in deliveries of at most `chunk` bytes.
+pub(crate) fn feed_envelope(
+    reader: &mut ElementReader,
+    source: &[u8],
+    request: InputRequest,
+    chunk: usize,
+) -> Result<()> {
+    let at = usize::try_from(request.offset).unwrap();
+    if at == source.len() {
+        return reader.finish(request.source, request.token);
+    }
+    let end = source.len().min(at + chunk.min(request.maximum));
+    assert!(end > at);
+    let bytes = Bytes::copy_from_slice(reader.budget(), &source[at..end])?;
+    reader.provide(&window(request, bytes))
+}
+
+pub(crate) fn cluster_anchor(
+    mut reader: ElementReader,
+    source: Vec<u8>,
+    quantum: u64,
+    chunk: usize,
+) -> (ElementReader, ClusterCheckpoint, Vec<u8>) {
+    for _ in 0..100_000 {
+        match reader
+            .step(&mut WorkBudget::new(quantum), &AtomicBool::new(false))
+            .unwrap()
+        {
+            ParseStep::NeedInput(request) => {
+                feed_envelope(&mut reader, &source, request, chunk).unwrap();
+            }
+            ParseStep::Event(ElementEvent::Start(header)) if header.id == crate::ids::CLUSTER => {
+                let checkpoint = reader.cluster_checkpoint().unwrap();
+                return (reader, checkpoint, source);
+            }
+            ParseStep::Event(_) | ParseStep::Yield => (),
+            other => panic!("authored Cluster anchor: {other:?}"),
+        }
+    }
+    panic!("Cluster anchor missing");
 }

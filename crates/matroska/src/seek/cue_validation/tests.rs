@@ -2,18 +2,8 @@ use super::*;
 use crate::ebml_kit::{abc_laces, element, mkv, track, uint, zlib_encoding};
 use crate::seek::plan::{LandingPlan, RecoveryAudio, SeekPlanJob};
 use crate::test_kit;
-use crate::test_kit::window;
 use crate::test_kit::{seed_configuration, seed_configuration_tracks};
-use triergon_core::{Bytes, InputRequest, SourceId};
-
-fn feed_one(reader: &mut ElementReader, raw: &[u8], request: InputRequest) -> Result<()> {
-    let at = usize::try_from(request.offset).unwrap();
-    if at == raw.len() {
-        return reader.finish(request.source, request.token);
-    }
-    let bytes = Bytes::copy_from_slice(reader.budget(), &raw[at..at + 1])?;
-    reader.provide(&window(request, bytes))
-}
+use triergon_core::{InputRequest, SourceId};
 
 fn validate(
     job: &mut CueValidationJob,
@@ -31,7 +21,7 @@ fn validate(
             ParseStep::Yield => (),
             ParseStep::NeedInput(request) => {
                 on_request(&request);
-                feed_one(reader, raw, request)?;
+                test_kit::feed_envelope(reader, raw, request, 1)?;
             }
             ParseStep::Event(value) => return Ok(value),
             other => panic!("cue validation step: {other:?}"),
@@ -41,26 +31,8 @@ fn validate(
 }
 
 fn cluster_anchor(pool: &Budget, tail: &[u8]) -> (ElementReader, ClusterCheckpoint, Vec<u8>) {
-    use crate::element::ElementEvent;
-    let raw = mkv(tail);
-    let mut reader = test_kit::envelope(pool, SourceId(11), None, true, 1);
-    let mut anchor = None;
-    for _ in 0..100_000 {
-        match reader
-            .step(&mut WorkBudget::new(1), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::NeedInput(request) => feed_one(&mut reader, &raw, request).unwrap(),
-            ParseStep::Yield => (),
-            ParseStep::Event(ElementEvent::Start(header)) if header.id == 0x1f43b675 => {
-                anchor = reader.cluster_checkpoint();
-                break;
-            }
-            ParseStep::Event(_) => (),
-            other => panic!("anchor source: {other:?}"),
-        }
-    }
-    (reader, anchor.unwrap(), raw)
+    let reader = test_kit::envelope(pool, SourceId(11), None, true, 1);
+    test_kit::cluster_anchor(reader, mkv(tail), 1, 1)
 }
 
 #[test]
@@ -121,9 +93,7 @@ fn async_cue_validation_requests_ranges_checks_all_laces_and_repositions_before_
             .unwrap()
         {
             ParseStep::NeedInput(request) => {
-                let at = request.offset as usize;
-                let bytes = Bytes::copy_from_slice(&pool, &raw[at..at + 1]).unwrap();
-                reader.provide(&window(request, bytes)).unwrap();
+                test_kit::feed_envelope(&mut reader, &raw, request, 1).unwrap();
             }
             ParseStep::Yield => (),
             ParseStep::Event(ElementEvent::Leaf { header, data }) => {
@@ -274,9 +244,7 @@ fn playback_preroll_plan_validates_video_but_replays_the_earlier_interleaved_aud
         {
             ParseStep::Yield => (),
             ParseStep::NeedInput(request) => {
-                let at = request.offset as usize;
-                let bytes = Bytes::copy_from_slice(&pool, &raw[at..at + 1]).unwrap();
-                reader.provide(&window(request, bytes)).unwrap();
+                test_kit::feed_envelope(&mut reader, &raw, request, 1).unwrap();
             }
             ParseStep::Event(ElementEvent::Leaf { header, data }) if header.id == 0xa3 => {
                 first_block = Some(data);

@@ -28,21 +28,10 @@ fn reader(pool: &Budget) -> ElementReader {
     test_kit::envelope(pool, SourceId(9160), None, false, 8192)
 }
 
-fn provide_prefix(reader: &mut ElementReader, pool: &Budget, source: &[u8], chunk: usize) {
-    // Deliberately use the public core-window request, not a forged widened
-    // parser hint. The same source/token/offset and actual supplied prefix are
-    // checked by provide. This exercises already-owned multi-part headers.
+fn provide_prefix(reader: &mut ElementReader, source: &[u8], chunk: usize) {
+    // The public cursor request supplies the window's source, token and offset.
     let request = reader.request();
-    let at = request.offset as usize;
-    if at == source.len() {
-        reader.finish(request.source, request.token).unwrap();
-    } else {
-        let end = source.len().min(at + chunk.min(request.maximum));
-        assert!(end > at);
-        let bytes = Bytes::copy_from_slice(pool, &source[at..end]).unwrap();
-        let window = window(request, bytes);
-        reader.provide(&window).unwrap();
-    }
+    test_kit::feed_envelope(reader, source, request, chunk).unwrap();
 }
 
 #[test]
@@ -67,7 +56,7 @@ fn block_admission_reports_the_requested_and_maximum_bytes() {
     let cancel = AtomicBool::new(false);
     loop {
         match reader.step(&mut WorkBudget::new(8192), &cancel) {
-            Ok(ParseStep::NeedInput(_)) => provide_prefix(&mut reader, &pool, &source, 8192),
+            Ok(ParseStep::NeedInput(_)) => provide_prefix(&mut reader, &source, 8192),
             Ok(ParseStep::Event(_)) => (),
             Err(error) => {
                 assert_eq!(
@@ -100,7 +89,7 @@ fn unknown_cluster_ends_at_its_finite_segment_before_trailing_void() {
         let mut skipped_void = false;
         for _ in 0..128 {
             match reader.step(&mut WorkBudget::new(8192), &cancel).unwrap() {
-                ParseStep::NeedInput(_) => provide_prefix(&mut reader, &pool, &source, chunk),
+                ParseStep::NeedInput(_) => provide_prefix(&mut reader, &source, chunk),
                 ParseStep::Event(ElementEvent::End { id, offset, .. }) => ended.push((id, offset)),
                 ParseStep::Event(ElementEvent::Skipped(header)) if header.id == VOID => {
                     assert_eq!(ended, [(CLUSTER, segment_end), (SEGMENT, segment_end)]);
@@ -150,7 +139,7 @@ fn header_loop_widths_fragmentation_and_literal_work_keep_source_and_owners() {
                                 request.token.generation(),
                                 request.token.request()
                             );
-                            provide_prefix(&mut reader, &pool, &source, chunk);
+                            provide_prefix(&mut reader, &source, chunk);
                             text
                         }
                         ParseStep::Event(ElementEvent::Start(h)) => {
@@ -243,7 +232,7 @@ fn header_loop_malformed_or_partial_header_keeps_exact_error_position() {
                     match step {
                         Err(error) => Some(error),
                         Ok(ParseStep::NeedInput(_)) => {
-                            provide_prefix(&mut reader, &pool, source, 8192);
+                            provide_prefix(&mut reader, source, 8192);
                             None
                         }
                         Ok(ParseStep::Yield) => None,
@@ -272,7 +261,7 @@ fn header_loop_partial_header_transport_precedes_cancel_and_reset_rejects_stale(
     let base = pool.used();
     let mut reader = reader(&pool);
     let cancel = AtomicBool::new(false);
-    provide_prefix(&mut reader, &pool, &[0x1a, 0x45], 8192);
+    provide_prefix(&mut reader, &[0x1a, 0x45], 8192);
     let ParseStep::NeedInput(old) = reader.step(&mut WorkBudget::new(32), &cancel).unwrap() else {
         panic!("the unfinished four-byte ID needs a real prefix");
     };
@@ -313,7 +302,6 @@ fn header_loop_owned_width_bits_need_no_work_but_final_header_needs_one_unit() {
     // is admitted here; this is not a complete semantic EBML document test.
     provide_prefix(
         &mut reader,
-        &pool,
         &[0x1a, 0x45, 0xdf, 0xa3, 0x40, 2, b'x', b'y'],
         8192,
     );

@@ -2,46 +2,8 @@ use super::*;
 use crate::ebml_kit::{crc32, element, mkv, track, uint};
 use crate::test_kit;
 use crate::test_kit::seed_configuration;
-use crate::test_kit::window;
 use std::io::Cursor;
-use triergon_core::{Bytes, SourceId};
-
-fn prefix_anchor(pool: &Budget, tail: &[u8]) -> (ElementReader, ClusterCheckpoint, Vec<u8>) {
-    let raw = mkv(tail);
-    let mut reader = test_kit::envelope(pool, SourceId(2011), Some(raw.len() as u64), true, 4096);
-    for _ in 0..100_000 {
-        match reader
-            .step(&mut WorkBudget::new(7), &AtomicBool::new(false))
-            .unwrap()
-        {
-            ParseStep::NeedInput(request) => prefix_supply(&mut reader, pool, &raw, request),
-            ParseStep::Event(ElementEvent::Start(header)) if header.id == 0x1f43b675 => {
-                let anchor = reader.cluster_checkpoint().unwrap();
-                return (reader, anchor, raw);
-            }
-            ParseStep::Event(_) | ParseStep::Yield => (),
-            other => panic!("authored Cluster anchor: {other:?}"),
-        }
-    }
-    panic!("Cluster anchor missing")
-}
-
-fn prefix_supply(
-    reader: &mut ElementReader,
-    pool: &Budget,
-    raw: &[u8],
-    request: triergon_core::InputRequest,
-) {
-    let at = request.offset as usize;
-    if at == raw.len() {
-        reader.finish(request.source, request.token).unwrap();
-        return;
-    }
-    let end = (at + request.maximum.min(64)).min(raw.len());
-    assert!(end > at);
-    let bytes = Bytes::copy_from_slice(pool, &raw[at..end]).unwrap();
-    reader.provide(&window(request, bytes)).unwrap();
-}
+use triergon_core::SourceId;
 
 fn epoch_target(pool: &Budget) -> (ElementReader, EpochTarget, Vec<u8>, u64) {
     let first_body = [
@@ -57,7 +19,9 @@ fn epoch_target(pool: &Budget) -> (ElementReader, EpochTarget, Vec<u8>, u64) {
         0x1f43b675,
         &[uint(0xe7, 10), element(0xa3, &[0x81, 0, 0, 0x80, b'y'])].concat(),
     );
-    let (mut reader, anchor, raw) = prefix_anchor(pool, &[first.clone(), second].concat());
+    let raw = mkv(&[first.clone(), second].concat());
+    let reader = test_kit::envelope(pool, SourceId(2011), Some(raw.len() as u64), true, 4096);
+    let (mut reader, anchor, raw) = test_kit::cluster_anchor(reader, raw, 7, 64);
     let target = anchor.offset() + first.len() as u64;
     reader
         .begin_internal_cluster_range(&anchor, target)
@@ -67,7 +31,9 @@ fn epoch_target(pool: &Budget) -> (ElementReader, EpochTarget, Vec<u8>, u64) {
             .step(&mut WorkBudget::new(7), &AtomicBool::new(false))
             .unwrap()
         {
-            ParseStep::NeedInput(request) => prefix_supply(&mut reader, pool, &raw, request),
+            ParseStep::NeedInput(request) => {
+                test_kit::feed_envelope(&mut reader, &raw, request, 64).unwrap();
+            }
             ParseStep::Event(ElementEvent::Leaf { header, .. }) if header.id == 0xa3 => {
                 break reader.block_replay_location(header, Some(10)).unwrap();
             }
@@ -106,7 +72,9 @@ fn seek_optimization_epoch_skips_unused_simpleblock_allocation_but_charges_all_s
             .step(&mut reader, &mut work, &AtomicBool::new(false))
             .unwrap()
         {
-            ParseStep::NeedInput(request) => prefix_supply(&mut reader, &pool, &raw, request),
+            ParseStep::NeedInput(request) => {
+                test_kit::feed_envelope(&mut reader, &raw, request, 64).unwrap();
+            }
             ParseStep::Yield => (),
             ParseStep::Event(value) => {
                 result = Some(value);
@@ -398,7 +366,9 @@ fn seek_optimization_skipped_payload_keeps_the_full_remaining_scan_limit() {
     for _ in 0..1000 {
         let mut work = WorkBudget::new(1);
         match job.step(&mut reader, &mut work, &AtomicBool::new(false)) {
-            Ok(ParseStep::NeedInput(request)) => prefix_supply(&mut reader, &pool, &raw, request),
+            Ok(ParseStep::NeedInput(request)) => {
+                test_kit::feed_envelope(&mut reader, &raw, request, 64).unwrap();
+            }
             Ok(ParseStep::Yield) => (),
             Err(value) => {
                 error = Some(value);
