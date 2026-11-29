@@ -13,7 +13,7 @@ pub(crate) enum EnvelopeProgress {
     Step(ParseStep<super::ElementEvent>),
 }
 
-/// Same source events, with no temporary owned leaf event in typed delivery.
+/// Envelope events whose leaf bytes stay with the envelope until taken.
 #[derive(Debug)]
 pub(crate) enum CompactElementEvent {
     Start(ElementHeader),

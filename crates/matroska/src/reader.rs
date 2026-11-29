@@ -267,10 +267,7 @@ impl Control {
 /// progress, the track configuration, the segment metadata and where the reader is
 /// in a Cluster. Its steps read elements in source order; a controller decides
 /// where that order starts.
-// Fields in address order: the Cluster time, the bytes every step tests and the
-// element reader first, the transaction workspace last, so that a job that changes
-// size moves no other field (in the compiler's own order the demux and seek steps
-// ran 0.4% more instructions).
+// Automatic field order adds 0.4% demux and seek instructions. The workspace comes last.
 #[derive(Debug)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 struct Stream {
