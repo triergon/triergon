@@ -977,25 +977,16 @@ impl Machine<'_> {
                 }
                 self.state.delta_shift = shift;
             }
-            0x64 => {
+            0x64..=0x6B => {
                 let v = self.pop();
-                self.push_value(v.wrapping_abs())?;
-            }
-            0x65 => {
-                let v = self.pop();
-                self.push_value(v.wrapping_neg())?;
-            }
-            0x66 => {
-                let v = self.pop();
-                self.push_value(v & !63)?;
-            }
-            0x67 => {
-                let v = self.pop();
-                self.push_value(v.wrapping_add(63) & !63)?;
-            }
-            0x68..=0x6B => {
-                let v = self.pop();
-                self.push_value(self.state.round.apply(v))?;
+                let result = match op {
+                    0x64 => v.wrapping_abs(),
+                    0x65 => v.wrapping_neg(),
+                    0x66 => v & !63,
+                    0x67 => v.wrapping_add(63) & !63,
+                    _ => self.state.round.apply(v),
+                };
+                self.push_value(result)?;
             }
             0x6C..=0x6F => {}
             0x76 | 0x77 => {
