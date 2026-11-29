@@ -451,27 +451,27 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         let arithmetic = arithmetic::<N, CFF2>;
         match op {
             Op::HStem | Op::VStem | Op::HStemHm | Op::VStemHm => {
-                if s.pen.path.takes_stems() {
+                if !s.pen.path.hints.are_fixed() {
                     Self::width(s, s.stack.len() % 2 == 1);
                     let horizontal = matches!(op, Op::HStem | Op::HStemHm);
-                    s.pen.path.stems(horizontal, s.stack.as_slice());
+                    s.pen.path.hints.add_stems(horizontal, s.stack.as_slice());
                 }
                 s.stack.clear();
             }
             // With the stems fixed, FreeType skips a mask operator that has
             // operands, but not the mask bytes after it.
-            Op::HintMask | Op::CntrMask if s.stack.len() > 1 && !s.pen.path.takes_stems() => {
+            Op::HintMask | Op::CntrMask if s.stack.len() > 1 && s.pen.path.hints.are_fixed() => {
                 s.stack.clear();
             }
             Op::HintMask | Op::CntrMask => {
                 // Operands before the first mask are vertical stems.
                 Self::width(s, s.stack.len() % 2 == 1);
-                s.pen.path.stems(false, s.stack.as_slice());
+                s.pen.path.hints.add_stems(false, s.stack.as_slice());
                 s.stack.clear();
                 if op == Op::HintMask {
-                    s.pen.path.hint_mask(r)?;
+                    s.pen.path.hints.read_mask(r)?;
                 } else {
-                    s.pen.path.counter_mask(r, self.work)?;
+                    s.pen.path.hints.read_counter_mask(r, self.work)?;
                 }
             }
             Op::RMoveTo | Op::HMoveTo | Op::VMoveTo => self.move_to(op, s)?,

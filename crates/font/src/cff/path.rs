@@ -20,7 +20,6 @@
 
 use super::hint::{Blues, DeviceCoord, HintMap, HintScale, Hints};
 use crate::outline::{Outline, Point, PointKind};
-use crate::read::Reader;
 use crate::type2::Number;
 use triergon_core::{Result, WorkBudget};
 
@@ -82,7 +81,7 @@ enum Element {
 #[derive(Debug)]
 pub(super) struct Path<'s> {
     scaling: &'s Scaling,
-    hints: Hints<'s>,
+    pub(super) hints: Hints<'s>,
     /// The current point in character space.
     current: CharPoint,
     /// The current subpath's start.
@@ -113,27 +112,6 @@ impl<'s> Path<'s> {
             subpath: Subpath::Pending,
             queued: None,
         }
-    }
-
-    /// Whether stem operators still declare stems.
-    pub(super) const fn takes_stems(&self) -> bool {
-        !self.hints.are_fixed()
-    }
-
-    /// Declares the stems of a stem operator's operands.
-    pub(super) fn stems(&mut self, horizontal: bool, operands: &[Number]) {
-        self.hints.add_stems(horizontal, operands);
-    }
-
-    /// Reads the mask after a `hintmask`, which takes effect from the next
-    /// element on.
-    pub(super) fn hint_mask(&mut self, r: &mut Reader<'_>) -> Result<()> {
-        self.hints.read_mask(r)
-    }
-
-    /// Reads the mask after a `cntrmask`.
-    pub(super) fn counter_mask(&mut self, r: &mut Reader<'_>, work: &mut WorkBudget) -> Result<()> {
-        self.hints.read_counter_mask(r, work)
     }
 
     /// A point in device space: y through `map`, or scaled uniformly without
