@@ -130,6 +130,18 @@ struct Admission {
     catalogue: CataloguePrepareJob,
 }
 
+/// Whether a SimpleBlock can use prefix scanning before a finite stop.
+#[inline(always)]
+fn scan_prefix_allowed(header: &ElementHeader, stop: Option<u64>) -> bool {
+    header.id == SIMPLE_BLOCK
+        && stop.is_none_or(|stop| {
+            header
+                .size
+                .and_then(|size| header.data.checked_add(size))
+                .is_some_and(|end| end < stop)
+        })
+}
+
 /// The payload bytes a level-one leaf `id` may hold: the unused metadata allowance
 /// `left`, and for Attachments also the unused attachment payload allowance.
 #[inline(always)]
@@ -1270,16 +1282,7 @@ impl Stream {
                                 return Ok(Step::Yield);
                             }
                             self.envelope.admit_typed_leaf(header, None, false)?;
-                            // Sharing this scan-prefix predicate adds up to 0.09772% media instructions.
-                            if scan_prefix
-                                && header.id == SIMPLE_BLOCK
-                                && stop.is_none_or(|stop| {
-                                    header
-                                        .size
-                                        .and_then(|size| header.data.checked_add(size))
-                                        .is_some_and(|end| end < stop)
-                                })
-                            {
+                            if scan_prefix && scan_prefix_allowed(&header, stop) {
                                 self.envelope.arm_scan_prefix(header)?;
                             }
                         }
@@ -1578,16 +1581,7 @@ impl Stream {
                 self.envelope.admit_typed_leaf(*header, *maximum, false)?;
                 // A block touching a finite scan stop keeps the ordinary
                 // body/stop scheduling, including work-boundary cases.
-                // Sharing this scan-prefix predicate adds up to 0.09772% media instructions.
-                if scan_prefix
-                    && header.id == SIMPLE_BLOCK
-                    && stop.is_none_or(|stop| {
-                        header
-                            .size
-                            .and_then(|size| header.data.checked_add(size))
-                            .is_some_and(|end| end < stop)
-                    })
-                {
+                if scan_prefix && scan_prefix_allowed(header, stop) {
                     self.envelope.arm_scan_prefix(*header)?;
                 }
                 self.state = State::Envelope;
