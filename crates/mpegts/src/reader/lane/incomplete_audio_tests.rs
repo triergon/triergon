@@ -118,6 +118,35 @@ fn fragment_copy_freeze_origins_and_publication_retry_transactionally() {
     assert_eq!(pool.used(), Budget::control_storage_bytes());
 }
 
+fn reach_before_publication<T>(
+    reader: &mut Reader,
+    pool: &Budget,
+    raw: &[u8],
+    chunk: usize,
+    cancel: &AtomicBool,
+    mut inspect: impl FnMut(&Reader) -> Option<T>,
+) -> T {
+    for _ in 0..1_000_000 {
+        if let Some(value) = inspect(reader) {
+            return value;
+        }
+        match reader.step(&mut WorkBudget::new(1), cancel).unwrap() {
+            Step::NeedInput(request) => provide(reader, pool, raw, request, chunk),
+            Step::Ready(
+                Event::Packet(_)
+                | Event::Other(ReaderEvent::FramedObservation {
+                    kind: ObservationKind::IncompleteAudio,
+                    ..
+                }),
+            )
+            | Step::End(_) => panic!("fragment advanced past the checkpoint"),
+            Step::Ready(_) | Step::Yield => (),
+            Step::Backpressure(pressure) => panic!("fragment advance refused: {pressure:?}"),
+        }
+    }
+    panic!("fragment checkpoint not reached within the work grant");
+}
+
 #[test]
 fn cancellation_at_each_fragment_allocation_precedes_zero_work_and_releases_storage() {
     let raw = transport(HEADER.len());
@@ -125,38 +154,18 @@ fn cancellation_at_each_fragment_allocation_precedes_zero_work_and_releases_stor
         let pool = Budget::new(32 << 20).unwrap();
         let mut reader = reader(&pool, false);
         let cancel = AtomicBool::new(false);
-        let mut reached = false;
-        for _ in 0..1_000_000 {
-            if checkpoint(&reader) == Some(target) {
-                cancel.store(true, Ordering::Relaxed);
-                assert_eq!(
-                    reader.step(&mut WorkBudget::new(0), &cancel).unwrap_err(),
-                    Error::Cancelled
-                );
-                assert_eq!(pool.used(), Budget::control_storage_bytes());
-                reader.reset().unwrap();
-                reader.close();
-                assert_eq!(pool.used(), Budget::control_storage_bytes());
-                reached = true;
-                break;
-            }
-            match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
-                Step::NeedInput(request) => provide(&mut reader, &pool, &raw, request, 7),
-                Step::Ready(
-                    Event::Packet(_)
-                    | Event::Other(ReaderEvent::FramedObservation {
-                        kind: ObservationKind::IncompleteAudio,
-                        ..
-                    }),
-                )
-                | Step::End(_) => panic!("fragment cancellation checkpoint not reached"),
-                Step::Ready(_) | Step::Yield => (),
-                other @ Step::Backpressure(_) => {
-                    panic!("fragment cancellation failed: {other:?}")
-                }
-            }
-        }
-        assert!(reached, "checkpoint {target}");
+        reach_before_publication(&mut reader, &pool, &raw, 7, &cancel, |reader| {
+            (checkpoint(reader) == Some(target)).then_some(())
+        });
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            reader.step(&mut WorkBudget::new(0), &cancel).unwrap_err(),
+            Error::Cancelled
+        );
+        assert_eq!(pool.used(), Budget::control_storage_bytes());
+        reader.reset().unwrap();
+        reader.close();
+        assert_eq!(pool.used(), Budget::control_storage_bytes());
     }
 }
 
@@ -168,46 +177,34 @@ fn fragment_storage_audit_counts_all_reader_owners_and_excludes_external_reserva
         let mut reader = reader(&pool, false);
         let cancel = AtomicBool::new(false);
         let external = pool.reserve(19_937).unwrap();
-        let mut reached = false;
-        for _ in 0..1_000_000 {
-            if let Some(lane) = reader.run.lanes.as_slice().iter().find(|lane| {
-                lane.incomplete
-                    .as_ref()
-                    .is_some_and(|copy| copy.reader_storage.is_some())
-            }) {
-                let bytes = lane.incomplete.as_ref().unwrap().reader_storage.unwrap();
-                assert_eq!(bytes, pool.used() - external.bytes());
-                assert_eq!(lane.pieces.len(), 7);
-                if chunk == 7 {
-                    let backings: Vec<_> = lane
-                        .pieces
-                        .as_slice()
-                        .iter()
-                        .map(|piece| piece.source.pes().spans()[0].backing_bytes())
-                        .collect();
-                    assert!(backings.iter().enumerate().all(|(i, backing)| {
-                        backings[..i]
-                            .iter()
-                            .all(|prior| !prior.shares_storage_with(backing))
-                    }));
-                }
-                reached = true;
-                break;
-            }
-            match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
-                Step::NeedInput(request) => provide(&mut reader, &pool, &raw, request, chunk),
-                Step::Ready(Event::Other(ReaderEvent::FramedObservation {
-                    kind: ObservationKind::IncompleteAudio,
-                    ..
-                }))
-                | Step::End(_) => {
-                    panic!("audit not observed")
-                }
-                Step::Ready(_) | Step::Yield => (),
-                other @ Step::Backpressure(_) => panic!("audit refused: {other:?}"),
-            }
+        let (index, bytes) =
+            reach_before_publication(&mut reader, &pool, &raw, chunk, &cancel, |reader| {
+                reader
+                    .run
+                    .lanes
+                    .as_slice()
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, lane)| {
+                        Some((index, lane.incomplete.as_ref()?.reader_storage?))
+                    })
+            });
+        let lane = &reader.run.lanes.as_slice()[index];
+        assert_eq!(bytes, pool.used() - external.bytes());
+        assert_eq!(lane.pieces.len(), 7);
+        if chunk == 7 {
+            let backings: Vec<_> = lane
+                .pieces
+                .as_slice()
+                .iter()
+                .map(|piece| piece.source.pes().spans()[0].backing_bytes())
+                .collect();
+            assert!(backings.iter().enumerate().all(|(i, backing)| {
+                backings[..i]
+                    .iter()
+                    .all(|prior| !prior.shares_storage_with(backing))
+            }));
         }
-        assert!(reached);
         reader.close();
         assert_eq!(
             pool.used(),
@@ -329,32 +326,17 @@ fn reset_discards_a_suspended_storage_audit() {
     let pool = Budget::new(32 << 20).unwrap();
     let mut reader = reader(&pool, false);
     let cancel = AtomicBool::new(false);
-    for _ in 0..1_000_000 {
-        if reader.run.storage.is_some() {
-            let old = reader.request().unwrap().token;
-            let request = reader.reset().unwrap();
-            assert!(reader.run.storage.is_none());
-            assert_ne!(old, request.token);
-            assert_eq!(request.offset, 0);
-            assert_eq!(pool.used(), Budget::control_storage_bytes());
-            assert!(matches!(
-                reader.step(&mut WorkBudget::new(1), &cancel).unwrap(),
-                Step::NeedInput(next) if next.token == request.token
-            ));
-            return;
-        }
-        match reader.step(&mut WorkBudget::new(1), &cancel).unwrap() {
-            Step::NeedInput(request) => provide(&mut reader, &pool, &raw, request, 7),
-            Step::Ready(Event::Other(ReaderEvent::FramedObservation {
-                kind: ObservationKind::IncompleteAudio,
-                ..
-            }))
-            | Step::End(_) => {
-                panic!("audit completed without suspending")
-            }
-            Step::Ready(_) | Step::Yield => (),
-            Step::Backpressure(pressure) => panic!("audit refused: {pressure:?}"),
-        }
-    }
-    panic!("audit did not start");
+    reach_before_publication(&mut reader, &pool, &raw, 7, &cancel, |reader| {
+        reader.run.storage.is_some().then_some(())
+    });
+    let previous = reader.request().unwrap().token;
+    let request = reader.reset().unwrap();
+    assert!(reader.run.storage.is_none());
+    assert_ne!(previous, request.token);
+    assert_eq!(request.offset, 0);
+    assert_eq!(pool.used(), Budget::control_storage_bytes());
+    assert!(matches!(
+        reader.step(&mut WorkBudget::new(1), &cancel).unwrap(),
+        Step::NeedInput(next) if next.token == request.token
+    ));
 }
