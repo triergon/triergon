@@ -247,6 +247,13 @@ struct Frame {
     remaining: i32,
 }
 
+/// The destination and input unit of a value-writing instruction.
+enum ValueWrite {
+    Storage,
+    ControlPixels,
+    ControlFontUnits,
+}
+
 /// Everything a program runs against.
 pub(super) struct Machine<'a> {
     pub(super) code: [&'a [u8]; 3],
@@ -813,16 +820,7 @@ impl Machine<'_> {
             0x3C => self.align_to_reference()?,
             0x3D => self.state.round = Round::DoubleGrid,
             0x3E | 0x3F => self.move_indirect_absolute(op == 0x3F),
-            0x42 => {
-                let v = self.pop();
-                let i = self.pop();
-                if let Some(slot) = usize::try_from(i)
-                    .ok()
-                    .and_then(|i| self.storage.get_mut(i))
-                {
-                    *slot = v;
-                }
-            }
+            0x42 => self.write_value(ValueWrite::Storage),
             0x43 => {
                 let i = self.pop();
                 let v = usize::try_from(i)
@@ -831,18 +829,7 @@ impl Machine<'_> {
                     .unwrap_or(0);
                 self.push_value(v)?;
             }
-            0x44 | 0x70 => {
-                let v = self.pop();
-                let i = self.pop();
-                let v = if op == 0x70 {
-                    math::scale(v, self.size.scale)
-                } else {
-                    v
-                };
-                if let Some(slot) = usize::try_from(i).ok().and_then(|i| self.cvt.get_mut(i)) {
-                    *slot = v;
-                }
-            }
+            0x44 => self.write_value(ValueWrite::ControlPixels),
             0x45 => {
                 let i = self.pop();
                 let v = self.control_value(i);
@@ -916,6 +903,7 @@ impl Machine<'_> {
                 self.push_value(result)?;
             }
             0x6C..=0x6F => {}
+            0x70 => self.write_value(ValueWrite::ControlFontUnits),
             0x76 | 0x77 => {
                 let n = self.pop();
                 self.state.round = Round::custom(n, op == 0x77);
@@ -1036,6 +1024,19 @@ impl Machine<'_> {
             .ok()
             .and_then(|i| self.cvt.get(i).copied())
             .unwrap_or(0)
+    }
+
+    fn write_value(&mut self, target: ValueWrite) {
+        let value = self.pop();
+        let index = self.pop();
+        let (values, value) = match target {
+            ValueWrite::Storage => (&mut *self.storage, value),
+            ValueWrite::ControlPixels => (&mut *self.cvt, value),
+            ValueWrite::ControlFontUnits => (&mut *self.cvt, math::scale(value, self.size.scale)),
+        };
+        if let Some(slot) = usize::try_from(index).ok().and_then(|i| values.get_mut(i)) {
+            *slot = value;
+        }
     }
 
     /// The loop variable, reset to one for the next instruction, if the
