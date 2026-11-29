@@ -299,25 +299,7 @@ impl BytesWriter {
         let storage = Arc::get_mut(&mut self.0).ok_or(Error::Invalid("byte writer shared"))?;
         let end = offset.checked_add(len).ok_or(Error::Overflow)?;
         if end > storage.data.capacity() {
-            let held = storage.charge.bytes();
-            let during = storage
-                .data
-                .capacity()
-                .checked_add(end)
-                .and_then(|bytes| bytes.checked_add(STORAGE_BYTES))
-                .ok_or(Error::Overflow)?;
-            storage.charge.grow_to(during)?;
-            if storage
-                .data
-                .try_reserve_exact(end - storage.data.len())
-                .is_err()
-            {
-                storage.charge.shrink_by(storage.charge.bytes() - held);
-                return Err(Error::Allocation.into());
-            }
-            // The old buffer is gone: keep the charge of the one now held.
-            let after = storage.data.capacity() + STORAGE_BYTES;
-            storage.charge.resize_to(after)?;
+            storage.grow_writer(end)?;
         }
         if end > storage.data.len() {
             storage.data.resize(end, 0);
@@ -530,30 +512,11 @@ impl<T> BudgetVec<T> {
         }
         self.reallocate(target, target)
     }
-    /// Moves the elements to an allocation of exactly `preferred` elements, or
-    /// of `minimum` where the pool refuses `preferred`; both are at least the
-    /// length. Only the allocation and the move depend on `T`.
+    /// Moves the elements to a growth allocation, staying out of the push path.
     #[cold]
     #[inline(never)]
     fn reallocate(&mut self, preferred: usize, minimum: usize) -> Result<()> {
-        let old = self.charge.bytes();
-        let (target, size) =
-            charge_replacement(&mut self.charge, preferred, minimum, size_of::<T>())?;
-        let mut replacement = Vec::new();
-        let capacity = replacement
-            .try_reserve_exact(target)
-            .ok()
-            .map(|()| replacement.capacity());
-        if let Err(error) = settle_replacement(&mut self.charge, size, capacity, size_of::<T>()) {
-            // The replacement's charge is returned once its storage is gone.
-            drop(replacement);
-            self.charge.shrink_by(size);
-            return Err(error);
-        }
-        replacement.append(&mut self.data);
-        drop(std::mem::replace(&mut self.data, replacement));
-        self.charge.shrink_by(old);
-        Ok(())
+        replace_allocation::<_, 0>(&mut self.data, &mut self.charge, preferred, minimum)
     }
     /// Appends `value`, growing as [`try_reserve`](Self::try_reserve) does; a
     /// refusal returns the value in the error.
@@ -648,6 +611,44 @@ impl<T> BudgetVec<T> {
         self.data.resize(new_len, value);
         Ok(())
     }
+}
+
+impl Storage {
+    // Keep the replacement allocation out of the writer's in-place path.
+    #[cold]
+    #[inline(never)]
+    fn grow_writer(&mut self, target: usize) -> Result<()> {
+        replace_allocation::<_, STORAGE_BYTES>(&mut self.data, &mut self.charge, target, target)
+    }
+}
+
+/// Moves the elements into a replacement allocation, retaining any fixed header charge.
+#[inline(always)]
+fn replace_allocation<T, const HEADER: usize>(
+    data: &mut Vec<T>,
+    charge: &mut Reservation,
+    preferred: usize,
+    minimum: usize,
+) -> Result<()> {
+    if HEADER != 0 {
+        charge.bytes().checked_add(minimum).ok_or(Error::Overflow)?;
+    }
+    let old = charge.bytes() - HEADER;
+    let (target, size) = charge_replacement(charge, preferred, minimum, size_of::<T>())?;
+    let mut replacement = Vec::new();
+    let capacity = replacement
+        .try_reserve_exact(target)
+        .ok()
+        .map(|()| replacement.capacity());
+    if let Err(error) = settle_replacement(charge, size, capacity, size_of::<T>()) {
+        drop(replacement);
+        charge.shrink_by(size);
+        return Err(error);
+    }
+    replacement.append(data);
+    drop(std::mem::replace(data, replacement));
+    charge.shrink_by(old);
+    Ok(())
 }
 
 /// Charges a replacement allocation of `preferred` elements of `element` bytes
