@@ -12,7 +12,7 @@
 //! codec packets by [`PesParser`]. Only the selected stream's packets stay
 //! resident.
 
-use super::{Input, Packet, Result, Selection, Track};
+use super::{Packet, Result, Selection, Track, read_at};
 use std::fs::File;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -72,7 +72,7 @@ pub fn for_each_packet(
 ) -> Result<Stream> {
     let pool = Budget::new(1 << 30)?;
     let mut file = File::open(file)?;
-    let length = file.length();
+    let length = file.metadata().map_or(0, |metadata| metadata.len());
     let capabilities = SourceCapabilities {
         length: Some(length),
         random_access: false,
@@ -93,7 +93,7 @@ pub fn for_each_packet(
             Ok(Step::Ready(packet)) => packet,
             Ok(Step::NeedInput(request)) if request.offset < length => {
                 let size = request.maximum.min(WINDOW);
-                let read = file.read_at(request.offset, &mut window[..size])?;
+                let read = read_at(&mut file, request.offset, &mut window[..size])?;
                 let bytes = Bytes::copy_from_slice(&pool, &window[..read])?;
                 input.provide_owned(InputWindow::new(
                     request.source,
