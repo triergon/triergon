@@ -59,23 +59,12 @@ pub fn id(case: Case) -> &'static str {
         .1
 }
 
-// Bitwise MPEG-2 CRC recurrence over the authored section, before appending CRC.
+// Complete the wire section length and CRC.
 fn section(mut data: Vec<u8>) -> Vec<u8> {
     let n = data.len() + 4 - 3;
     data[1] = 0xb0 | ((n >> 8) as u8);
     data[2] = n as u8;
-    let mut remainder = 0xffff_ffffu32;
-    for byte in &data {
-        remainder ^= u32::from(*byte) << 24;
-        for _ in 0..8 {
-            remainder = if remainder & 0x8000_0000 != 0 {
-                (remainder << 1) ^ 0x04c1_1db7
-            } else {
-                remainder << 1
-            };
-        }
-    }
-    data.extend_from_slice(&remainder.to_be_bytes());
+    data.extend_from_slice(&crate::support::crc(&data).to_be_bytes());
     data
 }
 fn pat(entries: &[(u16, u16)], number: u8, last: u8, current: bool) -> Vec<u8> {
@@ -188,8 +177,6 @@ pub fn bytes(case: Case) -> Vec<u8> {
     };
     let first_body = if program == 2 {
         b"SEL2" as &[u8]
-    } else if matches!(case, Case::MultiSections) {
-        b"ATMC"
     } else {
         b"AVC0"
     };
