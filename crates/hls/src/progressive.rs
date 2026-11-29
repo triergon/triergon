@@ -112,6 +112,14 @@ enum NextAudioTime {
 }
 
 #[derive(Debug)]
+enum TransportStep {
+    Event,
+    NeedInput,
+    Yield,
+    End,
+}
+
+#[derive(Debug)]
 struct Transport<S: Source> {
     engine: ProgressiveFeed,
     request: Option<InputRequest>,
@@ -171,31 +179,26 @@ impl<S: Source> Transport<S> {
 
     // Out of line, the reader's loop keeps its state in registers: 0.4 to 0.5% fewer
     // instructions per progressive stream than with this loop inlined into it.
-    // A small return tag with an event slot raises gated progressive counts by 0.081% in the reader or 0.157% on the stack.
     #[inline(never)]
     fn poll(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
         maximum_payload_bytes: usize,
-    ) -> Result<FeedStep> {
+    ) -> Result<TransportStep> {
         while work.remaining() != 0 {
-            if let Some(event) = self.pending.take() {
+            if self.pending.is_some() {
                 work.try_charge(1);
-                return Ok(event);
+                return Ok(TransportStep::Event);
             }
             if let Some(request) = &self.request {
                 let reply = self.source.poll(request, work, cancel)?;
                 if !self.provide(&reply)? {
-                    if work.remaining() == 0 {
-                        return Ok(FeedStep::Yield);
-                    }
-                    // Borrowing the request through reply admission raises gated progressive counts by 0.063%.
-                    let request = self
-                        .request
-                        .clone()
-                        .ok_or(Error::Invalid("missing TS input request"))?;
-                    return Ok(FeedStep::NeedInput(request));
+                    return Ok(if work.remaining() == 0 {
+                        TransportStep::Yield
+                    } else {
+                        TransportStep::NeedInput
+                    });
                 }
                 continue;
             }
@@ -210,26 +213,26 @@ impl<S: Source> Transport<S> {
                         maximum: maximum_payload_bytes,
                     });
                 }
-                if work.try_charge(1) {
-                    return Ok(step);
-                }
                 self.pending = Some(step);
+                if work.try_charge(1) {
+                    return Ok(TransportStep::Event);
+                }
                 continue;
             }
             match step {
                 FeedStep::NeedInput(request) => {
-                    let request = carrier_aligned_request(request);
+                    self.request = Some(carrier_aligned_request(request));
                     if work.remaining() == 0 {
-                        self.request = Some(request.clone());
-                        return Ok(FeedStep::NeedInput(request));
+                        return Ok(TransportStep::NeedInput);
                     }
-                    self.request = Some(request);
                 }
                 FeedStep::Yield if work.remaining() < before => {}
-                other => return Ok(other),
+                FeedStep::Yield => return Ok(TransportStep::Yield),
+                FeedStep::End => return Ok(TransportStep::End),
+                _ => return Err(Error::Invalid("unexpected TS entity boundary")),
             }
         }
-        Ok(FeedStep::Yield)
+        Ok(TransportStep::Yield)
     }
 }
 
@@ -361,19 +364,22 @@ impl<S: Source> TsProgressiveReader<S> {
             Phase::Read => {
                 let transport = self.transport.as_mut().ok_or(Error::Closed)?;
                 match transport.poll(work, cancel, self.limits.transport.pes_bytes)? {
-                    event @ (FeedStep::Event(_)
-                    | FeedStep::Configuration(_)
-                    | FeedStep::Refusal { .. }
-                    | FeedStep::Packet { .. }
-                    | FeedStep::EntityEnd(_)) => self.on_event(event)?,
-                    FeedStep::NeedInput(request) => {
+                    TransportStep::Event => {
+                        let event = transport
+                            .pending
+                            .take()
+                            .ok_or(Error::Invalid("missing TS feed event"))?;
+                        self.on_event(event)?;
+                    }
+                    TransportStep::NeedInput => {
+                        let request = transport
+                            .request
+                            .clone()
+                            .ok_or(Error::Invalid("missing TS input request"))?;
                         return Ok(TsProgressiveStep::NeedInput(request));
                     }
-                    FeedStep::End => self.end_transport()?,
-                    FeedStep::Yield => {}
-                    FeedStep::AwaitEntity => {
-                        return Err(Error::Invalid("unexpected TS entity boundary"));
-                    }
+                    TransportStep::End => self.end_transport()?,
+                    TransportStep::Yield => {}
                 }
             }
             Phase::Video | Phase::DrainVideo => {
@@ -809,17 +815,19 @@ mod tests {
         let mut work = WorkBudget::new(0);
         assert!(matches!(
             transport.poll(&mut work, &cancel, 0),
-            Ok(FeedStep::Yield)
+            Ok(TransportStep::Yield)
         ));
         assert!(transport.pending.is_some());
         assert_eq!(work.spent(), 0);
 
         let mut work = WorkBudget::new(1);
-        assert!(
-            matches!(transport.poll(&mut work, &cancel, 0), Ok(FeedStep::Refusal {
-            track: actual_track, error: actual_error, source_event_ordinal: 109,
-        }) if actual_track == track && actual_error == error)
-        );
+        assert!(matches!(
+            transport.poll(&mut work, &cancel, 0),
+            Ok(TransportStep::Event)
+        ));
+        assert!(matches!(transport.pending.take(), Some(FeedStep::Refusal {
+                track: actual_track, error: actual_error, source_event_ordinal: 109,
+            }) if actual_track == track && actual_error == error));
         assert_eq!(work.spent(), 1);
         assert!(transport.pending.is_none());
     }
@@ -893,8 +901,8 @@ mod tests {
                     .poll(&mut WorkBudget::new(65536), cancel, 64 * 1024)
                     .unwrap()
                 {
-                    FeedStep::NeedInput(request) => return request,
-                    FeedStep::Yield => {}
+                    TransportStep::NeedInput => return transport.request.clone().unwrap(),
+                    TransportStep::Yield => {}
                     _ => panic!("expected an input request"),
                 }
             }
@@ -1014,8 +1022,11 @@ mod tests {
                 .poll(&mut WorkBudget::new(65536), &cancel, 64 * 1024)
                 .unwrap()
             {
-                FeedStep::Yield => {}
-                FeedStep::Event(event) => {
+                TransportStep::Yield => {}
+                TransportStep::Event => {
+                    let Some(FeedStep::Event(event)) = current.pending.take() else {
+                        panic!("expected a source event");
+                    };
                     assert!(matches!(event.source, TraceEvent::Diagnostic(fault)
                         if fault.kind == FaultKind::Transport && fault.error == Error::Truncated));
                     truncated = true;
