@@ -1,5 +1,4 @@
 use super::*;
-use crate::SourceEpochs;
 use crate::psi::PMT_PROGRAM_IDENTITY;
 use crate::stream::test_source;
 use triergon_core::SourceCapabilities;
@@ -46,6 +45,14 @@ fn feed(v: &mut Catalogue, item: &Item) -> Result<bool> {
         &AtomicBool::new(false),
     )
 }
+fn feed_before_finish(view: &mut Catalogue, run: &SourceRun) {
+    for item in &run.items {
+        if !matches!(item.event, TraceEvent::Finished) {
+            assert!(feed(view, item).unwrap());
+        }
+    }
+}
+
 fn before_rejection(v: &mut Catalogue, run: &SourceRun) -> usize {
     let index = run
         .items
@@ -73,22 +80,20 @@ fn policies_are_explicit_and_independent() {
     assert!(!only.contains(PsiCompatibility::PmtDescriptorStopsAfterStreamIdentity));
     assert!(!only.contains(PsiCompatibility::CurrentPatSectionBeforeWholeTable));
 }
+fn plain_refusal(view: &mut Catalogue, run: &SourceRun) -> Option<Error> {
+    let cancel = AtomicBool::new(false);
+    run.items.iter().find_map(|item| {
+        view.observe(&item.event, &mut WorkBudget::new(1_000_000), &cancel)
+            .err()
+    })
+}
+
 #[test]
 fn default_observe_still_refuses_the_rejected_pmt() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let run = source(BAD_DESC, &b);
     let mut v = Catalogue::new(b, ParseLimits::default(), 1).unwrap();
-    let mut error = None;
-    for item in &run.items {
-        if let Err(e) = v.observe(
-            &item.event,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false),
-        ) {
-            error = Some(e);
-            break;
-        }
-    }
+    let error = plain_refusal(&mut v, &run);
     assert_eq!(
         error,
         Some(Error::Unsupported(
@@ -101,17 +106,7 @@ fn enabling_does_not_change_the_default_entry_point() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let run = source(BAD_DESC, &b);
     let mut v = view(&b, PsiCompatibilityPolicies::ALL);
-    let mut error = None;
-    for item in &run.items {
-        if let Err(e) = v.observe(
-            &item.event,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false),
-        ) {
-            error = Some(e);
-            break;
-        }
-    }
+    let error = plain_refusal(&mut v, &run);
     assert!(error.is_some());
     assert!(v.psi_compatibility_evidence().is_empty());
 }
@@ -211,93 +206,43 @@ fn actual_raw_carrier_cannot_have_its_decoded_pid_replaced() {
         .is_err()
     );
 }
-#[test]
-fn a_different_real_source_error_is_not_the_enabled_policy() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_DESC, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
-    let index = before_rejection(&mut v, &run);
-    let TraceEvent::Diagnostic(f) = &run.items[index].event else {
-        panic!("diagnostic")
+fn reject_changed_pmt(change: impl FnOnce(&mut TraceFault, &mut SourceContext)) {
+    let budget = Budget::new(8 * 1024 * 1024).unwrap();
+    let mut run = source(BAD_DESC, &budget);
+    let mut view = view(&budget, PsiCompatibilityPolicies::ALL);
+    let index = before_rejection(&mut view, &run);
+    let item = &mut run.items[index];
+    let TraceEvent::Diagnostic(fault) = &mut item.event else {
+        panic!("diagnostic");
     };
-    let mut different = f.clone();
-    different.error = Error::Invalid("descriptor header");
-    let event = TraceEvent::Diagnostic(different);
+    change(fault, &mut item.context);
     assert!(
-        v.observe_psi_compatibility(
-            &event,
+        view.observe_psi_compatibility(
+            &item.event,
             SourceId(1),
-            run.items[index].context,
+            item.context,
             &mut WorkBudget::new(1_000_000),
             &AtomicBool::new(false)
         )
         .is_err()
     );
-    assert!(v.psi_compatibility_evidence().is_empty());
+    assert!(view.psi_compatibility_evidence().is_empty());
+}
+#[test]
+fn a_different_real_source_error_is_not_the_enabled_policy() {
+    reject_changed_pmt(|fault, _| fault.error = Error::Invalid("descriptor header"));
 }
 #[test]
 fn a_rejection_from_another_carrier_is_not_accepted() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_DESC, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
-    let index = before_rejection(&mut v, &run);
-    let TraceEvent::Diagnostic(f) = &run.items[index].event else {
-        panic!("diagnostic")
-    };
-    let mut changed = f.clone();
-    changed.location.offset = 0;
-    let event = TraceEvent::Diagnostic(changed);
-    assert!(
-        v.observe_psi_compatibility(
-            &event,
-            SourceId(1),
-            run.items[index].context,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        )
-        .is_err()
-    );
+    reject_changed_pmt(|fault, _| fault.location.offset = 0);
 }
 #[test]
 fn epoch_change_does_not_relabel_the_rejected_source_section() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_DESC, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
-    let index = before_rejection(&mut v, &run);
-    let mut changed = run.items[index].context;
-    changed.epochs = SourceEpochs {
-        clock: 9,
-        configuration: changed.epochs.configuration,
-    };
-    assert!(
-        v.observe_psi_compatibility(
-            &run.items[index].event,
-            SourceId(1),
-            changed,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        )
-        .is_err()
-    );
+    reject_changed_pmt(|_, context| context.epochs.clock = 9);
 }
 #[test]
 fn future_diagnostic_ordinal_is_not_an_actual_consecutive_rejection() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let run = source(BAD_DESC, &b);
-    let mut v = view(&b, PsiCompatibilityPolicies::ALL);
-    let index = before_rejection(&mut v, &run);
-    let mut changed = run.items[index].context;
-    changed.source_event_ordinal += 10;
-    assert!(
-        v.observe_psi_compatibility(
-            &run.items[index].event,
-            SourceId(1),
-            changed,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        )
-        .is_err()
-    );
+    reject_changed_pmt(|_, context| context.source_event_ordinal += 10);
 }
 #[test]
 fn unsupported_source_policy_remains_a_refusal() {
@@ -329,11 +274,7 @@ fn partial_pat_retains_source_incompleteness_and_real_demux_metadata() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let run = source(PARTIAL_PAT, &b);
     let mut v = view(&b, PsiCompatibilityPolicies::ALL);
-    for item in &run.items {
-        if !matches!(item.event, TraceEvent::Finished) {
-            assert!(feed(&mut v, item).unwrap());
-        }
-    }
+    feed_before_finish(&mut v, &run);
     assert!(v.has_pending_current_pat());
     assert_eq!(v.programs()[0].pcr_pid, 256);
     assert_eq!(v.streams()[0].pid, 256);
@@ -364,11 +305,7 @@ fn original_nonzero_section_numbers_are_not_rewritten() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let run = source(BAD_NUMBER, &b);
     let mut v = view(&b, PsiCompatibilityPolicies::ALL);
-    for item in &run.items {
-        if !matches!(item.event, TraceEvent::Finished) {
-            assert!(feed(&mut v, item).unwrap());
-        }
-    }
+    feed_before_finish(&mut v, &run);
     let e = &v.psi_compatibility_evidence()[0];
     assert_eq!(
         (
@@ -390,11 +327,7 @@ fn original_descriptor_tail_and_actual_error_location_are_retained() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let run = source(BAD_DESC, &b);
     let mut v = view(&b, PsiCompatibilityPolicies::ALL);
-    for item in &run.items {
-        if !matches!(item.event, TraceEvent::Finished) {
-            assert!(feed(&mut v, item).unwrap());
-        }
-    }
+    feed_before_finish(&mut v, &run);
     let e = &v.psi_compatibility_evidence()[0];
     assert_eq!(e.descriptor_stop_offset(), Some(17));
     assert_eq!(
@@ -432,11 +365,7 @@ fn cancelled_end_cannot_publish_a_successful_object() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let run = source(BAD_DESC, &b);
     let mut v = view(&b, PsiCompatibilityPolicies::ALL);
-    for item in &run.items {
-        if !matches!(item.event, TraceEvent::Finished) {
-            assert!(feed(&mut v, item).unwrap());
-        }
-    }
+    feed_before_finish(&mut v, &run);
     assert_eq!(
         v.finish_psi_compatibility(
             &run.end,
@@ -453,11 +382,7 @@ fn wrong_core_cursor_cannot_supply_the_demux_terminal_witness() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let run = source(BAD_DESC, &b);
     let mut v = view(&b, PsiCompatibilityPolicies::ALL);
-    for item in &run.items {
-        if !matches!(item.event, TraceEvent::Finished) {
-            assert!(feed(&mut v, item).unwrap());
-        }
-    }
+    feed_before_finish(&mut v, &run);
     let wrong = InputCursor::new(
         &b,
         SourceId(2),
@@ -510,11 +435,7 @@ fn invalid_crc_never_activates_a_compatibility_fact() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let run = source(&bytes, &b);
     let mut v = view(&b, PsiCompatibilityPolicies::ALL);
-    for item in &run.items {
-        if !matches!(item.event, TraceEvent::Finished) {
-            assert!(feed(&mut v, item).unwrap());
-        }
-    }
+    feed_before_finish(&mut v, &run);
     assert!(v.psi_compatibility_evidence().is_empty());
     assert!(v.streams().is_empty());
     assert!(run.items.iter().any(|item| matches!(&item.event, TraceEvent::Diagnostic(f) if f.error == Error::Invalid("PSI table identity/CRC"))));
@@ -524,11 +445,7 @@ fn zero_terminal_work_keeps_the_witness_retryable() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
     let run = source(PARTIAL_PAT, &b);
     let mut v = view(&b, PsiCompatibilityPolicies::ALL);
-    for item in &run.items {
-        if !matches!(item.event, TraceEvent::Finished) {
-            assert!(feed(&mut v, item).unwrap());
-        }
-    }
+    feed_before_finish(&mut v, &run);
     assert!(
         !v.finish_psi_compatibility(
             &run.end,
