@@ -5,7 +5,7 @@
 //! Linux additionally certifies its link closure and active-window guard (see
 //! [`super::linux`]). Unknown or invalid coverage is never a pass.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,8 @@ use super::diff::equal;
 use super::linux::{self, py_int};
 pub use super::timing::Pairs;
 use super::timing::{
-    EARLY_STOP_RULE, Operation, competing_builds, cpu_snapshot, interval_value, lock,
+    EARLY_STOP_RULE, Operation, competing_builds, cpu_snapshot, early_stop_record, interval_value,
+    lock,
 };
 use super::worker::{self, Finished};
 use crate::json::string_field as s;
@@ -1375,27 +1376,8 @@ fn evaluate_selected(
         ("certificate", certificate.clone()),
         ("seed", Value::int(seed as i64)),
     ];
-    if let Some(ceiling) = pairs.stop_below {
-        fields.push((
-            "early_stop",
-            obj(vec![
-                ("rule", Value::str(EARLY_STOP_RULE)),
-                ("planned_pairs", Value::int(pairs.planned as i64)),
-                ("ceiling", Value::float(ceiling)),
-                (
-                    "stopped_after",
-                    first_stop.map_or(Value::Null, |(n, _)| Value::int(n as i64)),
-                ),
-                (
-                    "interval",
-                    Value::str(if first_stop.is_some() {
-                        "order statistics of the look"
-                    } else {
-                        "bootstrap"
-                    }),
-                ),
-            ]),
-        ));
+    if let Some(stop) = early_stop_record(pairs, first_stop.map(|(index, _)| index)) {
+        fields.push(("early_stop", stop));
     }
     if linux {
         fields.extend([
@@ -1894,7 +1876,7 @@ pub(crate) fn collect_one(job: Job<'_>) -> R<Value> {
 /// Job indices grouped so that jobs reading a common file share a group, each
 /// group in job order, groups in order of their first job.
 fn shared_file_groups(jobs: &[Job<'_>]) -> Vec<Vec<usize>> {
-    let mut owner: Vec<(PathBuf, usize)> = Vec::new();
+    let mut owner = BTreeMap::new();
     let mut parent: Vec<usize> = (0..jobs.len()).collect();
     fn root(parent: &mut [usize], mut index: usize) -> usize {
         while parent[index] != index {
@@ -1906,24 +1888,19 @@ fn shared_file_groups(jobs: &[Job<'_>]) -> Vec<Vec<usize>> {
     for (index, job) in jobs.iter().enumerate() {
         for file in &job.files {
             let file = fs::canonicalize(file).unwrap_or_else(|_| file.clone());
-            match owner.iter().find(|(path, _)| *path == file) {
-                Some(&(_, first)) => {
-                    let (a, b) = (root(&mut parent, first), root(&mut parent, index));
-                    parent[a.max(b)] = a.min(b);
-                }
-                None => owner.push((file, index)),
-            }
+            let first = *owner.entry(file).or_insert(index);
+            let (a, b) = (root(&mut parent, first), root(&mut parent, index));
+            parent[a.max(b)] = a.min(b);
         }
     }
-    let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
     for index in 0..jobs.len() {
-        let first = root(&mut parent, index);
-        match groups.iter_mut().find(|(group, _)| *group == first) {
-            Some((_, members)) => members.push(index),
-            None => groups.push((first, vec![index])),
-        }
+        groups
+            .entry(root(&mut parent, index))
+            .or_default()
+            .push(index);
     }
-    groups.into_iter().map(|(_, members)| members).collect()
+    groups.into_values().collect()
 }
 
 #[derive(Clone, Copy)]

@@ -144,7 +144,13 @@ fn failed_timing_preserves_complete_warmups_and_module_observations() {
         "stage",
         Value::str("after-warmup:candidate"),
     )])];
-    let result = status_only("unequal-work", &[], &warmups, &observations, vec![]);
+    let result = failed_record(
+        "unequal-work",
+        Vec::new(),
+        warmups.clone(),
+        observations.clone(),
+        [],
+    );
     assert_eq!(result.get("warmups"), Some(&Value::Array(warmups)));
     assert_eq!(
         result.get("timing_module_observations"),
