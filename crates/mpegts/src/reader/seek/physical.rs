@@ -134,8 +134,9 @@ impl Capture {
         length: u64,
         maximum: usize,
     ) -> Result<Charged<Box<Self>>> {
-        let capacity = maximum
-            .min(usize::try_from(length / (3 * TS188_BYTES) as u64).map_err(|_| Error::Overflow)?);
+        // At most one checkpoint per three carriers; a count beyond `usize` keeps `maximum`.
+        let capacity = usize::try_from(length / (3 * TS188_BYTES) as u64)
+            .map_or(maximum, |carriers| maximum.min(carriers));
         Charged::boxed(
             pool,
             Self {
@@ -550,5 +551,19 @@ impl Direct {
             _ => return Err(Error::SourceMismatch),
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkpoint_capacity_is_the_same_for_every_source_length_and_target() {
+        let pool = Budget::new(1 << 20).unwrap();
+        for (length, expected) in [(564, 1), (3 * 564, 3), (u64::MAX, 16)] {
+            let capture = Capture::new(&pool, SourceId(1), length, 16).unwrap();
+            assert_eq!(capture.maximum, expected);
+        }
     }
 }
