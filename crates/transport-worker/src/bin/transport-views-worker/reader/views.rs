@@ -18,6 +18,7 @@ use triergon_mpegts::compat::pes::{DemuxClock, PrivateAudioCarriage};
 use triergon_mpegts::compat::{adts, latm};
 use triergon_mpegts::pes::{Pes, PesHeader};
 use triergon_mpegts::psi::DescriptorNamespace;
+use triergon_mpegts::reader::SourceEventView::{self, Other};
 use triergon_mpegts::reader::{
     AudioEofPolicy, DvbSubtitleTailPolicy, EntityTransition, PacketClock, UnframedAudioPolicy,
     UnframedVideo,
@@ -547,18 +548,12 @@ impl Output<'_, '_> {
             .sources()
             .first()
             .ok_or("unit has no PES provenance")?;
-        let pes = source
-            .pes
-            .event()
-            .pes_source()
-            .ok_or("unit provenance is not a PES")?;
+        let pes = source.pes.pes();
         let clock = packet.clock();
         let positioned = match packet.access_unit() {
             AccessUnit::DvbSubtitle(_) | AccessUnit::DtsExtension(_) => Some(pes),
             AccessUnit::Dts(frame) if frame.core_bytes().len() != frame.bytes().len() => Some(pes),
-            AccessUnit::MpegAudio(_) | AccessUnit::Dts(_) => {
-                clock.and_then(|clock| clock.pes.event().pes_source())
-            }
+            AccessUnit::MpegAudio(_) | AccessUnit::Dts(_) => clock.map(|clock| clock.pes.pes()),
             _ => (source.payload_range.start == 0).then_some(pes),
         };
         let flags = match packet.access_unit() {
@@ -621,11 +616,7 @@ impl Output<'_, '_> {
             ReaderEvent::IncompleteVideo(video) => {
                 self.track(video.track_info())?;
                 let first = video.sources().first().ok_or("video has no PES")?;
-                let pes = first
-                    .pes
-                    .event()
-                    .pes_source()
-                    .ok_or("video source is not PES")?;
+                let pes = first.pes.pes();
                 let range = video.elementary_range();
                 if !self.container {
                     wire::payload(range.clone(), video.bytes().as_ref(), video.sources())?;
@@ -646,11 +637,7 @@ impl Output<'_, '_> {
             ReaderEvent::UnframedAudio(audio) => {
                 self.track(audio.track_info())?;
                 let first = audio.sources().first().ok_or("audio has no PES")?;
-                let pes = first
-                    .pes
-                    .event()
-                    .pes_source()
-                    .ok_or("audio source is not PES")?;
+                let pes = first.pes.pes();
                 let range = audio.elementary_range();
                 if !self.container {
                     wire::payload(range.clone(), audio.bytes().as_ref(), audio.sources())?;
@@ -697,7 +684,7 @@ impl Output<'_, '_> {
                         .ok_or("source PES clock yielded")?;
                 }
                 match source.event() {
-                    TraceEvent::ProgramMap {
+                    SourceEventView::ProgramMap {
                         map, active: true, ..
                     } => {
                         for stream in map.streams.as_slice() {
@@ -705,13 +692,13 @@ impl Output<'_, '_> {
                             self.indices.entry(stream.pid).or_insert(index);
                         }
                     }
-                    TraceEvent::Discontinuity { .. } => {
+                    Other(TraceEvent::Discontinuity { .. }) => {
                         for audio in self.audio.values_mut() {
                             audio.ac3 = None;
                             audio.ac3_duration_known = false;
                         }
                     }
-                    TraceEvent::UnboundedAdtsPes(pes) => {
+                    SourceEventView::UnboundedAdtsPes(pes) => {
                         if let Some(trace) = &mut self.trace {
                             writeln!(trace, "# unbounded ADTS PES {pes:?}")?;
                         }
@@ -895,7 +882,7 @@ impl Output<'_, '_> {
                 return Err("continuity residue changed its carrier provenance or context".into());
             }
             match evidence.event.event() {
-                TraceEvent::Continuity { pid, outcome }
+                Other(TraceEvent::Continuity { pid, outcome })
                     if *pid == carrier.pid && expected_fault.is_none() =>
                 {
                     expected_fault = match outcome {
@@ -914,17 +901,17 @@ impl Output<'_, '_> {
                         _ => return Err("unexpected continuity residue counter event".into()),
                     };
                 }
-                TraceEvent::Diagnostic(fault)
+                Other(TraceEvent::Diagnostic(fault))
                     if fault.kind == FaultKind::Continuity
                         && fault.pid == Some(carrier.pid)
                         && fault.location.source == source
                         && fault.location.offset == carrier.source_offset
                         && fault.rejected.is_none()
                         && Some(fault.error) == expected_fault.take() => {}
-                TraceEvent::Timeline {
+                Other(TraceEvent::Timeline {
                     program,
                     clock_epoch,
-                } if *program == first.program
+                }) if *program == first.program
                     && *clock_epoch == evidence.context.epochs.clock
                     && carrier.discontinuity_indicator() => {}
                 _ => return Err("continuity residue lost the confirming source event".into()),

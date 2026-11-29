@@ -1,5 +1,8 @@
 //! The storage audit: every owner of reader storage, walked one edge per work unit.
 use super::*;
+use crate::reader::model::SourceEventKind;
+use crate::reader::{SourceEvent, SourceEventView};
+use crate::stream::TraceEvent;
 
 /// The reader's owners are not the ones the suspended audit was walking.
 const CHANGED: Error = Error::Invalid("MPEG-TS storage audit changed during scan");
@@ -113,8 +116,8 @@ impl StorageCursor {
                     .map
                     .as_ref()
                     .map(|source| {
-                        let map = source.map();
-                        Shared::<crate::stream::TraceEvent>::allocation_bytes()?
+                        let map = &source.map;
+                        Shared::<ProgramMapEvent>::allocation_bytes()?
                             .checked_add(table_storage(&map.streams)?)
                             .and_then(|n| n.checked_add(table_storage(&map.source_ranges).ok()?))
                             .map(StorageItem::Fixed)
@@ -128,7 +131,7 @@ impl StorageCursor {
                     .run
                     .map
                     .as_ref()
-                    .map(|source| StorageItem::Bytes(&source.map().source))
+                    .map(|source| StorageItem::Bytes(&source.map.source))
             }
             Self::MapProgram => {
                 *self = Self::MapStream(0);
@@ -136,14 +139,14 @@ impl StorageCursor {
                     .run
                     .map
                     .as_ref()
-                    .map(|source| StorageItem::Bytes(&source.map().program_descriptors))
+                    .map(|source| StorageItem::Bytes(&source.map.program_descriptors))
             }
             Self::MapStream(index) => {
                 let stream = reader
                     .run
                     .map
                     .as_ref()
-                    .and_then(|source| source.map().streams.as_slice().get(index));
+                    .and_then(|source| source.map.streams.as_slice().get(index));
                 if let Some(stream) = stream {
                     *self = Self::MapStream(index + 1);
                     Some(StorageItem::Bytes(&stream.descriptor_bytes))
@@ -159,20 +162,18 @@ impl StorageCursor {
             Self::Boundary => {
                 *self = Self::BoundaryBacking;
                 if let Some(boundary) = &reader.run.boundary {
-                    if let crate::stream::TraceEvent::ProgramMap { .. } = boundary.event() {
+                    if let SourceEventKind::ProgramMap(boundary) = &boundary.0 {
                         // Publishing the PMT commits the same event as the map.
                         debug_assert!(
                             reader
                                 .run
                                 .map
                                 .as_ref()
-                                .is_some_and(|map| { map.0.shares_storage_with(&boundary.0) })
+                                .is_some_and(|map| map.shares_storage_with(boundary))
                         );
                         None
                     } else {
-                        Some(StorageItem::Fixed(
-                            Shared::<crate::stream::TraceEvent>::allocation_bytes()?,
-                        ))
+                        Some(StorageItem::Fixed(boundary.allocation_bytes()?))
                     }
                 } else {
                     None
@@ -185,7 +186,7 @@ impl StorageCursor {
                     .boundary
                     .as_ref()
                     .and_then(|boundary| match boundary.event() {
-                        crate::stream::TraceEvent::Diagnostic(fault) => fault
+                        SourceEventView::Other(TraceEvent::Diagnostic(fault)) => fault
                             .rejected
                             .as_ref()
                             .map(|rejected| StorageItem::Bytes(rejected.bytes())),
@@ -214,7 +215,7 @@ impl StorageCursor {
                             .run
                             .map
                             .as_ref()
-                            .is_none_or(|map| !map.0.shares_storage_with(&lane.track.source.0))
+                            .is_none_or(|map| !map.shares_storage_with(&lane.track.source))
                     {
                         return Err(Error::Invalid("MPEG-TS storage audit before lane drain"));
                     }
@@ -305,7 +306,7 @@ impl StorageCursor {
                         .source
                         .pes()
                         .table_storage()?
-                        .checked_add(Shared::<crate::stream::TraceEvent>::allocation_bytes()?)
+                        .checked_add(PesSource::allocation_bytes()?)
                         .ok_or(Error::Overflow)?;
                     *self = Self::Span {
                         lane,
@@ -365,19 +366,19 @@ impl StorageCursor {
 
 /// The `index`th shared backing an event that ends a byte run owns: a rejected carrier, the
 /// spans of a PES or the section bytes of a table.
-fn event_backing(event: &crate::stream::TraceEvent, index: usize) -> Option<&Bytes> {
-    use crate::stream::TraceEvent;
+fn event_backing(event: SourceEventView<'_>, index: usize) -> Option<&Bytes> {
+    use SourceEventView::{Other, Pat, Pes, ProgramMap, UnboundedAdtsPes};
     match event {
-        TraceEvent::Diagnostic(fault) => fault
+        Other(TraceEvent::Diagnostic(fault)) => fault
             .rejected
             .as_ref()
             .filter(|_| index == 0)
             .map(crate::transport::RejectedTransport::bytes),
-        TraceEvent::Pes(pes) | TraceEvent::UnboundedAdtsPes(crate::pes::UnboundedPes(pes)) => pes
+        Pes(pes) | UnboundedAdtsPes(crate::pes::UnboundedPes(pes)) => pes
             .spans()
             .get(index)
             .map(crate::pes::PesSpan::backing_bytes),
-        TraceEvent::ProgramMap { map, .. } => match index {
+        ProgramMap { map, .. } => match index {
             0 => Some(&map.source),
             1 => Some(&map.program_descriptors),
             stream => map
@@ -386,26 +387,24 @@ fn event_backing(event: &crate::stream::TraceEvent, index: usize) -> Option<&Byt
                 .get(stream - 2)
                 .map(|stream| &stream.descriptor_bytes),
         },
-        TraceEvent::Pat(table) => table.source_sections.as_slice().get(index),
-        _ => None,
+        Pat(table) => table.source_sections.as_slice().get(index),
+        Other(_) => None,
     }
 }
 
 /// The tables an event owns besides its shared backings.
-fn event_tables(event: &crate::stream::TraceEvent) -> Result<usize> {
-    use crate::stream::TraceEvent;
+fn event_tables(event: SourceEventView<'_>) -> Result<usize> {
+    use SourceEventView::{Other, Pat, Pes, ProgramMap, UnboundedAdtsPes};
     match event {
-        TraceEvent::Pes(pes) | TraceEvent::UnboundedAdtsPes(crate::pes::UnboundedPes(pes)) => {
-            pes.table_storage()
-        }
-        TraceEvent::ProgramMap { map, .. } => table_storage(&map.streams)?
+        Pes(pes) | UnboundedAdtsPes(crate::pes::UnboundedPes(pes)) => pes.table_storage(),
+        ProgramMap { map, .. } => table_storage(&map.streams)?
             .checked_add(table_storage(&map.source_ranges)?)
             .ok_or(Error::Overflow),
-        TraceEvent::Pat(table) => table_storage(&table.programs)?
+        Pat(table) => table_storage(&table.programs)?
             .checked_add(table_storage(&table.source_sections)?)
             .and_then(|n| n.checked_add(table_storage(&table.source_ranges).ok()?))
             .ok_or(Error::Overflow),
-        _ => Ok(0),
+        Other(_) => Ok(0),
     }
 }
 
@@ -464,12 +463,15 @@ impl StorageScan {
     ) -> Result<Self> {
         if reader.stream().is_some()
             || reader.run.boundary.is_some()
-            || !matches!(finished.event(), crate::stream::TraceEvent::Finished)
+            || !matches!(
+                finished.event(),
+                SourceEventView::Other(TraceEvent::Finished)
+            )
         {
             return Err(Error::Invalid("MPEG-TS fragment audit before source EOF"));
         }
         let total = Budget::control_storage_bytes()
-            .checked_add(Shared::<crate::stream::TraceEvent>::allocation_bytes()?)
+            .checked_add(finished.allocation_bytes()?)
             .ok_or(Error::Overflow)?;
         Self::start(reader, StorageCursor::Map, total)
     }
@@ -502,7 +504,8 @@ impl StorageScan {
             return Ok(None);
         };
         let source = cause.map_or(Ok(0), |cause| {
-            Shared::<crate::stream::TraceEvent>::allocation_bytes()?
+            cause
+                .allocation_bytes()?
                 .checked_add(event_tables(cause.event())?)
                 .ok_or(Error::Overflow)
         })?;

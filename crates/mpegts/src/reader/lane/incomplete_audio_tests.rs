@@ -1,5 +1,6 @@
 use super::tests::{expect_backpressure, provide};
 use super::*;
+use crate::reader::SourceEventView;
 use crate::{Reader, ReaderEvent};
 use triergon_core::container::{Event, PacketInfo, TrackId};
 
@@ -251,7 +252,7 @@ fn tight_split_run(
         match step {
             Ok(Step::NeedInput(request)) => provide(&mut reader, &pool, &raw, request, 7),
             Ok(Step::Ready(Event::Other(ReaderEvent::Source(source)))) => {
-                if matches!(source.event(), crate::stream::TraceEvent::Pes(_)) {
+                if matches!(source.event(), SourceEventView::Pes(_)) {
                     sources += 1;
                 }
                 // Every original source event is discarded here.

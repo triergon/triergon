@@ -6,6 +6,7 @@ use triergon_core::{
 };
 use triergon_mpegts::compat::pes::PrivateAudioCarriage;
 use triergon_mpegts::psi::DescriptorNamespace;
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::reader::UnframedAudioPolicy;
 use triergon_mpegts::reader::{EntityTransition, SourceEvent};
 use triergon_mpegts::stream::TraceEvent;
@@ -32,7 +33,7 @@ fn input_end(drive: &mut Drive<'_>) -> (InputRequest, SourceEvent) {
                 ReaderEvent::Transport(_) | ReaderEvent::Continuity { .. },
             )) => (),
             Step::Ready(Event::Other(ReaderEvent::Source(source))) => {
-                if matches!(source.event(), TraceEvent::Pes(_)) {
+                if matches!(source.event(), SourceEventView::Pes(_)) {
                     assert!(original.replace(source).is_none());
                 }
             }
@@ -119,13 +120,16 @@ fn opaque_private_audio_preserves_track_and_pes_at_logical_eof() {
             panic!("missing EOF observation");
         };
         assert!(
-            matches!(drive.next().unwrap(), Some(Event::Other(ReaderEvent::Source(source))) if matches!(source.event(), TraceEvent::Finished))
+            matches!(drive.next().unwrap(), Some(Event::Other(ReaderEvent::Source(source))) if matches!(source.event(), SourceEventView::Other(TraceEvent::Finished)))
         );
         assert!(drive.next().unwrap().is_none());
         let [origin] = audio.sources() else {
             panic!("expected exactly one PES origin");
         };
-        assert!(std::ptr::eq(origin.pes.event(), original.event()));
+        assert!(crate::support::same_event(
+            origin.pes.event(),
+            original.event()
+        ));
         assert_eq!(origin.payload_range, 0..PAYLOAD.len());
         assert_eq!(audio.elementary_range(), 0..PAYLOAD.len() as u64);
         assert_eq!(audio.carriage(), carriage);
@@ -141,7 +145,10 @@ fn opaque_private_audio_preserves_track_and_pes_at_logical_eof() {
         let clock = audio.clock().unwrap();
         assert_eq!(clock.pts.ticks90, Some(90_000));
         assert_eq!(clock.dts.ticks90, None);
-        assert!(std::ptr::eq(clock.pes.event(), original.event()));
+        assert!(crate::support::same_event(
+            clock.pes.event(),
+            original.event()
+        ));
         let used = drive.pool.used();
         let retained = audio.clone();
         assert_eq!(drive.pool.used(), used);

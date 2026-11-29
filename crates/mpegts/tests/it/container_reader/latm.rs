@@ -1,8 +1,9 @@
 use super::{
     AccessUnit, CodecId, Drive, Error, Event, PID, PacketInfo, ReaderEvent, ReaderLimits,
-    TraceEvent, TrackInfo, Transport,
+    TrackInfo, Transport,
 };
 use triergon_mpegts::compat::latm::PacketPolicy;
+use triergon_mpegts::reader::SourceEventView;
 
 fn envelope(payload: &[u8]) -> Vec<u8> {
     let [high, low] = (payload.len() as u16).to_be_bytes();
@@ -109,7 +110,7 @@ fn complete_buffered_loas_reuses_source_storage() {
         let AccessUnit::Loas(loas) = packet.access_unit() else {
             panic!("expected a LOAS envelope");
         };
-        let TraceEvent::Pes(pes) = packet.sources()[0].pes.event() else {
+        let SourceEventView::Pes(pes) = packet.sources()[0].pes.event() else {
             panic!("expected original PES");
         };
         assert!(
@@ -179,7 +180,7 @@ fn compatibility_observes_pes_boundaries_and_keeps_original_sources() {
     while let Some(event) = reader.next().unwrap() {
         match event {
             Event::Other(ReaderEvent::Source(source))
-                if matches!(source.event(), TraceEvent::Pes(_)) =>
+                if matches!(source.event(), SourceEventView::Pes(_)) =>
             {
                 sources.push(source);
             }
@@ -192,7 +193,10 @@ fn compatibility_observes_pes_boundaries_and_keeps_original_sources() {
     assert_eq!(sources.len(), 2);
     reader.reader.close();
     for ((packet, source), expected) in packets.iter().zip(&sources).zip([&payload, &frame]) {
-        assert!(std::ptr::eq(packet.source().event(), source.event()));
+        assert!(crate::support::same_event(
+            packet.source().event(),
+            source.event()
+        ));
         assert_eq!(packet.clock_key().program, 7);
         assert!(!packet.clock_is_quarantined());
         assert_eq!(packet.track_info().codec(), CodecId::AacLatm);

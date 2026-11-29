@@ -10,8 +10,8 @@ use triergon_mpegts::clock::{
     ClockKey, SourceClockAnchor, SourceClockSample, SourceTimePolicy, SourceTimeStatus,
     SourceTimestamp, source_timestamp,
 };
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::reader::UnframedVideo;
-use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{Reader, ReaderEvent, ReaderLimits};
 
 use triergon_harness_runner::{Operation, Totals};
@@ -211,11 +211,11 @@ impl ClockCase {
                 }
                 Step::Ready(Event::Other(ReaderEvent::Source(source))) if self.pes => {
                     match source.event() {
-                        TraceEvent::Pat(pat) => tsid = Some(pat.header.extension),
-                        TraceEvent::ProgramMap {
+                        SourceEventView::Pat(pat) => tsid = Some(pat.header.extension),
+                        SourceEventView::ProgramMap {
                             map, active: true, ..
                         } => pcr_pid = Some(map.pcr_pid),
-                        TraceEvent::Pes(pes) if pes.pid == self.pid => {
+                        SourceEventView::Pes(pes) if pes.pid == self.pid => {
                             let key = ClockKey {
                                 tsid: tsid.ok_or("PES has no active PAT")?,
                                 program: limits.program.ok_or("no selected program")?,

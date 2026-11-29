@@ -5,6 +5,7 @@ use triergon_core::{
     Budget, Bytes, Error, InputRequest, InputWindow, SourceCapabilities, Step, WorkBudget,
 };
 use triergon_mpegts::reader::SourceEvent;
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::reader::UnframedVideo;
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
 use triergon_mpegts::transport::ContinuityOutcome;
@@ -50,8 +51,8 @@ fn opaque_avc_and_hevc_report_one_original_run_at_eof() {
         while let Some(event) = reader.next().unwrap() {
             match event {
                 Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                    TraceEvent::Pes(_) => source_pes += 1,
-                    TraceEvent::Finished => finished = true,
+                    SourceEventView::Pes(_) => source_pes += 1,
+                    SourceEventView::Other(TraceEvent::Finished) => finished = true,
                     _ => (),
                 },
                 Event::Other(ReaderEvent::Transport(_) | ReaderEvent::Continuity { .. }) => (),
@@ -76,7 +77,7 @@ fn opaque_avc_and_hevc_report_one_original_run_at_eof() {
         assert_eq!(video.clock().unwrap().pts.ticks90, Some(90_000));
         assert_eq!(video.clock().unwrap().dts.ticks90, None);
         for (origin, pts) in video.sources().iter().zip([90_000, 93_000]) {
-            let TraceEvent::Pes(pes) = origin.pes.event() else {
+            let SourceEventView::Pes(pes) = origin.pes.event() else {
                 panic!("missing original PES");
             };
             assert_eq!(pes.header.pts_raw33, Some(pts));
@@ -171,10 +172,10 @@ fn seen(raw: &[u8], chunk: usize, work: u64, route_epoch: Option<u64>) -> Vec<Se
     while let Some(event) = reader.next().unwrap() {
         seen.push(match event {
             Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                TraceEvent::Pes(pes) => Seen::Pes(pes.payload_len),
-                TraceEvent::Diagnostic(fault) => Seen::Fault(fault.kind),
-                TraceEvent::Timeline { .. } => Seen::Timeline,
-                TraceEvent::ProgramMap { active: true, .. } => Seen::Map,
+                SourceEventView::Pes(pes) => Seen::Pes(pes.payload_len),
+                SourceEventView::Other(TraceEvent::Diagnostic(fault)) => Seen::Fault(fault.kind),
+                SourceEventView::Other(TraceEvent::Timeline { .. }) => Seen::Timeline,
+                SourceEventView::ProgramMap { active: true, .. } => Seen::Map,
                 _ => continue,
             },
             Event::Other(ReaderEvent::IncompleteVideo(video)) => Seen::Run(
@@ -182,12 +183,14 @@ fn seen(raw: &[u8], chunk: usize, work: u64, route_epoch: Option<u64>) -> Vec<Se
                 video.clock().and_then(|clock| clock.pts.ticks90),
                 match video.ended_by().map(SourceEvent::event) {
                     None => Ended::Source,
-                    Some(TraceEvent::Diagnostic(fault)) => Ended::Fault(fault.kind),
-                    Some(TraceEvent::Continuity {
+                    Some(SourceEventView::Other(TraceEvent::Diagnostic(fault))) => {
+                        Ended::Fault(fault.kind)
+                    }
+                    Some(SourceEventView::Other(TraceEvent::Continuity {
                         outcome: ContinuityOutcome::SignalledDiscontinuity,
                         ..
-                    }) => Ended::Signalled,
-                    Some(TraceEvent::ProgramMap { .. }) => Ended::Map,
+                    })) => Ended::Signalled,
+                    Some(SourceEventView::ProgramMap { .. }) => Ended::Map,
                     Some(other) => panic!("unexpected end of a run: {other:?}"),
                 },
             ),

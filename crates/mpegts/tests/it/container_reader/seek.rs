@@ -2,6 +2,7 @@ use super::*;
 use crate::support::seek_options;
 use std::num::NonZeroUsize;
 use triergon_core::container::{SeekMethod, SeekPolicy, SeekRequest};
+use triergon_mpegts::reader::SourceEventView;
 
 #[path = "seek_epochs.rs"]
 mod epochs;
@@ -341,14 +342,14 @@ fn retained_seek_matches_replay_packets_tables_and_carrier_order() {
                     format!("continuity {pid} {outcome:?}")
                 }
                 Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                    TraceEvent::Pat(_) => format!("PAT {}", seeking.tracks().len()),
-                    TraceEvent::ProgramMap { active, .. } => {
+                    SourceEventView::Pat(_) => format!("PAT {}", seeking.tracks().len()),
+                    SourceEventView::ProgramMap { active, .. } => {
                         format!("PMT {active} {}", seeking.tracks().len())
                     }
-                    TraceEvent::Pes(pes) => {
+                    SourceEventView::Pes(pes) => {
                         format!("PES {} {}", pes.elementary_offset, pes.payload_len)
                     }
-                    TraceEvent::Finished => "end".into(),
+                    SourceEventView::Other(TraceEvent::Finished) => "end".into(),
                     _ => continue,
                 },
                 Event::Other(_) => continue,
@@ -729,7 +730,7 @@ fn seek_across_entities_replays_a_split_pes_and_continues_through_eof() {
                         assert!(announced);
                         assert_eq!(packet.payload(), frame);
                         if packet.pts() == Some(105_000) {
-                            let TraceEvent::Pes(pes) = packet.sources()[0].pes.event() else {
+                            let SourceEventView::Pes(pes) = packet.sources()[0].pes.event() else {
                                 panic!("missing source PES");
                             };
                             assert!(pes.source_ranges().any(|range| range.entity == ID));

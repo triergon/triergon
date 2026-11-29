@@ -13,11 +13,13 @@ mod build;
 mod fragment;
 mod storage;
 
-use super::model::{ClockContext, PacketData, PayloadSources, Shared, UnframedData};
+use super::model::{
+    ClockContext, PacketData, PayloadSources, ProgramMapEvent, Shared, UnframedData,
+};
 use super::seek::{PictureDelivery, SeekProbe};
 use super::{
     Ac3AccessUnit, AccessUnit, AudioEofPolicy, DtsAudioFrame, DtsExtensionFrame, LoasFrame, Packet,
-    PacketClock, PayloadSource, ReaderLimits, SourceEvent, Track,
+    PacketClock, PayloadSource, PesSource, ReaderLimits, Track,
 };
 use super::{LatmPes, UnframedAudioPolicy, UnframedVideo};
 use crate::clock::{SourceTimePolicy, source_timestamp};
@@ -392,7 +394,7 @@ impl ByteFramer {
 
 struct Piece {
     range: Range<u64>,
-    source: SourceEvent,
+    source: PesSource,
     clock: ClockContext,
     serial: u64,
 }
@@ -534,7 +536,7 @@ impl Lane {
         offset: u64,
         frames: usize,
         nals: usize,
-        map: SourceEvent,
+        map: Shared<ProgramMapEvent>,
     ) -> Result<()> {
         if self.supplied != 0 || self.serial != 0 || self.completed != 0 {
             return Err(Error::SourceMismatch);
@@ -612,10 +614,10 @@ impl Lane {
     /// the work grant is spent; a refusal returns the source with the error.
     pub(super) fn push(
         &mut self,
-        source: SourceEvent,
+        source: PesSource,
         clock: ClockContext,
         work: &mut WorkBudget,
-    ) -> std::result::Result<Option<SourceEvent>, Refused<SourceEvent>> {
+    ) -> std::result::Result<Option<PesSource>, Refused<PesSource>> {
         let prepared = if self.probe.is_some() {
             self.prepare_probed_piece(source.pes(), work)
         } else {

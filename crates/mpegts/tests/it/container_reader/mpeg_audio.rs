@@ -1,8 +1,9 @@
 use super::{
     AccessUnit, CodecId, Drive, Error, Event, PID, PacketInfo, ReaderEvent, ReaderLimits,
-    TraceEvent, TrackInfo, Transport,
+    TrackInfo, Transport,
 };
 use triergon_framing::mpeg_audio::{MpegLayer, MpegVersion};
+use triergon_mpegts::reader::SourceEventView;
 
 fn silence<const N: usize>(header: [u8; 4]) -> [u8; N] {
     let mut frame = [0; N];
@@ -105,7 +106,7 @@ fn complete_frames_share_pes_backing() {
             _ => panic!("expected an MPEG audio frame before EOF"),
         }
     };
-    let TraceEvent::Pes(pes) = packet.sources()[0].pes.event() else {
+    let SourceEventView::Pes(pes) = packet.sources()[0].pes.event() else {
         panic!("expected original PES");
     };
     assert!(

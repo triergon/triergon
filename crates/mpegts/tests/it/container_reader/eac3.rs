@@ -1,8 +1,9 @@
 use super::{
     AccessUnit, Drive, Event, PID, PacketInfo, ReaderEvent, ReaderLimits, Time, Transport,
 };
-use super::{AudioEofPolicy, CodecId, Error, TraceEvent, TrackInfo, audio_eof_limits};
+use super::{AudioEofPolicy, CodecId, Error, TrackInfo, audio_eof_limits};
 use triergon_framing::ac3::Ac3FrameDetails;
+use triergon_mpegts::reader::SourceEventView;
 
 const EAC3_TAG: &[u8] = &[0x7a, 1, 0];
 const CODED_TS: &[u8] =
@@ -78,7 +79,7 @@ fn queued_eac3_pes_survives_lane_pressure_and_short_elementary_windows() {
     let original = loop {
         let event = drive.next().unwrap().expect("source PES before EOF");
         if let Event::Other(ReaderEvent::Source(source)) = event
-            && matches!(source.event(), TraceEvent::Pes(pes) if pes.pid == PID)
+            && matches!(source.event(), SourceEventView::Pes(pes) if pes.pid == PID)
         {
             break source;
         }
@@ -104,7 +105,10 @@ fn queued_eac3_pes_survives_lane_pressure_and_short_elementary_windows() {
         panic!("one original PES");
     };
     assert_eq!(source.payload_range, 0..frame.len());
-    assert!(std::ptr::eq(source.pes.event(), original.event()));
+    assert!(crate::support::same_event(
+        source.pes.event(),
+        original.event()
+    ));
 }
 
 #[test]
@@ -213,7 +217,7 @@ fn eac3_requires_unambiguous_dvb_descriptor_evidence() {
                 Event::Packet(_) => panic!("unsupported carriage emitted an AU"),
                 Event::Other(ReaderEvent::Unsupported { .. }) => refused += 1,
                 Event::Other(ReaderEvent::Source(source))
-                    if matches!(source.event(), TraceEvent::Pes(_)) =>
+                    if matches!(source.event(), SourceEventView::Pes(_)) =>
                 {
                     source_pes += 1;
                 }

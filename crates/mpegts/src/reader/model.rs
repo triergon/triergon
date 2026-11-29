@@ -1,14 +1,17 @@
 use crate::SourceEpochs;
 use crate::clock::{ClockKey, SourceTimestamp};
+use crate::pes::{Pes, UnboundedPes};
 use crate::psi::PrivateAudioCarriage;
-use crate::psi::{ElementaryStream, ProgramMap};
+use crate::psi::{ElementaryStream, PatTable, ProgramMap};
 use crate::stream::{CarrierObservation, TraceEvent};
 use crate::transport::{ContinuityOutcome, TransportPacket};
 use std::alloc::Layout;
 use std::ops::{Deref, Range};
 use std::sync::{Arc, atomic::AtomicUsize};
 use triergon_core::container::{CodecId, MediaKind, PacketInfo, RandomAccess, TrackId, TrackInfo};
-use triergon_core::{Budget, BudgetVec, Bytes, Error, Reservation, Result, Time, TimeBase};
+use triergon_core::{
+    Budget, BudgetVec, Bytes, Error, Refused, Reservation, Result, Time, TimeBase,
+};
 use triergon_framing::{
     aac::{AacAdtsCarrier, AacAdtsFrame},
     ac3::{Ac3Frame, Ac3FrameFacts},
@@ -63,7 +66,7 @@ impl<T> Shared<T> {
 #[derive(Clone, Debug)]
 pub struct LatmPes {
     track: Track,
-    source: SourceEvent,
+    source: PesSource,
     clock_key: ClockKey,
     clock_quarantined: bool,
 }
@@ -71,7 +74,7 @@ pub struct LatmPes {
 impl LatmPes {
     pub(crate) fn new(
         track: Track,
-        source: SourceEvent,
+        source: PesSource,
         clock_key: ClockKey,
         clock_quarantined: bool,
     ) -> Self {
@@ -89,7 +92,7 @@ impl LatmPes {
     }
 
     /// The source event owning the original LATM header, payload spans and byte ranges.
-    pub fn source(&self) -> &SourceEvent {
+    pub fn source(&self) -> &PesSource {
         &self.source
     }
 
@@ -105,38 +108,195 @@ impl LatmPes {
     }
 
     /// The complete validated LATM PES, with its wire header and source ranges.
-    pub fn pes(&self) -> &crate::pes::Pes {
+    pub fn pes(&self) -> &Pes {
         self.source.pes()
     }
 }
 
 /// A shared original source event. Clones share its charged storage, including
 /// every ordered descriptor, source range, rejected carrier and PES span.
-#[derive(Clone, Debug)]
-pub struct SourceEvent(pub(super) Shared<TraceEvent>);
+#[derive(Clone)]
+pub struct SourceEvent(pub(super) SourceEventKind);
 
-impl SourceEvent {
-    /// Borrow the event and its original source facts for as long as this handle is held.
-    pub fn event(&self) -> &TraceEvent {
+#[derive(Clone, Debug)]
+pub(super) enum SourceEventKind {
+    Pat(Shared<PatTable>),
+    ProgramMap(Shared<ProgramMapEvent>),
+    Pes(PesSource),
+    Other(Shared<TraceEvent>),
+}
+
+#[derive(Debug)]
+pub(super) struct ProgramMapEvent {
+    pub(super) map: ProgramMap,
+    pub(super) active: bool,
+    pub(super) configuration_epoch: u64,
+}
+
+/// A source event borrowed from its charged owner.
+#[derive(Clone, Copy)]
+pub enum SourceEventView<'a> {
+    /// The complete current program association table.
+    Pat(&'a PatTable),
+    /// A parsed program map and its activation status.
+    ProgramMap {
+        /// The parsed table, including original descriptors and source ranges.
+        map: &'a ProgramMap,
+        /// Whether the table is current and binds the selected program.
+        active: bool,
+        /// The epoch the map opens when active, or the epoch in force when inactive.
+        configuration_epoch: u64,
+    },
+    /// A validated PES packet on an elementary route.
+    Pes(&'a Pes),
+    /// Original bytes of a rejected length-zero ADTS PES retained by explicit policy.
+    UnboundedAdtsPes(UnboundedPes<&'a Pes>),
+    /// An event other than a PAT, PMT or PES.
+    Other(&'a TraceEvent),
+}
+
+impl std::fmt::Debug for SourceEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SourceEvent").field(&self.event()).finish()
+    }
+}
+
+impl std::fmt::Debug for SourceEventView<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pat(table) => f.debug_tuple("Pat").field(table).finish(),
+            Self::ProgramMap {
+                map,
+                active,
+                configuration_epoch,
+            } => f
+                .debug_struct("ProgramMap")
+                .field("map", map)
+                .field("active", active)
+                .field("configuration_epoch", configuration_epoch)
+                .finish(),
+            Self::Pes(pes) => f.debug_tuple("Pes").field(pes).finish(),
+            Self::UnboundedAdtsPes(pes) => f.debug_tuple("UnboundedAdtsPes").field(pes).finish(),
+            Self::Other(event) => std::fmt::Debug::fmt(event, f),
+        }
+    }
+}
+
+impl<'a> SourceEventView<'a> {
+    /// The original header and spans of a validated or reported length-zero ADTS PES.
+    pub fn pes_source(self) -> Option<&'a Pes> {
+        match self {
+            Self::Pes(pes) | Self::UnboundedAdtsPes(UnboundedPes(pes)) => Some(pes),
+            _ => None,
+        }
+    }
+}
+
+/// Shared original header, payload spans and source ranges of one source PES.
+#[derive(Clone, Debug)]
+pub struct PesSource(Shared<Pes>);
+
+impl PesSource {
+    /// The packet's original source facts, including retained length-zero ADTS bytes.
+    pub fn pes(&self) -> &Pes {
         &self.0
     }
-    // Separate shared handles for PAT, PMT and PES added three instructions to a tightly bounded DVD subtitle read.
-    pub(super) fn map(&self) -> &ProgramMap {
-        match self.event() {
-            TraceEvent::ProgramMap { map, .. } => map,
-            _ => unreachable!("track owns a program map"),
+
+    /// Whether the header's zero length was rejected by the source syntax and retained
+    /// by the explicit unbounded ADTS policy.
+    pub fn is_unbounded_adts(&self) -> bool {
+        self.0.is_unbounded_adts()
+    }
+
+    /// The borrowed view with the packet's source validity distinguished by variant.
+    pub fn event(&self) -> SourceEventView<'_> {
+        if self.is_unbounded_adts() {
+            SourceEventView::UnboundedAdtsPes(UnboundedPes(self.pes()))
+        } else {
+            SourceEventView::Pes(self.pes())
         }
     }
 
-    // A checked PES view measured +0.70%. The +0.040% validated handle still tests the shared event's kind.
+    pub(super) fn allocation_bytes() -> Result<usize> {
+        Shared::<Pes>::allocation_bytes()
+    }
+}
+
+impl SourceEvent {
+    /// Borrow the event and its original source facts for as long as this handle is held.
+    pub fn event(&self) -> SourceEventView<'_> {
+        match &self.0 {
+            SourceEventKind::Pat(table) => SourceEventView::Pat(table),
+            SourceEventKind::ProgramMap(map) => SourceEventView::ProgramMap {
+                map: &map.map,
+                active: map.active,
+                configuration_epoch: map.configuration_epoch,
+            },
+            SourceEventKind::Pes(pes) => pes.event(),
+            SourceEventKind::Other(event) => SourceEventView::Other(event),
+        }
+    }
+
+    pub(super) fn allocation_bytes(&self) -> Result<usize> {
+        match self.0 {
+            SourceEventKind::Pat(_) => Shared::<PatTable>::allocation_bytes(),
+            SourceEventKind::ProgramMap(_) => Shared::<ProgramMapEvent>::allocation_bytes(),
+            SourceEventKind::Pes(_) => PesSource::allocation_bytes(),
+            SourceEventKind::Other(_) => Shared::<TraceEvent>::allocation_bytes(),
+        }
+    }
+
     #[expect(
-        clippy::expect_used,
-        reason = "pieces and payload sources are built only from PES events"
+        clippy::result_large_err,
+        reason = "the unshared event must survive a refused allocation"
     )]
-    pub(super) fn pes(&self) -> &crate::pes::Pes {
-        self.event()
-            .pes_source()
-            .expect("payload source owns a PES")
+    pub(super) fn try_share(
+        event: TraceEvent,
+        pool: &Budget,
+    ) -> std::result::Result<Self, Refused<TraceEvent>> {
+        #[expect(clippy::result_large_err, reason = "return the unshared event inline")]
+        fn share<T>(
+            pool: &Budget,
+            value: T,
+            restore: impl FnOnce(T) -> TraceEvent,
+        ) -> std::result::Result<Shared<T>, Refused<TraceEvent>> {
+            match Shared::<T>::reserve(pool) {
+                Ok(charge) => Ok(Shared::new(value, charge)),
+                Err(error) => Err(Refused {
+                    error,
+                    value: restore(value),
+                }),
+            }
+        }
+
+        Ok(Self(match event {
+            TraceEvent::Pat(table) => SourceEventKind::Pat(share(pool, table, TraceEvent::Pat)?),
+            TraceEvent::ProgramMap {
+                map,
+                active,
+                configuration_epoch,
+            } => SourceEventKind::ProgramMap(share(
+                pool,
+                ProgramMapEvent {
+                    map,
+                    active,
+                    configuration_epoch,
+                },
+                |record| TraceEvent::ProgramMap {
+                    map: record.map,
+                    active: record.active,
+                    configuration_epoch: record.configuration_epoch,
+                },
+            )?),
+            TraceEvent::Pes(packet) | TraceEvent::UnboundedAdtsPes(UnboundedPes(packet)) => {
+                SourceEventKind::Pes(PesSource(share(
+                    pool,
+                    packet,
+                    TraceEvent::from_assembled_pes,
+                )?))
+            }
+            other => SourceEventKind::Other(share(pool, other, |event| event)?),
+        }))
     }
 }
 
@@ -144,7 +304,7 @@ impl SourceEvent {
 /// them, even after reconfiguration, reset or reader closure.
 #[derive(Clone, Debug)]
 pub struct Track {
-    pub(super) source: SourceEvent,
+    pub(super) source: Shared<ProgramMapEvent>,
     pub(super) index: u16,
     pub(super) epoch: u64,
     pub(super) unlabelled_dts_core: bool,
@@ -153,11 +313,11 @@ pub struct Track {
 impl Track {
     /// The elementary PID, stream type and descriptors that configure this track.
     pub fn stream(&self) -> &ElementaryStream {
-        &self.source.map().streams.as_slice()[usize::from(self.index)]
+        &self.source.map.streams.as_slice()[usize::from(self.index)]
     }
     /// The retained program map for the track’s configuration, valid after reconfiguration.
     pub fn program_map(&self) -> &ProgramMap {
-        self.source.map()
+        &self.source.map
     }
     /// The 16-bit program number from the retained PMT table extension.
     pub fn program(&self) -> u16 {
@@ -207,7 +367,7 @@ pub struct PayloadSource {
     /// Half-open byte range relative to the original PES payload’s first byte.
     pub payload_range: Range<usize>,
     /// Retains the PES header, source ranges and epoch of these payload bytes.
-    pub pes: SourceEvent,
+    pub pes: PesSource,
 }
 
 #[derive(Debug)]
@@ -258,7 +418,7 @@ pub struct PacketClock {
     /// The anchoring DTS, lifted under the reader's time policy; never inferred from the PTS.
     pub dts: SourceTimestamp,
     /// The PES whose header supplied the timestamps.
-    pub pes: SourceEvent,
+    pub pes: PesSource,
 }
 
 #[derive(Clone, Copy)]

@@ -5,6 +5,7 @@ use super::{
 use triergon_core::{InputRequest, SourceLocation, container::TrackId};
 use triergon_mpegts::SourceRange;
 use triergon_mpegts::compat::adts::PesPolicy;
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::FaultKind;
 use triergon_mpegts::transport::TransportPacket;
 
@@ -90,7 +91,10 @@ fn before_growth(
             }
             Event::Other(ReaderEvent::Continuity { .. }) => (),
             Event::Other(ReaderEvent::Source(source)) => {
-                assert!(!matches!(source.event(), TraceEvent::Diagnostic(_)));
+                assert!(!matches!(
+                    source.event(),
+                    SourceEventView::Other(TraceEvent::Diagnostic(_))
+                ));
             }
             other => panic!("unexpected output before header growth: {other:?}"),
         }
@@ -110,7 +114,7 @@ fn grow(reader: &mut Reader) -> Result<InputRequest, Error> {
                 return Err(Error::Backpressure(pressure));
             }
             Step::Ready(Event::Other(ReaderEvent::Source(source))) => {
-                let TraceEvent::Diagnostic(fault) = source.event() else {
+                let SourceEventView::Other(TraceEvent::Diagnostic(fault)) = source.event() else {
                     panic!("unexpected source event: {source:?}");
                 };
                 assert_eq!(fault.kind, FaultKind::Pes);
@@ -204,12 +208,15 @@ fn retry_header_growth(policy: PesPolicy) {
         let packet = match event {
             Event::Other(ReaderEvent::Source(source)) => {
                 let event = source.event();
-                if let TraceEvent::Diagnostic(fault) = event {
+                if let SourceEventView::Other(TraceEvent::Diagnostic(fault)) = event {
                     panic!("unexpected fault after retry: {fault:?}");
                 }
                 if let Some(pes) = event.pes_source() {
                     assert!(!saw_source);
-                    assert_eq!(matches!(event, TraceEvent::UnboundedAdtsPes(_)), unbounded);
+                    assert_eq!(
+                        matches!(event, SourceEventView::UnboundedAdtsPes(_)),
+                        unbounded
+                    );
                     assert_eq!(pes.header.as_bytes(), header);
                     assert_eq!(pes.header.pts_raw33, Some(90_000));
                     assert_eq!(pes.header.dts_raw33, Some(89_000));

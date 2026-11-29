@@ -5,6 +5,7 @@ use super::{
 };
 use triergon_core::InputRequest;
 use triergon_mpegts::compat::adts::{PacketPolicy, PesPolicy};
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::FaultKind;
 use triergon_mpegts::transport::TransportPacket;
 
@@ -24,12 +25,12 @@ fn zero_length_adts_stays_a_wire_error_and_reports_original_bytes_by_policy() {
     while let Some(event) = strict.next().unwrap() {
         match event {
             Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                TraceEvent::Diagnostic(fault) => {
+                SourceEventView::Other(TraceEvent::Diagnostic(fault)) => {
                     assert_eq!(fault.kind, FaultKind::Pes);
                     assert_eq!(fault.error, Error::Invalid("unbounded non-video PES"));
                     diagnostic = true;
                 }
-                TraceEvent::Pes(_) | TraceEvent::UnboundedAdtsPes(_) => {
+                SourceEventView::Pes(_) | SourceEventView::UnboundedAdtsPes(_) => {
                     panic!("strict transport admitted the invalid PES");
                 }
                 _ => (),
@@ -48,7 +49,7 @@ fn zero_length_adts_stays_a_wire_error_and_reports_original_bytes_by_policy() {
     while let Some(event) = reader.next().unwrap() {
         match event {
             Event::Other(ReaderEvent::Source(source))
-                if matches!(source.event(), TraceEvent::UnboundedAdtsPes(_)) =>
+                if matches!(source.event(), SourceEventView::UnboundedAdtsPes(_)) =>
             {
                 assert!(retained.replace(source).is_none());
             }
@@ -61,7 +62,7 @@ fn zero_length_adts_stays_a_wire_error_and_reports_original_bytes_by_policy() {
     }
     reader.reader.close();
     let source = retained.unwrap();
-    let TraceEvent::UnboundedAdtsPes(rejected) = source.event() else {
+    let SourceEventView::UnboundedAdtsPes(rejected) = source.event() else {
         unreachable!()
     };
     let packet = recovered.unwrap();
@@ -74,7 +75,7 @@ fn zero_length_adts_stays_a_wire_error_and_reports_original_bytes_by_policy() {
     assert_eq!(rejected.pes().payload_len, 27);
     let original: Vec<_> = rejected.pes().payload().flatten().copied().collect();
     assert_eq!(packet.payload(), original);
-    assert!(std::ptr::eq(
+    assert!(crate::support::same_event(
         packet.sources()[0].pes.event(),
         source.event()
     ));
@@ -144,7 +145,7 @@ fn a_finite_pes_supersedes_an_empty_unbounded_clock() {
     while let Some(event) = reader.next().unwrap() {
         match event {
             Event::Other(ReaderEvent::Source(source)) => {
-                if let TraceEvent::UnboundedAdtsPes(rejected) = source.event() {
+                if let SourceEventView::UnboundedAdtsPes(rejected) = source.event() {
                     assert_eq!(rejected.pes().payload_len, 0);
                     saw_empty = true;
                 }
@@ -157,7 +158,7 @@ fn a_finite_pes_supersedes_an_empty_unbounded_clock() {
                 assert_eq!(packet.sources().len(), 1);
                 assert!(matches!(
                     packet.clock().unwrap().pes.event(),
-                    TraceEvent::Pes(_)
+                    SourceEventView::Pes(_)
                 ));
                 saw_packet = true;
             }
@@ -180,11 +181,13 @@ fn adts_policy_does_not_admit_other_unbounded_audio() {
     while let Some(event) = reader.next().unwrap() {
         match event {
             Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                TraceEvent::Diagnostic(fault) if fault.kind == FaultKind::Pes => {
+                SourceEventView::Other(TraceEvent::Diagnostic(fault))
+                    if fault.kind == FaultKind::Pes =>
+                {
                     assert_eq!(fault.error, Error::Invalid("unbounded non-video PES"));
                     diagnostic = true;
                 }
-                TraceEvent::UnboundedAdtsPes(_) => panic!("relabelled LATM as ADTS"),
+                SourceEventView::UnboundedAdtsPes(_) => panic!("relabelled LATM as ADTS"),
                 _ => (),
             },
             Event::Packet(_) => panic!("invalid LATM PES became a packet"),
@@ -268,7 +271,10 @@ fn before_span(
                 return (drive, first_carrier);
             }
             Event::Other(ReaderEvent::Source(source)) => {
-                assert!(!matches!(source.event(), TraceEvent::Diagnostic(_)));
+                assert!(!matches!(
+                    source.event(),
+                    SourceEventView::Other(TraceEvent::Diagnostic(_))
+                ));
             }
             Event::Other(ReaderEvent::Continuity { .. }) => (),
             other => panic!("output before the final span: {other:?}"),
@@ -296,7 +302,7 @@ fn grow_last_span(reader: &mut Reader) -> Result<InputRequest, Error> {
             })) => {
                 assert!(matches!(
                     cause.event(),
-                    TraceEvent::Diagnostic(fault)
+                    SourceEventView::Other(TraceEvent::Diagnostic(fault))
                         if fault.kind == FaultKind::Pes
                             && fault.pid == Some(PID)
                             && matches!(fault.error, Error::Limit { .. })
@@ -304,7 +310,7 @@ fn grow_last_span(reader: &mut Reader) -> Result<InputRequest, Error> {
                 assert!(!elementary_range.is_empty());
             }
             Step::Ready(Event::Other(ReaderEvent::Source(source))) => {
-                let TraceEvent::Diagnostic(fault) = source.event() else {
+                let SourceEventView::Other(TraceEvent::Diagnostic(fault)) = source.event() else {
                     panic!("unexpected source event: {source:?}");
                 };
                 assert_eq!(fault.kind, FaultKind::Pes);
@@ -524,7 +530,10 @@ fn unbounded_span_growth_retries_after_dropping_a_source_event() {
                 recovered += 1;
             }
             Event::Other(ReaderEvent::Source(source)) => {
-                assert!(!matches!(source.event(), TraceEvent::Diagnostic(_)));
+                assert!(!matches!(
+                    source.event(),
+                    SourceEventView::Other(TraceEvent::Diagnostic(_))
+                ));
             }
             Event::Other(ReaderEvent::Transport(_) | ReaderEvent::Continuity { .. }) => (),
             other => panic!("unexpected output after span retry: {other:?}"),

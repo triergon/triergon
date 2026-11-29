@@ -3,6 +3,7 @@
 use std::io::{Cursor, Write};
 
 use triergon::mpegts::ReaderEvent;
+use triergon::mpegts::reader::SourceEventView;
 use triergon::mpegts::stream::TraceEvent;
 use triergon::mpegts::transport::ContinuityOutcome;
 use triergon::{AnyOther, Blocking, Budget, Event};
@@ -39,11 +40,13 @@ fn continuity(
 fn source_event(
     work: &mut Totals,
     trace: &mut Option<&mut dyn Write>,
-    event: &TraceEvent,
+    event: SourceEventView<'_>,
 ) -> Result<(), String> {
     match event {
-        TraceEvent::Continuity { pid, outcome } => continuity(work, trace, *pid, *outcome),
-        TraceEvent::Section(section) => work.record_trace(
+        SourceEventView::Other(TraceEvent::Continuity { pid, outcome }) => {
+            continuity(work, trace, *pid, *outcome)
+        }
+        SourceEventView::Other(TraceEvent::Section(section)) => work.record_trace(
             trace,
             3,
             &[
@@ -52,7 +55,7 @@ fn source_event(
             ],
             section.bytes(),
         ),
-        TraceEvent::Pat(table) => {
+        SourceEventView::Pat(table) => {
             let fields: Vec<_> = std::iter::once(u64::from(table.header.extension))
                 .chain(table.programs.as_slice().iter().flat_map(|program| {
                     [u64::from(program.program_number), u64::from(program.pid)]
@@ -60,7 +63,7 @@ fn source_event(
                 .collect();
             work.record_trace(trace, 4, &fields, &[])
         }
-        TraceEvent::ProgramMap {
+        SourceEventView::ProgramMap {
             map,
             active,
             configuration_epoch,
@@ -68,8 +71,8 @@ fn source_event(
             let fields: Vec<_> = [
                 u64::from(map.header.extension),
                 u64::from(map.pcr_pid),
-                u64::from(*active),
-                *configuration_epoch,
+                u64::from(active),
+                configuration_epoch,
             ]
             .into_iter()
             .chain(
@@ -81,7 +84,7 @@ fn source_event(
             .collect();
             work.record_trace(trace, 5, &fields, &map.source)
         }
-        TraceEvent::Pes(pes) => {
+        SourceEventView::Pes(pes) => {
             let payload: Vec<_> = pes.payload().flatten().copied().collect();
             work.record_trace(trace, 6, &[u64::from(pes.pid)], pes.header.as_bytes())?;
             work.record_trace(
@@ -91,7 +94,7 @@ fn source_event(
                 &payload,
             )
         }
-        TraceEvent::Finished => work.record_trace(trace, 7, &[], &[]),
+        SourceEventView::Other(TraceEvent::Finished) => work.record_trace(trace, 7, &[], &[]),
         other => Err(format!(
             "unexpected source event in transport control: {other:?}"
         )),
@@ -117,21 +120,25 @@ fn fault_fields(fault: &triergon::mpegts::stream::TraceFault) -> Result<[u64; 3]
 }
 
 fn boundary_source(
-    event: &TraceEvent,
+    event: SourceEventView<'_>,
     work: &mut Totals,
     trace: &mut Option<&mut dyn Write>,
 ) -> Result<(), String> {
     match event {
-        TraceEvent::Continuity { pid, outcome } => continuity(work, trace, *pid, *outcome),
-        TraceEvent::Timeline {
+        SourceEventView::Other(TraceEvent::Continuity { pid, outcome }) => {
+            continuity(work, trace, *pid, *outcome)
+        }
+        SourceEventView::Other(TraceEvent::Timeline {
             program,
             clock_epoch,
-        } => work.record_trace(trace, 10, &[u64::from(*program), *clock_epoch], &[]),
-        TraceEvent::Diagnostic(fault) => work.record_trace(trace, 11, &fault_fields(fault)?, &[]),
-        TraceEvent::Finished => work.record_trace(trace, 7, &[], &[]),
+        }) => work.record_trace(trace, 10, &[u64::from(*program), *clock_epoch], &[]),
+        SourceEventView::Other(TraceEvent::Diagnostic(fault)) => {
+            work.record_trace(trace, 11, &fault_fields(fault)?, &[])
+        }
+        SourceEventView::Other(TraceEvent::Finished) => work.record_trace(trace, 7, &[], &[]),
         // Private carriage remains inspectable through its validated source PES
         // even though the reader cannot publish a complete access unit for it.
-        TraceEvent::Pes(pes) if pes.header.stream_id == 0xbd => {
+        SourceEventView::Pes(pes) if pes.header.stream_id == 0xbd => {
             let span = pes
                 .header_source_ranges
                 .as_slice()
@@ -146,10 +153,10 @@ fn boundary_source(
             let payload: Vec<_> = pes.payload().flatten().copied().collect();
             work.record_trace(trace, 20, &[], &payload)
         }
-        TraceEvent::Pat(_)
-        | TraceEvent::Section(_)
-        | TraceEvent::ProgramMap { .. }
-        | TraceEvent::Pes(_) => Ok(()),
+        SourceEventView::Pat(_)
+        | SourceEventView::Other(TraceEvent::Section(_))
+        | SourceEventView::ProgramMap { .. }
+        | SourceEventView::Pes(_) => Ok(()),
         other => Err(format!(
             "unexpected source event at transport boundary: {other:?}"
         )),
@@ -159,21 +166,21 @@ fn boundary_source(
 fn interrupted_access_unit(
     track: &triergon::mpegts::Track,
     range: std::ops::Range<u64>,
-    cause: &TraceEvent,
+    cause: SourceEventView<'_>,
     work: &mut Totals,
     trace: &mut Option<&mut dyn Write>,
 ) -> Result<(), String> {
     let prefix = [u64::from(track.stream().pid), range.start, range.end];
     match cause {
-        TraceEvent::Diagnostic(fault) => {
+        SourceEventView::Other(TraceEvent::Diagnostic(fault)) => {
             let [pid, source, offset] = fault_fields(fault)?;
             let [track, from, to] = prefix;
             work.record_trace(trace, 12, &[track, from, to, pid, source, offset], &[])
         }
-        TraceEvent::Timeline {
+        SourceEventView::Other(TraceEvent::Timeline {
             program,
             clock_epoch,
-        } => {
+        }) => {
             let [track, from, to] = prefix;
             work.record_trace(
                 trace,
@@ -187,14 +194,14 @@ fn interrupted_access_unit(
 }
 
 fn interrupted_pes(
-    source: &TraceEvent,
-    boundary: &TraceEvent,
+    source: SourceEventView<'_>,
+    boundary: SourceEventView<'_>,
     work: &mut Totals,
     trace: &mut Option<&mut dyn Write>,
 ) -> Result<(), String> {
     let (
-        TraceEvent::Pes(pes),
-        TraceEvent::ProgramMap {
+        SourceEventView::Pes(pes),
+        SourceEventView::ProgramMap {
             map,
             active: true,
             configuration_epoch,
@@ -220,7 +227,7 @@ fn interrupted_pes(
             pes.elementary_offset,
             pes.epochs.configuration,
             pes.epochs.clock,
-            *configuration_epoch,
+            configuration_epoch,
             u64::from(map.pcr_pid),
             u64::from(map.header.version),
         ],

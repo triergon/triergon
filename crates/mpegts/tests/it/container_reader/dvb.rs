@@ -1,11 +1,12 @@
 use super::{
     AccessUnit, Budget, CodecId, Drive, Error, Event, MediaKind, OFF, PID, PROGRAM, Packet,
-    PacketInfo, ReaderEvent, ReaderLimits, Step, TraceEvent, TrackInfo, Transport, WorkBudget,
+    PacketInfo, ReaderEvent, ReaderLimits, Step, TrackInfo, Transport, WorkBudget,
     audio_eof_limits, timestamp,
 };
 use std::sync::atomic::AtomicBool;
 use triergon_core::Bytes;
 use triergon_mpegts::pes::Pes;
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::reader::{DvbSubtitleTailPolicy, DvbSubtitleUnit};
 
 const COMPLETE: &[u8] = include_bytes!("../../data/dvb/dvb-default-clut2.pes-data");
@@ -52,7 +53,7 @@ fn source(packet: &Packet) -> &Pes {
     let [source] = packet.sources() else {
         panic!("expected one PES per segment group");
     };
-    let TraceEvent::Pes(pes) = source.pes.event() else {
+    let SourceEventView::Pes(pes) = source.pes.event() else {
         panic!("missing original PES");
     };
     pes
@@ -62,7 +63,7 @@ fn advance_to_pes(drive: &mut Drive<'_>) {
     loop {
         match drive.next().unwrap() {
             Some(Event::Other(ReaderEvent::Source(event)))
-                if matches!(event.event(), TraceEvent::Pes(_)) =>
+                if matches!(event.event(), SourceEventView::Pes(_)) =>
             {
                 return;
             }

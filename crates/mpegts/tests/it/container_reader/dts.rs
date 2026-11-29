@@ -4,6 +4,7 @@ use super::{
 };
 use triergon_mpegts::compat::dts::UnlabelledCore;
 use triergon_mpegts::compat::pes::PcrPolicy;
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::TraceEvent;
 
 // EN 300 468 G.2, corresponding to a 48 kHz, 512-sample mono core.
@@ -141,7 +142,7 @@ fn compatibility_retains_reserved_pcr_bits_and_rejects_an_invalid_extension() {
                     seen_clock = true;
                 }
                 Event::Other(ReaderEvent::Source(source)) => {
-                    if let TraceEvent::Diagnostic(fault) = source.event() {
+                    if let SourceEventView::Other(TraceEvent::Diagnostic(fault)) = source.event() {
                         assert_eq!(fault.error, Error::Invalid("PCR reserved bits/extension"));
                         seen_fault = true;
                         break;
@@ -455,7 +456,7 @@ fn automatic_core_probe_requires_two_envelopes_and_keeps_source_facts() {
         while let Some(event) = drive.next().unwrap() {
             match event {
                 Event::Other(ReaderEvent::Source(source)) => {
-                    if let TraceEvent::Pes(pes) = source.event() {
+                    if let SourceEventView::Pes(pes) = source.event() {
                         assert_eq!(pes.header.pts_raw33, Some(90_000));
                         assert_eq!(pes.header.dts_raw33, Some(89_000));
                         assert_eq!(pes.payload_len, 2 * FRAME);
@@ -517,7 +518,7 @@ fn automatic_core_probe_refuses_false_positives_and_ambiguous_routes() {
             match event {
                 Event::Packet(_) => panic!("an unsupported stream has no access units"),
                 Event::Other(ReaderEvent::Source(source))
-                    if matches!(source.event(), TraceEvent::Pes(_)) =>
+                    if matches!(source.event(), SourceEventView::Pes(_)) =>
                 {
                     source_pes += 1;
                 }

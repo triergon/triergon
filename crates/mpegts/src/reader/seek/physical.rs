@@ -9,8 +9,10 @@ mod video;
 use super::{Landing, Reader, ReaderEvent, Shared};
 use crate::SourceEpochs;
 use crate::pes::stream_id;
+use crate::psi::PatTable;
 use crate::psi::stream_type;
-use crate::reader::{AccessUnit, Packet, SourceEvent};
+use crate::reader::model::{ProgramMapEvent, SourceEventKind};
+use crate::reader::{AccessUnit, Packet, SourceEvent, SourceEventView};
 use crate::stream::{FIRST_MAP_CONFIGURATION_EPOCH, TraceEvent};
 use crate::transport::carrier::{M2TS_PREFIX_BYTES, M2TS192_BYTES, TS188_BYTES};
 use crate::transport::{ContinuityOutcome, TransportPacket, pid};
@@ -99,8 +101,8 @@ struct Checkpoint {
 pub(super) struct Index {
     source: SourceId,
     length: u64,
-    pat: SourceEvent,
-    map: SourceEvent,
+    pat: Shared<PatTable>,
+    map: Shared<ProgramMapEvent>,
     checkpoints: BudgetVec<Checkpoint>,
 }
 
@@ -116,8 +118,8 @@ pub(super) struct Capture {
     maximum: usize,
     valid: bool,
     carriers: [Option<Carrier>; HISTORY],
-    pat: Option<SourceEvent>,
-    map: Option<SourceEvent>,
+    pat: Option<Shared<PatTable>>,
+    map: Option<Shared<ProgramMapEvent>>,
     checkpoints: BudgetVec<Checkpoint>,
 }
 
@@ -177,50 +179,58 @@ impl Capture {
                 let slot = carrier_slot(self.next, self.width);
                 self.carriers[slot] = Some(carrier);
                 self.next += self.width as u64;
-                if packet.pid != pid::PAT && packet.pid != pid::NULL
-                    && !self.map.as_ref().is_some_and(|map| {
-                        map.map().streams.as_slice()[0].pid == packet.pid
-                    })
-                    && !self.pat.as_ref().is_some_and(|pat| {
-                        matches!(pat.event(), TraceEvent::Pat(table) if table.programs.as_slice()[0].pid == packet.pid)
-                    })
-                { self.valid = false; }
+                if packet.pid != pid::PAT
+                    && packet.pid != pid::NULL
+                    && self
+                        .map
+                        .as_ref()
+                        .is_none_or(|map| map.map.streams.as_slice()[0].pid != packet.pid)
+                    && self
+                        .pat
+                        .as_ref()
+                        .is_none_or(|pat| pat.programs.as_slice()[0].pid != packet.pid)
+                {
+                    self.valid = false;
+                }
             }
             ReaderEvent::Continuity { .. } => (),
-            ReaderEvent::Source(source) => match source.event() {
-                TraceEvent::Pat(table)
+            ReaderEvent::Source(source) => match &source.0 {
+                SourceEventKind::Pat(table)
                     if self.pat.is_none()
                         && table.programs.len() == 1
                         && table.source_sections.len() == 1
                         && !table.programs.as_slice()[0].is_network_pid() =>
                 {
-                    self.pat = Some(source.clone());
+                    self.pat = Some(table.clone());
                 }
-                TraceEvent::ProgramMap {
-                    map,
-                    active: true,
-                    configuration_epoch: FIRST_MAP_CONFIGURATION_EPOCH,
-                } if self.map.is_none()
-                    && map.streams.len() == 1
-                    && matches!(
-                        map.streams.as_slice()[0].stream_type,
-                        stream_type::MPEG1_AUDIO
-                            | stream_type::MPEG2_AUDIO
-                            | stream_type::H264
-                            | stream_type::HEVC
-                    )
-                    && (map.pcr_pid == pid::NULL
-                        || map.pcr_pid == map.streams.as_slice()[0].pid) =>
+                SourceEventKind::ProgramMap(map)
+                    if self.map.is_none()
+                        && map.active
+                        && map.configuration_epoch == FIRST_MAP_CONFIGURATION_EPOCH
+                        && map.map.streams.len() == 1
+                        && matches!(
+                            map.map.streams.as_slice()[0].stream_type,
+                            stream_type::MPEG1_AUDIO
+                                | stream_type::MPEG2_AUDIO
+                                | stream_type::H264
+                                | stream_type::HEVC
+                        )
+                        && (map.map.pcr_pid == pid::NULL
+                            || map.map.pcr_pid == map.map.streams.as_slice()[0].pid) =>
                 {
-                    self.map = Some(source.clone());
+                    self.map = Some(map.clone());
                 }
-                TraceEvent::Pes(_) => self.pes += 1,
-                TraceEvent::Section(section) if section.crc_remainder() == Some(0) => (),
-                TraceEvent::Continuity {
-                    outcome: ContinuityOutcome::Null,
-                    ..
-                }
-                | TraceEvent::Finished => (),
+                SourceEventKind::Pes(packet) if !packet.is_unbounded_adts() => self.pes += 1,
+                SourceEventKind::Other(event) if matches!(&**event, TraceEvent::Section(section) if section.crc_remainder() == Some(0)) =>
+                    {}
+                SourceEventKind::Other(event)
+                    if matches!(
+                        &**event,
+                        TraceEvent::Continuity {
+                            outcome: ContinuityOutcome::Null,
+                            ..
+                        } | TraceEvent::Finished
+                    ) => {}
                 _ => self.valid = false,
             },
             _ => self.valid = false,
@@ -330,12 +340,11 @@ impl Capture {
             && let Some(pmt) = first
                 .checked_sub(self.width as u64)
                 .and_then(|at| self.carrier(at))
-            && let (Some(pat_source), Some(map)) = (&self.pat, &self.map)
-            && let TraceEvent::Pat(table) = pat_source.event()
+            && let (Some(table), Some(map)) = (&self.pat, &self.map)
             && pat.offset + self.width as u64 == pmt.offset
             && pmt.offset + self.width as u64 == first
             && pat.table(0, table.source_sections.as_slice()[0].as_ref())
-            && pmt.table(table.programs.as_slice()[0].pid, map.map().source.as_ref())
+            && pmt.table(table.programs.as_slice()[0].pid, map.map.source.as_ref())
         {
             if self.checkpoints.len() == self.maximum
                 || (self.checkpoints.is_empty()
@@ -481,11 +490,8 @@ impl Direct {
                 self.carriers += 1;
             }
             ReaderEvent::Source(source) => match source.event() {
-                TraceEvent::Pat(table) => {
-                    // A typed PAT with a shared section measured +0.053% at capture and +0.147% at seal.
-                    let TraceEvent::Pat(original) = self.index.pat.event() else {
-                        return crate::refuse(Error::SourceMismatch);
-                    };
+                SourceEventView::Pat(table) => {
+                    let original = &self.index.pat;
                     if self.carriers != 1
                         || table.header != original.header
                         || table.source_sections.as_slice()[0].as_ref()
@@ -493,21 +499,21 @@ impl Direct {
                     {
                         return Err(Error::SourceMismatch);
                     }
-                    *source = self.index.pat.clone();
+                    *source = SourceEvent(SourceEventKind::Pat(self.index.pat.clone()));
                 }
-                TraceEvent::ProgramMap {
+                SourceEventView::ProgramMap {
                     map,
                     active: true,
                     configuration_epoch: FIRST_MAP_CONFIGURATION_EPOCH,
                 } => {
                     if self.carriers != 2
-                        || map.source.as_ref() != self.index.map.map().source.as_ref()
+                        || map.source.as_ref() != self.index.map.map.source.as_ref()
                         || reader.run.lanes.len() != 1
                     {
                         return Err(Error::SourceMismatch);
                     }
                     let checkpoint = &self.index.checkpoints.as_slice()[self.checkpoint];
-                    let pid = self.index.map.map().streams.as_slice()[0].pid;
+                    let pid = self.index.map.map.streams.as_slice()[0].pid;
                     let crate::reader::Transport::Reading {
                         stream: crate::reader::Stream::Open(stream),
                         ..
@@ -525,11 +531,12 @@ impl Direct {
                     reader.run.tracks.as_mut_slice()[0] =
                         reader.run.lanes.as_slice()[0].track.clone();
                     reader.run.map = Some(self.index.map.clone());
-                    reader.run.boundary = Some(self.index.map.clone());
-                    *source = self.index.map.clone();
+                    let map = SourceEvent(SourceEventKind::ProgramMap(self.index.map.clone()));
+                    reader.run.boundary = Some(map.clone());
+                    *source = map;
                     self.restored = true;
                 }
-                TraceEvent::Section(_) | TraceEvent::Pes(_) => (),
+                SourceEventView::Other(TraceEvent::Section(_)) | SourceEventView::Pes(_) => (),
                 _ => return Err(Error::SourceMismatch),
             },
             ReaderEvent::Continuity { .. } => (),

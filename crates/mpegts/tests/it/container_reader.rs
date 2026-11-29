@@ -25,6 +25,7 @@ use triergon_core::{
     WorkBudget,
 };
 use triergon_mpegts::reader::AudioEofPolicy;
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{AccessUnit, Packet, PacketFormat, Reader, ReaderEvent, ReaderLimits};
 
@@ -223,7 +224,7 @@ impl<'a> Drive<'a> {
             match step {
                 Step::Ready(event) => {
                     if let Event::Other(ReaderEvent::Source(source)) = &event
-                        && let TraceEvent::ProgramMap {
+                        && let SourceEventView::ProgramMap {
                             map,
                             active: true,
                             configuration_epoch,
@@ -238,12 +239,12 @@ impl<'a> Drive<'a> {
                                     stream.pid,
                                     self.catalogue_epoch_override
                                         .filter(|_| stream.pid == PID)
-                                        .unwrap_or(*configuration_epoch),
+                                        .unwrap_or(configuration_epoch),
                                 )
                             })
                             .collect();
                     } else if matches!(&event, Event::Other(ReaderEvent::Source(source))
-                        if matches!(source.event(), TraceEvent::Pat(_)))
+                        if matches!(source.event(), SourceEventView::Pat(_)))
                         && self.reader.tracks().is_empty()
                     {
                         self.catalogue.clear();
@@ -338,9 +339,9 @@ fn avc_and_hevc_are_full_source_aus_across_pes_and_carriers() {
                     }
                     Event::Other(ReaderEvent::Transport(_)) => transports += 1,
                     Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                        TraceEvent::Pes(_) => pes_count += 1,
-                        TraceEvent::Finished => finished = true,
-                        TraceEvent::Diagnostic(fault) => {
+                        SourceEventView::Pes(_) => pes_count += 1,
+                        SourceEventView::Other(TraceEvent::Finished) => finished = true,
+                        SourceEventView::Other(TraceEvent::Diagnostic(fault)) => {
                             panic!("unexpected source fault: {fault:?}")
                         }
                         _ => (),
@@ -363,7 +364,7 @@ fn avc_and_hevc_are_full_source_aus_across_pes_and_carriers() {
                 assert_eq!(packet.payload(), &raw[range.clone()]);
                 let mut from_pes = Vec::new();
                 for source in packet.sources() {
-                    let TraceEvent::Pes(pes) = source.pes.event() else {
+                    let SourceEventView::Pes(pes) = source.pes.event() else {
                         unreachable!()
                     };
                     let bytes: Vec<_> = pes.payload().flatten().copied().collect();
@@ -503,7 +504,7 @@ fn complete_carriers_share_only_bounded_input_storage() {
             match reader.step(&mut WorkBudget::new(4096), &OFF).unwrap() {
                 Step::Ready(Event::Packet(packet)) => {
                     assert_eq!(packet.payload(), frame);
-                    let TraceEvent::Pes(pes) = packet.sources()[0].pes.event() else {
+                    let SourceEventView::Pes(pes) = packet.sources()[0].pes.event() else {
                         panic!("expected original PES");
                     };
                     assert!(pes.spans().len() > 1);
@@ -539,7 +540,7 @@ fn audio_anchors_wait_for_the_next_frame_start_and_missing_dts_stays_absent() {
         match drive.next() {
             Ok(Some(Event::Packet(packet))) => packets.push(packet),
             Ok(Some(Event::Other(ReaderEvent::Source(event))))
-                if matches!(event.event(), TraceEvent::Pes(_)) =>
+                if matches!(event.event(), SourceEventView::Pes(_)) =>
             {
                 pressure = Some(drive.pool.reserve(drive.pool.available()).unwrap());
             }
@@ -615,7 +616,7 @@ fn unknown_and_private_carriages_keep_every_source_fact_and_report_a_gap() {
                 gaps += 1;
             }
             Event::Other(ReaderEvent::Source(source))
-                if matches!(source.event(), TraceEvent::Pes(_)) =>
+                if matches!(source.event(), SourceEventView::Pes(_)) =>
             {
                 pes = Some(source);
             }
@@ -631,7 +632,7 @@ fn unknown_and_private_carriages_keep_every_source_fact_and_report_a_gap() {
         (CodecId::Other, &[0x99][..])
     );
     let pes = pes.unwrap();
-    let TraceEvent::Pes(body) = pes.event() else {
+    let SourceEventView::Pes(body) = pes.event() else {
         unreachable!()
     };
     assert_eq!(
@@ -643,7 +644,7 @@ fn unknown_and_private_carriages_keep_every_source_fact_and_report_a_gap() {
     let alias = pes.clone();
     assert_eq!(used, drive.pool.used());
     drive.reader.close();
-    assert!(matches!(alias.event(), TraceEvent::Pes(_)));
+    assert!(matches!(alias.event(), SourceEventView::Pes(_)));
 }
 
 #[test]
@@ -812,7 +813,7 @@ fn audio_eof_reports_only_original_fragments_and_keeps_them_after_reset_and_drop
                                 assert_eq!(packet.dts(), None);
                                 let mut recovered = Vec::new();
                                 for origin in packet.sources() {
-                                    let TraceEvent::Pes(pes) = origin.pes.event() else {
+                                    let SourceEventView::Pes(pes) = origin.pes.event() else {
                                         panic!("original PES missing");
                                     };
                                     let raw: Vec<u8> = pes.payload().flatten().copied().collect();
@@ -822,7 +823,7 @@ fn audio_eof_reports_only_original_fragments_and_keeps_them_after_reset_and_drop
                                 fragment = Some(packet);
                             }
                             Event::Other(ReaderEvent::Source(source)) => {
-                                if let TraceEvent::Pes(pes) = source.event() {
+                                if let SourceEventView::Pes(pes) = source.event() {
                                     source_bytes.extend(pes.payload().flatten().copied());
                                 }
                             }
@@ -874,7 +875,7 @@ fn audio_eof_copy_spans_every_validated_pes_and_uses_each_anchor_once() {
                 }
                 Event::Other(ReaderEvent::IncompleteAudio(packet)) => fragment = Some(packet),
                 Event::Other(ReaderEvent::Source(source)) => {
-                    if let TraceEvent::Pes(pes) = source.event() {
+                    if let SourceEventView::Pes(pes) = source.event() {
                         source_bytes.extend(pes.payload().flatten().copied());
                     }
                 }
@@ -970,7 +971,7 @@ fn audio_eof_default_stays_truncated_and_reporting_retries_after_pressure() {
         loop {
             match drive.next() {
                 Ok(Some(Event::Other(ReaderEvent::Source(source))))
-                    if matches!(source.event(), TraceEvent::Pes(_)) =>
+                    if matches!(source.event(), SourceEventView::Pes(_)) =>
                 {
                     pressure = Some(drive.pool.reserve(drive.pool.available()).unwrap());
                 }
@@ -1126,7 +1127,7 @@ fn audio_eof_reports_each_track_before_finished_and_preserves_retained_fragments
                 fragments.push(packet);
             }
             Event::Other(ReaderEvent::Source(source))
-                if matches!(source.event(), TraceEvent::Finished) =>
+                if matches!(source.event(), SourceEventView::Other(TraceEvent::Finished)) =>
             {
                 assert_eq!(fragments.len(), 2);
                 finished = true;
@@ -1163,7 +1164,10 @@ fn pmt_change_reports_interrupted_bytes_and_publishes_an_atomic_new_catalogue() 
     while let Some(event) = drive.next().unwrap() {
         match event {
             Event::Other(ReaderEvent::Source(source))
-                if matches!(source.event(), TraceEvent::ProgramMap { active: true, .. }) =>
+                if matches!(
+                    source.event(),
+                    SourceEventView::ProgramMap { active: true, .. }
+                ) =>
             {
                 maps += 1;
                 assert_eq!(drive.reader.track_count(), 1);
@@ -1286,13 +1290,13 @@ fn a_pat_route_change_interrupts_pending_audio_and_clears_tracks() {
                     elementary_range,
                     ..
                 }) => {
-                    assert!(matches!(cause.event(), TraceEvent::Pat(_)));
+                    assert!(matches!(cause.event(), SourceEventView::Pat(_)));
                     assert_eq!(elementary_range, 0..7);
                     assert_eq!(drive.reader.tracks().len(), 1);
                     interrupted = true;
                 }
                 Event::Other(ReaderEvent::Source(source))
-                    if matches!(source.event(), TraceEvent::Pat(table)
+                    if matches!(source.event(), SourceEventView::Pat(table)
                         if table.header.version == 1) =>
                 {
                     assert!(interrupted);
@@ -1454,7 +1458,10 @@ fn clock_and_continuity_boundaries_never_flush_an_interrupted_frame_as_complete(
                     interrupted += 1;
                 }
                 Event::Other(ReaderEvent::Source(source))
-                    if matches!(source.event(), TraceEvent::Timeline { .. }) =>
+                    if matches!(
+                        source.event(),
+                        SourceEventView::Other(TraceEvent::Timeline { .. })
+                    ) =>
                 {
                     timeline = true;
                 }
@@ -1522,7 +1529,7 @@ fn quarantined_clock_retains_raw_fields_but_never_uses_a_matching_bound() {
     while let Some(event) = drive.next().unwrap() {
         match event {
             Event::Other(ReaderEvent::Source(source))
-                if matches!(source.event(), TraceEvent::Diagnostic(d)
+                if matches!(source.event(), SourceEventView::Other(TraceEvent::Diagnostic(d))
                 if d.error == Error::Invalid("clock discontinuity before two PCR samples")) =>
             {
                 fault = true;
@@ -1630,14 +1637,14 @@ fn signalled_counter_break_before_eof_interrupts_an_incomplete_avc_au() {
                 assert_eq!(track.stream().pid, PID);
                 assert_eq!(elementary_range, 0..partial.len() as u64);
                 assert!(
-                    matches!(cause.event(), TraceEvent::Continuity { pid, outcome }
+                    matches!(cause.event(), SourceEventView::Other(TraceEvent::Continuity { pid, outcome })
                     if *pid == PID
                         && *outcome == triergon_mpegts::transport::ContinuityOutcome::SignalledDiscontinuity)
                 );
                 assert!(interruption.replace(cause).is_none());
             }
             Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                TraceEvent::Continuity { pid, outcome }
+                SourceEventView::Other(TraceEvent::Continuity { pid, outcome })
                     if *pid == PID
                         && *outcome
                             == triergon_mpegts::transport::ContinuityOutcome::SignalledDiscontinuity =>
@@ -1645,10 +1652,10 @@ fn signalled_counter_break_before_eof_interrupts_an_incomplete_avc_au() {
                     let cause = interruption
                         .as_ref()
                         .expect("interruption before source event");
-                    assert!(std::ptr::eq(cause.event(), source.event()));
+                    assert!(crate::support::same_event(cause.event(), source.event()));
                     counter_break = true;
                 }
-                TraceEvent::Finished => finished = true,
+                SourceEventView::Other(TraceEvent::Finished) => finished = true,
                 _ => (),
             },
             _ => (),
@@ -1728,27 +1735,27 @@ fn pmt_pcr_rebind_interrupts_old_pes_and_admits_a_fresh_pes() {
     while let Some(event) = drive.next().unwrap() {
         match event {
             Event::Other(ReaderEvent::Source(source)) => {
-                if let TraceEvent::ProgramMap {
+                if let SourceEventView::ProgramMap {
                     map,
                     active: true,
                     configuration_epoch,
                 } = source.event()
                 {
                     if map.header.version == 0 {
-                        original_epoch = Some(*configuration_epoch);
+                        original_epoch = Some(configuration_epoch);
                     } else {
                         assert_eq!(map.header.version, 1);
                         assert_eq!(map.pcr_pid, PID + 1);
-                        assert_eq!(*configuration_epoch, 3);
+                        assert_eq!(configuration_epoch, 3);
                         rebound = true;
                     }
-                } else if matches!(source.event(), TraceEvent::Pes(_)) {
+                } else if matches!(source.event(), SourceEventView::Pes(_)) {
                     source_pes.push(source);
                 }
             }
             Event::Other(ReaderEvent::InterruptedPes { source, boundary }) => {
                 assert!(rebound);
-                assert!(matches!(boundary.event(), TraceEvent::ProgramMap {
+                assert!(matches!(boundary.event(), SourceEventView::ProgramMap {
                     map,
                     active: true,
                     configuration_epoch: 3,
@@ -1768,10 +1775,10 @@ fn pmt_pcr_rebind_interrupts_old_pes_and_admits_a_fresh_pes() {
     assert_eq!(original_epoch, Some(2));
     assert_eq!(source_pes.len(), 2);
     let interrupted = interrupted.expect("crossing PES must report the PMT boundary");
-    let TraceEvent::Pes(original) = source_pes[0].event() else {
+    let SourceEventView::Pes(original) = source_pes[0].event() else {
         unreachable!()
     };
-    let TraceEvent::Pes(rejected) = interrupted.event() else {
+    let SourceEventView::Pes(rejected) = interrupted.event() else {
         panic!("interruption must retain the original PES");
     };
     for pes in [original, rejected] {
@@ -1785,7 +1792,7 @@ fn pmt_pcr_rebind_interrupts_old_pes_and_admits_a_fresh_pes() {
         rejected.header_source_ranges.as_slice(),
         original.header_source_ranges.as_slice()
     );
-    let TraceEvent::Pes(fresh) = source_pes[1].event() else {
+    let SourceEventView::Pes(fresh) = source_pes[1].event() else {
         unreachable!()
     };
     assert_eq!(fresh.header.pts_raw33, Some(180_000));
@@ -1841,17 +1848,17 @@ fn pcr_discontinuity_with_pusi_admits_a_fresh_adts_pes_in_the_same_carrier() {
                 assert_eq!(packet.payload_source_offset, header_offset);
             }
             Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                TraceEvent::Timeline {
+                SourceEventView::Other(TraceEvent::Timeline {
                     program,
                     clock_epoch,
-                } => {
+                }) => {
                     assert_eq!(*program, PROGRAM);
                     assert_eq!(*clock_epoch, 1);
                     assert_eq!(pes_count, 0);
                     assert!(!timeline);
                     timeline = true;
                 }
-                TraceEvent::Pes(pes) => {
+                SourceEventView::Pes(pes) => {
                     assert!(timeline);
                     assert_eq!(pes.epochs.clock, 1);
                     assert_eq!(pes.header_source_ranges.as_slice()[0].offset, header_offset);
@@ -1966,7 +1973,7 @@ fn packet_track_selection_keeps_source_events_and_survives_reset() {
                     payloads += 1;
                 }
                 Event::Other(ReaderEvent::Source(event)) => {
-                    if let TraceEvent::Pes(pes) = event.event() {
+                    if let SourceEventView::Pes(pes) = event.event() {
                         source_pids.push(pes.pid);
                     }
                 }

@@ -2,7 +2,7 @@
 mod common;
 
 use std::sync::atomic::AtomicBool;
-use triergon::mpegts::stream::TraceEvent;
+use triergon::mpegts::reader::SourceEventView;
 use triergon::mpegts::{AccessUnit, ReaderEvent};
 use triergon::source::SourceReader;
 use triergon::{
@@ -72,7 +72,7 @@ fn facade_delivers_source_aus_and_every_original_pes_without_decoder_injection()
             }
             Step::Ready(Event::Other(AnyOther::MpegTs(ReaderEvent::Continuity { .. }))) => (),
             Step::Ready(Event::Other(AnyOther::MpegTs(ReaderEvent::Source(source)))) => {
-                if let TraceEvent::Pes(pes) = source.event() {
+                if let SourceEventView::Pes(pes) = source.event() {
                     let target = if pes.header.stream_id == 0xe0 {
                         &mut video_source
                     } else {

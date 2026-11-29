@@ -1,12 +1,11 @@
 //! The reader's step loop: polling the transport and admitting each source event to the lanes.
 use super::lane::{FramedCopy, Lane, LaneStep, NoCause, PesRun, StorageScan};
-use super::model::{ClockContext, Shared};
+use super::model::{ClockContext, PesSource, ProgramMapEvent, Shared, SourceEventKind};
 use super::{
     AccessUnit, EntityTransition, IncompleteVideo, Packet, Reader, ReaderEvent, SourceEvent,
     Stream, Track, Transport, UnframedAudio, seek,
 };
 use crate::clock::ClockKey;
-use crate::compat::adts;
 use crate::psi::stream_type;
 use crate::stream::{CarrierObservation, FaultKind, TraceEvent, TransportStream};
 use crate::transport::ContinuityOutcome;
@@ -53,7 +52,7 @@ pub(super) enum Admission {
         index: usize,
         /// Lanes kept so far; they are moved to the front.
         retained: usize,
-        rebuild: Option<SourceEvent>,
+        rebuild: Option<Shared<ProgramMapEvent>>,
         /// A drained lane holds an unfinished tail that needs a storage audit.
         deferred_fragment: bool,
     },
@@ -64,20 +63,25 @@ pub(super) enum Admission {
         pressure: Backpressure,
     },
     /// Build or reuse the lane of stream `index` of `map`.
-    Build { index: usize, map: SourceEvent },
-    /// Publish an unframed run of lane `index` and restart the lane for a new PES run, then
-    /// feed it the PES.
-    DrainLane(usize),
-    /// Publish an unframed run of lane `index` and restart the lane after a fault on its PID.
-    FaultLane(usize),
+    Build {
+        index: usize,
+        map: Shared<ProgramMapEvent>,
+    },
+    /// Publish an unframed run and restart its lane before a new PES run or after a fault.
+    Restart {
+        index: usize,
+        next: Option<PesSource>,
+    },
     /// Queue the PES for lane `index`.
-    Feed(usize),
+    Feed { index: usize, pes: PesSource },
     /// Audit storage for the unfinished tail of lane `index`, or of a later one.
     Fragments(usize),
     /// Publish the unfinished tail of lane `index`.
     FragmentOutput(usize),
     /// Commit the event and return it; `rebuilt` is the map the lanes were built from.
-    Publish { rebuilt: Option<SourceEvent> },
+    Publish {
+        rebuilt: Option<Shared<ProgramMapEvent>>,
+    },
 }
 
 /// Lane work owed after a source event has been published.
@@ -87,7 +91,7 @@ pub(super) enum LaneWork {
     /// Push the published PES into `lane`.
     Push {
         lane: usize,
-        source: SourceEvent,
+        source: PesSource,
         clock: ClockContext,
     },
     /// Report the lanes from this index on that have no framer for their stream.
@@ -119,7 +123,9 @@ enum Admitted {
     /// The event stays in flight.
     Kept(Flow),
     /// The publish work unit is paid; `rebuilt` is the map the lanes were built from.
-    Publish { rebuilt: Option<SourceEvent> },
+    Publish {
+        rebuilt: Option<Shared<ProgramMapEvent>>,
+    },
 }
 
 /// What one lane step produced.
@@ -138,7 +144,10 @@ enum LaneOutput {
 
 impl Reader {
     fn keeps_lane(&self, index: usize, source: &SourceEvent) -> bool {
-        if !matches!(source.event(), TraceEvent::ProgramMap { active: true, .. }) {
+        let SourceEventKind::ProgramMap(map) = &source.0 else {
+            return false;
+        };
+        if !map.active {
             return false;
         }
         let lane = &self.run.lanes.as_slice()[index];
@@ -149,7 +158,7 @@ impl Reader {
             return false;
         }
         let old = lane.track.program_map();
-        let new = source.map();
+        let new = &map.map;
         if old.pcr_pid != new.pcr_pid || old.header.extension != new.header.extension {
             return false;
         }
@@ -447,9 +456,12 @@ impl Reader {
                 return Ok(Flow::Return(Step::Yield));
             }
             if !Self::is_inline_source(&event) {
-                let charge = match Shared::<TraceEvent>::reserve(&self.session.pool) {
-                    Ok(charge) => charge,
-                    Err(error) => {
+                let source = match SourceEvent::try_share(event, &self.session.pool) {
+                    Ok(source) => source,
+                    Err(triergon_core::Refused {
+                        error,
+                        value: event,
+                    }) => {
                         let error = match &event {
                             // Return the permanent limit directly when a
                             // shared diagnostic would exceed the budget.
@@ -468,7 +480,6 @@ impl Reader {
                         return Err(error);
                     }
                 };
-                let source = SourceEvent(Shared::new(event, charge));
                 // Begin admitting it now unless the loop head would stop first.
                 if cancel.load(Ordering::Relaxed) || work.remaining() == 0 {
                     self.run.flight = InFlight::Source {
@@ -557,7 +568,10 @@ impl Reader {
                 deferred_fragment,
             } => {
                 if *index < self.run.lanes.len() {
-                    if matches!(source.event(), TraceEvent::Finished) {
+                    if matches!(
+                        source.event(),
+                        super::SourceEventView::Other(TraceEvent::Finished)
+                    ) {
                         match self.lane_step(*index, true, work, cancel) {
                             Ok(LaneOutput::Ready(step)) => return keep(Flow::Return(step)),
                             Ok(LaneOutput::Deferred) => *deferred_fragment = true,
@@ -589,7 +603,10 @@ impl Reader {
                     *index += 1;
                     return keep(Flow::Continue);
                 }
-                if matches!(source.event(), TraceEvent::Finished) {
+                if matches!(
+                    source.event(),
+                    super::SourceEventView::Other(TraceEvent::Finished)
+                ) {
                     if *deferred_fragment {
                         // No transport or framer can produce more bytes.
                         // Release opaque parser storage before auditing
@@ -626,7 +643,7 @@ impl Reader {
                 return yielded();
             }
             Admission::Build { index, map } => {
-                if *index < map.map().streams.len() {
+                if *index < map.map.streams.len() {
                     if !work.try_charge(1) {
                         return yielded();
                     }
@@ -640,9 +657,8 @@ impl Reader {
                     };
                 }
             }
-            Admission::DrainLane(index) | Admission::FaultLane(index) => {
+            Admission::Restart { index, next } => {
                 let index = *index;
-                let fault = matches!(step, Admission::FaultLane(_));
                 if self.ends_unframed_run(index, source) {
                     return self.publish_unframed_run(index, source, work, cancel);
                 }
@@ -650,10 +666,9 @@ impl Reader {
                     return yielded();
                 }
                 let interrupted = self.restart_lane(index, source)?;
-                *step = if fault {
-                    Admission::Publish { rebuilt: None }
-                } else {
-                    Admission::Feed(index)
+                *step = match next.take() {
+                    Some(pes) => Admission::Feed { index, pes },
+                    None => Admission::Publish { rebuilt: None },
                 };
                 if let Some(event) = interrupted {
                     return ready(event);
@@ -681,18 +696,18 @@ impl Reader {
                 }
                 *step = Admission::Fragments(*index + 1);
             }
-            Admission::Feed(_) | Admission::Publish { .. } => (),
+            Admission::Feed { .. } | Admission::Publish { .. } => (),
         }
         // Source admission can advance through queueing and publication
         // under the same grant. Each phase remains resumable.
-        if let Admission::Feed(index) = *step {
+        if let Admission::Feed { index, pes } = step {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
             if !work.try_charge(1) {
                 return yielded();
             }
-            self.feed(index, source)?;
+            self.feed(*index, pes)?;
             *step = Admission::Publish { rebuilt: None };
         }
         if let Admission::Publish { rebuilt } = step {
@@ -727,85 +742,94 @@ impl Reader {
                 .iter()
                 .position(|lane| lane.track.stream().pid == pid)
         };
-        let next = match source.event() {
-            TraceEvent::Pat(table) => {
-                self.run.tsid = Some(table.header.extension);
-                if self.run.map.is_some()
-                    && !self.stream().is_some_and(TransportStream::has_active_map)
+        let fault_lane = |index| Admission::Restart { index, next: None };
+        let next =
+            match &source.0 {
+                SourceEventKind::Pat(table) => {
+                    self.run.tsid = Some(table.header.extension);
+                    if self.run.map.is_some()
+                        && !self.stream().is_some_and(TransportStream::has_active_map)
+                    {
+                        drain(None)
+                    } else {
+                        publish
+                    }
+                }
+                SourceEventKind::ProgramMap(map)
+                    if map.active
+                        && self.run.map.as_ref().is_none_or(|old| {
+                            old.configuration_epoch != map.configuration_epoch
+                        }) =>
                 {
-                    drain(None)
-                } else {
-                    publish
+                    drain(Some(map.clone()))
                 }
-            }
-            TraceEvent::ProgramMap {
-                active: true,
-                configuration_epoch,
-                ..
-            } if self.run.map.as_ref().is_none_or(|map| {
-                !matches!(map.event(), TraceEvent::ProgramMap { configuration_epoch: old, .. }
-                    if old == configuration_epoch)
-            }) =>
-            {
-                drain(Some(source.clone()))
-            }
-            TraceEvent::Discontinuity { .. } | TraceEvent::Finished => drain(None),
-            TraceEvent::Timeline { .. } => drain(self.run.map.clone()),
-            TraceEvent::Continuity {
-                pid,
-                outcome: ContinuityOutcome::SignalledDiscontinuity,
-            } => lane_of(self, *pid).map_or(publish, Admission::FaultLane),
-            TraceEvent::Pes(pes) | TraceEvent::UnboundedAdtsPes(adts::UnboundedPes(pes)) => {
-                let Some(index) = lane_of(self, pes.pid) else {
-                    return (publish, None);
-                };
-                let lane = &mut self.run.lanes.as_mut_slice()[index];
-                if let PesRun::BeforeBoundary(start) = lane.run {
-                    lane.run = PesRun::Idle;
-                    if let Some(boundary) = &self.run.boundary
-                        && pes
-                            .header_source_ranges
-                            .as_slice()
-                            .first()
-                            .is_some_and(|range| {
-                                range.entity == start.source && range.offset == start.offset
-                            })
-                    {
-                        let event = ReaderEvent::InterruptedPes {
-                            source: source.clone(),
-                            boundary: boundary.clone(),
-                        };
-                        return (publish, Some(event));
+                SourceEventKind::Pes(packet) => {
+                    let pes = packet.pes();
+                    let Some(index) = lane_of(self, pes.pid) else {
+                        return (publish, None);
+                    };
+                    let lane = &mut self.run.lanes.as_mut_slice()[index];
+                    if let PesRun::BeforeBoundary(start) = lane.run {
+                        lane.run = PesRun::Idle;
+                        if let Some(boundary) = &self.run.boundary
+                            && pes
+                                .header_source_ranges
+                                .as_slice()
+                                .first()
+                                .is_some_and(|range| {
+                                    range.entity == start.source && range.offset == start.offset
+                                })
+                        {
+                            let event = ReaderEvent::InterruptedPes {
+                                source: source.clone(),
+                                boundary: boundary.clone(),
+                            };
+                            return (publish, Some(event));
+                        }
+                    }
+                    match lane.run {
+                        PesRun::Active(epochs, byte_run)
+                            if epochs != pes.epochs || byte_run != pes.byte_run_epoch =>
+                        {
+                            Admission::Restart {
+                                index,
+                                next: Some(packet.clone()),
+                            }
+                        }
+                        _ => Admission::Feed {
+                            index,
+                            pes: packet.clone(),
+                        },
                     }
                 }
-                match lane.run {
-                    PesRun::Active(epochs, byte_run)
-                        if epochs != pes.epochs || byte_run != pes.byte_run_epoch =>
+                SourceEventKind::Other(other) => match &**other {
+                    TraceEvent::Discontinuity { .. } | TraceEvent::Finished => drain(None),
+                    TraceEvent::Timeline { .. } => drain(self.run.map.clone()),
+                    TraceEvent::Continuity {
+                        pid,
+                        outcome: ContinuityOutcome::SignalledDiscontinuity,
+                    } => lane_of(self, *pid).map_or(publish, fault_lane),
+                    TraceEvent::Diagnostic(fault)
+                        if matches!(
+                            fault.kind,
+                            FaultKind::Pes | FaultKind::Continuity | FaultKind::Transport
+                        ) =>
                     {
-                        Admission::DrainLane(index)
+                        if let Some(index) = fault.pid.and_then(|pid| lane_of(self, pid)) {
+                            fault_lane(index)
+                        } else if fault.pid.is_none() {
+                            drain(self.run.map.clone())
+                        } else {
+                            publish
+                        }
                     }
-                    _ => Admission::Feed(index),
-                }
-            }
-            TraceEvent::Diagnostic(fault)
-                if matches!(
-                    fault.kind,
-                    FaultKind::Pes | FaultKind::Continuity | FaultKind::Transport
-                ) =>
-            {
-                if let Some(index) = fault.pid.and_then(|pid| lane_of(self, pid)) {
-                    Admission::FaultLane(index)
-                } else if fault.pid.is_none() {
-                    drain(self.run.map.clone())
-                } else {
-                    publish
-                }
-            }
-            TraceEvent::Diagnostic(fault) if fault.kind == FaultKind::Program => {
-                drain(self.run.map.clone())
-            }
-            _ => publish,
-        };
+                    TraceEvent::Diagnostic(fault) if fault.kind == FaultKind::Program => {
+                        drain(self.run.map.clone())
+                    }
+                    _ => publish,
+                },
+                SourceEventKind::ProgramMap(_) => publish,
+            };
         (next, None)
     }
 
@@ -833,8 +857,8 @@ impl Reader {
 
     /// Builds or reuses the lane of stream `index` of the new program map.
     #[inline(never)]
-    fn build_lane(&mut self, index: usize, source: &SourceEvent) -> Result<()> {
-        let map = source.map();
+    fn build_lane(&mut self, index: usize, source: &Shared<ProgramMapEvent>) -> Result<()> {
+        let map = &source.map;
         self.run
             .lanes
             .try_reserve_exact(map.streams.len() - self.run.lanes.len())?;
@@ -937,7 +961,10 @@ impl Reader {
     #[inline(never)]
     fn ends_unframed_run(&self, index: usize, cause: &SourceEvent) -> bool {
         self.run.lanes.as_slice()[index].holds_unframed_run()
-            && !matches!(cause.event(), TraceEvent::Discontinuity { .. })
+            && !matches!(
+                cause.event(),
+                super::SourceEventView::Other(TraceEvent::Discontinuity { .. })
+            )
             && !self.keeps_lane(index, cause)
     }
 
@@ -1073,7 +1100,7 @@ impl Reader {
     }
 
     /// Queues the PES of `source` for lane `index` with its clock.
-    fn feed(&mut self, index: usize, source: &SourceEvent) -> Result<()> {
+    fn feed(&mut self, index: usize, source: &PesSource) -> Result<()> {
         let pes = source.pes();
         let track = &self.run.lanes.as_slice()[index].track;
         let key = ClockKey {
@@ -1103,7 +1130,7 @@ impl Reader {
     fn publish(
         &mut self,
         source: SourceEvent,
-        rebuilt: Option<SourceEvent>,
+        rebuilt: Option<Shared<ProgramMapEvent>>,
         seeking: bool,
     ) -> Flow {
         if let Some(map) = rebuilt {
@@ -1114,18 +1141,20 @@ impl Reader {
             );
         }
         match source.event() {
-            TraceEvent::Pat(_) if !self.stream().is_some_and(TransportStream::has_active_map) => {
+            super::SourceEventView::Pat(_)
+                if !self.stream().is_some_and(TransportStream::has_active_map) =>
+            {
                 self.run.map = None;
                 self.run.tracks.clear();
                 self.run.boundary = None;
             }
-            TraceEvent::Discontinuity { .. } => {
+            super::SourceEventView::Other(TraceEvent::Discontinuity { .. }) => {
                 self.run.map = None;
                 self.run.tracks.clear();
                 self.run.tsid = None;
                 self.run.boundary = None;
             }
-            TraceEvent::Finished => {
+            super::SourceEventView::Other(TraceEvent::Finished) => {
                 if let super::Ending::Ended(at) = self.run.ending {
                     self.run.ending = super::Ending::Finished(at);
                 }

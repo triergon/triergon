@@ -1,6 +1,7 @@
 use super::*;
 use crate::support::seek_options;
 use std::num::NonZeroUsize;
+use triergon_mpegts::reader::SourceEventView;
 
 // Author the syntax fields, including each length immediately before its payload.
 fn envelope(count: u8, payloads: &[&[u8]]) -> Vec<u8> {
@@ -153,10 +154,10 @@ fn check_split_suffixes(inherited: bool) {
                         for (actual, expected) in packet.sources().iter().zip(expected.sources()) {
                             assert_eq!(actual.payload_range, expected.payload_range);
                             assert_eq!(actual.elementary_range, expected.elementary_range);
-                            let TraceEvent::Pes(a) = actual.pes.event() else {
+                            let SourceEventView::Pes(a) = actual.pes.event() else {
                                 panic!("PES source");
                             };
-                            let TraceEvent::Pes(b) = expected.pes.event() else {
+                            let SourceEventView::Pes(b) = expected.pes.event() else {
                                 panic!("PES source");
                             };
                             assert_eq!(
@@ -275,7 +276,7 @@ fn entity_packet(packet: &Packet) -> EntityPacket {
             .sources()
             .iter()
             .map(|source| {
-                let TraceEvent::Pes(pes) = source.pes.event() else {
+                let SourceEventView::Pes(pes) = source.pes.event() else {
                     panic!("PES source")
                 };
                 EntityPacketSource {

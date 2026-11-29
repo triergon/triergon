@@ -162,7 +162,10 @@ impl Proof {
         self.route = None;
     }
 
-    pub(super) fn matches(&self, event: &TraceEvent) -> bool {
+    pub(super) fn matches(&self, event: crate::reader::SourceEventView<'_>) -> bool {
+        let crate::reader::SourceEventView::Other(event) = event else {
+            return false;
+        };
         self.route
             .as_ref()
             .is_some_and(|route| route.matches(event))
@@ -204,7 +207,9 @@ impl Proof {
         let ReaderEvent::Source(source) = &job.event else {
             return Err(UNOBSERVED);
         };
-        let event = source.event();
+        let crate::reader::SourceEventView::Other(event) = source.event() else {
+            return Err(UNOBSERVED);
+        };
         let run = route.run.as_mut().ok_or(UNOBSERVED)?;
         if matches!(event, TraceEvent::Timeline { .. }) {
             run.observer.confirm_source_timeline(event, context)?;
@@ -239,8 +244,9 @@ impl Proof {
         let ReaderEvent::Source(source_event) = event else {
             return Ok(Effect::Forward);
         };
+        use crate::reader::SourceEventView::{Other, Pat, ProgramMap};
         match source_event.event() {
-            TraceEvent::Pat(pat) => {
+            Pat(pat) => {
                 let program = match pat.programs.as_slice() {
                     [one] if !one.is_network_pid() => Some(one.program_number),
                     [one, other] if one.is_network_pid() != other.is_network_pid() => {
@@ -255,7 +261,7 @@ impl Proof {
                 self.program =
                     program.filter(|p| limits.program.is_none_or(|selected| selected == *p));
             }
-            TraceEvent::ProgramMap {
+            ProgramMap {
                 map, active: true, ..
             } => {
                 let [stream] = map.streams.as_slice() else {
@@ -291,7 +297,7 @@ impl Proof {
                     ending: false,
                 });
             }
-            TraceEvent::Diagnostic(_) => self.disable(),
+            Other(TraceEvent::Diagnostic(_)) => self.disable(),
             _ => (),
         }
         Ok(Effect::Forward)
@@ -405,8 +411,9 @@ impl Route {
         if self.token != input.token() || input.source() != self.scope.entity {
             return Err(UNOBSERVED);
         }
+        use crate::reader::SourceEventView::{Other, Pat, ProgramMap};
         if let ReaderEvent::Source(event) = event
-            && matches!(event.event(), TraceEvent::Finished)
+            && matches!(event.event(), Other(TraceEvent::Finished))
         {
             if self.unresolved_diagnostic() {
                 return Err(UNOBSERVED);
@@ -437,6 +444,13 @@ impl Route {
             }
             _ => return Err(UNOBSERVED),
         };
+        let Other(event) = event else {
+            return if matches!(event, Pat(_) | ProgramMap { active: true, .. }) {
+                Err(UNOBSERVED)
+            } else {
+                Ok(Effect::Forward)
+            };
+        };
         match event {
             TraceEvent::Continuity { pid, outcome } if *pid == self.scope.pid => {
                 let diagnostic = match outcome {
@@ -461,9 +475,7 @@ impl Route {
                 self.activate(input, limits)?;
                 return Ok(Effect::Evidence(context));
             }
-            TraceEvent::Pat(_)
-            | TraceEvent::ProgramMap { active: true, .. }
-            | TraceEvent::Diagnostic(_)
+            TraceEvent::Diagnostic(_)
             | TraceEvent::Timeline { .. }
             | TraceEvent::Discontinuity { .. } => return Err(UNOBSERVED),
             _ => (),

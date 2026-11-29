@@ -4,6 +4,7 @@ use crate::support::crc;
 use std::{path::PathBuf, sync::atomic::AtomicBool};
 use triergon_core::container::{CodecId, Event, TrackInfo};
 use triergon_core::{Budget, Bytes, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget};
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::{Reader, ReaderEvent, ReaderLimits, stream::TraceEvent};
 
 fn original(name: &str, hash: &str) -> Vec<u8> {
@@ -66,10 +67,10 @@ fn read(bytes: &[u8], program: Option<u16>, chunk: usize, grant: u64) -> Vec<Str
                 break;
             }
             Step::Ready(Event::Other(ReaderEvent::Source(source))) => match source.event() {
-                TraceEvent::Pat(table) => {
+                SourceEventView::Pat(table) => {
                     facts.push(format!("pat {:?}", table.programs.as_slice()));
                 }
-                TraceEvent::ProgramMap {
+                SourceEventView::ProgramMap {
                     map,
                     active,
                     configuration_epoch,
@@ -102,7 +103,7 @@ fn read(bytes: &[u8], program: Option<u16>, chunk: usize, grant: u64) -> Vec<Str
                         .join(", ");
                     facts.push(format!("tracks [{tracks}]"));
                 }
-                TraceEvent::Pes(pes) => {
+                SourceEventView::Pes(pes) => {
                     let header = pes
                         .header_source_ranges
                         .as_slice()
@@ -144,11 +145,11 @@ fn read(bytes: &[u8], program: Option<u16>, chunk: usize, grant: u64) -> Vec<Str
                         sha256::hex(&payload)
                     ));
                 }
-                TraceEvent::Diagnostic(fault) => facts.push(format!(
+                SourceEventView::Other(TraceEvent::Diagnostic(fault)) => facts.push(format!(
                     "fault {:?} {:?} {} {:?}",
                     fault.kind, fault.pid, fault.location.offset, fault.error
                 )),
-                TraceEvent::Finished => facts.push("finished".into()),
+                SourceEventView::Other(TraceEvent::Finished) => facts.push("finished".into()),
                 _ => {}
             },
             Step::Ready(Event::Other(ReaderEvent::Transport(packet))) => {

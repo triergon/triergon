@@ -149,6 +149,10 @@ impl Pes {
     pub fn spans(&self) -> &[PesSpan] {
         self.spans.as_slice()
     }
+    pub(crate) fn is_unbounded_adts(&self) -> bool {
+        self.header.declared_packet_length == 0 && stream_id::AUDIO.contains(&self.header.stream_id)
+    }
+
     pub(crate) fn table_storage(&self) -> Result<usize> {
         crate::table_storage(&self.spans)?
             .checked_add(crate::table_storage(&self.header_source_ranges)?)
@@ -167,13 +171,14 @@ impl Pes {
 }
 
 /// Original header, bytes and source ranges of a length-zero ADTS PES.
-#[derive(Debug)]
-pub struct UnboundedPes(pub(crate) Pes);
+/// Source events own the PES, and source views borrow it.
+#[derive(Clone, Copy, Debug)]
+pub struct UnboundedPes<P = Pes>(pub(crate) P);
 
-impl UnboundedPes {
+impl<P: std::borrow::Borrow<Pes>> UnboundedPes<P> {
     /// The assembled PES: original header, payload spans and source ranges.
     pub fn pes(&self) -> &Pes {
-        &self.0
+        self.0.borrow()
     }
 
     /// The specification error a strict reader reports for this PES.

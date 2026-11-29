@@ -12,12 +12,12 @@ use lane::{Lane, StorageScan};
 pub use limits::{
     AudioEofPolicy, DvbSubtitleTailPolicy, ReaderLimits, UnframedAudioPolicy, UnframedVideo,
 };
-use model::Shared;
 pub use model::{
     Ac3AccessUnit, AccessUnit, DtsAudioFrame, DtsExtensionFrame, DvbSubtitleUnit, IncompleteVideo,
     LatmPes, LoasFrame, MpegAudioFrame, MpegPictureCoding, MpegVideoPicture, Packet, PacketClock,
-    PayloadSource, ReaderEvent, SourceEvent, Track, UnframedAudio,
+    PayloadSource, PesSource, ReaderEvent, SourceEvent, SourceEventView, Track, UnframedAudio,
 };
+use model::{ProgramMapEvent, Shared};
 pub use seek::{SeekEntity, SeekOptions};
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{ContainerReader, Event, ReaderStep, SeekRequest, TrackId};
@@ -116,7 +116,7 @@ struct ReaderRun {
     lanes: BudgetVec<Lane>,
     tracks: BudgetVec<Track>,
     staged_tracks: BudgetVec<Track>,
-    map: Option<SourceEvent>,
+    map: Option<Shared<ProgramMapEvent>>,
     flight: InFlight,
     lane_work: LaneWork,
     tsid: Option<u16>,

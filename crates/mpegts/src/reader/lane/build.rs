@@ -335,10 +335,7 @@ impl Lane {
                         pes: piece.source.clone(),
                     },
                 )?;
-                build.recovered_adts_bytes |= matches!(
-                    piece.source.event(),
-                    crate::stream::TraceEvent::UnboundedAdtsPes(_)
-                );
+                build.recovered_adts_bytes |= piece.source.is_unbounded_adts();
             }
             if piece.range.start <= anchor_offset && piece.serial > build.last_anchor {
                 let pes = piece.source.pes();
@@ -418,12 +415,10 @@ impl Lane {
             .map_err(|_| Error::Overflow)?;
         let build = self.finish_build(consumed_end);
         let recovered_adts = build.recovered_adts_bytes
-            || build.clock.as_ref().is_some_and(|clock| {
-                matches!(
-                    clock.pes.event(),
-                    crate::stream::TraceEvent::UnboundedAdtsPes(_)
-                )
-            });
+            || build
+                .clock
+                .as_ref()
+                .is_some_and(|clock| clock.pes.is_unbounded_adts());
         let track = self.track.clone();
         let origins = build.origins;
         match build.unit {

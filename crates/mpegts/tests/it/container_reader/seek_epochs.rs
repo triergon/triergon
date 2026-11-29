@@ -3,6 +3,7 @@ use super::*;
 use crate::support::seek_options;
 use std::num::NonZeroUsize;
 use std::ops::Range;
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::{SourceEpochs, SourceRange};
 
 const NO_ENTRY: Error = Error::Unsupported(
@@ -160,7 +161,7 @@ fn codec_changing_epoch_matches_the_original_carrier_suffix() {
                 received.push(snapshot(&packet));
             }
             Step::Ready(Event::Other(ReaderEvent::Source(source))) => {
-                if let TraceEvent::ProgramMap {
+                if let SourceEventView::ProgramMap {
                     map, active: true, ..
                 } = source.event()
                 {
@@ -222,7 +223,7 @@ fn snapshot(packet: &Packet) -> Snapshot {
             .sources()
             .iter()
             .map(|source| {
-                let TraceEvent::Pes(pes) = source.pes.event() else {
+                let SourceEventView::Pes(pes) = source.pes.event() else {
                     panic!("missing original PES");
                 };
                 Origin {
@@ -365,10 +366,12 @@ fn clock_and_configuration_selection_preserves_the_exact_decode_suffix() {
                             received.push(snapshot(&packet));
                         }
                         Event::Other(ReaderEvent::Source(source)) => match source.event() {
-                            TraceEvent::ProgramMap {
+                            SourceEventView::ProgramMap {
                                 map, active: true, ..
                             } => map_version = Some(map.header.version),
-                            TraceEvent::Timeline { clock_epoch, .. } => timeline = *clock_epoch,
+                            SourceEventView::Other(TraceEvent::Timeline {
+                                clock_epoch, ..
+                            }) => timeline = *clock_epoch,
                             _ => (),
                         },
                         Event::Other(_) => (),

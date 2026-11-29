@@ -4,7 +4,7 @@
 
 mod continuity;
 
-use crate::reader::{EntityTransition, UnframedVideo};
+use crate::reader::{EntityTransition, SourceEventView, UnframedVideo};
 use crate::stream::{CarrierObservation, TraceEvent};
 use crate::{Packet, Reader, ReaderEvent, ReaderLimits, Track};
 use continuity::{EofStep, Proof, SourceJob};
@@ -232,8 +232,8 @@ impl ContinuityReader {
                     if let ReaderEvent::Source(source) = &event
                         && matches!(
                             source.event(),
-                            TraceEvent::ProgramMap { active: true, .. }
-                                | TraceEvent::Discontinuity { .. }
+                            SourceEventView::ProgramMap { active: true, .. }
+                                | SourceEventView::Other(TraceEvent::Discontinuity { .. })
                         )
                     {
                         self.pending = Some(SourceJob::new(event.clone(), true));

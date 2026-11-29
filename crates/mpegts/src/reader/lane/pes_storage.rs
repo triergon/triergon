@@ -1,9 +1,8 @@
 //! Shared lower bound for materializing a validated PES-backed unit.
 use super::{Piece, table_storage};
 use crate::pes::Pes;
-use crate::reader::PayloadSource;
 use crate::reader::model::{PacketData, Shared};
-use crate::stream::TraceEvent;
+use crate::reader::{PayloadSource, PesSource};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, WorkBudget};
 
@@ -20,7 +19,7 @@ impl Storage {
         let minimum = Budget::control_storage_bytes()
             .checked_add(table_storage(pieces)?)
             .and_then(|n| n.checked_add(pes.table_storage().ok()?))
-            .and_then(|n| n.checked_add(Shared::<TraceEvent>::allocation_bytes().ok()?))
+            .and_then(|n| n.checked_add(PesSource::allocation_bytes().ok()?))
             .and_then(|n| n.checked_add(Shared::<PacketData>::allocation_bytes().ok()?))
             .and_then(|n| n.checked_add(size_of::<PayloadSource>()))
             .and_then(|n| match copy {
@@ -107,7 +106,7 @@ mod tests {
         drop(assembler);
 
         let projected = pool.used()
-            + Shared::<TraceEvent>::allocation_bytes().unwrap()
+            + PesSource::allocation_bytes().unwrap()
             + Shared::<PacketData>::allocation_bytes().unwrap()
             + size_of::<PayloadSource>();
         let mut storage = Storage::new(&pes, &BudgetVec::new(&pool), None).unwrap();

@@ -438,6 +438,11 @@ packets emitted from then on carry it. One in a carrier that continues a PES ret
 `Unsupported` (a PES does not span a change of time base); inside a
 `TransportFaultRecovery` every clock boundary waits for `confirm_source_timeline`.
 
+A shared source event lends a `SourceEventView`, preserving its PAT, program map,
+validated PES or reported length-zero ADTS classification. Packet payload and
+clock provenance use `PesSource` and borrow their original packet with `pes()`.
+This shares the original charged storage even after reset.
+
 ## Errors
 
 - **Assemblers.** The standalone section and PES assemblers keep a fault sticky until

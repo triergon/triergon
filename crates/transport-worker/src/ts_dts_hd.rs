@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::container::{Event, PacketInfo};
 use triergon_core::{Budget, Error, InputWindow, Step, WorkBudget};
 use triergon_harness_protocol::digest::{fold, fold_bytes, signed};
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::stream::TraceEvent;
 use triergon_mpegts::{AccessUnit, Packet, Reader, ReaderEvent, ReaderLimits};
 
@@ -19,11 +20,7 @@ fn packet(out: &mut Totals, packet: &Packet, carrier: usize, trace: bool) -> Res
     let [source] = packet.sources() else {
         return Err("DTS-HD access unit must belong to one aligned finite PES".into());
     };
-    let pes = source
-        .pes
-        .event()
-        .pes_source()
-        .ok_or("missing source PES")?;
+    let pes = source.pes.pes();
     let first = pes
         .header_source_ranges
         .as_slice()
@@ -94,7 +91,7 @@ fn operation(pool: &Budget, input: &Request, trace: bool) -> Result<Totals> {
                 packet(&mut out, &unit, input.format.bytes(), trace)?;
             }
             Step::Ready(Event::Other(ReaderEvent::Source(source))) => {
-                if let TraceEvent::Diagnostic(fault) = source.event() {
+                if let SourceEventView::Other(TraceEvent::Diagnostic(fault)) = source.event() {
                     return Err(format!("source diagnostic: {fault:?}").into());
                 }
             }

@@ -111,3 +111,19 @@ pub fn drain<T>(
     }
     panic!("assembly did not drain within the fixture's work limit");
 }
+
+/// Whether two source views borrow the same original event allocation.
+pub fn same_event(
+    left: triergon_mpegts::reader::SourceEventView<'_>,
+    right: triergon_mpegts::reader::SourceEventView<'_>,
+) -> bool {
+    use triergon_mpegts::reader::SourceEventView::*;
+    match (left, right) {
+        (Pat(left), Pat(right)) => std::ptr::eq(left, right),
+        (ProgramMap { map: left, .. }, ProgramMap { map: right, .. }) => std::ptr::eq(left, right),
+        (Pes(left), Pes(right)) => std::ptr::eq(left, right),
+        (UnboundedAdtsPes(left), UnboundedAdtsPes(right)) => std::ptr::eq(left.pes(), right.pes()),
+        (Other(left), Other(right)) => std::ptr::eq(left, right),
+        _ => false,
+    }
+}

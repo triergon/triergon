@@ -1,5 +1,6 @@
-use super::{AccessUnit, Drive, Error, Event, PacketFormat, PacketInfo, ReaderLimits, TraceEvent};
+use super::{AccessUnit, Drive, Error, Event, PacketFormat, PacketInfo, ReaderLimits};
 use triergon_mpegts::reader::MpegPictureCoding;
+use triergon_mpegts::reader::SourceEventView;
 
 const TS1: &[u8] =
     include_bytes!("../../../../../harness/features/mpegts-mpeg-video/inputs/mpeg1-ts188-25.ts");
@@ -51,7 +52,7 @@ fn mpeg_video_original_pictures_headers_clocks_and_pes_scopes() {
                     let [origin] = packet.sources() else {
                         panic!("one original PES");
                     };
-                    let TraceEvent::Pes(pes) = origin.pes.event() else {
+                    let SourceEventView::Pes(pes) = origin.pes.event() else {
                         panic!("source PES");
                     };
                     assert!(pes.header.data_alignment_indicator);
@@ -145,7 +146,7 @@ fn mpeg_video_requires_sequence_end_and_single_span_and_preserves_absent_clocks(
             let AccessUnit::MpegVideo(unit) = packet.access_unit() else {
                 panic!("MPEG picture");
             };
-            let TraceEvent::Pes(pes) = packet.sources()[0].pes.event() else {
+            let SourceEventView::Pes(pes) = packet.sources()[0].pes.event() else {
                 panic!("source PES");
             };
             assert!(
@@ -198,7 +199,7 @@ fn mpeg2_predictive_types_keep_decode_order_clocks_and_sync_flags() {
                         triergon_core::container::RandomAccess::Sync
                     } else { triergon_core::container::RandomAccess::NotSync });
                     let [origin] = packet.sources() else { panic!("one source"); };
-                    let TraceEvent::Pes(pes) = origin.pes.event() else { panic!("PES"); };
+                    let SourceEventView::Pes(pes) = origin.pes.event() else { panic!("PES"); };
                     assert_eq!(packet.payload(), pes.spans()[0].as_ref());
                     assert!(unit.bytes().shares_storage_with(pes.spans()[0].backing_bytes()));
                     assert_eq!(packet.elementary_range().start, end);
@@ -342,7 +343,7 @@ fn mpeg_video_every_carrier_split_preserves_picture_and_physical_ranges() {
                                 panic!("one PES");
                             };
                             assert_eq!(origin.payload_range, 0..body.len());
-                            let TraceEvent::Pes(pes) = origin.pes.event() else {
+                            let SourceEventView::Pes(pes) = origin.pes.event() else {
                                 panic!("PES");
                             };
                             assert_eq!(pes.spans().len(), 2);
@@ -414,7 +415,7 @@ fn mpeg_video_authored_split_controls_keep_exact_clocks_through_eof() {
                     };
                     assert_eq!(unit.mpeg2, mpeg2);
                     assert_eq!(unit.temporal_reference, count as u16);
-                    let TraceEvent::Pes(pes) = packet.sources()[0].pes.event() else {
+                    let SourceEventView::Pes(pes) = packet.sources()[0].pes.event() else {
                         panic!("PES");
                     };
                     assert_eq!(pes.spans().len(), 2);
@@ -434,7 +435,7 @@ fn advance_to_split_pes(drive: &mut Drive<'_>) {
     loop {
         match drive.next().unwrap() {
             Some(Event::Other(super::ReaderEvent::Source(source)))
-                if matches!(source.event(), TraceEvent::Pes(_)) =>
+                if matches!(source.event(), SourceEventView::Pes(_)) =>
             {
                 return;
             }

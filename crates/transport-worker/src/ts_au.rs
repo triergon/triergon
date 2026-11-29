@@ -26,6 +26,7 @@ use triergon_mpegts::compat::input::PositionBasis;
 use triergon_mpegts::compat::input::{InputBootstrap, InputStep};
 use triergon_mpegts::compat::latm;
 use triergon_mpegts::compat::pes::DemuxClock;
+use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::reader::{
     AudioEofPolicy, DvbSubtitleTailPolicy, EntityTransition, IncompleteVideo, PacketClock,
     PayloadSource, UnframedAudio,
@@ -356,14 +357,7 @@ fn fold_packet<Policy: Observation>(
         }
         (Payload::PreservedPes(packet), _) => Some(&packet.pes().header),
         (_, Some(anchor)) if anchor.quarantined => return Err("unresolved source clock".into()),
-        (_, Some(anchor)) => Some(
-            &anchor
-                .pes
-                .event()
-                .pes_source()
-                .ok_or("packet clock has no PES")?
-                .header,
-        ),
+        (_, Some(anchor)) => Some(&anchor.pes.pes().header),
         (_, None) => None,
     };
     let time = clock
@@ -379,17 +373,11 @@ fn fold_packet<Policy: Observation>(
             position: source,
         } => {
             let first = sources.first().ok_or("packet has no source PES")?;
-            let pes = first
-                .pes
-                .event()
-                .pes_source()
-                .ok_or("packet payload has no PES")?;
+            let pes = first.pes.pes();
             let position_pes = match source {
                 PositionSource::AlignedPayload => (first.payload_range.start == 0).then_some(pes),
                 PositionSource::FirstPes => Some(pes),
-                PositionSource::ClockAnchor => packet
-                    .clock
-                    .and_then(|clock| clock.pes.event().pes_source()),
+                PositionSource::ClockAnchor => packet.clock.map(|clock| clock.pes.pes()),
             };
             (pes, position_pes, bytes.len())
         }
@@ -514,7 +502,9 @@ fn replay_of_ended_run(event: &ReaderEvent) -> Option<au_recovery::Trigger> {
         _ => None,
     }?;
     match ended_by.event() {
-        TraceEvent::Diagnostic(fault) => au_recovery::Trigger::from_fault(fault),
+        SourceEventView::Other(TraceEvent::Diagnostic(fault)) => {
+            au_recovery::Trigger::from_fault(fault)
+        }
         _ => None,
     }
 }
@@ -727,7 +717,8 @@ fn operation<Policy: Observation>(
                 if deferred_continuity.is_none() {
                     let mut original = std::mem::take(&mut totals);
                     if let ReaderEvent::Source(source) = &event
-                        && let TraceEvent::Diagnostic(fault) = source.event()
+                        && let SourceEventView::Other(TraceEvent::Diagnostic(fault)) =
+                            source.event()
                     {
                         original
                             .refusal
@@ -756,7 +747,7 @@ fn operation<Policy: Observation>(
                     continue;
                 }
                 match source.event() {
-                    TraceEvent::Diagnostic(fault) => {
+                    SourceEventView::Other(TraceEvent::Diagnostic(fault)) => {
                         let startup_pointer = single_entity
                             && !observed_media
                             && tracks.is_empty()
@@ -796,7 +787,7 @@ fn operation<Policy: Observation>(
                         }
                         return Ok(totals);
                     }
-                    TraceEvent::ProgramMap {
+                    SourceEventView::ProgramMap {
                         map, active: true, ..
                     } => {
                         for stream in map.streams.as_slice() {
@@ -813,7 +804,7 @@ fn operation<Policy: Observation>(
                             }
                         }
                     }
-                    TraceEvent::Discontinuity { .. } => {
+                    SourceEventView::Other(TraceEvent::Discontinuity { .. }) => {
                         // The parser drops the frame still waiting for lookahead.
                         for track in tracks.as_mut_slice() {
                             track.pending_ac3 = None;
@@ -826,7 +817,10 @@ fn operation<Policy: Observation>(
             Step::Ready(Event::Other(ContinuityEvent::Source(ReaderEvent::Interrupted {
                 cause,
                 ..
-            }))) if matches!(cause.event(), TraceEvent::Discontinuity { .. }) => (),
+            }))) if matches!(
+                cause.event(),
+                SourceEventView::Other(TraceEvent::Discontinuity { .. })
+            ) => {}
             Step::Ready(Event::Other(ContinuityEvent::Source(event))) => {
                 if let Some(original) = deferred_continuity {
                     return Ok(original);
@@ -852,7 +846,7 @@ fn operation<Policy: Observation>(
                             && totals.packets == 0 =>
                     {
                         match cause.event() {
-                            TraceEvent::Diagnostic(fault) => {
+                            SourceEventView::Other(TraceEvent::Diagnostic(fault)) => {
                                 au_recovery::Trigger::from_fault(fault)
                             }
                             _ => None,

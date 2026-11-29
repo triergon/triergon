@@ -1,6 +1,6 @@
 //! The events a transport stream returns.
 use crate::SourceEpochs;
-use crate::pes::{Pes, UnboundedPes, stream_id};
+use crate::pes::{Pes, UnboundedPes};
 use crate::psi::{PatTable, ProgramMap, Section};
 use crate::transport::carrier::TransportObservation;
 use crate::transport::{ContinuityOutcome, NullCarrierRun, TransportPacket};
@@ -138,10 +138,8 @@ impl TraceEvent {
         }
     }
 
-    pub(super) fn from_assembled_pes(pes: Pes) -> Self {
-        if pes.header.declared_packet_length == 0
-            && stream_id::AUDIO.contains(&pes.header.stream_id)
-        {
+    pub(crate) fn from_assembled_pes(pes: Pes) -> Self {
+        if pes.is_unbounded_adts() {
             Self::UnboundedAdtsPes(UnboundedPes(pes))
         } else {
             Self::Pes(pes)

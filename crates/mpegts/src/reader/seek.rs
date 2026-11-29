@@ -377,13 +377,14 @@ impl Seeking {
         matches!(self.phase, Phase::Scan(_)).then_some(self.request.track)
     }
 
-    pub(super) fn publishes_source(&self, event: &TraceEvent) -> bool {
+    pub(super) fn publishes_source(&self, event: super::SourceEventView<'_>) -> bool {
+        use super::SourceEventView::{Other, Pat, ProgramMap};
         matches!(self.phase, Phase::Replay { .. })
-            && (matches!(event, TraceEvent::Pat(_) | TraceEvent::ProgramMap { .. })
+            && (matches!(event, Pat(_) | ProgramMap { .. })
                 || (self.selected_epochs.is_some()
                     && matches!(
                         event,
-                        TraceEvent::Timeline { .. } | TraceEvent::Discontinuity { .. }
+                        Other(TraceEvent::Timeline { .. } | TraceEvent::Discontinuity { .. })
                     )))
     }
 

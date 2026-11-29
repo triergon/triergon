@@ -3,6 +3,7 @@ use super::*;
 use crate::sha256;
 use crate::support::seek_options;
 use std::num::NonZeroUsize;
+use triergon_mpegts::reader::{PesSource, SourceEventView};
 
 #[derive(Debug)]
 struct SeekResult {
@@ -231,11 +232,9 @@ fn same_packets(actual: &[Packet], expected: &[Packet]) {
     }
 }
 
-fn same_pes(
-    actual: &triergon_mpegts::reader::SourceEvent,
-    expected: &triergon_mpegts::reader::SourceEvent,
-) {
-    let (TraceEvent::Pes(actual), TraceEvent::Pes(expected)) = (actual.event(), expected.event())
+fn same_pes(actual: &PesSource, expected: &PesSource) {
+    let (SourceEventView::Pes(actual), SourceEventView::Pes(expected)) =
+        (actual.event(), expected.event())
     else {
         panic!("expected original PES");
     };
@@ -391,7 +390,7 @@ fn tracked_xll_inputs_preserve_both_landings_policies_and_indexed_suffixes() {
             } else {
                 assert!(matches!(packet.access_unit(), AccessUnit::DtsExtension(_)));
             }
-            let TraceEvent::Pes(pes) = packet.sources()[0].pes.event() else {
+            let SourceEventView::Pes(pes) = packet.sources()[0].pes.event() else {
                 panic!("expected source PES");
             };
             assert!(pes.header.data_alignment_indicator);

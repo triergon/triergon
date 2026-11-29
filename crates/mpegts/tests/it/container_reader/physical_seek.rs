@@ -5,6 +5,7 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 use triergon_core::container::{SeekMethod, SeekPolicy, SeekRequest};
 use triergon_mpegts::clock::{SourceClockAnchor, SourceClockSample, SourceTimePolicy};
+use triergon_mpegts::reader::SourceEventView;
 
 #[path = "physical_seek_video.rs"]
 mod video;
@@ -177,7 +178,7 @@ fn facts(packet: &Packet) -> String {
         .sources()
         .iter()
         .map(|origin| {
-            let TraceEvent::Pes(pes) = origin.pes.event() else {
+            let SourceEventView::Pes(pes) = origin.pes.event() else {
                 panic!("source PES")
             };
             (
