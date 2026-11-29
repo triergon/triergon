@@ -884,6 +884,7 @@ impl Operation {
                     }
                     scan.phase = ScanPhase::Land;
                 }
+                // Forwarding the remaining steps directly drops one of 204 trained media symbols.
                 Step::Ready(Event::Envelope(event)) => {
                     return Ok(Some(Step::Ready(Event::Envelope(event))));
                 }
