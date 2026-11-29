@@ -1275,117 +1275,8 @@ impl Stream {
             }
             match &mut self.state {
                 State::Envelope => {
-                    if stop.is_some_and(|stop| self.position() >= stop) {
-                        return Ok(Step::End(self.envelope.location()));
-                    }
-                    if let Some(allowance) = self.scan {
-                        self.envelope.set_scan_remaining(allowance.left);
-                    }
-                    let before = self.envelope.position();
-                    // A scan with a stop offset needs the header boundary to
-                    // check whether the whole block fits before that offset.
-                    let admit = match (stop, scan_prefix, self.scan) {
-                        (None, true, _) => Admit::ScanSimpleBlocks,
-                        (None, false, None) => Admit::OrdinaryBlocks,
-                        _ => Admit::Pause,
-                    };
-                    let progress = self
-                        .envelope
-                        .step_typed_compact_after_input_health(admit, work, cancel);
-                    if let Err(error) = self.record_demux_read(before) {
-                        self.envelope.discard_compact_leaf();
-                        return Err(error);
-                    }
-                    let progress = progress?;
-                    if scan_prefix
-                        && matches!(progress, EnvelopeProgress::Step(ParseStep::Yield))
-                        && let Some(header) = self.envelope.scan_prefix_header()
-                    {
-                        let context = ScanContext {
-                            configuration: self.configuration.as_ref(),
-                            pool: &self.pool,
-                            source: self.envelope.request().source,
-                            generation: self.envelope.generation(),
-                            cluster_ticks: self.cluster_time,
-                            scale: self.scale,
-                        };
-                        self.state = State::ScanSimple(ScanSimple::new(header, &context));
-                        continue;
-                    }
-                    match progress {
-                        // Non-metadata leaves have no lookup or reservation:
-                        // the Admit unit and decision apply here directly, and
-                        // only an unpaid unit leaves the Admission state behind.
-                        EnvelopeProgress::Header(header) if !is_segment_metadata(header.id) => {
-                            if !work.try_charge(1) {
-                                self.state = State::Admission(Admission {
-                                    header,
-                                    phase: AdmitPhase::Admit { maximum: None },
-                                    catalogue: CataloguePrepareJob::new(),
-                                });
-                                return Ok(Step::Yield);
-                            }
-                            self.envelope.admit_typed_leaf(header, None, false)?;
-                            if scan_prefix && scan_prefix_allowed(&header, stop) {
-                                self.envelope.arm_scan_prefix(header)?;
-                            }
-                        }
-                        EnvelopeProgress::Header(header) => {
-                            self.state = State::Admission(Admission {
-                                header,
-                                phase: AdmitPhase::Lookup { at: 0 },
-                                catalogue: CataloguePrepareJob::new(),
-                            });
-                        }
-                        EnvelopeProgress::Step(ParseStep::Event(event)) => match event {
-                            CompactElementEvent::Start(header) => {
-                                if header.id == SEGMENT {
-                                    self.segment_data = header.data;
-                                    self.segment_end = header
-                                        .size
-                                        .map(|size| {
-                                            header.data.checked_add(size).ok_or(Error::Overflow)
-                                        })
-                                        .transpose()?;
-                                }
-                                if header.id == CLUSTER {
-                                    self.cluster_time = None;
-                                }
-                                return Ok(Step::Ready(D::envelope(ElementEvent::Start(header))?));
-                            }
-                            CompactElementEvent::End {
-                                id,
-                                offset,
-                                generation,
-                            } => {
-                                if id == CLUSTER {
-                                    self.cluster_time = None;
-                                }
-                                return Ok(Step::Ready(D::envelope(ElementEvent::End {
-                                    id,
-                                    offset,
-                                    generation,
-                                })?));
-                            }
-                            CompactElementEvent::Skipped(header) => {
-                                return Ok(Step::Ready(D::envelope(ElementEvent::Skipped(
-                                    header,
-                                ))?));
-                            }
-                            CompactElementEvent::Leaf(header) => {
-                                let data = self.envelope.take_compact_leaf(header)?;
-                                self.start_leaf_projected::<D>(header, data)?;
-                            }
-                        },
-                        EnvelopeProgress::Step(other) => {
-                            if matches!(other, ParseStep::Finished)
-                                && stop.is_none()
-                                && let Some(step) = self.step_fallbacks::<D>(true, work, cancel)?
-                            {
-                                return Ok(step);
-                            }
-                            return self.stalled(other);
-                        }
+                    if let Some(step) = self.step_envelope::<D>(work, cancel, stop, scan_prefix)? {
+                        return Ok(step);
                     }
                 }
                 State::Admission(_) => {
@@ -1549,6 +1440,127 @@ impl Stream {
                 }
             }
         }
+    }
+
+    #[inline]
+    fn step_envelope<D: PacketProjection>(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+        stop: Option<u64>,
+        scan_prefix: bool,
+    ) -> Result<Option<Step<D::Event, Backpressure>>> {
+        if stop.is_some_and(|stop| self.position() >= stop) {
+            return Ok(Some(Step::End(self.envelope.location())));
+        }
+        if let Some(allowance) = self.scan {
+            self.envelope.set_scan_remaining(allowance.left);
+        }
+        let before = self.envelope.position();
+        // A scan with a stop offset needs the header boundary to
+        // check whether the whole block fits before that offset.
+        let admit = match (stop, scan_prefix, self.scan) {
+            (None, true, _) => Admit::ScanSimpleBlocks,
+            (None, false, None) => Admit::OrdinaryBlocks,
+            _ => Admit::Pause,
+        };
+        let progress = self
+            .envelope
+            .step_typed_compact_after_input_health(admit, work, cancel);
+        if let Err(error) = self.record_demux_read(before) {
+            self.envelope.discard_compact_leaf();
+            return Err(error);
+        }
+        let progress = progress?;
+        if scan_prefix
+            && matches!(progress, EnvelopeProgress::Step(ParseStep::Yield))
+            && let Some(header) = self.envelope.scan_prefix_header()
+        {
+            let context = ScanContext {
+                configuration: self.configuration.as_ref(),
+                pool: &self.pool,
+                source: self.envelope.request().source,
+                generation: self.envelope.generation(),
+                cluster_ticks: self.cluster_time,
+                scale: self.scale,
+            };
+            self.state = State::ScanSimple(ScanSimple::new(header, &context));
+            return Ok(None);
+        }
+        match progress {
+            // Non-metadata leaves have no lookup or reservation:
+            // the Admit unit and decision apply here directly, and
+            // only an unpaid unit leaves the Admission state behind.
+            EnvelopeProgress::Header(header) if !is_segment_metadata(header.id) => {
+                if !work.try_charge(1) {
+                    self.state = State::Admission(Admission {
+                        header,
+                        phase: AdmitPhase::Admit { maximum: None },
+                        catalogue: CataloguePrepareJob::new(),
+                    });
+                    return Ok(Some(Step::Yield));
+                }
+                self.envelope.admit_typed_leaf(header, None, false)?;
+                if scan_prefix && scan_prefix_allowed(&header, stop) {
+                    self.envelope.arm_scan_prefix(header)?;
+                }
+            }
+            EnvelopeProgress::Header(header) => {
+                self.state = State::Admission(Admission {
+                    header,
+                    phase: AdmitPhase::Lookup { at: 0 },
+                    catalogue: CataloguePrepareJob::new(),
+                });
+            }
+            EnvelopeProgress::Step(ParseStep::Event(event)) => match event {
+                CompactElementEvent::Start(header) => {
+                    if header.id == SEGMENT {
+                        self.segment_data = header.data;
+                        self.segment_end = header
+                            .size
+                            .map(|size| header.data.checked_add(size).ok_or(Error::Overflow))
+                            .transpose()?;
+                    }
+                    if header.id == CLUSTER {
+                        self.cluster_time = None;
+                    }
+                    return Ok(Some(Step::Ready(D::envelope(ElementEvent::Start(header))?)));
+                }
+                CompactElementEvent::End {
+                    id,
+                    offset,
+                    generation,
+                } => {
+                    if id == CLUSTER {
+                        self.cluster_time = None;
+                    }
+                    return Ok(Some(Step::Ready(D::envelope(ElementEvent::End {
+                        id,
+                        offset,
+                        generation,
+                    })?)));
+                }
+                CompactElementEvent::Skipped(header) => {
+                    return Ok(Some(Step::Ready(D::envelope(ElementEvent::Skipped(
+                        header,
+                    ))?)));
+                }
+                CompactElementEvent::Leaf(header) => {
+                    let data = self.envelope.take_compact_leaf(header)?;
+                    self.start_leaf_projected::<D>(header, data)?;
+                }
+            },
+            EnvelopeProgress::Step(other) => {
+                if matches!(other, ParseStep::Finished)
+                    && stop.is_none()
+                    && let Some(step) = self.step_fallbacks::<D>(true, work, cancel)?
+                {
+                    return Ok(Some(step));
+                }
+                return self.stalled(other).map(Some);
+            }
+        }
+        Ok(None)
     }
 
     // The three metadata seams below are compiled into the demux step. Opening a
