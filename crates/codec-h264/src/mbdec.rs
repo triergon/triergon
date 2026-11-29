@@ -81,6 +81,21 @@ impl MbData {
             qp_delta: 0,
         }
     }
+
+    /// Clears the syntax that skipped and coded macroblocks both set.
+    #[inline(always)]
+    fn start(&mut self, kind: Kind) {
+        self.kind = kind;
+        self.cbp = 0;
+        self.t8x8 = false;
+        self.blk = 0;
+        self.b8 = 0;
+        self.total = [0; 24];
+        self.cbf = CodedBlocks::default();
+        self.ref_idx = [[-1; 4]; 2];
+        self.mvd = [[[0; 2]; 16]; 2];
+        self.part_pred = [PartPrediction::Direct; 4];
+    }
 }
 
 /// Map mb_type in a slice of type `st` to kind and partition predictions (Tables 7-11, 7-13
@@ -581,18 +596,9 @@ impl SliceDecoder<'_> {
     pub(crate) fn decode_coded_mb<E: Entropy>(&mut self, e: &mut E) -> Result<(), SliceError> {
         let st = self.s.sh.slice_type;
         let mb = &mut self.mb;
-        mb.kind = Kind::None;
-        mb.cbp = 0;
-        mb.t8x8 = false;
+        mb.start(Kind::None);
         mb.chroma_mode = 0;
-        mb.blk = 0;
-        mb.b8 = 0;
-        mb.total = [0; 24];
-        mb.cbf = CodedBlocks::default();
         mb.qp_delta = 0;
-        mb.ref_idx = [[-1; 4]; 2];
-        mb.mvd = [[[0; 2]; 16]; 2];
-        mb.part_pred = [PartPrediction::Direct; 4];
         mb.modes = [2; 16];
         mb.rem = [None; 16];
         let mb_type = e.mb_type(self)?;
@@ -1222,17 +1228,7 @@ impl SliceDecoder<'_> {
         let cur = self.cur;
         let is_b = self.s.sh.slice_type == SliceType::B;
         let kind = if is_b { Kind::BSkip } else { Kind::PSkip };
-        let mb = &mut self.mb;
-        mb.kind = kind;
-        mb.cbp = 0;
-        mb.t8x8 = false;
-        mb.blk = 0;
-        mb.b8 = 0;
-        mb.total = [0; 24];
-        mb.cbf = CodedBlocks::default();
-        mb.ref_idx = [[-1; 4]; 2];
-        mb.mvd = [[[0; 2]; 16]; 2];
-        mb.part_pred = [PartPrediction::Direct; 4];
+        self.mb.start(kind);
         self.geom = self.geom_of(cur);
         self.prev_qp_delta_nz = false;
         let qp = self.qp;
