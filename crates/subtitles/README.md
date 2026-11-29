@@ -112,6 +112,8 @@ another charset is FFmpeg's `sub_charenc` case: each cue's text converts on its 
 `charset::CharsetJob` and the receiver repertoire, so a cue the charset refuses has no
 text and the others keep theirs.
 
+SubRip documents without cues need no cue storage.
+
 **Comparison-only projections.** The non-default `reference-trace` feature adds
 `reference_trace`: the text `carriage` session that reproduces FFmpeg's demuxer
 packets. Its `Limits` bounds use `max_*` names. A sample requires room for

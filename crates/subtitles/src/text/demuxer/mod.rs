@@ -298,6 +298,10 @@ impl Reader {
                             break;
                         }
                     }
+                    if self.entries.entries.is_empty() {
+                        self.phase = Phase::Finished;
+                        continue;
+                    }
                     if let Phase::SubRip(_, parser) =
                         std::mem::replace(&mut self.phase, Phase::Sort { paid: 0 })
                     {

@@ -254,6 +254,25 @@ fn a_cue_that_repeats_the_one_before_is_dropped() {
 }
 
 #[test]
+fn a_subrip_document_without_cues_needs_no_output_storage() {
+    let pool = Budget::new(1 << 20).unwrap();
+    let content = Bytes::copy_from_slice(&pool, b"ignored preamble").unwrap();
+    let mut reader = document::Reader::new(
+        &pool,
+        content,
+        document::Syntax::SubRip,
+        document::Limits::default(),
+    )
+    .unwrap();
+    let hold = pool.reserve(pool.available()).unwrap();
+    assert!(matches!(
+        reader.poll(&mut WorkBudget::new(24), &AtomicBool::new(false)),
+        Ok(document::Status::End)
+    ));
+    drop(hold);
+}
+
+#[test]
 fn reader_limits_cancellation_and_zero_work() {
     let pool = Budget::new(1 << 20).unwrap();
     let source =
