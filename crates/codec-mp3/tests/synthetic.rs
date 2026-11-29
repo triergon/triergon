@@ -38,8 +38,12 @@ fn one_pair(backstep: u8) -> Vec<u8> {
 #[test]
 fn layer_iii_positive_pair_matches_known_pcm() {
     let mut decoder = Decoder::new();
-    let mut out = AudioFrame::default();
+    let mut out = AudioFrame {
+        sample_format: triergon_codec::SampleFormat::S32,
+        ..AudioFrame::default()
+    };
     decoder.decode(&one_pair(0), &mut out).unwrap();
+    assert_eq!(out.sample_format, triergon_codec::SampleFormat::Float);
     assert_eq!(out.samples_per_channel, 576);
     // Float PCM for the authored bitstream, before any container trim.
     for (index, expected) in [

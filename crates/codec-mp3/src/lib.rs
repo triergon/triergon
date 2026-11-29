@@ -17,6 +17,7 @@ mod synthesis;
 
 pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
 
+use triergon_codec::SampleFormat;
 use triergon_codec::{AudioDecoder, Charged, Concealment, Decoded, Reservation};
 use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegLayer};
 
@@ -148,6 +149,7 @@ impl Decoder {
             ChannelLayout::STEREO
         };
         out.samples_per_channel = samples;
+        out.sample_format = SampleFormat::Float;
         let planes = &mut out.planes;
         let mut concealment = Concealment::default();
         if header.crc {
