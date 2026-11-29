@@ -110,6 +110,9 @@ channel elements and unchecked CRCs across the raw blocks of an ADTS access unit
 - `Decoder::decode_info` reports skipped or missing SBR, PS fallback, missing
   channel elements and unchecked checksums in the last successful access unit.
   It combines conditions from every raw data block. A refusal or `reset` clears it.
+- A protected ADTS header's byte count includes its CRC and the declared
+  position fields for blocks after the first. An ADTS length that cannot hold
+  these fields is refused before the decoder applies the header.
 - Storage that depends on the stream is charged to the decoder's budget before it is
   allocated. In-band reconfiguration (a PCE, a CPE in a mono stream, the start of SBR or
   PS, a coupling channel) builds its whole state, and the larger frame it needs, first.

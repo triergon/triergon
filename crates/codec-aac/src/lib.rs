@@ -368,18 +368,12 @@ fn decode_adts(
         h.channel_config,
         decoder::FixedLayout::Adts(core.policy),
     )?;
-    let mut header_bytes = 7;
     if !h.protection_absent {
         core.decode_info.insert(DecodeInfo::CHECKSUM_UNVERIFIED);
-        // raw_data_block_position[1..N] (16 bits each) and crc_check (16 bits).
-        header_bytes += 2 * (usize::from(h.raw_data_blocks) - 1) + 2;
-    }
-    if h.frame_length < header_bytes {
-        return Err(DecodeError::Invalid("ADTS frame length"));
     }
     decode_blocks::<AdtsBlock>(
         core,
-        &au[header_bytes..h.frame_length],
+        &au[h.header_len()..h.frame_length],
         h.raw_data_blocks,
         !h.protection_absent && h.raw_data_blocks > 1,
         out,

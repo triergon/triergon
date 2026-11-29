@@ -25,9 +25,14 @@ pub struct AdtsHeader {
 }
 
 impl AdtsHeader {
-    /// Header size in bytes (7, or 9 with CRC).
+    /// Bytes before the first raw block: seven bytes, plus two per block when the
+    /// header carries its CRC and the positions of the blocks after the first.
     pub fn header_len(&self) -> usize {
-        if self.protection_absent { 7 } else { 9 }
+        if self.protection_absent {
+            7
+        } else {
+            7 + 2 * usize::from(self.raw_data_blocks)
+        }
     }
 
     /// Parse the 7-byte fixed and variable header at the start of `b`.
@@ -71,10 +76,10 @@ impl AdtsHeader {
 /// A final frame that runs past the end is returned for truncation reporting.
 pub fn find_frame(data: &[u8], from: usize) -> Option<(usize, AdtsHeader)> {
     let mut i = from;
-    while i + 7 <= data.len() {
+    while let Some(rest) = data.get(i..).filter(|rest| rest.len() >= 7) {
         if data[i] == 0xff
             && (data[i + 1] & 0xf6) == 0xf0
-            && let Ok(h) = AdtsHeader::parse(&data[i..])
+            && let Ok(h) = AdtsHeader::parse(rest)
         {
             let end = i + h.frame_length;
             if h.sf_index < 13 && end <= data.len() {
@@ -99,7 +104,19 @@ pub fn find_frame(data: &[u8], from: usize) -> Option<(usize, AdtsHeader)> {
 
 #[cfg(test)]
 mod tests {
-    use super::find_frame;
+    use super::{AdtsHeader, DecodeError, find_frame};
+
+    #[test]
+    fn protected_headers_include_the_block_positions() {
+        let mut prefix = [0xff, 0xf0, 0x50, 0x40, 0x01, 0x3f, 0xfd];
+        assert_eq!(
+            AdtsHeader::parse(&prefix),
+            Err(DecodeError::Invalid("ADTS frame length"))
+        );
+        prefix[5] = 0x7f;
+        assert_eq!(AdtsHeader::parse(&prefix).unwrap().header_len(), 11);
+        assert!(find_frame(&prefix, usize::MAX).is_none());
+    }
 
     #[test]
     fn finds_the_final_frame_before_an_ape_tag() {
