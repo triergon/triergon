@@ -114,13 +114,12 @@ impl Q15Matrix {
     /// For 5.1, 5.1(side) and 7.1 the reference gives the centre what remains of the
     /// row's rounded sum once the other gains are rounded (observed at the default
     /// levels: 9597 rather than 9598 for 5.1, 7424 rather than 7423 for 7.1).
-    fn with_levels(speakers: &[Speaker], levels: DownmixLevels) -> Self {
+    fn quantize(matrix: StereoMatrix, speakers: &[Speaker]) -> Self {
         use Speaker::{
             BackLeft, BackRight, FrontCenter, FrontLeft, FrontRight, LowFrequency, SideLeft,
             SideRight,
         };
         const CENTRE: usize = 2;
-        let matrix = StereoMatrix::with_levels(speakers, levels);
         let mut gains: Vec<[i32; 2]> = matrix
             .gains
             .iter()
@@ -168,7 +167,7 @@ impl Mixer {
         let matrix = StereoMatrix::with_levels(layout.speakers(), levels);
         // A 16-bit stereo pair passes through exactly on either path.
         if format == SampleFormat::S16 && !matrix.is_identity_stereo() {
-            Mixer::Q15(Q15Matrix::with_levels(layout.speakers(), levels))
+            Mixer::Q15(Q15Matrix::quantize(matrix, layout.speakers()))
         } else {
             Mixer::Float(matrix)
         }
@@ -479,7 +478,7 @@ mod tests {
     }
 
     fn q15(speakers: &[Speaker]) -> Q15Matrix {
-        Q15Matrix::with_levels(speakers, DownmixLevels::default())
+        Q15Matrix::quantize(for_layout(speakers), speakers)
     }
 
     fn left(m: &Q15Matrix) -> Vec<i32> {
