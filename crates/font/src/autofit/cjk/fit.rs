@@ -5,7 +5,7 @@
 
 use super::super::hints::{
     Dimension, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PixelDelta, PointFlags,
-    balance_three_stems,
+    balance_three_stems, place_blue,
 };
 use super::{Axis, Metrics, analysis};
 use crate::fixed::wrap32::{abs, mul_div, wrap};
@@ -165,26 +165,10 @@ impl Fitter<'_> {
     fn align_blues(&mut self) -> bool {
         let mut anchored = false;
         for e in (0..self.edges.len()).map(EdgeId) {
-            if self.edges[e].flags.contains(EdgeFlags::DONE) {
-                continue;
-            }
-            let mut link = self.edges[e].link;
-            let (blued, blue) = if let Some(blue) = self.edges[e].blue_edge {
-                (e, blue)
-            } else if let Some((l, blue)) =
-                link.and_then(|l| self.edges[l].blue_edge.map(|b| (l, b)))
-            {
-                // The other edge of the stem is in a zone.
-                link = Some(e);
-                (l, blue)
-            } else {
+            let Some((blued, opposite)) = place_blue::<false>(&mut self.edges, e) else {
                 continue;
             };
-            self.edges[blued].pos = blue;
-            self.edges[blued].flags.insert(EdgeFlags::DONE);
-            if let Some(other) = link
-                && self.edges[other].blue_edge.is_none()
-            {
+            if let Some(other) = opposite {
                 self.align_linked(blued, other);
                 self.edges[other].flags.insert(EdgeFlags::DONE);
             }

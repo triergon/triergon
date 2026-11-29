@@ -320,6 +320,42 @@ type Segments = Records<BudgetVec<Segment>, SegmentId>;
 pub(super) type SegmentSlice<'a> = Records<&'a [Segment], SegmentId>;
 pub(super) type SegmentSliceMut<'a> = Records<&'a mut [Segment], SegmentId>;
 
+/// Fits a blue edge, returning its opposite edge when that edge still
+/// needs to follow the stem width.
+#[inline]
+pub(super) fn place_blue<const LATIN: bool>(
+    edges: &mut EdgeSlice<'_>,
+    edge: EdgeId,
+) -> Option<(EdgeId, Option<EdgeId>)> {
+    if edges[edge].flags.contains(EdgeFlags::DONE) {
+        return None;
+    }
+    let link = edges[edge].link;
+    if LATIN
+        && let Some(link) = link
+        && edges[edge].blue_edge.is_some()
+        && edges[link].blue_edge.is_some()
+    {
+        // Of two blue edges, a neutral edge yields to its partner.
+        let neutral = [link, edge]
+            .into_iter()
+            .find(|&id| edges[id].flags.contains(EdgeFlags::NEUTRAL));
+        if let Some(id) = neutral {
+            edges[id].blue_edge = None;
+            edges[id].flags.remove(EdgeFlags::NEUTRAL);
+        }
+    }
+    let (blued, blue, opposite) = if let Some(blue) = edges[edge].blue_edge {
+        (edge, blue, link)
+    } else {
+        let link = link?;
+        (link, edges[link].blue_edge?, Some(edge))
+    };
+    edges[blued].pos = blue;
+    edges[blued].flags.insert(EdgeFlags::DONE);
+    Some((blued, opposite.filter(|&id| edges[id].blue_edge.is_none())))
+}
+
 /// Keeps the three vertical stems of an m evenly spaced when they began that
 /// way. CJK requires adjacent linked edges and measures spacing in 32 bits.
 #[inline]

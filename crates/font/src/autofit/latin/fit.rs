@@ -7,7 +7,7 @@
 
 use super::super::hints::{
     Dimension, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PixelDelta, Point, SegmentSlice,
-    balance_three_stems,
+    balance_three_stems, place_blue,
 };
 use super::super::style::CoverageEntry;
 use super::super::tables::{SCRIPTS, STYLES};
@@ -233,40 +233,10 @@ impl Fitter<'_> {
     #[inline]
     fn align_blues(&mut self, anchor: &mut Option<EdgeId>) {
         for e in (0..self.edges.len()).map(EdgeId) {
-            if self.edges[e].flags.contains(EdgeFlags::DONE) {
-                continue;
-            }
-            let mut link = self.edges[e].link;
-            // A stem with a neutral and another blue zone keeps the other;
-            // with two neutral ones, the first.
-            if let Some(l) = link
-                && self.edges[e].blue_edge.is_some()
-                && self.edges[l].blue_edge.is_some()
-            {
-                if self.edges[l].flags.contains(EdgeFlags::NEUTRAL) {
-                    self.edges[l].blue_edge = None;
-                    self.edges[l].flags.remove(EdgeFlags::NEUTRAL);
-                } else if self.edges[e].flags.contains(EdgeFlags::NEUTRAL) {
-                    self.edges[e].blue_edge = None;
-                    self.edges[e].flags.remove(EdgeFlags::NEUTRAL);
-                }
-            }
-            let (blued, blue) = if let Some(blue) = self.edges[e].blue_edge {
-                (e, blue)
-            } else if let Some((l, blue)) =
-                link.and_then(|l| self.edges[l].blue_edge.map(|b| (l, b)))
-            {
-                // The other edge of the stem is in a zone.
-                link = Some(e);
-                (l, blue)
-            } else {
+            let Some((blued, opposite)) = place_blue::<true>(&mut self.edges, e) else {
                 continue;
             };
-            self.edges[blued].pos = blue;
-            self.edges[blued].flags.insert(EdgeFlags::DONE);
-            if let Some(other) = link
-                && self.edges[other].blue_edge.is_none()
-            {
+            if let Some(other) = opposite {
                 self.align_linked(blued, other);
                 self.edges[other].flags.insert(EdgeFlags::DONE);
             }
