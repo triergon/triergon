@@ -26,9 +26,9 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, WorkBudget};
 
-const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
+pub(crate) const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
 
-fn is_break(byte: u8) -> bool {
+pub(crate) fn is_break(byte: u8) -> bool {
     matches!(byte, b'\r' | b'\n')
 }
 

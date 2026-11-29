@@ -16,7 +16,7 @@ use super::{Discovery, FormatFacts, Limits, Packet, Progress, ProgressKind, Side
 use crate::compat::document::{
     Cue, Limits as ReaderLimits, Reader, Status, Syntax, TimestampFieldWidth,
 };
-use crate::text::demuxer::subrip_timing;
+use crate::text::demuxer::{BYTE_ORDER_MARK, is_break, subrip_timing};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, WorkBudget};
 
@@ -213,15 +213,13 @@ impl Document {
     }
 }
 
-const UTF8_MARK: &[u8] = b"\xef\xbb\xbf";
-
 /// The syntax FFmpeg's probing selects for a document.
 fn syntax(file_name: &[u8], document: &[u8]) -> Syntax {
     let named = file_name
         .len()
         .checked_sub(4)
         .is_some_and(|at| file_name[at..].eq_ignore_ascii_case(b".vtt"));
-    let text = document.strip_prefix(UTF8_MARK).unwrap_or(document);
+    let text = document.strip_prefix(BYTE_ORDER_MARK).unwrap_or(document);
     if named || text.starts_with(b"WEBVTT") {
         Syntax::WebVtt
     } else {
@@ -231,7 +229,7 @@ fn syntax(file_name: &[u8], document: &[u8]) -> Syntax {
 
 /// Whether a SubRip document opens; `text` is what the reader read.
 fn subrip_opens(text: &[u8]) -> bool {
-    let text = text.strip_prefix(UTF8_MARK).unwrap_or(text);
+    let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
     // A last LF ends the last line; no empty line follows it.
     let text = text.strip_suffix(b"\n").unwrap_or(text);
     let mut lines = text
@@ -252,7 +250,7 @@ fn subrip_opens(text: &[u8]) -> bool {
 fn webvtt_position(document: &[u8], end: usize) -> usize {
     let breaks = document[end..]
         .iter()
-        .position(|&byte| byte != b'\r' && byte != b'\n')
+        .position(|&byte| !is_break(byte))
         .map_or(document.len(), |length| end + length);
     (end..breaks)
         .filter(|&at| document[at] == b'\n')

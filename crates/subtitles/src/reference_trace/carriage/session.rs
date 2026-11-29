@@ -3,9 +3,9 @@ use super::{
     CallerClock, Discovery, DocumentInput, Limits, Operation, Packet, Snapshot, Source, Status,
     Stream,
 };
-use crate::text::{Format, Input};
+use crate::text::{Format, Input, RawClock, Timing};
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{Budget, BudgetVec, Bytes, Error, Refused, Result, Time, TimeBase, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Bytes, Error, Refused, Result, WorkBudget};
 
 /// One input at a time, published as a [`Snapshot`].
 ///
@@ -152,25 +152,22 @@ fn validate_clock(input: &Input, clock: CallerClock) -> Result<()> {
         u64::try_from(clock.numerator).map_err(|_| Error::Invalid("caller timebase"))?;
     let denominator =
         u64::try_from(clock.denominator).map_err(|_| Error::Invalid("caller timebase"))?;
-    let base = TimeBase::new(numerator, denominator)?;
-    let exact = |value: Option<i64>| {
-        value
-            .map(|value| Time::from_ticks(i128::from(value), base))
-            .transpose()
+    let clock = RawClock {
+        numerator,
+        denominator,
+        pts_ticks: clock.pts.map(i128::from),
+        dts_ticks: clock.dts.map(i128::from),
+        duration_ticks: clock.duration.map(i128::from),
     };
-    if exact(clock.pts)? != input.timing.start()
-        || exact(clock.dts)? != input.timing.dts()
-        || exact(clock.duration)? != input.timing.duration()
+    let supplied = input.timing;
+    let described = Timing::from_ticks(clock)?;
+    if supplied.start() != described.start()
+        || supplied.dts() != described.dts()
+        || supplied.duration() != described.duration()
     {
         return Err(Error::Invalid("caller/source clock disagreement"));
     }
-    if let Some(raw) = input.timing.raw_clock()
-        && (raw.numerator != numerator
-            || raw.denominator != denominator
-            || raw.pts_ticks != clock.pts.map(i128::from)
-            || raw.dts_ticks != clock.dts.map(i128::from)
-            || raw.duration_ticks != clock.duration.map(i128::from))
-    {
+    if supplied.raw_clock().is_some_and(|raw| raw != clock) {
         return Err(Error::Invalid("caller changed the original raw clock"));
     }
     Ok(())
