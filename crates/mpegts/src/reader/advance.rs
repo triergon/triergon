@@ -256,13 +256,22 @@ impl Reader {
     /// The reader event of an event [`Self::is_inline_source`] accepted.
     // An `InFlight` variant holding only these two events measured +0.78% (AC-3 carriage): the
     // event's moves in `share_raw` and the step loop are copied inline instead of by `memcpy`.
-    fn inline_source(event: TraceEvent) -> Result<ReaderStep<Self>> {
+    fn inline_source(&mut self, event: TraceEvent) -> Flow {
         let event = match event {
             TraceEvent::Transport(packet) => ReaderEvent::Transport(packet),
-            TraceEvent::Continuity { pid, outcome } => ReaderEvent::Continuity { pid, outcome },
-            _ => return Err(Error::Invalid("MPEG-TS inline source event")),
+            TraceEvent::Continuity {
+                pid,
+                outcome: outcome @ (ContinuityOutcome::First | ContinuityOutcome::Continuous),
+            } => ReaderEvent::Continuity { pid, outcome },
+            event => {
+                self.run.flight = InFlight::Raw {
+                    event,
+                    step: RawStep::Prepare,
+                };
+                return Flow::Continue;
+            }
         };
-        Ok(Step::Ready(Event::Other(event)))
+        Flow::Return(Step::Ready(Event::Other(event)))
     }
     fn lane_step(
         &mut self,
@@ -506,7 +515,7 @@ impl Reader {
         if seeking {
             return Ok(Flow::Continue);
         }
-        Ok(Flow::Return(Self::inline_source(event)?))
+        Ok(self.inline_source(event))
     }
 
     /// Admits `source` to the lanes from `step` on and publishes it. Unless it is published, the
