@@ -87,7 +87,8 @@ macro_rules! sliced_msb_tables {
             let mut byte = 0;
             while byte < 256 {
                 let previous = tables[k - 1][byte];
-                tables[k][byte] = (previous << 8) ^ tables[0][(previous >> ($width - 8)) as usize];
+                tables[k][byte] =
+                    previous.unbounded_shl(8) ^ tables[0][(previous >> ($width - 8)) as usize];
                 byte += 1;
             }
             k += 1;
@@ -98,16 +99,7 @@ macro_rules! sliced_msb_tables {
 
 static A52: [[u16; 256]; 4] = sliced_msb_tables!(u16, 16, 0x8005, 4);
 
-static CRC8: [u8; 256] = {
-    let wide = msb_table(8, 0x07);
-    let mut table = [0; 256];
-    let mut byte = 0;
-    while byte < table.len() {
-        table[byte] = wide[byte] as u8;
-        byte += 1;
-    }
-    table
-};
+static CRC8: [u8; 256] = sliced_msb_tables!(u8, 8, 0x07, 1)[0];
 
 register!(
     /// CRC-8 (x^8 + x^2 + x + 1), initially zero for a FLAC frame header
@@ -217,69 +209,46 @@ fn crc16_ccitt(mut crc: u16, bytes: &[u8]) -> u16 {
 
 static MPEG: [[u32; 256]; 8] = sliced_msb_tables!(u32, 32, 0x04c1_1db7, 8);
 
-/// The MPEG-2 section checksum (ITU-T H.222.0 Annex A): MSB first, register preset to all
-/// ones, no final inversion. A section with its CRC leaves a zero remainder.
-#[derive(Clone, Copy, Debug)]
-pub struct Crc32Mpeg(u32);
-
-impl Default for Crc32Mpeg {
-    fn default() -> Self {
-        Self(0xffff_ffff)
-    }
-}
+register!(
+    /// The MPEG-2 section checksum (ITU-T H.222.0 Annex A): MSB first,
+    /// preset to all ones, no final inversion. A section with its CRC
+    /// leaves a zero remainder. An Ogg page starts from zero (RFC 3533 section 6).
+    Crc32Mpeg, u32, u32::MAX, crc32_mpeg
+);
 
 impl Crc32Mpeg {
-    /// A register preset to `value`; an Ogg page (RFC 3533 section 6) starts from zero.
-    #[must_use]
-    pub fn from_register(value: u32) -> Self {
-        Self(value)
-    }
-
-    /// Shifts `bytes` through the register, eight bytes per step.
-    #[inline]
-    pub fn update(&mut self, bytes: &[u8]) {
-        let t = &MPEG;
-        let mut chunks = bytes.chunks_exact(8);
-        for c in &mut chunks {
-            let x = self.0 ^ u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
-            self.0 = t[7][(x >> 24) as usize]
-                ^ t[6][(x >> 16) as usize & 0xff]
-                ^ t[5][(x >> 8) as usize & 0xff]
-                ^ t[4][x as usize & 0xff]
-                ^ t[3][usize::from(c[4])]
-                ^ t[2][usize::from(c[5])]
-                ^ t[1][usize::from(c[6])]
-                ^ t[0][usize::from(c[7])];
-        }
-        for &byte in chunks.remainder() {
-            self.update_byte(byte);
-        }
-    }
-
     /// Shifts one byte through the register.
     #[inline]
     pub fn update_byte(&mut self, byte: u8) {
-        let index = (self.0 >> 24) as u8 ^ byte;
-        self.0 = (self.0 << 8) ^ MPEG[0][usize::from(index)];
-    }
-
-    /// The current register value.
-    #[must_use]
-    pub fn remainder(self) -> u32 {
-        self.0
-    }
-
-    /// The remainder of a complete message.
-    #[must_use]
-    pub fn of(bytes: &[u8]) -> u32 {
-        let mut crc = Self::default();
-        crc.update(bytes);
-        crc.remainder()
+        self.0 = mpeg_byte(self.0, byte);
     }
 }
 
+#[inline(always)]
+fn mpeg_byte(crc: u32, byte: u8) -> u32 {
+    let index = (crc >> 24) as u8 ^ byte;
+    (crc << 8) ^ MPEG[0][usize::from(index)]
+}
+
+fn crc32_mpeg(mut crc: u32, bytes: &[u8]) -> u32 {
+    let t = &MPEG;
+    let mut chunks = bytes.chunks_exact(8);
+    for c in &mut chunks {
+        let x = crc ^ u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
+        crc = t[7][(x >> 24) as usize]
+            ^ t[6][(x >> 16) as usize & 0xff]
+            ^ t[5][(x >> 8) as usize & 0xff]
+            ^ t[4][x as usize & 0xff]
+            ^ t[3][usize::from(c[4])]
+            ^ t[2][usize::from(c[5])]
+            ^ t[1][usize::from(c[6])]
+            ^ t[0][usize::from(c[7])];
+    }
+    chunks.remainder().iter().copied().fold(crc, mpeg_byte)
+}
+
 static IEEE: [u32; 256] = {
-    let normal = msb_table(32, 0x04c1_1db7);
+    let normal = &MPEG[0];
     let mut table = [0; 256];
     let mut byte = 0;
     while byte < 256 {
