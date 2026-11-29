@@ -81,7 +81,8 @@ stroked (`BorderStroke::stroke`, which returns the border in storage of exactly
 its size) and where the stroked outline is placed (`PlacedStroke::place`). The
 source hands out what it keeps and draws the rest (`Raster::draw`), held
 through a handle of its own (`GlyphSource::Bitmap`; `Run::render` uses
-`Arc<Bitmap>`), which the run and `Composite::new` hold them by. A bitmap is
+`Arc<Bitmap>`), which the run and `Composite::new` hold them by. A source bitmap
+with no pixels is omitted from the run. A bitmap is
 then keyed by its shape and its `BitmapTransform`, a stroked border by its
 glyph and its `BorderStroke`, and a composite by `Effects::key` and its glyphs'
 bitmaps and places in the run, whose origin `Composite::origin_of` gives before

@@ -470,11 +470,13 @@ impl Run {
     /// when neither draws anything: a bitmap without pixels counts as none,
     /// and a glyph without bitmaps is left out of the run, so the next glyph
     /// sets the run's sub-pixel origin.
-    pub(crate) fn add<B>(
+    fn add<B: Deref<Target = Bitmap>>(
         &mut self,
         fill: Option<PlacedBitmap<B>>,
         border: Option<PlacedBitmap<B>>,
     ) -> Option<GlyphBitmaps<B>> {
+        let draws = |placed: &PlacedBitmap<B>| !placed.bitmap.data().is_empty();
+        let (fill, border) = (fill.filter(draws), border.filter(draws));
         if fill.is_none() && border.is_none() {
             return None;
         }
@@ -811,5 +813,22 @@ mod tests {
         let after_nothing = run.place(&request(&square, &square_at)).unwrap();
         let first = Run::default().place(&request(&square, &square_at)).unwrap();
         assert_eq!(after_nothing.fill, first.fill);
+    }
+
+    #[test]
+    fn an_empty_source_bitmap_does_not_join_the_run() {
+        use super::PlacedBitmap;
+        use crate::Bitmap;
+        use std::sync::Arc;
+
+        let budget = Budget::new(4096).unwrap();
+        let bitmap = Bitmap::new(&budget, 0, usize::MAX, &Limits::default()).unwrap();
+        let fill = PlacedBitmap {
+            bitmap: Arc::new(bitmap),
+            origin: Vector::default(),
+        };
+        let mut run = Run::default();
+        assert!(run.add(Some(fill.clone()), Some(fill)).is_none());
+        assert_eq!(run, Run::default());
     }
 }
