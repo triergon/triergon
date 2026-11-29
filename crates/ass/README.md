@@ -234,9 +234,11 @@ own collision placements across frames. New placements become visible to
 subsequent frames after a successful render. Cache and collision storage are
 charged to the renderer's budget. An index charges for its allocated buckets,
 including empty ones. During resizing, both allocations stay charged until
-the index releases the old one. Kept images share covered cache values.
-The release queue reserves one record per cache slot and keeps its charge
-as long as those values can use it.
+the index releases the old one. Images keep their shared cache values
+charged when they outlive the renderer. A lent value's charge also covers
+the allocation until the cache releases its weak reference. The release
+queue reserves one record per slot and keeps its charge as long as those
+values can use it.
 
 ## Target-dependent results
 

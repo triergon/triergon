@@ -81,6 +81,45 @@ impl<T> Deref for Kept<T> {
 struct Node<T> {
     value: T,
     released: Released,
+    charge: Mutex<Option<Reservation>>,
+}
+
+#[derive(Debug)]
+struct Lent<T> {
+    // The weak reference drops before the charge if the value is gone.
+    node: Weak<Node<T>>,
+    charge: Option<Reservation>,
+}
+
+impl<T> Node<T> {
+    fn charge(&self) -> MutexGuard<'_, Option<Reservation>> {
+        self.charge.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl<T> Lent<T> {
+    fn new(node: &Arc<Node<T>>) -> Self {
+        Self {
+            node: Arc::downgrade(node),
+            charge: node.charge().take(),
+        }
+    }
+
+    fn reclaim(&mut self) -> Option<Arc<Node<T>>> {
+        let node = self.node.upgrade()?;
+        self.node = Weak::new();
+        *node.charge() = self.charge.take();
+        Some(node)
+    }
+}
+
+impl<T> Drop for Lent<T> {
+    fn drop(&mut self) {
+        // Return the charge to a value that outlives the cache.
+        if self.charge.is_some() {
+            self.reclaim();
+        }
+    }
 }
 
 /// A slot queues once until the cache checks whether its lent value is gone.
@@ -194,13 +233,19 @@ impl<T> Found<T> {
     }
 }
 
+/// Storage for a sized value and the two counts in its shared allocation.
+const fn arc_bytes<T>() -> usize {
+    ((2 * size_of::<usize>()).next_multiple_of(align_of::<T>()) + size_of::<T>())
+        .next_multiple_of(align_of::<usize>())
+}
+
 /// An entry's value: kept by the cache, or, cut while held, kept only by its
 /// holders; or none, for a key whose value cannot be made, which is kept so
 /// that it is not tried again and which nothing can hold.
 #[derive(Debug)]
 enum Value<T> {
     Kept(Arc<Node<T>>),
-    Lent(Weak<Node<T>>),
+    Lent(Lent<T>),
     Absent,
 }
 
@@ -417,19 +462,13 @@ pub(super) struct Cache<K, T> {
     released: Arc<ReleaseLog>,
     /// The release records the log has room for.
     records: usize,
-    /// The entries with a value, each in a shared allocation that lives
-    /// until the entry goes.
-    values: usize,
     /// What the entries kept count, held ones too.
     size: usize,
     limit: usize,
-    /// The values' storage.
-    charge: Reservation,
 }
 
 impl<K: CacheKey, T> Cache<K, T> {
-    /// A value's shared allocation: the node and its two reference counts.
-    const NODE_BYTES: usize = size_of::<Node<T>>() + 2 * size_of::<usize>();
+    const NODE_BYTES: usize = arc_bytes::<Node<T>>();
 
     pub(super) fn new(budget: &Budget) -> Self {
         Self {
@@ -441,10 +480,8 @@ impl<K: CacheKey, T> Cache<K, T> {
             newest: None,
             released: Arc::new(ReleaseLog::new(budget)),
             records: 0,
-            values: 0,
             size: 0,
             limit: usize::MAX,
-            charge: Reservation::empty(budget),
         }
     }
 
@@ -453,10 +490,10 @@ impl<K: CacheKey, T> Cache<K, T> {
     pub(super) fn get(&mut self, key: K::View<'_>) -> Option<Found<T>> {
         let at = self.find(&key)?;
         let entry = self.entry_mut(at);
-        let found = match &entry.value {
+        let found = match &mut entry.value {
             Value::Kept(node) => Found::Value(Kept(Arc::clone(node))),
-            Value::Lent(node) => {
-                let Some(node) = node.upgrade() else {
+            Value::Lent(lent) => {
+                let Some(node) = lent.reclaim() else {
                     // Let go but not yet taken out: as good as gone.
                     self.remove(at);
                     return None;
@@ -481,7 +518,8 @@ impl<K: CacheKey, T> Cache<K, T> {
     /// `Overflow` when the count would, and the budget's errors; the cache is
     /// then unchanged.
     pub(super) fn insert(&mut self, key: K, value: T, size: usize) -> Result<Kept<T>> {
-        let at = self.add(key, size, Self::NODE_BYTES)?;
+        let charge = self.slots.budget().reserve(Self::NODE_BYTES)?;
+        let at = self.add(key, size)?;
         let node = Arc::new(Node {
             value,
             released: Released {
@@ -489,9 +527,9 @@ impl<K: CacheKey, T> Cache<K, T> {
                 slot: at,
                 lent: AtomicBool::new(false),
             },
+            charge: Mutex::new(Some(charge)),
         });
         self.entry_mut(at).value = Value::Kept(Arc::clone(&node));
-        self.values += 1;
         self.settle();
         Ok(Kept(node))
     }
@@ -502,14 +540,13 @@ impl<K: CacheKey, T> Cache<K, T> {
     ///
     /// As [`Cache::insert`].
     pub(super) fn insert_absent(&mut self, key: K, size: usize) -> Result<()> {
-        self.add(key, size, 0)?;
+        self.add(key, size)?;
         self.settle();
         Ok(())
     }
 
-    /// Adds an entry for `key` without a value as the newest in the queue,
-    /// without cutting, with room charged for `value_bytes` more.
-    fn add(&mut self, key: K, size: usize, value_bytes: usize) -> Result<SlotId> {
+    /// Adds an entry for `key` without a value as the newest in the queue.
+    fn add(&mut self, key: K, size: usize) -> Result<SlotId> {
         let hash = self.hasher.hash_one(key.view());
         debug_assert!(self.find(&key.view()).is_none(), "a key kept twice");
         let size = if size == 1 {
@@ -520,7 +557,7 @@ impl<K: CacheKey, T> Cache<K, T> {
         let total = size
             .and_then(|size| self.size.checked_add(size).map(|total| (size, total)))
             .ok_or(Error::Overflow)?;
-        let at = self.reserve(value_bytes)?;
+        let at = self.reserve()?;
         let (size, total) = total;
         self.take_slot(at);
         let chain = self.index.insert(hash, at);
@@ -571,7 +608,7 @@ impl<K: CacheKey, T> Cache<K, T> {
                     // Lent before the cache lets go, so that the last holder
                     // tells it.
                     node.released.lent.store(true, Ordering::Relaxed);
-                    Some(Arc::downgrade(node))
+                    Some(Lent::new(node))
                 }
                 _ => None,
             };
@@ -582,8 +619,6 @@ impl<K: CacheKey, T> Cache<K, T> {
             self.take_released();
         }
         self.index.shrink();
-        // Shrinking a charge does not fail.
-        let _ = self.charge.resize_to(self.values * Self::NODE_BYTES);
     }
 
     /// Takes out the entries whose values were let go, cut while held.
@@ -595,20 +630,19 @@ impl<K: CacheKey, T> Cache<K, T> {
                 value: Value::Lent(value),
                 ..
             })) = self.slots.get(at.index())
-                && value.strong_count() == 0
+                && value.node.strong_count() == 0
             {
                 self.remove(at);
             }
         }
     }
 
-    /// Room for one more entry: a slot, its index bucket, its release record
-    /// and `value_bytes` for its value, charged before anything changes.
+    /// Room for one more entry's slot, index bucket and release record.
     ///
     /// # Errors
     ///
     /// `Overflow` when every slot number is taken, and the budget's errors.
-    fn reserve(&mut self, value_bytes: usize) -> Result<SlotId> {
+    fn reserve(&mut self) -> Result<SlotId> {
         let at = if let Some(free) = self.free {
             free
         } else {
@@ -630,10 +664,6 @@ impl<K: CacheKey, T> Cache<K, T> {
                 .try_resize(records, Release::Idle)?;
             self.records = records;
         }
-        let bytes = (self.values * Self::NODE_BYTES)
-            .checked_add(value_bytes)
-            .ok_or(Error::Overflow)?;
-        self.charge.resize_to(bytes)?;
         Ok(at)
     }
 
@@ -746,9 +776,6 @@ impl<K: CacheKey, T> Cache<K, T> {
         );
         self.free = Some(at);
         if let SlotState::Used(entry) = state {
-            if !matches!(entry.value, Value::Absent) {
-                self.values -= 1;
-            }
             debug_assert!(entry.size <= self.size);
             self.size = self.size.saturating_sub(entry.size);
             // Dropping the entry lets go of its key and value, which may log
@@ -1082,6 +1109,38 @@ mod tests {
         drop(blocker);
         cache.insert_absent(0, 1).unwrap();
         assert!(matches!(cache.get(0), Some(Found::Absent)));
+    }
+
+    #[test]
+    fn a_lent_node_stays_charged_when_the_cache_drops() {
+        let budget = Budget::new(4096).unwrap();
+        let mut cache: Cache = Cache::new(&budget);
+        let held = cache.insert(0, 42, 1).unwrap();
+        let records = cache.released.lock().slots.capacity() * size_of::<Release>();
+        cache.cut(0);
+        drop(cache);
+
+        assert_eq!(*held, 42);
+        assert_eq!(
+            budget.used(),
+            Budget::control_storage_bytes() + records + Cache::<u32>::NODE_BYTES,
+        );
+        drop(held);
+        assert_eq!(budget.used(), Budget::control_storage_bytes());
+    }
+
+    #[test]
+    fn a_dead_lent_nodes_backing_allocation_stays_charged_until_eviction() {
+        let budget = Budget::new(4096).unwrap();
+        let mut cache: Cache = Cache::new(&budget);
+        let held = cache.insert(0, 42, 1).unwrap();
+        cache.cut(0);
+        let charged = budget.used();
+
+        drop(held);
+        assert_eq!(budget.used(), charged);
+        cache.settle();
+        assert_eq!(budget.used(), charged - Cache::<u32>::NODE_BYTES);
     }
 
     #[test]
