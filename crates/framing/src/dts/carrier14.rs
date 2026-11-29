@@ -400,15 +400,13 @@ impl Dts14CarrierReader {
                     step,
                 } => match step {
                     BodyStep::Scan => {
-                        match self.input.cursor()?.read_into(
+                        match self.input.cursor()?.read_nonempty(
                             &mut self.look[self.look_len..],
                             work,
                             cancel,
                         )? {
                             Step::Ready(n) => {
-                                if n == 0 {
-                                    return Err(Error::Invalid("empty carrier read"));
-                                }
+                                let n = n.get();
                                 self.look_len += n;
                                 if self.look_len == 6 {
                                     *step = BodyStep::Check;
@@ -533,13 +531,7 @@ impl Dts14CarrierReader {
                                 if copied == buffer.len() {
                                     *grow = GrowStep::Swap;
                                 } else {
-                                    if next.len() == next.capacity() {
-                                        return Err(Error::Invalid(
-                                            "carrier growth reservation exhausted",
-                                        ));
-                                    }
-                                    next.try_push(buffer.as_slice()[copied])
-                                        .map_err(|e| e.error)?;
+                                    next.extend_reserved(&buffer[copied..copied + 1])?;
                                     *grow = GrowStep::Copy { copied: copied + 1 };
                                 }
                             }

@@ -612,8 +612,7 @@ impl DtsCoreFrameReader {
                             return Ok(Step::Yield);
                         }
                         let end = *copied + count;
-                        debug_assert!(buffer.capacity() - buffer.len() >= count);
-                        buffer.try_extend_from_slice(&source[*copied..end])?;
+                        buffer.extend_reserved(&source[*copied..end])?;
                         if end == source.len() {
                             *step = BodyStep::ReadBody;
                         } else {
@@ -635,9 +634,7 @@ impl DtsCoreFrameReader {
                             cancel,
                         )? {
                             Step::Ready(pending) => {
-                                if pending.is_empty() {
-                                    return Err(Error::Invalid("empty DTS body span"));
-                                }
+                                debug_assert!(!pending.is_empty());
                                 *step = BodyStep::Copy {
                                     source: CopySource::Body(pending),
                                     copied: 0,
@@ -733,15 +730,13 @@ impl DtsCoreFrameReader {
         if self.prefix_len == 0 {
             self.frame_offset = self.position();
         }
-        match self.input.cursor()?.read_into(
+        match self.input.cursor()?.read_nonempty(
             &mut self.prefix[self.prefix_len..part.end()],
             work,
             cancel,
         )? {
             Step::Ready(count) => {
-                if count == 0 {
-                    return Err(Error::Invalid("empty DTS header read"));
-                }
+                let count = count.get();
                 self.prefix_len = self.prefix_len.checked_add(count).ok_or(Error::Overflow)?;
                 if self.prefix_len == part.end() {
                     self.frame = Frame::Check(part);

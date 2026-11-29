@@ -507,10 +507,7 @@ impl UnpackJob {
                     }
                 }
                 Phase::Byte => {
-                    debug_assert!(output.len() < output.capacity());
-                    output
-                        .try_push(self.partial)
-                        .map_err(|failure| failure.error)?;
+                    output.extend_reserved(std::slice::from_ref(&self.partial))?;
                     self.partial = 0;
                     self.partial_bits = 0;
                     *phase = Phase::Bits;

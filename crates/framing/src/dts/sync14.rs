@@ -433,12 +433,7 @@ impl Dts14SyncReader {
                             return Ok(Step::Yield);
                         }
                         let end = copied.checked_add(count).ok_or(Error::Overflow)?;
-                        if buffer.len().checked_add(count).ok_or(Error::Overflow)?
-                            > buffer.capacity()
-                        {
-                            return Err(Error::Invalid("DTS14 header exceeds reserved capacity"));
-                        }
-                        buffer.try_extend_from_slice(&self.prefix[copied..end])?;
+                        buffer.extend_reserved(&self.prefix[copied..end])?;
                         *step = if end == self.prefix.len() {
                             BodyStep::Scan
                         } else {
@@ -446,15 +441,13 @@ impl Dts14SyncReader {
                         };
                     }
                     BodyStep::Scan => {
-                        match self.input.cursor()?.read_into(
+                        match self.input.cursor()?.read_nonempty(
                             &mut self.lookahead[self.lookahead_len..],
                             work,
                             cancel,
                         )? {
                             Step::Ready(count) => {
-                                if count == 0 {
-                                    return Err(Error::Invalid("empty DTS14 scan read"));
-                                }
+                                let count = count.get();
                                 self.lookahead_len = self
                                     .lookahead_len
                                     .checked_add(count)
@@ -511,12 +504,7 @@ impl Dts14SyncReader {
                         if copied < count {
                             let next = buffer.len().checked_add(1).ok_or(Error::Overflow)?;
                             check_limit(next, self.limits.maximum_physical_frame_bytes)?;
-                            if next > buffer.capacity() {
-                                return Err(Error::Invalid("DTS14 body exceeds reserved capacity"));
-                            }
-                            buffer
-                                .try_push(self.lookahead[copied])
-                                .map_err(|e| e.error)?;
+                            buffer.extend_reserved(&self.lookahead[copied..copied + 1])?;
                             *step = BodyStep::Append {
                                 count,
                                 copied: copied + 1,
@@ -640,15 +628,13 @@ impl Dts14SyncReader {
         if self.completed >= self.limits.maximum_frames && self.prefix_len != 0 {
             return Err(self.frame_limit());
         }
-        match self
-            .input
-            .cursor()?
-            .read_into(&mut self.prefix[self.prefix_len..], work, cancel)?
-        {
+        match self.input.cursor()?.read_nonempty(
+            &mut self.prefix[self.prefix_len..],
+            work,
+            cancel,
+        )? {
             Step::Ready(count) => {
-                if count == 0 {
-                    return Err(Error::Invalid("empty DTS14 header read"));
-                }
+                let count = count.get();
                 self.prefix_len = self.prefix_len.checked_add(count).ok_or(Error::Overflow)?;
                 if self.completed >= self.limits.maximum_frames {
                     return Err(self.frame_limit());

@@ -432,7 +432,7 @@ impl DtsNormalSourceReader {
                             return Ok(Step::Yield);
                         }
                         let end = copied + count;
-                        buffer.try_extend_from_slice(&self.prefix[copied..end])?;
+                        buffer.extend_reserved(&self.prefix[copied..end])?;
                         *step = if end < self.prefix_len {
                             BodyStep::CopyHeader { copied: end }
                         } else if self.source_end.is_some() {
@@ -442,15 +442,13 @@ impl DtsNormalSourceReader {
                         };
                     }
                     BodyStep::Scan => {
-                        match self.input.cursor()?.read_into(
+                        match self.input.cursor()?.read_nonempty(
                             &mut self.lookahead[self.lookahead_len..],
                             work,
                             cancel,
                         )? {
                             Step::Ready(count) => {
-                                if count == 0 {
-                                    return Err(Error::Invalid("empty DTS scan read"));
-                                }
+                                let count = count.get();
                                 self.lookahead_len += count;
                                 if self.lookahead_len == self.lookahead.len() {
                                     *step = BodyStep::CheckSync;
@@ -509,12 +507,7 @@ impl DtsNormalSourceReader {
                         if copied < count {
                             let next = buffer.len().checked_add(1).ok_or(Error::Overflow)?;
                             check_limit(next, self.limits.maximum_source_frame_bytes)?;
-                            if next > buffer.capacity() {
-                                return Err(Error::Invalid("DTS source capacity invariant"));
-                            }
-                            buffer
-                                .try_push(self.lookahead[copied])
-                                .map_err(|failure| failure.error)?;
+                            buffer.extend_reserved(&self.lookahead[copied..copied + 1])?;
                             *step = BodyStep::Append {
                                 count,
                                 copied: copied + 1,
@@ -607,15 +600,13 @@ impl DtsNormalSourceReader {
         if self.prefix_len == 0 {
             self.frame_offset = self.position();
         }
-        match self
-            .input
-            .cursor()?
-            .read_into(&mut self.prefix[self.prefix_len..], work, cancel)?
-        {
+        match self.input.cursor()?.read_nonempty(
+            &mut self.prefix[self.prefix_len..],
+            work,
+            cancel,
+        )? {
             Step::Ready(count) => {
-                if count == 0 {
-                    return Err(Error::Invalid("empty DTS header read"));
-                }
+                let count = count.get();
                 self.prefix_len += count;
                 if self.completed >= self.limits.maximum_frames {
                     return Err(Error::Policy("DTS normal frame count"));
