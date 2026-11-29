@@ -54,11 +54,9 @@ pub(super) fn restore_prebase_order(
     }
 }
 
-/// A regular expression over the categories a shaper stores in
-/// [`Info::shaper`]`[0]`.
+/// A grammar expression over shaping categories.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Expr {
-    /// One glyph whose category bit is set in the mask.
     Class(u64),
     Seq(&'static [Expr]),
     Alt(&'static [Expr]),
@@ -67,7 +65,6 @@ pub(super) enum Expr {
     Plus(&'static Expr),
 }
 
-/// The class of the categories with these discriminants.
 pub(super) const fn class(categories: &[u8]) -> Expr {
     let mut mask = 0;
     let mut i = 0;
@@ -79,10 +76,8 @@ pub(super) const fn class(categories: &[u8]) -> Expr {
     Expr::Class(mask)
 }
 
-/// Any one glyph.
 pub(super) const ANY: Expr = Expr::Class(u64::MAX);
 
-/// A set of automaton states.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct States([u64; 4]);
 
@@ -131,7 +126,6 @@ impl States {
     }
 }
 
-/// What the construction knows of a subexpression.
 #[derive(Clone, Copy)]
 struct Part {
     nullable: bool,
@@ -139,19 +133,14 @@ struct Part {
     last: States,
 }
 
-/// A compiled grammar: the scanner of one shaper.
 #[derive(Debug)]
 pub(super) struct Machine {
     /// The syllable type of the rule each state belongs to; states are
     /// numbered in rule order.
     kind: [u8; States::CAPACITY],
-    /// The states that consume each category.
     by_category: [States; 64],
-    /// The states a match may start with.
     first: States,
-    /// The states that may follow each state.
     follow: [States; States::CAPACITY],
-    /// The states a match of their rule may end with.
     last: States,
 }
 
@@ -185,7 +174,6 @@ impl Machine {
         machine
     }
 
-    /// Adds the states of `expr` from `*next` on and links them.
     const fn compile(&mut self, expr: &Expr, next: &mut usize) -> Part {
         match *expr {
             Expr::Class(mask) => {
@@ -261,7 +249,6 @@ impl Machine {
         }
     }
 
-    /// Lets every state of `from` be followed by every state of `to`.
     const fn link(&mut self, from: States, to: States) {
         let mut word = 0;
         while word < from.0.len() {
@@ -369,7 +356,6 @@ pub(super) fn for_each_syllable(
     Ok(())
 }
 
-/// The syllable starting at `start`, if any.
 fn next_syllable(buffer: &Buffer, start: usize) -> Option<Range<usize>> {
     let infos = buffer.infos();
     if start >= infos.len() {
@@ -399,7 +385,6 @@ pub(super) enum Syllable {
     Other,
 }
 
-/// Inserts missing bases and reorders the recognised syllables.
 pub(super) fn reorder_syllables(
     buffer: &mut Buffer,
     font: &Scaled<'_>,
@@ -419,13 +404,9 @@ pub(super) fn reorder_syllables(
     })
 }
 
-/// How a dotted circle is classified when it is inserted into a broken
-/// syllable.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct DottedCircle {
-    /// The syllable type of broken syllables.
     pub(super) broken: u8,
-    /// The shaper values of the dotted circle.
     pub(super) shaper: ShaperProps,
     /// A category (by its discriminant) the dotted circle goes after, at the
     /// start of the syllable.

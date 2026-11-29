@@ -21,7 +21,6 @@ use crate::{
     Syllables,
 };
 
-/// An outline and how it is scaled to the frame.
 #[derive(Clone, Debug)]
 pub(super) struct ScaledOutline {
     pub(super) value: KeptOutline,
@@ -31,7 +30,6 @@ pub(super) struct ScaledOutline {
     pub(super) offset_y: f64,
 }
 
-/// A glyph laid out.
 #[derive(Clone, Debug)]
 pub(super) struct LaidGlyph {
     /// What it draws; `None` when its outline cannot be built.
@@ -48,8 +46,6 @@ pub(super) struct LaidGlyph {
     pub(super) pos: Vector,
 }
 
-/// A character's karaoke at the event's time, as its syllable
-/// ([`Syllables`]) times it.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Timing {
     pub(super) effect: Option<Karaoke>,
@@ -60,7 +56,6 @@ pub(super) struct Timing {
 }
 
 impl Timing {
-    /// The timing of a character outside every syllable: its tags'.
     pub(super) fn untimed(mark: KaraokeMark) -> Self {
         Self {
             effect: mark.kind,
@@ -78,7 +73,6 @@ impl Timing {
     }
 }
 
-/// A character laid out.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct LaidChar {
     pub(super) shows: Shows,
@@ -87,7 +81,6 @@ pub(super) struct LaidChar {
     pub(super) karaoke: Timing,
 }
 
-/// Whether a laid-out character shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shows {
     /// Shaping gave it no glyph, or trimming hid it: it takes no space.
@@ -99,7 +92,6 @@ pub(super) enum Shows {
 }
 
 impl Shows {
-    /// It takes space on its line.
     pub(super) fn is_shown(self) -> bool {
         self != Self::Hidden
     }
@@ -114,7 +106,6 @@ pub(super) struct TextBox {
     pub(super) y_max: f64,
 }
 
-/// What layout reads: an evaluated event and its shaping.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Input<'a, 's> {
     pub(super) text: &'a Text,
@@ -123,7 +114,6 @@ pub(super) struct Input<'a, 's> {
     pub(super) shaping: &'a Shaping<'s>,
 }
 
-/// Where glyphs come from: fonts, outlines and the script's limits.
 #[derive(Debug)]
 pub(super) struct Sources<'a> {
     pub(super) library: &'a Library,
@@ -131,7 +121,6 @@ pub(super) struct Sources<'a> {
     pub(super) limits: &'a Limits,
 }
 
-/// What an event is laid out in.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Room<'a> {
     pub(super) geometry: &'a Geometry<'a>,
@@ -142,16 +131,13 @@ pub(super) struct Room<'a> {
     pub(super) elapsed: i64,
 }
 
-/// A laid-out event: what the next stage places in the frame. Laid out
-/// again for each event, into the same storage.
+/// Reusable layout storage for one event.
 #[derive(Debug)]
 pub(super) struct Layout {
-    /// Each character's layout, in text order.
     pub(super) chars: BudgetVec<LaidChar>,
     /// Each glyph's, as [`Shaped::glyphs`] holds them.
     pub(super) glyphs: BudgetVec<LaidGlyph>,
     pub(super) lines: Lines,
-    /// The text box in pre-aspect pixels.
     pub(super) text_box: TextBox,
     /// Each cluster's advance, with the italic correction and letter
     /// spacing.
@@ -160,7 +146,6 @@ pub(super) struct Layout {
     pens: BudgetVec<i32>,
     karaoke: BudgetVec<KaraokeGlyph>,
     levels: BudgetVec<Level>,
-    /// The character shown at each position.
     order: BudgetVec<u32>,
 }
 
@@ -179,12 +164,10 @@ impl Layout {
         }
     }
 
-    /// Lets go of the last event's outlines.
     pub(super) fn release(&mut self) {
         self.glyphs.clear();
     }
 
-    /// Lays out `input`, from its outlines to the baseline shear.
     pub(super) fn lay_out(
         &mut self,
         input: &Input<'_, '_>,
@@ -233,7 +216,6 @@ impl Layout {
         self.fit()
     }
 
-    /// Gives back what the stores hold beyond this event's needs.
     fn fit(&mut self) -> Result<()> {
         super::fit(&mut self.chars)?;
         super::fit(&mut self.glyphs)?;
@@ -245,8 +227,6 @@ impl Layout {
         self.lines.fit()
     }
 
-    /// Every glyph's outline, box, advance (for drawings) and ascent and
-    /// descent at its scale, cluster by cluster.
     fn measure_glyphs(
         &mut self,
         input: &Input<'_, '_>,
@@ -267,10 +247,8 @@ impl Layout {
         Ok(())
     }
 
-    /// Each cluster's advance: as shaped, or a drawing's width; widened
-    /// after italic text that gives way to upright text to the box of the
-    /// last glyph with a width (the italic correction); and letter spacing.
-    /// Then each character's pen position on one unbroken line.
+    /// Applies spacing and extends the italic cluster before upright text
+    /// to its ink edge. Pens advance on one unbroken line.
     fn measure_clusters(&mut self, text: &Text, shaped: &Shaped) -> Result<()> {
         let chars = text.chars();
         let own = |i: usize| &self.glyphs[shaped.clusters[i].glyphs.start];
@@ -311,9 +289,7 @@ impl Layout {
         Ok(())
     }
 
-    /// Each character's place in its line (shown, drawn, starting a run)
-    /// and its karaoke, timed by [`Syllables`] over its pen position on one
-    /// unbroken line.
+    /// Karaoke uses pen positions before line wrapping.
     fn lay_out_chars(&mut self, text: &Text, shaped: &Shaped, elapsed: i64) -> Result<()> {
         let chars = text.chars();
         self.karaoke.clear();

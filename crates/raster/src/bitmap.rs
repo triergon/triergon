@@ -170,8 +170,7 @@ impl Bitmap {
         });
     }
 
-    /// Applies `op` to the overlapping row spans, including padding for
-    /// border subtraction.
+    /// Border subtraction includes the row padding.
     fn blend<const PADDED: bool>(
         &mut self,
         src: &Self,
@@ -251,8 +250,7 @@ impl Bitmap {
     }
 }
 
-/// The overlap of a span of `len` at `offset` with `0..extent`, as
-/// (start in the extent, start in the span, length).
+/// Overlap starts in destination and source, followed by its length.
 fn overlap(offset: i64, len: usize, extent: usize) -> Option<(usize, usize, usize)> {
     let start = offset.max(0);
     let end = (offset + len as i64).min(extent as i64);

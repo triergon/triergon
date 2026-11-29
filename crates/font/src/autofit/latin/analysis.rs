@@ -13,8 +13,6 @@ use crate::fixed::wrap32::{abs, wrap};
 use crate::work::{charge, charge_pairs};
 use triergon_core::{Result, WorkBudget};
 
-/// Where a segment ends while it is being found; the walk keeps one for
-/// the previous segment of the contour too.
 #[derive(Clone, Copy, Debug)]
 struct Extent {
     min_pos: i64,
@@ -48,8 +46,6 @@ impl Extent {
             && self.max_on_coord - self.min_on_coord < flat_threshold
     }
 
-    /// Sets `segment`'s position, spread and coordinates from the extent,
-    /// and its round flag when the extent is round.
     fn close(&self, segment: &mut Segment, flat_threshold: i64) {
         segment.pos = ((self.min_pos + self.max_pos) >> 1) as i16;
         segment.delta = ((self.max_pos - self.min_pos) >> 1) as i16;
@@ -62,12 +58,8 @@ impl Extent {
     }
 }
 
-/// The segments of `dim`: the runs of points whose out direction is the
-/// dimension's major direction (or its opposite), in font units, with their
-/// positions across the run (`u`) and their extent along it (`v`);
-/// one-point contours give one-point segments. A glyph of more than 1000
-/// segments gets none. Segment heights then grow by half the distance to
-/// the points just outside them, which helps tell serifs.
+/// Finds runs along the major direction and its opposite, and single points.
+/// Extends each run toward its neighbours to help distinguish serifs.
 pub(in super::super) fn compute_segments(
     hints: &mut GlyphHints,
     dim: Dimension,
@@ -211,7 +203,6 @@ pub(in super::super) fn compute_segments(
     Ok(())
 }
 
-/// Finds the start of the edge a contour begins on, or the contour's first point.
 fn segment_start(points: &[Point], contour: usize, major_dir: u8) -> usize {
     let mut point = contour;
     let mut last = points[point].prev;
@@ -247,9 +238,7 @@ fn grow_segments(segments: &mut [Segment], points: &[Point], dim: Dimension) {
     }
 }
 
-/// Merges segment `current`, which ends at `point`, with `previous`, which
-/// ended where it starts: with identical directions the two become one;
-/// otherwise the longer one stays, in `previous`'s place.
+/// Merges adjacent segments in one direction, otherwise keeps the longer one.
 #[allow(clippy::too_many_arguments, reason = "the state of the segment walk")]
 fn merge_segments(
     mut segments: SegmentSliceMut<'_>,
@@ -299,11 +288,8 @@ fn merge_segments(
     }
 }
 
-/// Pairs each segment in the major direction with the facing segment of
-/// opposite direction to its right that scores best, by overlap along the
-/// axis and by distance against the widest standard width `widths` gives
-/// (or the plain distance without widths). A segment whose best partner
-/// prefers another becomes a serif of that other segment.
+/// Pairs opposing segments by overlap and distance from the standard width.
+/// A rejected partner becomes a serif of the winning segment.
 pub(super) fn link_segments(
     hints: &mut GlyphHints,
     dim: Dimension,
@@ -372,13 +358,8 @@ pub(super) fn link_segments(
     Ok(())
 }
 
-/// Groups the segments of `dim` into edges, sorted by position: a segment
-/// joins the first edge of its direction closer than the axis's edge
-/// threshold (at most 1/4 pixel), else starts one. Segments shorter than a
-/// pixel (horizontal edges only), wider than a pixel, or serifs shorter
-/// than 1.5 pixels are left out; one-point segments join an edge of any
-/// direction near them. Each edge then takes its links and serifs from its
-/// segments and is round where most of its segments are.
+/// Groups nearby segments of like direction. A single-point segment can
+/// join an edge of either direction.
 pub(super) fn compute_edges(
     hints: &mut GlyphHints,
     dim: Dimension,
@@ -440,12 +421,8 @@ pub(super) fn compute_edges(
     edge_properties(axis.segments.view_mut(), axis.edges.view_mut(), work)
 }
 
-/// Finishes grouped edges, for the latin and CJK writing systems alike:
-/// gives each segment its edge, then each edge the link and the serif its
-/// segments point to (the nearer where two do), marks the edges serifs
-/// point to, and makes each edge round where most of its segments are. A
-/// link or serif to a segment on no edge is passed over, which the CJK
-/// writing system, putting every segment on one, never needs.
+/// Derives each edge's links, serifs and roundness from its segments.
+/// Ignores links to segments that were left out of the edge groups.
 pub(in super::super) fn edge_properties(
     mut segments: SegmentSliceMut<'_>,
     mut edges: EdgeSlice<'_>,
@@ -550,7 +527,6 @@ pub(in super::super) fn start_edge(
     Ok(())
 }
 
-/// Adds segment `s` to the circular segment list of `edge`.
 pub(in super::super) fn add_to_edge(
     mut segments: SegmentSliceMut<'_>,
     edge: &mut Edge,
@@ -561,7 +537,6 @@ pub(in super::super) fn add_to_edge(
     edge.last = s;
 }
 
-/// Finds the features of `dim`: segments, their links and edges.
 pub(super) fn detect_features(
     hints: &mut GlyphHints,
     dim: Dimension,

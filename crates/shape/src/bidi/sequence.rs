@@ -48,11 +48,8 @@ struct Sequence {
     level: u8,
     /// [`Paragraph::base`] at its first character.
     base: u8,
-    /// The position of its last character.
     last: u32,
-    /// Where N1 stops joining neutrals: its first character after the first
-    /// paragraph separator, when an isolate initiator open across the
-    /// separator ended it there, else `None`.
+    /// N1 treats the separator as a boundary for an isolate left open there.
     break_at: Option<std::num::NonZeroU32>,
     sos: BidiClass,
     eos: BidiClass,
@@ -61,7 +58,6 @@ struct Sequence {
     len: u32,
 }
 
-/// The working storage of the implicit rules, kept between paragraphs.
 #[derive(Debug)]
 pub(super) struct Storage {
     sequences: BudgetVec<Sequence>,
@@ -106,10 +102,8 @@ pub(super) struct Paragraph<'a> {
 }
 
 impl Paragraph<'_> {
-    /// Whether the character at `last` is an isolate initiator before the
-    /// first paragraph separator, without a matching PDI before it, and `next`,
-    /// the first character after the separator, is not a PDI that closes an
-    /// isolate opened before the separator.
+    /// An isolate open across the separator whose next character is not
+    /// the PDI of an isolate from before the separator.
     fn open_across(&self, last: u32, next: usize) -> bool {
         let last = last as usize;
         // The paragraph has partners: it holds an isolate initiator.
@@ -121,9 +115,7 @@ impl Paragraph<'_> {
                 && self.partner[next].index() < self.explicit_end)
     }
 
-    /// The level sos and eos compare with at the start and end of a depth for
-    /// a sequence starting at `at`: the paragraph's, but 0 from the first
-    /// paragraph separator on, which with what follows it is at level 0.
+    /// The sos and eos comparison level. The separator and its suffix use zero.
     fn base(&self, at: usize) -> u8 {
         let separator = self.explicit_end.saturating_sub(1);
         if at >= separator && self.classes.get(separator) == Some(&BidiClass::B) {
@@ -134,10 +126,8 @@ impl Paragraph<'_> {
     }
 }
 
-/// Resolves the paragraph, whose classes after X1 to X9 are `types` (BN marking
-/// the characters X9 removed, up to [`Paragraph::explicit_end`]) and whose
-/// explicit levels are `levels`: the implicit rules resolve `types` and raise
-/// `levels` by I1 and I2.
+/// Resolves implicit classes and levels. Before the separator, BN marks
+/// characters X9 removed.
 pub(super) fn resolve(
     storage: &mut Storage,
     paragraph: &Paragraph<'_>,
@@ -205,10 +195,8 @@ pub(super) fn resolve(
     Ok(())
 }
 
-/// Resolves a paragraph without explicit formatting characters, isolates or
-/// bracket pairs, but perhaps BN and a final paragraph separator: one isolating
-/// run sequence, at the paragraph level, of every character before the
-/// separator that X9 keeps. A BN takes the level of the character before it.
+/// The fast path for one sequence, without isolates or brackets. BN takes
+/// the preceding level.
 pub(super) fn resolve_plain(
     storage: &mut Storage,
     types: &mut [BidiClass],
@@ -317,7 +305,6 @@ fn sequence_positions(order: &[u32], sequence: Sequence) -> &[u32] {
     &order[sequence.start as usize..(sequence.start + sequence.len) as usize]
 }
 
-/// Copies the classes at `positions` into `into`.
 fn load(into: &mut BudgetVec<BidiClass>, types: &[BidiClass], positions: &[u32]) -> Result<()> {
     into.clear();
     into.try_reserve(positions.len())?;
@@ -327,7 +314,6 @@ fn load(into: &mut BudgetVec<BidiClass>, types: &[BidiClass], positions: &[u32])
     Ok(())
 }
 
-/// Writes `from` back to the classes at `positions`.
 fn store(from: &[BidiClass], types: &mut [BidiClass], positions: &[u32]) {
     for (&at, &class) in positions.iter().zip(from) {
         types[at as usize] = class;

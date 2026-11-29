@@ -22,10 +22,8 @@ pub struct Raster {
     pub(crate) limits: Limits,
     pub(crate) rasterizer: Rasterizer,
     pub(crate) transformed: Shape,
-    /// The border being stroked, grown as the stroker goes.
     pub(crate) stroked: Shape,
     pub(crate) blur: Blur,
-    /// The unit square every opaque box is drawn from, once one is.
     pub(crate) unit_box: Option<Shape>,
 }
 
@@ -144,11 +142,8 @@ mod tests {
             width: Vector::new(0, 0),
             tolerance: 1,
         };
-        let mut work = WorkBudget::new(1 << 10);
-        assert_eq!(
-            raster.stroke(&outline, &pen, &mut border, &mut work),
-            Err(Error::Invalid("border size out of range"))
-        );
+        let result = raster.stroke(&outline, &pen, &mut border, &mut WorkBudget::new(1024));
+        assert_eq!(result, Err(Error::Invalid("border size out of range")));
         assert!(border.is_empty());
     }
 
@@ -171,11 +166,8 @@ mod tests {
             width: Vector::new(100, 100),
             tolerance: 10,
         };
-        let mut work = WorkBudget::new(1 << 10);
-        assert_eq!(
-            raster.stroke(&outline, &pen, &mut border, &mut work),
-            Err(Error::Invalid("outline point out of range"))
-        );
+        let result = raster.stroke(&outline, &pen, &mut border, &mut WorkBudget::new(1024));
+        assert_eq!(result, Err(Error::Invalid("outline point out of range")));
         assert!(border.is_empty());
     }
 }

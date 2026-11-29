@@ -1,8 +1,4 @@
-//! The second stage: an event's text shaped as libass's complex shaper
-//! does: each character's script and face, runs of one face, script and
-//! style, bidi levels per paragraph, and OpenType shaping of each run at the
-//! drawn size, which gives each character a cluster of glyphs. The bidi
-//! levels give the visual order of each line once lines are known.
+//! Text itemisation, bidi levels and OpenType shaping at the drawn size.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use std::cell::RefCell;
@@ -25,21 +21,17 @@ use super::text::{Char, Text};
 use super::wrap::Line;
 use crate::{Encoding, Info, charge};
 
-/// How an event's text is shaped and reordered.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Shaping<'a> {
     /// The text is shaped and reordered as a whole, each paragraph in the
     /// direction found from its text, rather than run by run from left to
     /// right: for `\fe-1`.
     pub(super) whole_text: bool,
-    /// The `Kerning` header.
     pub(super) kerning: bool,
-    /// The `Language` header.
     pub(super) language: Option<&'a [u8]>,
 }
 
 impl<'a> Shaping<'a> {
-    /// The settings for an event of `info` whose last `\fe` is `encoding`.
     pub(super) fn new(encoding: Encoding, info: &'a Info) -> Self {
         Self {
             whole_text: encoding.charset().is_none(),
@@ -48,7 +40,6 @@ impl<'a> Shaping<'a> {
         }
     }
 
-    /// The direction paragraphs are resolved in.
     fn base(&self) -> BaseDirection {
         if self.whole_text {
             BaseDirection::Auto
@@ -67,8 +58,7 @@ pub(super) struct ShapedGlyph {
     pub(super) advance: Vector,
 }
 
-/// What shaping gave one character: its glyphs, in the order shaping gave
-/// them.
+/// One character's glyphs in shaping order.
 #[derive(Clone, Debug)]
 pub(super) struct Cluster {
     /// Its glyphs in [`Shaped::glyphs`]: always one at least, its own glyph
@@ -76,20 +66,16 @@ pub(super) struct Cluster {
     pub(super) glyphs: Range<usize>,
     /// The sum of the glyphs' advances.
     pub(super) advance: Vector,
-    /// The face of the character's font its glyphs come from.
     pub(super) face: u16,
-    /// Shaping gave the character a glyph; a drawing always has one. A
-    /// character a ligature took or HarfBuzz hid is not shown.
+    /// Drawings are visible. Characters absorbed by a ligature or hidden
+    /// by shaping are excluded.
     pub(super) visible: bool,
 }
 
-/// An event shaped: what the next stage lays out. Shaped again for each
-/// event, into the same storage.
+/// An event's shaped text. The renderer reuses its storage.
 #[derive(Debug)]
 pub(super) struct Shaped {
-    /// Each character's cluster, in text order.
     pub(super) clusters: BudgetVec<Cluster>,
-    /// The glyphs of every cluster, cluster by cluster.
     pub(super) glyphs: BudgetVec<ShapedGlyph>,
     pub(super) bidi: Bidi,
 }
@@ -107,14 +93,11 @@ impl Shaped {
         }
     }
 
-    /// The glyphs of `cluster`.
     pub(super) fn glyphs(&self, cluster: &Cluster) -> &[ShapedGlyph] {
         &self.glyphs[cluster.glyphs.clone()]
     }
 }
 
-/// The bidi state of a shaped event: every character's class and level,
-/// and the direction of each paragraph.
 #[derive(Debug)]
 pub(super) struct Bidi {
     classes: BudgetVec<BidiClass>,
@@ -122,8 +105,6 @@ pub(super) struct Bidi {
     directions: BudgetVec<Direction>,
 }
 
-/// What one shaping plan is built for: a face, a direction, a script, a
-/// language code and the features switched on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct PlanKey {
     face: u32,
@@ -133,7 +114,6 @@ struct PlanKey {
     features: Features,
 }
 
-/// The features libass switches for a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Features {
     /// `vert` and `vkna`, for `@` fonts.
@@ -145,7 +125,6 @@ struct Features {
 }
 
 impl Features {
-    /// The features a plan is built with.
     fn plan(self) -> [Feature; 5] {
         let feature = |tag: &[u8; 4], on: bool| Feature {
             tag: Tag::new(tag),
@@ -208,47 +187,33 @@ impl Plans {
         Ok(&self.entries[id.index()].1)
     }
 }
-/// The shaper's state: a buffer, a bidi resolver, the plans built so far,
-/// and storage for the event being shaped.
 #[derive(Debug)]
 pub(super) struct Shaper {
     budget: Budget,
     /// libass's glyph metrics cache for `@` fonts, which it never cuts:
     /// whether each glyph's metrics are rotated, for the renderer's life.
     rotations: RefCell<GlyphRotations<RotationKey>>,
-    /// The `@` font descriptions the cache has decisions for.
     vertical_fonts: VerticalFonts,
     buffer: Buffer,
     resolver: Resolver,
     plans: Plans,
-    /// The event's text as HarfBuzz reads it.
     text: BudgetVec<char>,
-    /// What finding runs gave each character.
     items: BudgetVec<Itemised>,
     /// The glyphs shaping gave each character of the item being shaped,
     /// then where its cluster's next one goes.
     counts: BudgetVec<usize>,
 }
 
-/// What libass keys its glyph metrics cache by, besides the glyph: the font
-/// (the number of its description among [`VerticalFonts`]), the face and the
-/// size.
+/// The font description, face and size of a cached glyph rotation.
 type RotationKey = (u32, u32, u64);
 
-/// The descriptions of the `@` fonts asked for (family, weight and slant),
-/// numbered, as libass keys its glyph metrics cache by font: sorted by
-/// description and found by binary search, in storage charged to the budget
-/// before it grows.
+/// Vertical font identifiers remain stable while their descriptions are sorted.
 #[derive(Debug)]
 struct VerticalFonts {
-    /// By family name, weight and slant.
     fonts: BudgetVec<VerticalFont>,
-    /// The family names, one after another.
     names: BudgetVec<u8>,
 }
 
-/// An `@` font description: where its family name is in
-/// [`VerticalFonts::names`], its weight and slant, and its number.
 #[derive(Clone, Copy, Debug)]
 struct VerticalFont {
     name: (usize, usize),
@@ -265,7 +230,6 @@ impl VerticalFonts {
         }
     }
 
-    /// The number of the description of `family`, `weight` and `slant`.
     fn id(&mut self, family: &[u8], weight: u32, slant: u32, work: &mut WorkBudget) -> Result<u32> {
         let names = self.names.as_slice();
         let found = self.fonts.as_slice().binary_search_by(|f| {
@@ -294,15 +258,11 @@ impl VerticalFonts {
     }
 }
 
-/// What finding runs gives a character.
 #[derive(Clone, Copy, Debug)]
 struct Itemised {
     script: WritingScript,
-    /// Its glyph in its face, as the character map gives it.
     glyph: GlyphId,
-    /// The face of its font it is shaped with.
     face: u16,
-    /// The run of one face, script and style it is shaped in.
     run: u32,
 }
 
@@ -844,18 +804,15 @@ mod tests {
         Budget, Direction, Face, Features, Language, MAX_PLANS, Plan, PlanKey, Plans,
         VerticalFonts, WritingScript,
     };
-    use triergon_core::Bytes;
     use triergon_font::{Font, Limits};
 
     #[test]
     fn clearing_plans_keeps_the_entry_capacity_charged() {
         let budget = Budget::new(16 << 20).unwrap();
-        let font_budget = Budget::new(1 << 20).unwrap();
-        let font = font_fixture::font(
+        let (font_budget, data) = font_fixture::bytes(&font_fixture::font(
             b"\0\x01\0\0",
             &font_fixture::truetype_tables(400, 0x40, "Plan Test", "Regular"),
-        );
-        let data = Bytes::copy_from_slice(&font_budget, &font).unwrap();
+        ));
         let font = Font::new(data, 0, &font_budget, Limits::default()).unwrap();
         let face = Face::new(&font);
         let mut plans = Plans::new(&budget);

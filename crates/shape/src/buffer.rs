@@ -1104,15 +1104,20 @@ mod tests {
     use super::{Buffer, Limits};
     use triergon_core::{Budget, Error};
 
+    fn limited(factor: usize, minimum: usize) -> Buffer {
+        Buffer::with_limits(
+            &Budget::new(1 << 20).unwrap(),
+            Limits {
+                glyphs_per_char: factor,
+                minimum_glyphs: minimum,
+                ..Limits::default()
+            },
+        )
+    }
+
     #[test]
     fn input_characters_count_against_the_glyph_limit() {
-        let budget = Budget::new(1 << 20).unwrap();
-        let limits = Limits {
-            glyphs_per_char: 0,
-            minimum_glyphs: 1,
-            ..Limits::default()
-        };
-        let mut buffer = Buffer::with_limits(&budget, limits);
+        let mut buffer = limited(0, 1);
         assert_eq!(
             buffer.load(&['a', 'b'], 0..2),
             Err(Error::Policy("glyphs in the buffer")),
@@ -1123,13 +1128,7 @@ mod tests {
 
     #[test]
     fn synchronization_checks_the_output_with_its_unread_suffix() {
-        let budget = Budget::new(1 << 20).unwrap();
-        let limits = Limits {
-            glyphs_per_char: 1,
-            minimum_glyphs: 0,
-            ..Limits::default()
-        };
-        let mut buffer = Buffer::with_limits(&budget, limits);
+        let mut buffer = limited(1, 0);
         buffer.load(&['a', 'b'], 0..2).unwrap();
         buffer.clear_output();
         buffer.output_glyph(9).unwrap();
@@ -1141,13 +1140,7 @@ mod tests {
 
     #[test]
     fn the_buffer_holds_at_most_its_limit_of_glyphs() {
-        let budget = Budget::new(1 << 20).expect("budget");
-        let limits = Limits {
-            glyphs_per_char: 2,
-            minimum_glyphs: 0,
-            ..Limits::default()
-        };
-        let mut buffer = Buffer::with_limits(&budget, limits);
+        let mut buffer = limited(2, 0);
         buffer.load(&['a', 'b'], 0..2).expect("load");
         buffer.clear_output();
         for glyph in 0..4 {

@@ -29,8 +29,7 @@ use info::{Header, Headers};
 use read_order::ReadOrder;
 use style::Field;
 
-/// Identities of scripts, which a renderer registers each one's embedded
-/// fonts by.
+/// Script identities also key embedded font registration.
 static SCRIPTS: AtomicU64 = AtomicU64::new(1);
 
 const ASS_STYLE_FORMAT: &[u8] = b"Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, \
@@ -44,7 +43,6 @@ MarginR, MarginV, AlphaLevel, Encoding";
 const SSA_EVENT_FORMAT: &[u8] =
     b"Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text";
 
-/// The section a line belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
     None,
@@ -89,8 +87,7 @@ pub struct Script {
     pending_font: Option<PendingFont>,
     read_order: ReadOrder,
     check_read_order: bool,
-    /// No event held ends before this: [`Script::prune_events`] has nothing
-    /// to remove for an earlier deadline.
+    /// The earliest retained event end, or `i64::MAX`.
     earliest_end: i64,
 }
 
@@ -462,7 +459,6 @@ impl Script {
         Ok(())
     }
 
-    /// A `Style:` line: the fields in format order, normalised.
     fn style_line(&mut self, line: &[u8], work: &mut WorkBudget) -> Result<()> {
         if self.styles.len() >= self.limits.styles {
             return Err(Error::Policy("ass styles"));
@@ -632,7 +628,6 @@ fn same_format(mut a: &[u8], mut b: &[u8]) -> bool {
     }
 }
 
-/// The next field name of a format line, with `Actor` read as `Name`.
 fn format_field<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
     let token = next_token(rest, true)?;
     Some(if token == b"Actor" { b"Name" } else { token })
@@ -642,6 +637,14 @@ fn format_field<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
 mod tests {
     use super::{Options, Script, same_format};
     use triergon_core::Budget;
+
+    fn script_with(set_limits: impl FnOnce(&mut crate::Limits)) -> (Budget, Script) {
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut options = Options::default();
+        set_limits(&mut options.limits);
+        let script = Script::new(&budget, &options).unwrap();
+        (budget, script)
+    }
 
     #[test]
     fn format_lines_compare_by_field() {
@@ -655,8 +658,7 @@ mod tests {
     fn refusing_a_new_default_style_keeps_the_existing_default() {
         use triergon_core::Bytes;
 
-        let budget = Budget::new(1 << 20).unwrap();
-        let mut script = Script::new(&budget, &Options::default()).unwrap();
+        let (budget, mut script) = script_with(|_| {});
         script
             .process_data(b"[V4+ Styles]\nFormat: Name, Fontname")
             .unwrap();
@@ -677,15 +679,7 @@ mod tests {
 
     #[test]
     fn skipped_line_and_byte_order_mark_bytes_count_against_the_work_limit() {
-        let budget = Budget::new(1 << 20).unwrap();
-        let options = Options {
-            limits: crate::Limits {
-                work: 5,
-                ..crate::Limits::default()
-            },
-            ..Options::default()
-        };
-        let mut script = Script::new(&budget, &options).unwrap();
+        let (_, mut script) = script_with(|limits| limits.work = 5);
         assert_eq!(
             script.process_data(b"\r\n\xef\xbb\xbf\r\n"),
             Err(triergon_core::Error::Policy("ass work")),
@@ -695,15 +689,7 @@ mod tests {
 
     #[test]
     fn a_refused_packet_can_be_retried_with_the_same_read_order() {
-        let budget = Budget::new(1 << 20).unwrap();
-        let options = Options {
-            limits: crate::Limits {
-                events: 1,
-                ..crate::Limits::default()
-            },
-            ..Options::default()
-        };
-        let mut script = Script::new(&budget, &options).unwrap();
+        let (_, mut script) = script_with(|limits| limits.events = 1);
         script
             .process_codec_private(b"[V4+ Styles]\n[Events]")
             .unwrap();
@@ -723,8 +709,7 @@ mod tests {
 
     #[test]
     fn pruning_keeps_what_ends_at_the_deadline() {
-        let budget = Budget::new(1 << 20).unwrap();
-        let mut script = Script::new(&budget, &Options::default()).unwrap();
+        let (_, mut script) = script_with(|_| {});
         script
             .process_codec_private(b"[Script Info]\nScriptType: v4.00+\n")
             .unwrap();
@@ -734,8 +719,10 @@ mod tests {
         script
             .process_chunk(b"2,0,Default,,0,0,0,,b", 50, 100)
             .unwrap();
-        script.prune_events(99);
-        assert_eq!(script.events().len(), 2);
+        for deadline in [99, 100] {
+            script.prune_events(deadline);
+            assert_eq!(script.events().len(), 2);
+        }
         script.prune_events(101);
         assert_eq!(script.events().len(), 1);
         // The pruned ReadOrder is free again; the held one is not.

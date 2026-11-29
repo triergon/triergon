@@ -91,7 +91,6 @@ pub(super) fn history<'h>(
     Ok(history.placements.as_mut_slice())
 }
 
-/// One rendered event's box and images.
 #[derive(Debug)]
 pub(super) struct EventBox {
     pub event: usize,
@@ -112,8 +111,6 @@ enum Collision {
 }
 
 impl EventBox {
-    /// The box of event `index`, `event` of its script, in its state after
-    /// its text, at `rect`, with its `images`.
     pub(super) fn new(
         index: usize,
         event: &Event,
@@ -144,9 +141,7 @@ impl EventBox {
     }
 }
 
-/// An event's box in frame pixels, as libass keeps it: a top and left edge
-/// with a height and width, whose far sides it adds in `int` arithmetic.
-/// The far sides are exclusive.
+/// A half-open box in frame pixels, with wrapping 32-bit far sides.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Rect {
     pub y0: i32,
@@ -156,8 +151,6 @@ pub(super) struct Rect {
 }
 
 impl Rect {
-    /// The box from `top` and `left` over `height` and `width`, its far
-    /// sides added in wrapping `int` arithmetic as libass adds them.
     pub(super) const fn new(top: i32, height: i32, left: i32, width: i32) -> Self {
         Self {
             y0: top,
@@ -167,17 +160,14 @@ impl Rect {
         }
     }
 
-    /// The height libass keeps, which the sides give back exactly.
     pub(super) const fn height(&self) -> i32 {
         self.y1.wrapping_sub(self.y0)
     }
 
-    /// The width libass keeps.
     pub(super) const fn width(&self) -> i32 {
         self.x1.wrapping_sub(self.x0)
     }
 
-    /// The box moved down by `rows`.
     const fn shifted(self, rows: i32) -> Self {
         Self {
             y0: self.y0.wrapping_add(rows),
@@ -221,7 +211,6 @@ impl Fixed {
         self.merge.try_resize(events / 2, Rect::default())
     }
 
-    /// Adds `rect` after the boxes, unsorted.
     fn push(&mut self, rect: Rect) -> Result<()> {
         self.boxes.try_push(rect).map_err(|e| e.error)
     }
@@ -241,7 +230,6 @@ impl Fixed {
         Ok(())
     }
 
-    /// Adds `rect` and sorts the boxes.
     fn insert(&mut self, rect: Rect, work: &mut WorkBudget) -> Result<()> {
         self.push(rect)?;
         self.sort(work)
@@ -295,7 +283,6 @@ fn merge_sort(boxes: &mut [Rect], scratch: &mut [Rect]) {
     boxes[k..j].copy_from_slice(&first[i..]);
 }
 
-/// Moves `event`'s box and images down by `shift` rows.
 fn shift(event: &mut EventBox, images: &mut [Image], shift: i32, frame_height: i32) {
     for image in &mut images[event.images.clone()] {
         image.shift(shift, frame_height);

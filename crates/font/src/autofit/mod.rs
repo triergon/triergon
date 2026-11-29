@@ -1,23 +1,7 @@
-//! The auto-hinter, as the default load runs it on TrueType faces without
-//! bytecode: the glyph is loaded in font units, assigned a style by its
-//! characters, hinted by the style's writing system at the size's scales,
-//! and its metrics fitted to the pixel grid. Translated from FreeType 2.15.0
-//! (see `docs/provenance.md`).
-//!
-//! It is FreeType's auto-hinter as built without HarfBuzz, so only the
-//! face's Unicode charmap assigns styles, with the CJK and Indic writing
-//! systems, and for the normal render mode. The dummy, latin and CJK
-//! writing systems hint here. Glyphs of an Indic style get FreeType's
-//! advances, which that writing system leaves unhinted, but not their
-//! outlines. Positions, distances and scales wrap in 32 bits, as FreeType's
-//! do on 32-bit ARMv7 (see [`crate::fixed::wrap32`]).
-//!
-//! The per-face state is computed on the first load that needs it and kept:
-//! the style of each glyph, the reverse charmap of the adjustment database,
-//! and each latin or CJK style's metrics in font units, measured when a
-//! glyph of the style is first loaded. Metrics are scaled for each load,
-//! which costs a few dozen multiplications. The storage hinting a glyph
-//! needs is kept with the face too and reused by the next load.
+//! Grid fitting for TrueType faces without bytecode, in the normal render mode.
+//! The Unicode charmap selects styles. Latin and CJK outlines are fitted,
+//! and Indic advances remain unhinted. Scaled values wrap in 32 bits.
+//! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 mod cjk;
 mod hints;
@@ -42,9 +26,7 @@ use crate::outline::Outline;
 use crate::{Advances, Font, GlyphId, GlyphMetrics, control_box};
 use triergon_core::{Budget, BudgetVec, Charged, Error, Result, WorkBudget};
 
-/// The size a glyph is hinted at: the size's 16.16 scales from font units
-/// to 26.6 pixels, which FreeType's auto-hinter takes unrounded (not the
-/// integer-ppem scales of TrueType hinting), and its pixels per em.
+/// The unrounded 16.16 scales to 26.6 pixels and pixels per em.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Scaler {
     scales: HintScales,
@@ -60,38 +42,26 @@ impl Scaler {
     }
 }
 
-/// The auto-hinter's state for one face. Storage is charged to the face's
-/// budget.
+/// Per-face metrics and scratch charged to the face's budget.
 #[derive(Debug)]
 pub(crate) struct Autofit {
     budget: Budget,
     globals: OnceLock<Globals>,
-    /// The storage the last load hinted with, for the next one. A load takes
-    /// it out for as long as it hints and puts it back after, so concurrent
-    /// loads of the face never share it: a load that finds none allocates
-    /// its own.
+    /// Concurrent loads each take or allocate their own scratch.
     scratch: Mutex<Option<Scratch>>,
 }
 
-/// What every load of a face shares: its glyphs' styles and their metrics.
 #[derive(Debug)]
 struct Globals {
     coverage: Coverage,
-    /// FreeType's reverse charmap without HarfBuzz: each glyph the Unicode
-    /// charmap maps a code point of the adjustment database to, with that
-    /// code point, sorted by glyph and otherwise in database order. A later
-    /// code point replaces an earlier one for the same glyph, so the last
-    /// one of a glyph's run applies.
+    /// Adjustment code points sorted by glyph, stable so the last match
+    /// wins in database order.
     reverse: BudgetVec<(u16, u32)>,
-    /// Each latin and CJK style's metrics, once measured: `None` for a
-    /// latin style without blue zones, which the dummy writing system then
-    /// hints.
+    /// Measured per style. Latin without blue zones uses dummy fitting.
     metrics: BudgetVec<OnceLock<Option<Charged<Box<StyleMetrics>>>>>,
-    /// Whether `post.isFixedPitch` is set.
     fixed_pitch: bool,
 }
 
-/// A style's metrics in font units, as its writing system measures them.
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant, reason = "kept boxed, one per style")]
 enum StyleMetrics {
@@ -99,24 +69,18 @@ enum StyleMetrics {
     Cjk(cjk::Metrics),
 }
 
-/// What hints a glyph at a size.
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant, reason = "one per load, on the stack")]
 enum Hinter {
     Dummy,
-    /// The style's metrics, scaled.
     Latin(latin::Metrics),
-    /// The style's metrics, scaled.
     Cjk(cjk::Metrics),
-    /// The Indic writing system, which this crate does not hint with: a
-    /// glyph of its styles that has points is `Unsupported`.
+    /// An Indic glyph with points is unsupported.
     Indic,
 }
 
 impl Hinter {
-    /// The 16.16 scales the writing system hints with: the scaler's, wrapped
-    /// to 32 bits, as the CJK metrics keep them, or the latin metrics' with
-    /// the vertical scale fitted to the x height.
+    /// Latin fits the vertical scale to the x-height zone.
     fn scales(&self, scaler: Scaler) -> HintScales {
         match self {
             Self::Latin(metrics) => metrics.scales(),
@@ -125,10 +89,6 @@ impl Hinter {
         }
     }
 
-    /// Whether the style's metrics found its digits to share one advance:
-    /// false for the dummy writing system, which has no metrics, and here
-    /// for the Indic one, whose glyphs, as CJK ones, advance by the rounded
-    /// scaled advance either way.
     fn digits_have_same_width(&self) -> bool {
         match self {
             Self::Latin(metrics) => metrics.digits_have_same_width(),
@@ -138,24 +98,18 @@ impl Hinter {
     }
 }
 
-/// The face, as the auto-hinter's metrics are measured on it.
 pub(super) struct Face<'f> {
     font: &'f Font,
-    /// The face's Unicode charmap ([`Font::unicode_charmap`]).
     charmap: Option<Charmap<'f>>,
-    /// Where scratch storage is charged.
     budget: &'f Budget,
 }
 
 impl Face<'_> {
-    /// The glyph the Unicode charmap maps `c` to, if any.
     fn glyph(&self, c: char) -> Option<GlyphId> {
         self.charmap?.glyph(u32::from(c))
     }
 
-    /// Loads `glyph` in font units into `outline`: whether it loads. The
-    /// callers skip a glyph whose data is invalid, truncated or overflows;
-    /// this crate's limits and budgets fail the load.
+    /// Skips unreadable glyph data and propagates resource errors.
     fn load_units(
         &self,
         glyph: GlyphId,
@@ -170,7 +124,6 @@ impl Face<'_> {
     }
 }
 
-/// The storage hinting one glyph needs besides the caller's outline.
 #[derive(Debug)]
 struct Scratch {
     hints: GlyphHints,
@@ -187,7 +140,6 @@ impl Scratch {
     }
 }
 
-/// A glyph loaded at a size, and what hints it.
 struct GlyphLoad<'a> {
     font: &'a Font,
     globals: &'a Globals,
@@ -219,8 +171,6 @@ impl Autofit {
         }
     }
 
-    /// The face's state, computed once: the style coverage and the reverse
-    /// charmap.
     fn globals(&self, font: &Font, work: &mut WorkBudget) -> Result<&Globals> {
         if let Some(globals) = self.globals.get() {
             return Ok(globals);
@@ -246,7 +196,6 @@ impl Autofit {
             metrics,
             fixed_pitch: crate::metrics::fixed_pitch(post),
         };
-        // Another thread may have been first; its globals are the same.
         Ok(self.globals.get_or_init(|| globals))
     }
 
@@ -292,7 +241,6 @@ impl Autofit {
             let charged = measured
                 .map(|m| Charged::boxed(&self.budget, m))
                 .transpose()?;
-            // A thread that measured first measured the same.
             let _ = cell.set(charged);
         }
         let metrics: Option<&StyleMetrics> = match cell.get() {
@@ -306,8 +254,6 @@ impl Autofit {
         })
     }
 
-    /// The face's state and the writing system for loading `glyph` at
-    /// `scaler` for `scope`.
     fn glyph_load<'a>(
         &'a self,
         font: &'a Font,
@@ -327,10 +273,7 @@ impl Autofit {
         })
     }
 
-    /// Runs `f` with the face's scratch storage, or with new storage while
-    /// another load holds it, and keeps the storage for the next load.
     fn with_scratch<T>(&self, f: impl FnOnce(&mut Scratch) -> T) -> T {
-        // A load that panicked left nothing half-written in the slot.
         let lock = || self.scratch.lock().unwrap_or_else(PoisonError::into_inner);
         let kept = lock().take();
         let mut scratch = kept.unwrap_or_else(|| Scratch::new(&self.budget));
@@ -423,8 +366,6 @@ impl Autofit {
 }
 
 impl GlyphLoad<'_> {
-    /// Loads the glyph to hint: its outline in font units into `outline`,
-    /// and its advances in font units.
     fn load_units(&self, outline: &mut Outline, work: &mut WorkBudget) -> Result<Advances> {
         let units = self.font.load(self.glyph, Scale::UNITS, outline, work)?;
         Ok(Advances {

@@ -115,7 +115,6 @@ impl DeviceDelta {
     }
 }
 
-/// The kinds and states of a hint edge.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default)]
 struct EdgeFlags(u8);
@@ -139,12 +138,9 @@ impl EdgeFlags {
     }
 }
 
-/// A hint edge: a character space coordinate, its device space position and
-/// the scale from it to the next edge.
 #[derive(Clone, Copy, Debug, Default)]
 struct Edge {
     flags: EdgeFlags,
-    /// The stem hint the edge comes from.
     index: u8,
     cs: CharCoord,
     ds: DeviceCoord,
@@ -152,9 +148,7 @@ struct Edge {
 }
 
 impl Edge {
-    /// The bottom or top edge of horizontal stem `index`, moved by the accent
-    /// offset `origin`. A stem placed by an earlier hint map keeps its place,
-    /// locked.
+    /// Locks positions already placed by an earlier map.
     fn new(stem: Stem, index: usize, cs: CharCoord, scale: HintScale, flags: EdgeFlags) -> Self {
         let mut edge = Self {
             flags,
@@ -264,7 +258,6 @@ impl Mask {
         Ok(())
     }
 
-    /// Reads the mask bytes after a `hintmask` or `cntrmask`.
     fn read(&mut self, r: &mut Reader<'_>, count: usize) -> Result<()> {
         self.begin(count)?;
         let bytes = r.take(count.div_ceil(8))?;
@@ -272,7 +265,6 @@ impl Mask {
         Ok(())
     }
 
-    /// Selects all `count` stems.
     fn set_all(&mut self, count: usize) -> Result<()> {
         self.begin(count)?;
         let bytes = &mut self.bits[..count.div_ceil(8)];
@@ -306,7 +298,6 @@ impl<const N: usize> Deltas<N> {
         count: 0,
     };
 
-    /// Stores the running sums of the first `N` deltas.
     pub(super) fn set(&mut self, deltas: impl Iterator<Item = i64>) {
         let mut sum = 0_i64;
         self.count = 0;
@@ -345,7 +336,6 @@ pub(super) struct HintDict {
 }
 
 impl HintDict {
-    /// The values of a Font DICT without a Private DICT: zeros.
     pub(super) const ABSENT: Self = Self {
         blue_values: Deltas::EMPTY,
         other_blues: Deltas::EMPTY,
@@ -390,7 +380,6 @@ struct Zone {
     is_bottom: bool,
 }
 
-/// The blue zones of a Private DICT at a scale.
 #[derive(Clone, Debug)]
 pub(super) struct Blues {
     scale: HintScale,
@@ -404,7 +393,6 @@ pub(super) struct Blues {
 }
 
 impl Blues {
-    /// The zones of `dict` at the 16.16 vertical `scale`, without darkening.
     pub(super) fn new(dict: &HintDict, scale: HintScale) -> Self {
         let mut blues = Self {
             scale,
@@ -583,7 +571,6 @@ impl HintMap {
         }
     }
 
-    /// Copies the edges of `other`.
     fn copy_from(&mut self, other: &Self) {
         self.edges[..other.count].copy_from_slice(&other.edges[..other.count]);
         self.count = other.count;
@@ -777,15 +764,12 @@ impl StemEdges {
     }
 }
 
-/// What only hinting keeps: the horizontal stems' edges and the glyph path's
-/// hint maps.
 #[derive(Debug)]
 struct Hinted<'b> {
     blues: &'b Blues,
     stems: Stems,
     /// The edges blue zones capture from all stems, which place the others.
     initial: HintMap,
-    /// The map of the current mask.
     current: HintMap,
     /// The map at the current subpath's first point.
     first: HintMap,
@@ -793,7 +777,6 @@ struct Hinted<'b> {
     counters: HintMap,
 }
 
-/// Which of [`Hinted`]'s maps [`Hinted::place`] builds.
 #[derive(Clone, Copy)]
 enum Map {
     Initial,
@@ -872,8 +855,7 @@ impl Hinted<'_> {
         Ok(())
     }
 
-    /// The initial map, once: from all `count` stems, of which `horizontal`
-    /// are horizontal, at the origin of the map that needs it first.
+    /// Uses the origin of the first map that needs these hints.
     fn build_initial(
         &mut self,
         count: usize,

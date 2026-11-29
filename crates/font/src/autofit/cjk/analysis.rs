@@ -10,10 +10,7 @@ use crate::fixed::wrap32::abs;
 use crate::work::{charge, charge_pairs};
 use triergon_core::{Result, WorkBudget};
 
-/// Finds the features of `dim`: segments, their links and edges.
-///
-/// The segments are the latin writing system's, with the roundness it
-/// gives them, which FreeType leaves unchanged for CJK too.
+/// CJK uses the segment roundness from Latin analysis.
 pub(super) fn detect_features(
     hints: &mut GlyphHints,
     dim: Dimension,
@@ -25,15 +22,9 @@ pub(super) fn detect_features(
     compute_edges(hints, dim, &metrics.axis[dim.index()], work)
 }
 
-/// Links the segments of `dim`: pairs each segment in the major direction
-/// with a facing segment of opposite direction at or after its position
-/// that overlaps it by 8/2048 em or more: the nearest, unless a slightly
-/// farther one overlaps longer. Then, as strokes of Hanzi widen at their
-/// ends, a stem nested in a wider one and nearer than 3 pixels either
-/// turns the wider one's segments into serifs of its own (if three times as
-/// long) or loses its link. A segment whose partner prefers another loses
-/// its link and becomes a serif of that other segment if the partner's
-/// distance to it is under 3 pixels or over a quarter of its own.
+/// Pairs nearby opposing segments, favouring longer overlap. Hanzi strokes
+/// can widen at the ends, where a narrower stem may take the wider one's
+/// segments as serifs.
 fn link_segments(
     hints: &mut GlyphHints,
     dim: Dimension,
@@ -145,11 +136,8 @@ fn link_segments(
     Ok(())
 }
 
-/// Groups every segment of `dim` into edges, sorted by position: a segment
-/// joins the nearest edge of its direction closer than the axis's edge
-/// threshold (at most 1/4 pixel) whose linked segments all lie that close
-/// to its own link, else starts one. Each edge then takes its links and
-/// serifs from its segments and is round where most of its segments are.
+/// Groups each segment with the nearest edge of like direction and close
+/// stem links. A segment without a match starts its own edge.
 fn compute_edges(
     hints: &mut GlyphHints,
     dim: Dimension,

@@ -1,12 +1,5 @@
-//! Rendering a script's events at a time into positioned alpha images, as
-//! libass 0.17.5's `ass_render_frame` does with hinting off and complex
-//! shaping, its defaults.
-//!
-//! An event passes through stages, each reading the ones before it and
-//! filling its own storage, kept from event to event: its text evaluated
-//! ([`text`]), shaped into clusters ([`shaping`]), laid out in lines
-//! ([`layout`], [`wrap`]), placed in the frame ([`placement`]), and drawn
-//! ([`bitmaps`]) into images ([`images`]).
+//! Renders evaluated and shaped events into positioned alpha images,
+//! with complex shaping and unhinted outlines.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 mod bitmaps;
@@ -55,18 +48,13 @@ pub struct Frame<'r> {
     pub change: Change,
 }
 
-/// A 26.6 fixed-point value in pixels.
 fn from_26_6(x: i32) -> f64 {
     f64::from(x) / 64.0
 }
 
-/// The spare capacity, in bytes, a stage's store keeps after it is filled.
 const SPARE_BYTES: usize = 128;
 
-/// Fits a stage's store to what the event filled it with: storage is kept
-/// from event to event, but spare capacity beyond [`SPARE_BYTES`] is given
-/// back, so an event drawn after a larger one does not hold the larger
-/// one's storage, and events of about one size reallocate nothing.
+/// Keeps enough slack for similarly sized events and releases larger excesses.
 #[inline]
 pub(super) fn fit<T>(store: &mut BudgetVec<T>) -> Result<()> {
     let spare = SPARE_BYTES / size_of::<T>().max(1);
@@ -118,9 +106,7 @@ pub struct Renderer {
     work_spent: u64,
 }
 
-/// What renders one event: the font library, the outline cache, the shaper
-/// and the painter, which keep their state between frames, and the storage
-/// of every stage, which each event fills again.
+/// Cached fonts and glyphs plus scratch reused for each event.
 #[derive(Debug)]
 struct Pipeline {
     budget: Budget,
@@ -132,9 +118,7 @@ struct Pipeline {
     shaped: Shaped,
     layout: Layout,
     runs: Runs,
-    /// The composited runs of the event being drawn.
     combined: BudgetVec<Combined>,
-    /// The images of every event rendered in the frame, event by event.
     event_images: BudgetVec<Image>,
 }
 
@@ -221,8 +205,6 @@ impl Renderer {
         self.work_spent
     }
 
-    /// Renders every shown event, handles collisions and makes the result
-    /// the last frame; how it differs from the one before.
     fn render_frame(&mut self, script: &Script, now: i64, work: &mut WorkBudget) -> Result<Change> {
         let settings = &self.canvas.settings;
         let pipeline = &mut self.pipeline;
@@ -230,10 +212,7 @@ impl Renderer {
             .library
             .register_embedded(script.id(), script.fonts())?;
         pipeline.library.begin_frame(settings.cache.fonts)?;
-        // The stages let go of what the last event drew and the last frame
-        // was assembled from, so only the last frame's images keep the
-        // values they show from the cut: composites, then bitmaps, then
-        // outlines, as libass cuts its caches when a frame starts.
+        // Only the last frame's images can pin values during the cut.
         pipeline.layout.release();
         pipeline.combined.clear();
         pipeline.event_images.clear();
@@ -282,8 +261,7 @@ impl Renderer {
         images::drop_transparent(next);
         let change = Change::between(&self.last_frame, next);
         std::mem::swap(&mut self.last_frame, next);
-        // The previous frame's images go; what they were drawn from may now
-        // leave the caches.
+        // Releasing the previous frame may let more cached values go.
         next.clear();
         Ok(change)
     }
@@ -304,7 +282,6 @@ impl Pipeline {
         if event.style >= script.styles().len() {
             return Ok(None);
         }
-        // Evaluation passes over the effect and the text once.
         charge(
             work,
             event
@@ -340,7 +317,6 @@ impl Pipeline {
         let area = self.draw(script, &evaluated, &room, work)?;
         let begin = self.event_images.len();
         self.event_images(script, &evaluated, &room, area, work)?;
-        // The event's runs and clip are let go or held by its images.
         self.combined.clear();
         self.painter.settle();
         self.outlines.settle();
@@ -353,8 +329,6 @@ impl Pipeline {
         )))
     }
 
-    /// Shapes, lays out, places and draws the evaluated text into its
-    /// composited runs; its box for collision handling.
     fn draw(
         &mut self,
         script: &Script,
@@ -409,8 +383,7 @@ impl Pipeline {
         Ok(anchor.event_box(&self.layout, geometry.par))
     }
 
-    /// The event's images from its composited runs: the box of a
-    /// `BorderStyle` 4 event, then its shadows, borders and fills, clipped.
+    /// Places opaque boxes before clipped shadows, borders and fills.
     fn event_images(
         &mut self,
         script: &Script,
@@ -438,10 +411,8 @@ impl Pipeline {
         )
     }
 
-    /// The vector clip drawn in the frame, if the event has one whose
-    /// drawing can be placed. A drawing without a contour gives a mask
-    /// without pixels, which empties every image a regular clip clips and
-    /// leaves those of an inverse clip, as libass does.
+    /// A contourless drawing gives an empty clip. It cuts away everything
+    /// for a regular clip and leaves everything for an inverse clip.
     fn vector_clip(
         &mut self,
         geometry: &Geometry<'_>,
@@ -518,7 +489,6 @@ fn background(
     images::background(area, (canvas.width, canvas.height), colour, budget)
 }
 
-/// The event's clip rectangle in the frame.
 fn clipping(geometry: &Geometry<'_>, state: &EventState<'_>) -> Clipping {
     let canvas = geometry.canvas;
     let explicit = state.explicit;

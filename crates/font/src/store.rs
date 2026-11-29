@@ -27,9 +27,8 @@ pub struct Built<V> {
 /// Values shared under one [`Budget`].
 ///
 /// [`Store::get_or_build`] returns the value held for a key or builds it. A new
-/// value's bytes, plus a fixed bookkeeping estimate, are reserved from the budget;
-/// when that fails, the least recently used values that only the store holds are
-/// dropped until it succeeds, oldest first, so eviction does not scan every value.
+/// value's bytes and a fixed bookkeeping estimate are reserved from the budget.
+/// If the reservation fails, the store evicts values it holds alone in age order.
 /// The store keeps a shared value while another caller holds it. The cache
 /// reservation lasts until the entry leaves the store or the store drops.
 /// Returned values can outlive the store. A value that still does not fit is

@@ -1,9 +1,4 @@
-//! Font selection and fallback as libass does it without a system font
-//! provider: the attached and embedded fonts are matched by name, weight and
-//! slant, then the default family, then the default font file; each
-//! requested font keeps the faces it was given and adds one for a character
-//! none of them maps, and each of its faces keeps the charmap the last such
-//! lookup left it on.
+//! Attached and embedded font selection, fallback and selected charmaps.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use std::hash::{BuildHasher, RandomState};
@@ -36,18 +31,11 @@ pub struct Fonts {
     pub default_font: Option<Bytes>,
 }
 
-/// A face a requested font draws with, and libass's identity of it: a font
-/// holds each face once.
-///
-/// libass opens a face anew for each font that adds it and looks characters
-/// up through the charmap the face has selected, which a lookup can change,
-/// so each font's copy keeps its own.
+/// A shared face with a charmap selected independently by each request.
 #[derive(Clone, Debug)]
 pub(super) struct Face {
     pub(super) font: Arc<Charged<Font>>,
     pub(super) uid: u32,
-    /// The selected charmap's index in [`Font::charmaps`]: the one libass
-    /// selects on opening the face until a lookup leaves it on another.
     charmap: Option<usize>,
 }
 
@@ -62,13 +50,10 @@ impl Face {
         })
     }
 
-    /// The charmap the face has selected.
     pub(super) fn charmap(&self) -> Option<Charmap<'_>> {
         self.font.charmap(self.charmap?)
     }
 
-    /// The glyph `symbol` maps to through the selected charmap, as libass
-    /// looks it up ([`libass::text_lookup`]).
     fn glyph(&self, symbol: u32) -> Result<Option<GlyphId>> {
         match self.charmap() {
             Some(charmap) => Ok(libass::text_lookup(&self.font, charmap)?.glyph(symbol)),
@@ -76,10 +61,7 @@ impl Face {
         }
     }
 
-    /// libass's last resort for a face selected for `symbol` that does not
-    /// map it: each charmap is selected in turn, in FreeType's order, and
-    /// `symbol` looked up through it. The face keeps the one that maps it, or
-    /// the last one. A charmap is charged to `work` as it is tried.
+    /// Tries each charmap in order and leaves the successful or last map selected.
     fn try_every_charmap(&mut self, symbol: u32, work: &mut WorkBudget) -> Result<Option<GlyphId>> {
         for (index, charmap) in self.font.charmaps().enumerate() {
             charge(work, 1)?;
@@ -92,9 +74,6 @@ impl Face {
     }
 }
 
-/// One requested font: its description and the faces it has gathered, first
-/// the one selected for it, then one for each character none of the earlier
-/// ones mapped.
 #[derive(Debug)]
 pub(super) struct RequestedFont {
     key: Key,
@@ -116,16 +95,11 @@ impl RequestedFont {
     }
 }
 
-/// A requested font, by an identity the [`Library`] never gives another
-/// font, so what is keyed by it (outlines) cannot be taken for another font
-/// once the font leaves the library.
+/// An identity that outlives its cache entry without being reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct FontId(u64);
 
-/// One description of a family the library was asked for: its weight, slant
-/// and orientation, the font made for it (`None` when no face could be
-/// found, which is remembered, as libass remembers it), and the frame it was
-/// last asked for in.
+/// A cached description, including failed matches, stamped by its last frame.
 #[derive(Debug)]
 struct Requested {
     weight: u32,
@@ -141,7 +115,6 @@ impl Requested {
     }
 }
 
-/// A requested font's description: family, weight, slant and orientation.
 #[derive(Debug)]
 struct Key {
     family: Bytes,
@@ -150,14 +123,12 @@ struct Key {
     vertical: bool,
 }
 
-/// What a selection picked: a registered face or the default font file.
 #[derive(Clone, Copy, Debug)]
 enum Choice {
     Registered(usize),
     Default,
 }
 
-/// The default font file, opened when first needed.
 #[derive(Debug)]
 enum DefaultFont {
     Unopened(Bytes),
@@ -171,12 +142,7 @@ struct Family {
     requests: BudgetVec<Requested>,
 }
 
-/// The faces fonts are selected from and the fonts requested so far, cut to
-/// the font limit of the renderer's [`CacheLimits`](super::CacheLimits) at
-/// each frame: the descriptions asked for least recently go first, never one
-/// the last frame asked for. libass keeps every font it made; a font asked
-/// for again after it left the library starts over from the face selected
-/// for it, without the faces it had gathered for other characters.
+/// Registrations and requests. Old requests are evicted at frame boundaries.
 #[derive(Debug)]
 pub(super) struct Library {
     budget: Budget,
@@ -190,13 +156,9 @@ pub(super) struct Library {
     default_font: DefaultFont,
     fonts: Table<(FontId, RequestedFont)>,
     next_font: u64,
-    /// The descriptions asked for, by family name, so a lookup borrows the
-    /// name it is given.
     by_family: Table<Family>,
     family_hasher: RandomState,
-    /// How many descriptions `by_family` holds.
     requested: usize,
-    /// The current frame, which descriptions are stamped with when asked for.
     frame: u64,
 }
 
@@ -231,12 +193,7 @@ impl Library {
         Ok(library)
     }
 
-    /// Registers the embedded fonts of `script` that are not yet, as libass
-    /// does at the start of each frame. libass keeps every track's embedded
-    /// fonts in the library the tracks share and registers those added since
-    /// the last frame, whichever track the frame renders; here each script's
-    /// are registered when a frame of it is rendered, after those of the
-    /// scripts rendered before, which stay selectable as in libass.
+    /// Registers new embedded fonts in script and arrival order.
     pub(super) fn register_embedded(&mut self, script: u64, fonts: &[EmbeddedFont]) -> Result<()> {
         let progress = |entry: &(u64, usize)| entry.0 == script;
         let registered = self
@@ -269,7 +226,6 @@ impl Library {
         Ok(())
     }
 
-    /// Every face of `file` that opens and has a family name.
     fn register(&mut self, file: &Bytes) -> Result<()> {
         let count = Font::face_count(file).unwrap_or(1);
         for index in 0..count {
@@ -340,9 +296,6 @@ impl Library {
         Ok(())
     }
 
-    /// The requested font for `desc`: built and given its first face on
-    /// first request; `None` when no face can be found for it, which makes
-    /// an event that uses it fail.
     pub(super) fn font(
         &mut self,
         desc: &FontDesc<'_>,
@@ -415,16 +368,7 @@ impl Library {
         }
     }
 
-    /// The face and glyph of `symbol` in font `id`: the first face that maps
-    /// it through the charmap it has selected, else a face selected for it
-    /// and added to the font (or found there), which is tried through each of
-    /// its charmaps if it does not, else glyph 0 of that face or of the first.
-    ///
-    /// # Errors
-    ///
-    /// `Unsupported` where libass would look `symbol` up in a way this crate
-    /// does not: through a charmap whose codes libass converts
-    /// ([`libass::text_lookup`]).
+    /// Tries the requested font's existing faces before selecting a fallback.
     pub(super) fn glyph(
         &mut self,
         id: FontId,
@@ -435,7 +379,6 @@ impl Library {
             return Ok((0, GlyphId(0)));
         }
         let font = self.get(id);
-        // Each face the font has gathered is tried.
         charge(work, font.faces.len())?;
         for (index, face) in font.faces().iter().enumerate() {
             if let Some(glyph) = face.glyph(symbol)? {
@@ -513,8 +456,6 @@ impl Library {
             .or_else(|| default.then_some(Choice::Default)))
     }
 
-    /// The default font file's first face, opened once; `None` when it does
-    /// not open.
     fn default_face(&mut self) -> Result<Option<Face>> {
         if let DefaultFont::Unopened(file) = &self.default_font {
             self.default_font = match Font::new(file.clone(), 0, &self.budget, self.limits) {
@@ -534,9 +475,20 @@ impl Library {
 
 #[cfg(test)]
 mod tests {
-    use super::{Family, Fonts, Library};
+    use super::super::font_fixture;
+    use super::{DefaultFont, Family, Font, Fonts, Library, Limits};
+    use crate::FontDesc;
     use std::hash::BuildHasher;
-    use triergon_core::Budget;
+    use triergon_core::{Budget, Bytes, WorkBudget};
+
+    fn desc(family: &[u8]) -> FontDesc<'_> {
+        FontDesc {
+            family,
+            vertical: false,
+            weight: 400,
+            slant: 0,
+        }
+    }
 
     fn has_family(library: &Library, name: &[u8]) -> bool {
         let hash = library.family_hasher.hash_one(name);
@@ -564,12 +516,12 @@ mod tests {
 
     #[test]
     fn the_default_face_is_unopened_when_its_shared_storage_is_refused() {
-        let (probe, data) = super::super::font_fixture::bytes(&super::super::font_fixture::font(
+        let (probe, data) = font_fixture::bytes(&font_fixture::font(
             b"\0\x01\0\0",
-            &super::super::font_fixture::truetype_tables(400, 0x40, "Face", "Regular"),
+            &font_fixture::truetype_tables(400, 0x40, "Face", "Regular"),
         ));
         let with_input = probe.used();
-        let font = super::Font::new(data.clone(), 0, &probe, super::Limits::default()).unwrap();
+        let font = Font::new(data.clone(), 0, &probe, Limits::default()).unwrap();
         let budget =
             Budget::new(Budget::control_storage_bytes() + probe.peak() - with_input).unwrap();
         drop(font);
@@ -578,21 +530,9 @@ mod tests {
             ..Fonts::default()
         };
         let mut library = Library::new(&budget, &fonts).unwrap();
-        let desc = crate::FontDesc {
-            family: b"",
-            vertical: false,
-            weight: 400,
-            slant: 0,
-        };
-        assert!(
-            library
-                .font(&desc, &mut triergon_core::WorkBudget::new(64))
-                .is_err()
-        );
-        assert!(matches!(
-            library.default_font,
-            super::DefaultFont::Unopened(_)
-        ));
+        let desc = desc(b"");
+        assert!(library.font(&desc, &mut WorkBudget::new(64)).is_err());
+        assert!(matches!(library.default_font, DefaultFont::Unopened(_)));
         assert_eq!(budget.used(), Budget::control_storage_bytes());
     }
 
@@ -600,27 +540,25 @@ mod tests {
     fn a_refused_font_request_is_never_cached() {
         let budget = Budget::new(4096).unwrap();
         let mut library = Library::new(&budget, &Fonts::default()).unwrap();
-        let desc = crate::FontDesc {
-            family: b"Arial",
-            vertical: false,
-            weight: 400,
-            slant: 0,
-        };
+        let desc = desc(b"Arial");
         let blocker = budget.reserve(budget.available()).unwrap();
-        let mut work = triergon_core::WorkBudget::new(4096);
+        let mut work = WorkBudget::new(4096);
         assert!(library.font(&desc, &mut work).is_err());
         assert!(!has_family(&library, desc.family));
         drop(blocker);
         let previous = budget.used();
         assert_eq!(library.font(&desc, &mut work), Ok(None));
-        assert!(budget.used() > previous);
+        let cached = budget.used();
+        assert!(cached > previous);
+        assert_eq!(library.font(&desc, &mut work), Ok(None));
+        assert_eq!(budget.used(), cached);
     }
 
     #[test]
     fn refused_embedded_registration_can_be_retried() {
         let budget = Budget::new(4096).unwrap();
         let mut library = Library::new(&budget, &Fonts::default()).unwrap();
-        let bytes = triergon_core::Bytes::copy_from_slice(&budget, b"Invalid").unwrap();
+        let bytes = Bytes::copy_from_slice(&budget, b"Invalid").unwrap();
         let fonts = [crate::EmbeddedFont {
             name: bytes.clone(),
             data: bytes,
@@ -637,35 +575,12 @@ mod tests {
     }
 
     #[test]
-    fn without_fonts_nothing_is_selected() {
-        let budget = Budget::new(1 << 20).unwrap();
-        let mut library = Library::new(&budget, &Fonts::default()).unwrap();
-        let desc = crate::FontDesc {
-            family: b"Arial",
-            vertical: false,
-            weight: 400,
-            slant: 0,
-        };
-        let mut work = triergon_core::WorkBudget::new(1 << 20);
-        assert_eq!(library.font(&desc, &mut work), Ok(None));
-        // The failure is remembered.
-        assert_eq!(library.font(&desc, &mut work), Ok(None));
-    }
-
-    #[test]
     fn evicted_families_leave_their_cached_buckets_charged() {
         let budget = Budget::new(1 << 20).unwrap();
         let empty = budget.used();
         let mut library = Library::new(&budget, &Fonts::default()).unwrap();
-        let desc = crate::FontDesc {
-            family: b"Arial",
-            vertical: false,
-            weight: 400,
-            slant: 0,
-        };
-        library
-            .font(&desc, &mut triergon_core::WorkBudget::new(64))
-            .unwrap();
+        let desc = desc(b"Arial");
+        library.font(&desc, &mut WorkBudget::new(64)).unwrap();
         library.begin_frame(0).unwrap();
         library.begin_frame(0).unwrap();
         assert_eq!(library.requested, 0);
@@ -678,27 +593,18 @@ mod tests {
     fn names_are_charged_and_the_least_recent_leave() {
         let budget = Budget::new(16 << 20).unwrap();
         let mut library = Library::new(&budget, &Fonts::default()).unwrap();
-        let mut work = triergon_core::WorkBudget::new(1 << 20);
+        let mut work = WorkBudget::new(1 << 20);
         let empty = budget.used();
         let names: Vec<Vec<u8>> = (0..20).map(|i| format!("{i:04000}").into_bytes()).collect();
-        let desc = |family| crate::FontDesc {
-            family,
-            vertical: false,
-            weight: 400,
-            slant: 0,
-        };
         for (frame, name) in names.iter().enumerate() {
             library.begin_frame(4).unwrap();
-            // Each frame asks for a new name and the one before it again.
             library.font(&desc(name), &mut work).unwrap();
             if frame > 0 {
                 library.font(&desc(&names[frame - 1]), &mut work).unwrap();
             }
             assert!(library.requested <= 5, "{}", library.requested);
-            // The names are charged by length.
             assert!(budget.used() >= empty + library.requested * 4000);
         }
-        // The last frame's names stay; the oldest went.
         assert!(has_family(&library, &names[19]) && has_family(&library, &names[18]));
         assert!(!has_family(&library, &names[0]));
         // With no room, only what the last frame asked for stays.

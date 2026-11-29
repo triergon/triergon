@@ -1,17 +1,10 @@
 //! [`fixed`](super)'s operations on values held in 32 bits, wrapping as two's
 //! complement arithmetic of that width does.
 //!
-//! The auto-hinter, the CFF FontMatrix and the linear advances keep their
-//! positions, distances and scales within 32 bits, as the reference this
-//! crate is compared with does on 32-bit ARM, and their results depend on
-//! where a sum or product wraps. The values are carried in `i64`: sums,
-//! differences and products of a few of them are exact there and agree with
-//! wrapping 32-bit arithmetic in their low 32 bits, so [`wrap`] is applied
-//! where a value is stored or read as a whole (compared, divided, shifted
-//! right or made absolute). The products and quotients here compute in 64
-//! bits and return the low 32 bits of the result. Font-unit values that fit
-//! 16 bits, and thresholds derived from them, stay far inside 32 bits and
-//! need none of this.
+//! The auto-hinter, CFF FontMatrix and linear advances use signed 32-bit
+//! arithmetic. Wider sums and products keep the low 32 bits. Narrow before
+//! comparisons, right shifts or absolute values that observe the whole
+//! value. The multiply and divide helpers narrow both operands and results.
 //! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use crate::fixed;

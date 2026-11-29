@@ -5,7 +5,6 @@ use std::hash::{BuildHasher, Hash, RandomState};
 use triergon_core::{Budget, BudgetVec, Error, Result};
 use triergon_font::GlyphId;
 
-/// The first code point an `@` font draws rotated.
 const VERTICAL_LOWER_BOUND: u32 = 0x2F1;
 
 /// Whether an `@` font draws a glyph found through `code` turned by 90°, and
@@ -56,8 +55,6 @@ impl<K: Copy + Eq + Hash> GlyphRotations<K> {
         }
     }
 
-    /// The decision kept for `glyph` of face `key`, else `rotate`, kept when
-    /// its storage can be charged.
     fn decide(&mut self, key: K, glyph: GlyphId, rotate: bool) -> bool {
         let hash = self.hasher.hash_one((key, glyph));
         let mut at = 0;
@@ -149,13 +146,9 @@ impl<'a, K> FaceRotations<'a, K> {
     }
 }
 
-/// What the font functions ask of a face's decisions, whatever its key.
 pub(crate) trait Decide {
-    /// Records that a lookup loaded `glyph` (through the character `c`, or
-    /// `None` for another lookup) and returns whether its cached metrics are
-    /// rotated: the decision of its first lookup.
+    /// Returns the first lookup's choice. `None` describes a non-character lookup.
     fn decide(&self, glyph: GlyphId, c: Option<char>) -> bool;
-    /// The failed charge of the shaping call, taken.
     fn take_refusal(&self) -> Option<Error>;
 }
 
@@ -175,7 +168,7 @@ mod metrics_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{Decide, FaceRotations, GlyphRotations, rotates};
+    use super::{Decide, Decision, FaceRotations, GlyphRotations, rotates};
     use std::cell::RefCell;
     use triergon_core::{Budget, Error};
     use triergon_font::GlyphId;
@@ -191,7 +184,6 @@ mod tests {
         // character finds it later.
         assert!(!regular.decide(GlyphId(5), None));
         assert!(!regular.decide(GlyphId(5), Some('\u{fe11}')));
-        // Another face decides on its own.
         assert!(bold.decide(GlyphId(5), Some('\u{fe11}')));
         assert!(bold.decide(GlyphId(5), None));
         assert!(!bold.decide(GlyphId(6), Some('A')));
@@ -221,7 +213,7 @@ mod tests {
 
     #[test]
     fn refused_rotation_growth_keeps_only_the_old_buckets_charged() {
-        let bucket = size_of::<(u64, u32, GlyphId, bool)>();
+        let bucket = size_of::<Option<Decision<u32>>>();
         let control = Budget::control_storage_bytes();
         let budget = Budget::new(control + 12 * bucket).unwrap();
         let mut rotations = GlyphRotations::new(&budget);

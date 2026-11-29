@@ -17,42 +17,25 @@ use crate::fixed::wrap32::{abs, mul_div, pix_round, wrap};
 use crate::work::charge_pairs;
 use triergon_core::{Result, WorkBudget};
 
-/// How much of a glyph to hint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Scope {
-    /// Both dimensions and every point: the hinted outline.
     Outline,
-    /// The horizontal edges only, which are all the advance depends on.
+    /// Fits only the vertical edges needed for the horizontal advance.
     Advance,
 }
 
-/// What hinting needs to know of the glyph besides its outline.
 #[derive(Clone, Copy, Debug)]
 pub(in super::super) struct Glyph {
-    /// Its entry in the style coverage.
     pub(in super::super) coverage: CoverageEntry,
-    /// Its flags in the adjustment database, through the reverse charmap;
-    /// zero for none.
     pub(in super::super) adjustment: super::Adjustment,
-    /// The size's pixels per em.
     pub(in super::super) ppem: u16,
     /// Whether the face is italic, which turns horizontal hinting off.
     pub(in super::super) italic: bool,
 }
 
-/// Hints the glyph loaded into `hints` (scaled by the metrics' scales,
-/// `x_scale` and the x height adjusted `y_scale`) with `metrics`, scaled.
-///
-/// Horizontally, unless the face is italic: vertical edges are found and
-/// fitted. Vertically: accents are first prepared as the adjustment
-/// database asks (tildes stretched and aligned, blue zones kept off
-/// diacritics), horizontal edges are found and given their blue zones
-/// (base characters only), then fitted. In each dimension the points then
-/// follow the edges, strong points are interpolated between them and weak
-/// points between those; vertically, diacritics are last kept a pixel away
-/// from their base.
-///
-/// [`Scope::Advance`] only fits vertical edges and checks serifs in font units.
+/// Fits x before y, skipping x for italics. Accent adjustments bracket
+/// vertical fitting so only base characters use blue zones and diacritics
+/// stay a pixel from their bases. Advance-only fitting reads unscaled serifs.
 pub(in super::super) fn apply(
     hints: &mut GlyphHints,
     metrics: &Metrics,
@@ -118,14 +101,9 @@ pub(in super::super) fn apply(
     Ok(())
 }
 
-/// The width of a stem for the default load, with stem adjustment and
-/// without snapping: that of a stem from an edge with flags `base_flags`
-/// moved by `base_delta`, lightly quantized. Widths of extra light axes and
-/// of vertical serifs under three pixels stay; others grow to 1 pixel
-/// (round edges under 1.25 pixel) or 7/8, snap to the standard width within
-/// 5/8 pixel, keep small fractions under three pixels, and round above,
-/// less part of the base edge's move at under 30 pixels per em. A width of
-/// `i32::MIN` stays negative when made positive.
+/// Quantizes stems while preserving extra-light widths and short vertical
+/// serifs. At small sizes the stem absorbs part of its base edge's move.
+/// A width of `i32::MIN` stays negative when made positive.
 fn stem_width(
     axis: &Axis,
     dim: Dimension,
@@ -191,7 +169,6 @@ enum SerifExtent {
     Scaled,
 }
 
-/// The edges of one dimension and what fitting them reads.
 struct Fitter<'a> {
     edges: EdgeSlice<'a>,
     segments: SegmentSlice<'a>,
@@ -203,7 +180,6 @@ struct Fitter<'a> {
 }
 
 impl Fitter<'_> {
-    /// Places edge `stem` at its fitted stem width from edge `base`.
     fn align_linked(&mut self, base: EdgeId, stem: EdgeId) {
         let (base_edge, stem_edge) = (self.edges[base], self.edges[stem]);
         let dist = stem_edge.opos.distance_from(base_edge.opos);
@@ -436,16 +412,7 @@ impl Fitter<'_> {
     }
 }
 
-/// Fits the edges of `dim` to the pixel grid.
-///
-/// Horizontal edges in blue zones go to the zones' fitted positions first,
-/// with the other edge of their stem at the stem's width. Then every stem
-/// is fitted in order: the first one centred on the pixel grid (stems under
-/// 1.5 pixels between half pixels), later ones keeping their distance to it
-/// rounded, and none crossing the stem before it unless that would almost
-/// close it. A lowercase m's three vertical stems are kept evenly spaced.
-/// Last, serifs follow their stem, and remaining edges are interpolated
-/// between fitted ones or rounded from the first.
+/// Blue zones anchor stems before serif and standalone edges are fitted.
 fn hint_edges(
     hints: &mut GlyphHints,
     dim: Dimension,

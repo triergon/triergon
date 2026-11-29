@@ -1,7 +1,4 @@
-//! The images a frame is drawn from (libass's `ASS_Image` list): each
-//! run's shadow, border and fill clipped by the event's clip rectangle and
-//! split for `\kf` karaoke, multiplied by a vector clip, and the opaque
-//! background of `BorderStyle` 4.
+//! Draws backgrounds and clipped run images, including karaoke splits.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use std::sync::Arc;
@@ -42,8 +39,7 @@ pub enum Change {
 }
 
 impl Change {
-    /// Image by image, the greatest difference; a list longer or shorter
-    /// than the previous one is new content.
+    /// A changed image count is content change.
     pub(super) fn between(previous: &[Image], current: &[Image]) -> Self {
         if previous.len() != current.len() {
             return Self::Content;
@@ -59,7 +55,6 @@ impl Change {
     }
 }
 
-/// The part of a composited run an image shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
     Fill = 0,
@@ -73,10 +68,7 @@ impl Part {
     }
 }
 
-/// Where an image's pixels come from: a part of a composited run, which
-/// the composite cache gives for an equal key as long as anything holds
-/// it, or pixels made for this image alone, which [`apply_vector_clip`]
-/// makes for every clipped image.
+/// Unclipped images share the composite. Vector-clipped images own their pixels.
 #[derive(Clone, Debug)]
 enum Source {
     Run(Kept<Composited>, Part),
@@ -106,9 +98,7 @@ pub struct Image {
 }
 
 impl Image {
-    /// Other content when the size, stride, colour or bitmap differ, else
-    /// other positions when the place differs. libass compares the bitmap's
-    /// address: the same pixels of the same cached composite.
+    /// Shared bitmap identity preserves content across position changes.
     fn compare(&self, other: &Self) -> Change {
         let same_pixels = match (&self.source, &other.source) {
             (Source::Run(a, p), Source::Run(b, q)) => {
@@ -130,7 +120,6 @@ impl Image {
         }
     }
 
-    /// The bitmap the image shows a window of.
     fn pixels(&self) -> Option<&Bitmap> {
         match &self.source {
             Source::Run(composite, part) => part.bitmap(composite),
@@ -285,15 +274,13 @@ mod tests {
     }
 }
 
-/// How an event's images are clipped.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Clipping {
     pub clip: Clip,
     pub frame: ClipFrame,
 }
 
-/// A vector clip drawn in the frame: its drawing's fill, held in the bitmap
-/// cache while it clips.
+/// A vector clip keeps its cached fill alive.
 #[derive(Debug)]
 pub(super) struct ClipMask {
     pub bitmap: PlacedBitmap<SharedBitmap>,
@@ -419,8 +406,6 @@ fn apply_vector_clip(image: &mut Image, mask: &ClipMask, budget: &Budget) -> Res
     Ok(())
 }
 
-/// The `width` × `height` pixels of `image` from (`x`, `y`) as a bitmap of
-/// their own.
 fn copy(
     image: &Image,
     x: usize,
@@ -471,8 +456,6 @@ pub(super) fn background(
     }))
 }
 
-/// Drops the fully transparent images, as libass does when it joins the
-/// events' lists.
 pub(super) fn drop_transparent(images: &mut BudgetVec<Image>) {
     let mut kept = 0;
     let slice = images.as_mut_slice();

@@ -12,7 +12,6 @@ use crate::tag::Direction;
 use triergon_core::Result;
 use triergon_core::checked::bsearch;
 
-/// Applies one subtable of type `kind` at the current glyph.
 pub(crate) fn apply<'a>(ctx: &mut Apply<'a, '_>, kind: LookupType, data: Data<'a>) -> Result<bool> {
     match kind {
         LookupType::Single => Ok(single(ctx, data)),
@@ -27,7 +26,6 @@ pub(crate) fn apply<'a>(ctx: &mut Apply<'a, '_>, kind: LookupType, data: Data<'a
     }
 }
 
-/// A value record format: which adjustments a record holds.
 #[derive(Clone, Copy)]
 struct ValueFormat(u16);
 
@@ -344,7 +342,6 @@ fn accepts_marks(infos: &[Info], idx: usize, ligature: bool) -> bool {
     }
 }
 
-/// The common header of a mark attachment subtable and the selected mark.
 #[derive(Clone, Copy)]
 struct MarkAttachment<'a> {
     data: Data<'a>,
@@ -393,7 +390,6 @@ struct AnchorMatrix<'a> {
 }
 
 impl<'a> AnchorMatrix<'a> {
-    /// A matrix at `data` whose row count comes first.
     fn counted(data: Data<'a>, columns: u32) -> Self {
         Self {
             data,
@@ -402,7 +398,6 @@ impl<'a> AnchorMatrix<'a> {
         }
     }
 
-    /// The anchor at `row` and `column`, if the matrix has one there.
     fn anchor(self, row: u32, column: u32) -> Option<Data<'a>> {
         if row >= self.rows || column >= self.columns {
             return None;
@@ -554,7 +549,6 @@ fn cross_offset(buffer: &mut Buffer, mut i: usize) -> Result<i32> {
     Ok(offset)
 }
 
-/// Clears attachments before positioning.
 pub(crate) fn start(buffer: &mut Buffer) {
     for pos in buffer.pos.as_mut_slice() {
         pos.attachment = Attachment::None;

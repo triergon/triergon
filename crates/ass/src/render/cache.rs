@@ -1,21 +1,7 @@
-//! What the renderer keeps between frames within a limit: outlines by
-//! count, glyph bitmaps and composited runs by bytes, as libass keeps them.
-//!
-//! A cache queues its entries by their last use. Cutting it to a size, which
-//! the renderer does as each frame starts, pops that queue from the oldest:
-//! an entry nothing else holds goes, and one still held, by the previous
-//! frame's images or by another entry's key, leaves the queue but stays in
-//! the cache, findable and counted, until its last holder lets go or a
-//! lookup queues it again. The cut stops once the cache counts at most the
-//! limit. Whatever the previous frame's images show therefore survives the
-//! cut, so an equal key finds the same value in the next frame, and a value
-//! is identified by itself.
-//!
-//! The renderer's keys hold what libass's do, but for a composite's: it
-//! holds its glyphs' bitmap keys, and through them their outlines, where
-//! libass's holds the bitmaps. Equal bitmap keys draw equal bitmaps, so it
-//! finds the same composites, and the bitmaps a shown composite was made
-//! from can leave the cache.
+//! The renderer cuts outlines by count and bitmaps by bytes, least recently used first.
+//! An entry a frame still holds leaves the use queue but remains charged and findable.
+//! Bitmap keys keep their outlines alive; composite keys keep the bitmap keys rather
+//! than the bitmaps, which may leave their cache while the composite is displayed.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
@@ -44,18 +30,15 @@ impl SlotId {
     }
 }
 
-/// A value a cache keeps, shared with whatever holds it; the entry is held
-/// while anything besides the cache does.
+/// A shared cache value. External holders pin its entry.
 #[derive(Debug)]
 pub(super) struct Kept<T>(Arc<Node<T>>);
 
 impl<T> Kept<T> {
-    /// Whether `a` and `b` are the same kept value.
     pub(super) fn ptr_eq(a: &Self, b: &Self) -> bool {
         Arc::ptr_eq(&a.0, &b.0)
     }
 
-    /// The kept value's address, which identifies it while it is kept.
     pub(super) fn as_ptr(this: &Self) -> *const () {
         Arc::as_ptr(&this.0).cast()
     }
@@ -75,8 +58,6 @@ impl<T> Deref for Kept<T> {
     }
 }
 
-/// A kept value and where to tell its cache when its last holder lets go
-/// of it.
 #[derive(Debug)]
 struct Node<T> {
     value: T,
@@ -186,8 +167,7 @@ impl ReleaseLog {
 struct Released {
     log: Arc<ReleaseLog>,
     slot: SlotId,
-    /// Whether the cache holds the value only weakly, cut while held: its
-    /// last holder then tells the cache.
+    /// A lent node tells the cache when its last strong reference drops.
     lent: AtomicBool,
 }
 
@@ -200,9 +180,7 @@ impl<T> Drop for Node<T> {
     }
 }
 
-/// A key of a cache, looked up through a borrowed view: a drawing by the
-/// text the script holds, a composite by the key being made. A key and its
-/// view must hash and compare alike.
+/// A cache key and a borrowed view that hashes and compares alike.
 pub(super) trait CacheKey {
     type View<'a>: Hash
     where
@@ -214,17 +192,14 @@ pub(super) trait CacheKey {
     fn same(a: &Self::View<'_>, b: &Self::View<'_>) -> bool;
 }
 
-/// What a lookup finds for a key the cache keeps.
 #[derive(Debug)]
 pub(super) enum Found<T> {
-    /// Its value.
     Value(Kept<T>),
     /// No value: the key was kept by [`Cache::insert_absent`].
     Absent,
 }
 
 impl<T> Found<T> {
-    /// The value found, `None` for a key kept without one.
     pub(super) fn value(self) -> Option<Kept<T>> {
         match self {
             Self::Value(kept) => Some(kept),
@@ -239,9 +214,7 @@ pub(super) const fn arc_bytes<T>() -> usize {
         .next_multiple_of(align_of::<usize>())
 }
 
-/// An entry's value: kept by the cache, or, cut while held, kept only by its
-/// holders; or none, for a key whose value cannot be made, which is kept so
-/// that it is not tried again and which nothing can hold.
+/// A failed construction keeps its key without a value.
 #[derive(Debug)]
 enum Value<T> {
     Kept(Arc<Node<T>>),
@@ -256,8 +229,7 @@ struct Entry<K, T> {
     value: Value<T>,
     /// What libass counts for it.
     size: usize,
-    /// Neighbours in the use queue, older and newer; an entry cut while held
-    /// is in no queue.
+    /// A lent entry is outside the use queue.
     older: Option<SlotId>,
     newer: Option<SlotId>,
 }
@@ -268,10 +240,7 @@ enum SlotState<K, T> {
     Used(Entry<K, T>),
 }
 
-/// How a cache hashes its keys, every lookup of every frame: each word is
-/// mixed in with a folded 64-by-64-bit multiply, far cheaper than SipHash on
-/// the short keys the caches look up. The seed, drawn afresh for each cache,
-/// keeps a script from choosing keys that collide.
+/// A seeded hash for short keys, with a folded multiply per word.
 #[derive(Clone, Copy, Debug)]
 struct KeyHasher {
     seed: u64,
@@ -302,7 +271,6 @@ const fn folded_multiply(a: u64, b: u64) -> u64 {
     (product as u64) ^ ((product >> 64) as u64)
 }
 
-/// A key's hash being built.
 struct KeyState(u64);
 
 impl Hasher for KeyState {
@@ -497,24 +465,18 @@ impl<T> Table<T> {
     }
 }
 
-/// Values of `T` by keys `K`, cut to a limit as libass cuts its caches, and
-/// charged to the renderer's budget: its slots, its index, each value's
-/// shared allocation and the room its release records need. What a key or
-/// value holds beyond them is charged where it is allocated.
+/// The slots, index, shared values and release records charge the renderer's
+/// budget. Keys and values charge the allocations they own.
 #[derive(Debug)]
 pub(super) struct Cache<K, T> {
     slots: BudgetVec<SlotState<K, T>>,
-    /// The first free slot.
     free: Option<SlotId>,
     index: Index,
     hasher: KeyHasher,
-    /// The use queue, oldest and newest.
     oldest: Option<SlotId>,
     newest: Option<SlotId>,
     released: Arc<ReleaseLog>,
-    /// The release records the log has room for.
     records: usize,
-    /// What the entries kept count, held ones too.
     size: usize,
     limit: usize,
 }
@@ -537,8 +499,7 @@ impl<K: CacheKey, T> Cache<K, T> {
         }
     }
 
-    /// What is kept for `key`, which is now the newest in the use queue,
-    /// queued again if it was cut while held.
+    /// Finds and queues the entry as newest, including lent values.
     pub(super) fn get(&mut self, key: K::View<'_>) -> Option<Found<T>> {
         let at = self.find(&key)?;
         let entry = self.entry_mut(at);
@@ -546,7 +507,6 @@ impl<K: CacheKey, T> Cache<K, T> {
             Value::Kept(node) => Found::Value(Kept(Arc::clone(node))),
             Value::Lent(lent) => {
                 let Some(node) = lent.reclaim() else {
-                    // Let go but not yet taken out: as good as gone.
                     self.remove(at);
                     return None;
                 };
@@ -561,14 +521,8 @@ impl<K: CacheKey, T> Cache<K, T> {
         Some(found)
     }
 
-    /// Keeps `value` for `key`, absent before, counted as `size` and,
-    /// unless it counts 1 as an outline does, `ITEM_BYTES` for its record;
-    /// then cuts the cache to its limit if it is past it.
-    ///
-    /// # Errors
-    ///
-    /// `Overflow` when the count would, and the budget's errors; the cache is
-    /// then unchanged.
+    /// Inserts a new key, counting its record unless its value is counted
+    /// as one. Overflow or a budget refusal leaves existing entries intact.
     pub(super) fn insert(&mut self, key: K, value: T, size: usize) -> Result<Kept<T>> {
         let charge = self.slots.budget().reserve(Self::NODE_BYTES)?;
         let at = self.add(key, size)?;
@@ -586,18 +540,12 @@ impl<K: CacheKey, T> Cache<K, T> {
         Ok(Kept(node))
     }
 
-    /// Keeps `key` without a value, as [`Cache::insert`] keeps a value.
-    ///
-    /// # Errors
-    ///
-    /// As [`Cache::insert`].
     pub(super) fn insert_absent(&mut self, key: K, size: usize) -> Result<()> {
         self.add(key, size)?;
         self.settle();
         Ok(())
     }
 
-    /// Adds an entry for `key` without a value as the newest in the queue.
     fn add(&mut self, key: K, size: usize) -> Result<SlotId> {
         let hash = self.hasher.hash_one(key.view());
         debug_assert!(self.find(&key.view()).is_none(), "a key kept twice");
@@ -626,27 +574,15 @@ impl<K: CacheKey, T> Cache<K, T> {
         Ok(at)
     }
 
-    /// Cuts the cache to `limit` as libass cuts its caches, and keeps it
-    /// within `limit` until the next cut.
-    ///
-    /// libass cuts only when a frame starts, so whatever a frame draws stays
-    /// until the next one. This cache is also cut, the same way, when an
-    /// insertion takes it past `limit` and when the renderer lets go of a run
-    /// or an event ([`settle`](Self::settle)), so it holds at most `limit`
-    /// beyond what is in use. Those cuts never take an entry something holds,
-    /// so nothing a frame shows goes, and an entry looked up again is drawn
-    /// the same under its key: images and change values stay libass's.
+    /// Keeps at most `limit` beyond held entries, applying the same cut
+    /// between frames, after insertions and after a run or event releases keys.
     pub(super) fn cut(&mut self, limit: usize) {
         self.limit = limit;
         self.settle();
     }
 
-    /// Takes out the entries let go of since the last look, as libass
-    /// frees an entry cut while held when its last holder lets go; then,
-    /// oldest first, an entry nothing holds goes and a held one leaves the
-    /// queue, until the cache counts at most its limit. Taking an entry out
-    /// lets go of its key, which may let go of another entry, as libass's
-    /// keys hold the entries they name.
+    /// Processes releases during eviction because dropping a key can release
+    /// another value.
     pub(super) fn settle(&mut self) {
         self.take_released();
         while self.size > self.limit
@@ -688,11 +624,7 @@ impl<K: CacheKey, T> Cache<K, T> {
         }
     }
 
-    /// Room for one more entry's slot, index bucket and release record.
-    ///
-    /// # Errors
-    ///
-    /// `Overflow` when every slot number is taken, and the budget's errors.
+    /// Reserves the slot, index bucket and release record before insertion.
     fn reserve(&mut self) -> Result<SlotId> {
         let at = if let Some(free) = self.free {
             free
@@ -718,7 +650,6 @@ impl<K: CacheKey, T> Cache<K, T> {
         Ok(at)
     }
 
-    /// A free slot, from the free list or new.
     fn take_slot(&mut self, at: SlotId) {
         if let Some(SlotState::Free { next }) = self.slots.get(at.index()) {
             self.free = *next;
@@ -736,7 +667,6 @@ impl<K: CacheKey, T> Cache<K, T> {
             .copied()
     }
 
-    /// The entry at `at`, a slot the index or the use queue links.
     fn entry(&self, at: SlotId) -> &Entry<K, T> {
         match &self.slots[at.index()] {
             SlotState::Used(entry) => entry,
@@ -744,7 +674,6 @@ impl<K: CacheKey, T> Cache<K, T> {
         }
     }
 
-    /// [`Cache::entry`], to change.
     fn entry_mut(&mut self, at: SlotId) -> &mut Entry<K, T> {
         match &mut self.slots[at.index()] {
             SlotState::Used(entry) => entry,
@@ -752,7 +681,6 @@ impl<K: CacheKey, T> Cache<K, T> {
         }
     }
 
-    /// Makes `at` the newest in the use queue.
     fn queue(&mut self, at: SlotId) {
         let newest = self.newest;
         let entry = self.entry_mut(at);
@@ -766,7 +694,6 @@ impl<K: CacheKey, T> Cache<K, T> {
         self.newest = Some(at);
     }
 
-    /// Takes `at` out of the use queue, if it is in it.
     fn unqueue(&mut self, at: SlotId) {
         let entry = self.entry_mut(at);
         let (older, newer) = (entry.older, entry.newer);
@@ -777,7 +704,6 @@ impl<K: CacheKey, T> Cache<K, T> {
         } else if let Some(older) = older {
             self.entry_mut(older).newer = newer;
         } else {
-            // Not queued.
             return;
         }
         if self.newest == Some(at) {
@@ -787,7 +713,6 @@ impl<K: CacheKey, T> Cache<K, T> {
         }
     }
 
-    /// Takes the entry at `at` out of the cache, its key and value with it.
     fn remove(&mut self, at: SlotId) {
         self.unqueue(at);
         self.index.remove(self.entry(at).hash, |&slot| slot == at);
@@ -805,13 +730,11 @@ impl<K: CacheKey, T> Cache<K, T> {
         }
     }
 
-    /// What libass counts for the entries kept.
     #[cfg(test)]
     pub(super) fn size(&self) -> usize {
         self.size
     }
 
-    /// The entries kept.
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         let used = |slot: &&SlotState<K, T>| matches!(slot, SlotState::Used(_));
@@ -819,48 +742,35 @@ impl<K: CacheKey, T> Cache<K, T> {
     }
 }
 
-/// What the caches count for an entry, as libass counts it: an outline 1;
-/// a bitmap a fixed part for its key, its bitmap and its outline, in words
-/// of the target and bytes, then its pixels, 8 bytes an outline point and 1
-/// a segment; a composite a fixed part for its key and value, a part per
-/// glyph and its pixels; each but an outline also an entry's [`item`]. Those
-/// counts make the caches cut in the order libass's do, which the
-/// `cache-eviction.ass` fixture of `ass-render` observes through change
-/// values. Each takes the word size, so both targets' counts are checked.
+/// Cache entry counts use the target word size. Bitmaps and composites
+/// count pixels, their key and value, and the entry record.
 pub(super) mod sizes {
     const WORD: usize = size_of::<usize>();
 
-    /// An entry: eight words.
     pub(super) const fn item(word: usize) -> usize {
         8 * word
     }
 
-    /// A bitmap: 16 bytes and two words.
     const fn bitmap_record(word: usize) -> usize {
         16 + 2 * word
     }
 
-    /// A bitmap's key: a word and 32 bytes.
     const fn bitmap_key(word: usize) -> usize {
         word + 32
     }
 
-    /// An outline: 13 words and 28 bytes, rounded up to a whole word.
     const fn outline_value(word: usize) -> usize {
         (13 * word + 28).next_multiple_of(word)
     }
 
-    /// A composite's key: 24 bytes and two words.
     const fn composite_key(word: usize) -> usize {
         24 + 2 * word
     }
 
-    /// A composite's value: three bitmaps.
     const fn composite_value(word: usize) -> usize {
         3 * bitmap_record(word)
     }
 
-    /// A glyph of a composite's key: two words and 16 bytes.
     const fn bitmap_ref(word: usize) -> usize {
         2 * word + 16
     }
@@ -894,9 +804,7 @@ pub(super) mod sizes {
     mod tests {
         use super::*;
 
-        /// The parts on 64-bit and on 32-bit ARM: an entry, a bitmap's key, a
-        /// bitmap, an outline, a composite's key and value, and a glyph of a
-        /// composite's key.
+        // Entry, bitmap key and value, outline, composite key and value, glyph.
         const LAYOUTS: [(usize, [usize; 7]); 2] = [
             (8, [64, 40, 32, 136, 40, 96, 32]),
             (4, [32, 36, 24, 80, 32, 72, 24]),
@@ -985,7 +893,6 @@ mod tests {
             cache.insert(key, key, 100).unwrap();
         }
         assert_eq!(found(&mut cache, 0), Some(0));
-        // 1 and 2 go: the oldest uses, until two entries remain.
         cache.cut(2 * (100 + ITEM_BYTES));
         assert_eq!(cache.size(), 2 * (100 + ITEM_BYTES));
         assert!(found(&mut cache, 1).is_none() && found(&mut cache, 2).is_none());
@@ -1000,8 +907,6 @@ mod tests {
         for key in 1..4 {
             cache.insert(key, key, 100).unwrap();
         }
-        // The oldest free entries went as the newer came; the held one stays,
-        // out of the queue and counted.
         assert_eq!(cache.size(), 2 * (100 + ITEM_BYTES));
         assert!(found(&mut cache, 1).is_none() && found(&mut cache, 2).is_none());
         assert!(found(&mut cache, 3).is_some());
@@ -1021,7 +926,6 @@ mod tests {
         // until the size fits, which the held one alone does not.
         cache.cut(0);
         assert_eq!((cache.len(), cache.size()), (1, 100 + ITEM_BYTES));
-        // The moment it is let go, it leaves the cache.
         drop(held);
         cache.settle();
         assert_eq!((cache.len(), cache.size()), (0, 0));
@@ -1040,17 +944,6 @@ mod tests {
         assert_eq!(cache.len(), 1);
         cache.cut(0);
         assert_eq!(cache.len(), 0);
-    }
-
-    #[test]
-    fn a_lookup_of_a_held_entry_let_go_since_finds_nothing() {
-        let mut cache = cache();
-        let held = cache.insert(0, 0, 100).unwrap();
-        cache.cut(0);
-        // Let go, but not yet taken out: the lookup takes it out.
-        drop(held);
-        assert!(cache.get(0).is_none());
-        assert_eq!((cache.len(), cache.size()), (0, 0));
     }
 
     #[test]
@@ -1079,6 +972,7 @@ mod tests {
         // record is read.
         drop(held);
         assert!(cache.get(0).is_none());
+        assert_eq!((cache.len(), cache.size()), (0, 0));
         // The next entry takes the slot while the record is pending; held,
         // it outlasts the cut that reads the record.
         let next = cache.insert(1, 1, 100).unwrap();
@@ -1101,11 +995,9 @@ mod tests {
         }
         let values = 99 * Cache::<u32>::NODE_BYTES;
         assert!(budget.used() >= one + values, "{} {one}", budget.used());
-        // At least a bucket per entry besides.
         let buckets = 100 * size_of::<Bucket<SlotId>>();
         let full = budget.used();
         assert!(full >= values + buckets);
-        // The values' charges go with them.
         cache.cut(0);
         assert!(budget.used() + values <= full, "{} {full}", budget.used());
     }
@@ -1196,9 +1088,6 @@ mod tests {
         assert_eq!(cache.size(), 2);
     }
 
-    /// A key whose value cannot be made, such as an outline that cannot be
-    /// built, is kept without one, counted, found as such, and goes at a cut
-    /// like any entry nothing holds.
     #[test]
     fn an_absent_value_is_kept_and_cut_as_any_other() {
         let mut cache: Cache = cache();
@@ -1244,9 +1133,6 @@ mod tests {
         assert!(cache.get((2, std::ptr::null())).is_some());
     }
 
-    /// Lookups leave nothing behind that holds a value: an outline a
-    /// bitmap's key held goes once that bitmap does, however often it was
-    /// looked up.
     #[test]
     fn lookups_do_not_hold_other_caches_values() {
         let mut outlines: Cache = cache();
@@ -1291,11 +1177,9 @@ mod tests {
         let bitmap = Bitmap::new(&budget, 64, 64, &Limits::default()).unwrap();
         let held = cache.insert(0, bitmap, 64 * 64).unwrap();
         let charged = budget.used();
-        // Cut to nothing while held: it stays, counted and charged.
         cache.cut(0);
         assert_eq!(cache.size(), 64 * 64 + ITEM_BYTES);
         assert_eq!(budget.used(), charged);
-        // Let go, it goes, and so does its pixels' charge.
         drop(held);
         cache.settle();
         assert_eq!(cache.size(), 0);

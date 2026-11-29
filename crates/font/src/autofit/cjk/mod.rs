@@ -1,10 +1,6 @@
-//! The CJK writing system, which hints CJK characters and every glyph no
-//! script covers: the style's global metrics (standard stem widths, blue
-//! zones and whether the digits share one advance), measured on the face
-//! once and scaled for each size, and the hinting of one glyph with them
-//! in [`apply`]. Its stem widths, digits and segments are the latin
-//! writing system's. Translated from FreeType 2.15.0 (see
-//! `docs/provenance.md`).
+//! CJK fitting also covers glyphs unassigned to a script. It shares Latin
+//! stem, digit and segment analysis.
+//! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 mod analysis;
 mod fit;
@@ -21,7 +17,6 @@ use crate::fixed_list::FixedList;
 use crate::outline::{Outline, OutlinePoint};
 use triergon_core::{Result, WorkBudget};
 
-/// The properties of a blue string.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct BlueProperties(u8);
@@ -36,8 +31,7 @@ impl BlueProperties {
     }
 }
 
-/// A blue zone: its reference and overshoot positions.
-/// The overshoot of a CJK zone is inside it: below a top zone's reference.
+/// A CJK zone's overshoot lies inside it, below a top zone's reference.
 #[derive(Clone, Copy, Debug, Default)]
 struct Blue {
     reference: BluePosition,
@@ -45,8 +39,7 @@ struct Blue {
     flags: BlueFlags,
 }
 
-/// One dimension's metrics: standard widths and blue zones. The widths
-/// stay in font units: this writing system never scales them.
+/// CJK stem widths remain in font units at every size.
 #[derive(Clone, Copy, Debug)]
 struct Axis {
     scale: HintScale,
@@ -66,8 +59,6 @@ impl Axis {
     };
 }
 
-/// The global metrics of a style of the CJK writing system, in font units
-/// as measured on the face, or scaled to a size by [`Self::scaled`].
 #[derive(Clone, Debug)]
 pub(crate) struct Metrics {
     units_per_em: u16,
@@ -76,11 +67,7 @@ pub(crate) struct Metrics {
 }
 
 impl Metrics {
-    /// The style's metrics as measured on the face: its stem widths and
-    /// digits as the latin writing system measures them, and its blue zones.
-    ///
-    /// Without a Unicode charmap nothing is measured, and the metrics stay
-    /// empty.
+    /// Without a Unicode charmap the metrics stay empty.
     pub(super) fn new(face: &Face<'_>, style: usize, work: &mut WorkBudget) -> Result<Self> {
         let mut metrics = Self {
             units_per_em: face.font.units_per_em(),
@@ -91,25 +78,18 @@ impl Metrics {
             return Ok(metrics);
         }
         let mut outline = Outline::new(face.budget);
-        // The standard stem widths of both dimensions.
         let stems = Stems::measure(face, style, &mut outline, work)?;
         for (axis, stems) in metrics.axis.iter_mut().zip(stems) {
             axis.stems = stems;
         }
         metrics.init_blues(face, style, &mut outline, work)?;
-        // Whether the ASCII digits share one advance.
         metrics.digits_have_same_width = latin::digits_have_same_width(face);
         Ok(metrics)
     }
 
-    /// Measures one blue zone per blue string of the style that finds a
-    /// glyph, of x coordinates for a horizontal string and of y otherwise.
-    /// Each glyph gives its extremum: the highest (or rightmost) point for
-    /// a top (or right) zone, the lowest (or leftmost) otherwise. The
-    /// median extremum of the characters before the string's `|` (the
-    /// fills) is the zone's reference and that of the characters after it
-    /// (the flats) its overshoot; with only one kind both are its median,
-    /// and an overshoot outside its reference makes both their mean.
+    /// The median extrema of fills and flats give each zone its reference
+    /// and overshoot. A missing side uses the other's value. An overshoot
+    /// outside the zone makes both positions their mean.
     fn init_blues(
         &mut self,
         face: &Face<'_>,
@@ -167,9 +147,7 @@ impl Metrics {
         Ok(())
     }
 
-    /// The metrics at the given 16.16 scales (font units to
-    /// 26.6 pixels), each wrapped to 32 bits, which this writing system
-    /// hints with unadjusted.
+    /// CJK uses the supplied scales without fitting them.
     pub(super) fn scaled(&self, scales: HintScales) -> Self {
         let mut scaled = self.clone();
         scaled.scale_dim(Dimension::Horizontal, scales.x);
@@ -177,13 +155,7 @@ impl Metrics {
         scaled
     }
 
-    /// Sets the scale of `dim` and scales its blue zones. A zone under 3/4
-    /// pixel tall is active, with its reference rounded and its overshoot
-    /// the rounded distance from it (none under half a pixel).
-    ///
-    /// FreeType skips the scaling when the scale is the one it last scaled
-    /// the style's metrics to, which only matters for a scale of zero
-    /// before any other.
+    /// Active zones round the reference and its distance to the overshoot.
     fn scale_dim(&mut self, dim: Dimension, scale: HintScale) {
         let axis = &mut self.axis[dim.index()];
         axis.scale = scale;
@@ -202,7 +174,6 @@ impl Metrics {
         }
     }
 
-    /// The scaled metrics' 16.16 factors.
     pub(super) fn scales(&self) -> HintScales {
         HintScales {
             x: self.axis[Dimension::Horizontal.index()].scale,
@@ -215,9 +186,7 @@ impl Metrics {
     }
 }
 
-/// The extremum one glyph gives a blue zone: the largest (for a top or
-/// right zone) or smallest x (for a horizontal zone) or y of the points of
-/// its contours of two or more points, or zero without such a contour.
+/// The blue-zone extremum of contours with two or more points, or zero.
 fn extremum(points: &[OutlinePoint], ends: &[u32], horizontal: bool, top: bool) -> i64 {
     let coordinate = |p: &OutlinePoint| i64::from(if horizontal { p.point.x } else { p.point.y });
     let mut best: Option<i64> = None;

@@ -20,7 +20,6 @@ use crate::{
 /// unless its size is 0: the glyph is then scaled to its size.
 pub(super) const DRAWN_SIZE: f64 = 256.0;
 
-/// What decorates a glyph's outline.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct Decorations {
     pub(super) underline: bool,
@@ -29,7 +28,6 @@ pub(super) struct Decorations {
     pub(super) rotate: bool,
 }
 
-/// A drawing's commands and how they are scaled.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct DrawingText<'s> {
     pub(super) text: &'s [u8],
@@ -47,7 +45,6 @@ impl DrawingText<'_> {
     }
 }
 
-/// A drawing character's commands, as a range of the event text.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Drawing {
     text: Range<usize>,
@@ -55,8 +52,7 @@ pub(super) struct Drawing {
     baseline: i32,
 }
 
-/// How a character is drawn: the glyph state its tags gave it, in frame
-/// units.
+/// Tagged style in frame units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct GlyphStyle {
     pub(super) colours: Colours,
@@ -160,7 +156,6 @@ impl GlyphStyle {
     }
 }
 
-/// One character of an evaluated event.
 #[derive(Clone, Debug)]
 pub(super) struct Char {
     /// The code point; U+FFFC for a drawing.
@@ -170,16 +165,11 @@ pub(super) struct Char {
     /// Its style in [`Text`]'s, which consecutive characters of one glyph
     /// state share.
     style: usize,
-    /// The karaoke tags just before it.
     pub(super) karaoke: KaraokeMark,
-    /// The event's fade alpha when it was read.
     pub(super) fade: i32,
-    /// A style run starts here.
     pub(super) starts_run: bool,
 }
 
-/// An event's characters evaluated at a time: what the next stage shapes.
-/// Read again for each event, into the same storage.
 #[derive(Debug)]
 pub(super) struct Text {
     chars: BudgetVec<Char>,
@@ -187,12 +177,10 @@ pub(super) struct Text {
     styles: BudgetVec<GlyphStyle>,
 }
 
-/// What an event's evaluation leaves besides its characters.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Evaluated<'s> {
     /// The event text, which drawings are ranges of.
     source: &'s [u8],
-    /// The event-wide state after the text.
     pub(super) state: EventState<'s>,
     /// The glyph state after the text: its last `\fe`, border style,
     /// shadow and back colour apply to the whole event.
@@ -203,7 +191,6 @@ pub(super) struct Evaluated<'s> {
 }
 
 impl<'s> Evaluated<'s> {
-    /// The commands of `c`, a drawing character.
     pub(super) fn drawing(&self, c: &Char) -> Option<DrawingText<'s>> {
         let drawing = c.drawing.as_ref()?;
         Some(DrawingText {
@@ -226,7 +213,6 @@ impl Text {
         &self.chars
     }
 
-    /// The glyph state of `c`.
     pub(super) fn style(&self, c: &Char) -> &GlyphStyle {
         &self.styles[c.style]
     }

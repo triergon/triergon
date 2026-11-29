@@ -1,12 +1,6 @@
-//! The glyph analysis the auto-hinter's writing systems share: an outline's
-//! points with their directions and weak or strong roles, the segments and
-//! edges found along each dimension, and the alignment of points to hinted
-//! edges and between them. Translated from FreeType 2.15.0 (see
-//! `docs/provenance.md`).
-//!
-//! Points, segments and edges refer to each other by index. Their font-unit
-//! coordinates and extents are kept in 16 bits and wrap there; scaled
-//! positions wrap in 32 bits (see [`crate::fixed::wrap32`]).
+//! Shared glyph analysis and point interpolation for the auto-hinters.
+//! Font-unit coordinates wrap at 16 bits and scaled positions at 32.
+//! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use crate::Orientation;
 use crate::fixed::wrap32::{abs, div_fix, mul_div, mul_fix, pix_round};
@@ -15,7 +9,6 @@ use crate::outline::{Outline, PointKind};
 use crate::work::charge;
 use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
 
-/// A dimension to hint along.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Dimension {
     /// x coordinates: vertical segments and edges.
@@ -236,13 +229,10 @@ pub(super) fn sort_and_quantize_widths(widths: &mut FixedList<i64, 16>, threshol
     widths.truncate(kept);
 }
 
-/// An outline point under hinting.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Point {
     pub(super) flags: PointFlags,
-    /// The direction of the vector into the point.
     pub(super) in_dir: Direction,
-    /// The direction of the vector out of it.
     pub(super) out_dir: Direction,
     /// The scaled position before hinting.
     pub(super) ox: PixelPosition,
@@ -298,12 +288,10 @@ impl Point {
     }
 }
 
-/// Index in one axis's segment array.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct SegmentId(pub(in super::super) usize);
 
-/// Index in one axis's edge array.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct EdgeId(pub(in super::super) usize);
@@ -334,7 +322,6 @@ impl From<SegmentId> for usize {
     }
 }
 
-/// Storage addressed by indexes in one axis.
 #[repr(transparent)]
 #[derive(Debug)]
 pub(super) struct Records<S, I>(S, std::marker::PhantomData<I>);
@@ -389,8 +376,7 @@ type Segments = Records<BudgetVec<Segment>, SegmentId>;
 pub(super) type SegmentSlice<'a> = Records<&'a [Segment], SegmentId>;
 pub(super) type SegmentSliceMut<'a> = Records<&'a mut [Segment], SegmentId>;
 
-/// Fits a blue edge, returning its opposite edge when that edge still
-/// needs to follow the stem width.
+/// Places a blue edge and identifies any unfitted partner.
 #[inline]
 pub(super) fn place_blue<const LATIN: bool>(
     edges: &mut EdgeSlice<'_>,
@@ -468,7 +454,7 @@ pub(super) fn balance_three_stems<const CJK: bool>(edges: &mut EdgeSlice<'_>, di
     }
 }
 
-/// A segment: consecutive points about aligned along a dimension.
+/// Consecutive points aligned along one dimension.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Segment {
     pub(super) flags: EdgeFlags,
@@ -647,7 +633,6 @@ pub(super) struct Edge {
     pub(super) last: SegmentId,
 }
 
-/// The segments and edges of one dimension.
 #[derive(Debug)]
 pub(super) struct AxisHints {
     pub(super) segments: Segments,
@@ -667,9 +652,8 @@ impl AxisHints {
         }
     }
 
-    /// Makes room for a new edge at `fpos` in direction `dir`, keeping the
-    /// edges in order; returns its index. An edge in the minor direction
-    /// goes before edges at the same position in the major one.
+    /// Inserts a slot in position order, with minor directions before major
+    /// directions at equal positions.
     pub(super) fn new_edge(
         &mut self,
         fpos: i16,
@@ -696,7 +680,6 @@ impl AxisHints {
     }
 }
 
-/// The hints of one glyph.
 #[derive(Debug)]
 pub(super) struct GlyphHints {
     pub(super) scales: HintScales,
@@ -811,7 +794,6 @@ fn weaken_flat_points(points: &mut [Point]) {
 }
 
 impl GlyphHints {
-    /// Empty hints at a zero scale, their storage charged to `budget`.
     pub(super) fn new(budget: &Budget) -> Self {
         Self {
             scales: HintScales::default(),
@@ -822,14 +804,10 @@ impl GlyphHints {
         }
     }
 
-    /// Loads the points of `outline`, in font units, scaling them by `scale`. Finds each point's directions and whether it
-    /// is weak.
-    ///
-    /// Vectors shorter than a threshold of 20/2048 em (taxicab length) are
-    /// accumulated with their neighbours, which become weak; so do points
-    /// within a run of vectors into one quadrant, control points, points
-    /// inside a straight segment, flat corners and spikes. The major
-    /// directions follow the outline's orientation.
+    /// Scales the outline and derives directions from its orientation and
+    /// point vectors. Vectors shorter than 20/2048 em accumulate until long
+    /// enough to classify. The points between and other weak points use
+    /// interpolation between touched points.
     pub(super) fn reload(
         &mut self,
         outline: &Outline,
@@ -907,8 +885,6 @@ impl GlyphHints {
         Ok(())
     }
 
-    /// Writes the hinted positions back to `outline`, whose points the hints
-    /// were loaded from.
     pub(super) fn save(&self, outline: &mut Outline) {
         for (target, point) in outline.points_mut().iter_mut().zip(self.points.as_slice()) {
             target.point.x = point.x.0;
@@ -916,8 +892,7 @@ impl GlyphHints {
         }
     }
 
-    /// Moves the points of each segment on an edge to the edge's position
-    /// and marks them touched.
+    /// Touches segment points at their fitted edge positions.
     pub(super) fn align_edge_points(
         &mut self,
         dim: Dimension,
@@ -944,9 +919,8 @@ impl GlyphHints {
         Ok(())
     }
 
-    /// TrueType's `IP` for the strong points: places each one not yet
-    /// touched between the edges around it, or beyond the outermost ones by
-    /// its original distance.
+    /// Interpolates untouched strong points. Beyond the edges a point keeps
+    /// its original distance from the nearest edge.
     pub(super) fn align_strong_points(
         &mut self,
         dim: Dimension,
@@ -995,9 +969,8 @@ impl GlyphHints {
         Ok(())
     }
 
-    /// TrueType's `IUP`: interpolates each run of untouched points between
-    /// the touched points around it in its contour, or shifts a contour
-    /// with one touched point by that point's move.
+    /// Interpolates untouched runs between touched points within a contour.
+    /// With one touched point, shifts the contour by that point's move.
     pub(super) fn align_weak_points(
         &mut self,
         dim: Dimension,
@@ -1181,7 +1154,6 @@ mod tests {
             }
             table
         };
-        // Two close widths, as from an 'o', merge to their mean.
         let mut pair = widths(&[90, 80]);
         sort_and_quantize_widths(&mut pair, 10);
         assert_eq!(pair.as_slice(), &[85]);
@@ -1255,7 +1227,6 @@ mod tests {
             (points[0].in_dir, points[0].out_dir),
             (Direction::Down, Direction::Right)
         );
-        // Inside the bottom segment, and a control point.
         assert!(points[1].flags.intersects(PointFlags::WEAK));
         assert!(points[3].flags.intersects(PointFlags::WEAK));
         assert!(!points[0].flags.intersects(PointFlags::WEAK));

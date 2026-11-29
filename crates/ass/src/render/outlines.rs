@@ -18,7 +18,6 @@ use super::fonts::{FontId, RequestedFont};
 use super::text::{Decorations, DrawingText};
 use crate::{Bold, Drawing, Italic, Limits, charge};
 
-/// An outline and what layout needs of it.
 #[derive(Debug)]
 pub(super) struct OutlineValue {
     /// The glyph or drawing, 26.6, y down.
@@ -31,9 +30,7 @@ pub(super) struct OutlineValue {
     pub(super) desc: i32,
 }
 
-/// A built outline the cache keeps. It is identified as libass's caches
-/// identify an outline, by the value, which a key holds while it is kept,
-/// as libass's keys hold theirs: two are equal when they are the same.
+/// A cache key identifies an outline by its shared allocation.
 #[derive(Clone, Debug)]
 pub(super) struct KeptOutline(Kept<OutlineValue>);
 
@@ -59,7 +56,6 @@ impl Hash for KeptOutline {
     }
 }
 
-/// A border outline: a glyph's outline stroked.
 #[derive(Debug)]
 struct BorderKey {
     glyph: KeptOutline,
@@ -78,8 +74,6 @@ impl OutlineValue {
     }
 }
 
-/// A glyph outline: a glyph of a face of a requested font at a size, with
-/// the style its outline is drawn with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct GlyphKey {
     pub(super) font: FontId,
@@ -96,7 +90,6 @@ pub(super) struct GlyphKey {
 /// the face and loading the glyph.
 const OUTLINE_UNITS: usize = 64;
 
-/// An outline's key in the cache.
 #[derive(Debug)]
 enum OutlineKey {
     Glyph(GlyphKey),
@@ -107,8 +100,7 @@ enum OutlineKey {
     UnitBox,
 }
 
-/// An outline's key as it is looked up, a drawing's text borrowed from the
-/// script.
+/// A drawing lookup borrows its text from the script.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum KeyRef<'a> {
     Glyph(&'a GlyphKey),
@@ -134,16 +126,10 @@ impl CacheKey for OutlineKey {
     }
 }
 
-/// Outlines built so far: glyphs, drawings, borders and the unit square of
-/// opaque boxes, each counted as 1 as libass counts its outline entries,
-/// and cut to the outline limit of the renderer's [`CacheLimits`](super::CacheLimits) as
-/// libass cuts its outline cache (see [`Cache`]). Their storage is charged
-/// to the renderer's budget.
+/// Outlines count one entry each, including the opaque box's unit square.
 #[derive(Debug)]
 pub(super) struct Outlines {
     budget: Budget,
-    /// A key whose outline cannot be built is kept without one, as libass
-    /// keeps it.
     cache: Cache<OutlineKey, OutlineValue>,
     scratch: triergon_font::Outline,
 }
@@ -157,19 +143,14 @@ impl Outlines {
         }
     }
 
-    /// Cuts the cache to `limit` outlines.
     pub(super) fn cut(&mut self, limit: usize) {
         self.cache.cut(limit);
     }
 
-    /// Cuts the cache to its limit again once the renderer has let go of
-    /// outlines (see [`Cache::cut`]).
     pub(super) fn settle(&mut self) {
         self.cache.settle();
     }
 
-    /// Keeps `value` for `key`, counted as 1; `None` for an outline that
-    /// cannot be built.
     fn keep(
         &mut self,
         key: OutlineKey,
@@ -228,8 +209,6 @@ impl Outlines {
         self.keep(OutlineKey::Border(key), value)
     }
 
-    /// The unit square opaque boxes are drawn from, which libass keeps as
-    /// an outline.
     pub(super) fn unit_box(&mut self) -> Result<KeptOutline> {
         if let Some(Found::Value(found)) = self.cache.get(KeyRef::UnitBox) {
             return Ok(KeptOutline(found));

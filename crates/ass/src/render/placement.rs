@@ -24,36 +24,27 @@ use crate::{
     ScrollDirection, VAlign,
 };
 
-/// A glyph placed in a run: glyph `glyph` of [`Layout::glyphs`], of
-/// character `char`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PlacedGlyph {
     char: usize,
     glyph: usize,
 }
 
-/// A run of glyphs composited together, before drawing, as the glyph that
-/// starts it sets it.
+/// The first drawn glyph supplies each run's style.
 #[derive(Debug)]
 pub(super) struct PlacedRun {
-    /// The colours, faded.
     pub(super) colours: Colours,
     pub(super) effect: Option<Karaoke>,
     /// For a syllable, its boundary from the first glyph's pen, pre-aspect
     /// 26.6.
     effect_timing: i32,
-    /// The effects the run is composited with.
     pub(super) effects: Effects,
-    /// Its glyphs in [`Runs`].
     glyphs: Range<usize>,
 }
 
 impl PlacedRun {
-    /// The run's karaoke timing as it is drawn: for `\kf`, the frame column
-    /// the fill gives way at, its boundary stretched by `pixel_aspect` from
-    /// `leftmost_x`, the least x of its `\kf` glyphs' outlines in the frame
-    /// ([`GlyphDrawing::leftmost_x`]), 26.6; for the other kinds the
-    /// boundary.
+    /// The frame split for `\kf`, in 26.6 from the leftmost outline after
+    /// aspect correction. Other effects keep the syllable boundary.
     pub(super) fn effect_timing(&self, leftmost_x: i32, pixel_aspect: f64) -> i32 {
         if self.effect == Some(Karaoke::Fill) {
             (from_26_6(leftmost_x) + from_26_6(self.effect_timing) * pixel_aspect).round() as i32
@@ -63,8 +54,7 @@ impl PlacedRun {
     }
 }
 
-/// An event's drawn glyphs in the runs that are composited together, in
-/// text order. Placed again for each event, into the same storage.
+/// Text-order runs with reusable glyph storage.
 #[derive(Debug)]
 pub(super) struct Runs {
     runs: BudgetVec<PlacedRun>,
@@ -79,17 +69,14 @@ impl Runs {
         }
     }
 
-    /// Each run with its glyphs.
     pub(super) fn iter(&self) -> impl Iterator<Item = (&PlacedRun, &[PlacedGlyph])> {
         self.runs
             .iter()
             .map(|run| (run, &self.glyphs[run.glyphs.clone()]))
     }
 
-    /// Groups the drawn glyphs of a laid-out event into runs: a run starts
-    /// at a character that starts one and is set by the first drawn
-    /// character after it. A glyph without an outline, and the glyph of a
-    /// `\n` or a drawing's placeholder, joins none.
+    /// Starts each run at its first drawable glyph. Placeholders and
+    /// glyphs without outlines contribute nothing.
     pub(super) fn place(&mut self, text: &Text, shaped: &Shaped, layout: &Layout) -> Result<()> {
         self.runs.clear();
         self.glyphs.clear();
@@ -154,9 +141,7 @@ pub(super) struct Anchor {
 }
 
 impl Anchor {
-    /// The event's position by `\pos` or `\move`, by a scroll, or by its
-    /// alignment and margins, and its rotation origin, `\org` or the
-    /// alignment point.
+    /// The rotation origin defaults to the alignment point.
     pub(super) fn new(
         geometry: &Geometry<'_>,
         state: &EventState<'_>,
@@ -177,11 +162,8 @@ impl Anchor {
         Self { x, y, origin }
     }
 
-    /// The event's box for collision handling, in frame pixels: its lines
-    /// and their borders, with VSFilter's biased roundings. The border on
-    /// both sides is doubled in wrapping `int` arithmetic, as libass doubles
-    /// it, so a border beyond 2^30 pixels gives the box libass gives where
-    /// `int` overflow wraps.
+    /// The collision box in frame pixels uses biased rounding and a
+    /// border doubled in wrapping 32-bit arithmetic.
     pub(super) fn event_box(&self, layout: &Layout, par: f64) -> collisions::Rect {
         let (lines, text_box) = (&layout.lines, &layout.text_box);
         let top = (self.y - lines.lines[0].asc - f64::from(lines.border_top)) as i32;
@@ -194,7 +176,6 @@ impl Anchor {
     }
 }
 
-/// The point of the box the alignment anchors.
 fn base_point(bbox: &TextBox, halign: HAlign, valign: VAlign) -> (f64, f64) {
     let x = match halign {
         HAlign::Left => bbox.x_min,
@@ -295,9 +276,7 @@ pub(super) fn apply_fade(colour: Rgba, fade: i32) -> Rgba {
     Rgba((colour.0 & 0xffff_ff00) | (faded as u32 & 0xff))
 }
 
-/// The effects a glyph is drawn with, as its state sets them (libass's
-/// filter flags, which it takes per glyph): its border and opaque box, and,
-/// for the glyph that starts a run, the run's composite.
+/// The glyph's filter, also used for the composite when it starts a run.
 fn effects(style: &GlyphStyle, colours: &Colours, fade: i32, effect: Option<Karaoke>) -> Effects {
     let stroked = style.border[0] != 0.0 || style.border[1] != 0.0;
     let border = if style.border_style == BorderStyle::OPAQUE_BOX {
@@ -335,7 +314,6 @@ fn timing(c: &Char, laid: &LaidChar, first: bool) -> Timing {
     }
 }
 
-/// What a placed glyph is drawn with.
 #[derive(Debug)]
 pub(super) struct GlyphDrawing<'a> {
     pub(super) outline: &'a KeptOutline,
@@ -346,15 +324,11 @@ pub(super) struct GlyphDrawing<'a> {
 }
 
 impl GlyphDrawing<'_> {
-    /// What [`Run::render_with`](triergon_raster::compat::libass::Run::render_with)
-    /// draws.
     pub(super) fn request<'s>(&'s self, frame: &'s FrameScale) -> GlyphRequest<'s> {
         GlyphRequest::new(&self.outline.shape, &self.placement, frame, &self.effects)
     }
 
-    /// The least of `leftmost_x` and, for a `\kf` glyph, the x of its
-    /// outline under `request`'s transform, 26.6: what its run's `\kf` fill
-    /// is timed from.
+    /// Includes the transformed 26.6 left edge of a `\kf` glyph.
     pub(super) fn leftmost_x(&self, request: &GlyphRequest<'_>, leftmost_x: i32) -> i32 {
         if self.karaoke {
             karaoke_leftmost_x(request, leftmost_x)
@@ -371,7 +345,6 @@ fn karaoke_leftmost_x(request: &GlyphRequest<'_>, leftmost_x: i32) -> i32 {
     request.shape().outlines()[0].min_transformed_x(request.matrix(), leftmost_x)
 }
 
-/// What places an event's glyphs in the frame as they are drawn.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Placer<'a> {
     text: &'a Text,
@@ -409,9 +382,7 @@ impl<'a> Placer<'a> {
         }
     }
 
-    /// What `placed` is drawn with: its outline, its position in the frame
-    /// and offset from the rotation origin displaced by its shadow, and the
-    /// effects its state gives it.
+    /// Shadows displace the glyph from its rotation origin.
     pub(super) fn glyph(&self, placed: &PlacedGlyph) -> Option<GlyphDrawing<'a>> {
         let c = &self.text.chars()[placed.char];
         let style = self.text.style(c);
