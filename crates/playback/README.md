@@ -307,6 +307,9 @@ complete. A full or failed sink hands the same feed back. Each token is unique
 to its pump and stays distinct across seeks and catalogue replacements.
 `Pump::player` borrows the owned player. `Pump::into_sink` stops the player
 and the sink before returning the sink.
+Catalogue changes and seeks that replace the catalogue report
+`CatalogueStep::InFlight` until the pending and accepted feeds retire.
+`CatalogueStep::Committed` returns the old catalogue to the caller.
 The sink manages its own threading, and the trait has no `Send` bound.
 
 ## Features

@@ -4,7 +4,7 @@
 //! failed sink hands the same feed back.
 use crate::{
     Output, Player, Progress, Result, SeekIntent, Selection, TrackKey,
-    mp4::{Mp4DemuxSeekCommand, Mp4SyncSeekCommand},
+    mp4::{Mp4Catalogue, Mp4DemuxSeekCommand, Mp4SyncSeekCommand, RetiredCatalogue},
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use triergon_core::source::Source;
@@ -108,6 +108,24 @@ pub enum PumpStep {
     /// The pump stopped.
     Stopped,
 }
+/// Progress of a catalogue switch or a seek that uses a replacement catalogue.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the retired catalogue stays in its original charged storage"
+)]
+pub enum CatalogueStep {
+    /// More work is needed before the switch can start.
+    Yield,
+    /// A pending or accepted feed must retire before the switch can start.
+    InFlight {
+        /// The number of outstanding feeds.
+        count: usize,
+    },
+    /// The switch completed and the previous catalogue was retired.
+    Committed(RetiredCatalogue),
+}
+
 /// Where a [`Pump`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Run {
@@ -251,15 +269,15 @@ impl<S: Source, T: Sink> Pump<S, T> {
         Ok(true)
     }
     /// Replaces the player's MP4 catalogue with `next` and switches the sink to it.
-    /// Fails with `Backpressure` while a feed is in flight or pending; a refusal keeps
-    /// the player, its source and every feed as they were.
+    /// Returns [`CatalogueStep::InFlight`] while a feed is in flight or pending.
+    /// A refusal leaves the player, source and feeds as they were.
     pub fn replace_mp4_catalogue(
         &mut self,
-        next: &mut Option<crate::mp4::catalogue::Mp4Catalogue<S>>,
+        next: &mut Option<Mp4Catalogue<S>>,
         selection: Selection,
         w: &mut WorkBudget,
         c: &AtomicBool,
-    ) -> Result<Option<crate::mp4::catalogue::RetiredCatalogue>>
+    ) -> Result<CatalogueStep>
     where
         T: CatalogueSink,
     {
@@ -270,11 +288,11 @@ impl<S: Source, T: Sink> Pump<S, T> {
     /// complete range index of the same entity, fencing earlier sink callbacks.
     pub fn apply_mp4_progressive_sync_seek(
         &mut self,
-        next: &mut Option<crate::mp4::catalogue::Mp4Catalogue<S>>,
+        next: &mut Option<Mp4Catalogue<S>>,
         command: &Mp4SyncSeekCommand,
         w: &mut WorkBudget,
         c: &AtomicBool,
-    ) -> Result<Option<crate::mp4::catalogue::RetiredCatalogue>>
+    ) -> Result<CatalogueStep>
     where
         T: CatalogueSink,
     {
@@ -285,11 +303,11 @@ impl<S: Source, T: Sink> Pump<S, T> {
     /// complete range index of the same entity, fencing earlier sink callbacks.
     pub fn apply_mp4_progressive_demux_seek(
         &mut self,
-        next: &mut Option<crate::mp4::catalogue::Mp4Catalogue<S>>,
+        next: &mut Option<Mp4Catalogue<S>>,
         command: &Mp4DemuxSeekCommand,
         w: &mut WorkBudget,
         c: &AtomicBool,
-    ) -> Result<Option<crate::mp4::catalogue::RetiredCatalogue>>
+    ) -> Result<CatalogueStep>
     where
         T: CatalogueSink,
     {
@@ -298,11 +316,11 @@ impl<S: Source, T: Sink> Pump<S, T> {
 
     fn commit_catalogue_change(
         &mut self,
-        next: &mut Option<crate::mp4::catalogue::Mp4Catalogue<S>>,
+        next: &mut Option<Mp4Catalogue<S>>,
         change: CatalogueChange<'_>,
         w: &mut WorkBudget,
         c: &AtomicBool,
-    ) -> Result<Option<crate::mp4::catalogue::RetiredCatalogue>>
+    ) -> Result<CatalogueStep>
     where
         T: CatalogueSink,
     {
@@ -313,14 +331,11 @@ impl<S: Source, T: Sink> Pump<S, T> {
             return Err(Error::Closed);
         }
         if w.remaining() == 0 {
-            return Ok(None);
+            return Ok(CatalogueStep::Yield);
         }
         let outstanding = self.in_flight() + usize::from(self.pending.is_some());
         if outstanding != 0 {
-            return Err(Error::Backpressure(triergon_core::Backpressure {
-                requested: outstanding,
-                available: 0,
-            }));
+            return Ok(CatalogueStep::InFlight { count: outstanding });
         }
         let player = &mut self.player;
         let transaction = match change {
@@ -332,7 +347,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
             }
         };
         let Some(transaction) = transaction else {
-            return Ok(None);
+            return Ok(CatalogueStep::Yield);
         };
         let sink = self.sink.as_mut().ok_or(Error::Closed)?;
         if let Err(error) = sink.prepare_catalogue(transaction.next_engine()?) {
@@ -360,7 +375,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
             self.stop();
             return Err(error);
         }
-        Ok(Some(retired))
+        Ok(CatalogueStep::Committed(retired))
     }
     fn complete(&mut self, w: &mut WorkBudget) -> Result<PumpStep> {
         if !w.try_charge(1) {

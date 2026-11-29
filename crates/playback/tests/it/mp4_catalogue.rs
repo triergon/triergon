@@ -1244,7 +1244,7 @@ fn catalogue_pump_blocked_and_accepted_owners_must_retire_before_commit() {
     let old_token = pump.pending().unwrap().token().clone();
     assert!(matches!(
         pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &off()),
-        Err(C::Backpressure { .. })
+        Ok(pump::CatalogueStep::InFlight { count: 1 })
     ));
     assert_eq!(pump.pending().unwrap().token(), &old_token);
     untouched(&old);
@@ -1259,7 +1259,7 @@ fn catalogue_pump_blocked_and_accepted_owners_must_retire_before_commit() {
     assert_eq!(pump.in_flight(), 1);
     assert!(matches!(
         pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &off()),
-        Err(C::Backpressure { .. })
+        Ok(pump::CatalogueStep::InFlight { count: 1 })
     ));
     assert!(next.is_some());
     pump.sink_mut()
@@ -1268,9 +1268,10 @@ fn catalogue_pump_blocked_and_accepted_owners_must_retire_before_commit() {
         .push_back(old_token.clone());
     pump.step(&mut WorkBudget::new(1), &off()).unwrap();
     assert_eq!(pump.in_flight(), 0);
-    pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &off())
-        .unwrap()
-        .unwrap();
+    assert!(matches!(
+        pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &off()),
+        Ok(pump::CatalogueStep::Committed(_))
+    ));
     once(&old);
     assert_eq!(
         pump.sink().unwrap().held[0].output().source_id(),
@@ -1318,11 +1319,10 @@ fn catalogue_pump_sink_preparation_refusal_and_pause_are_transactional() {
     .unwrap();
     let (mut next, new) = candidate(&b, SourceId(10002), &gold::CASES[4], View::Source);
     let before = b.used();
-    assert!(
-        pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(0), &off())
-            .unwrap()
-            .is_none()
-    );
+    assert!(matches!(
+        pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(0), &off()),
+        Ok(pump::CatalogueStep::Yield)
+    ));
     assert_eq!(b.used(), before);
     assert!(matches!(
         pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &off()),
@@ -1337,9 +1337,10 @@ fn catalogue_pump_sink_preparation_refusal_and_pause_are_transactional() {
     untouched(&new);
     pump.pause(true).unwrap();
     pump.sink_mut().unwrap().refuse = false;
-    pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &off())
-        .unwrap()
-        .unwrap();
+    assert!(matches!(
+        pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &off()),
+        Ok(pump::CatalogueStep::Committed(_))
+    ));
     assert_eq!(pump.player().state(), State::Paused);
     assert!(pump.sink().unwrap().paused);
     assert_eq!(
@@ -1394,9 +1395,10 @@ fn catalogue_pump_cancel_during_sink_preparation_abandons_without_source_swap() 
     untouched(&new);
     cancel.store(false, Ordering::Relaxed);
     pump.sink_mut().unwrap().cancel_during_prepare = None;
-    pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &cancel)
-        .unwrap()
-        .unwrap();
+    assert!(matches!(
+        pump.replace_mp4_catalogue(&mut next, Selection::All, &mut WorkBudget::new(1), &cancel),
+        Ok(pump::CatalogueStep::Committed(_))
+    ));
     once(&old);
 }
 
@@ -1545,11 +1547,10 @@ fn progressive_range_seek_promotes_the_same_fragmented_entity_through_the_pump()
         1,
     )
     .unwrap();
-    assert!(
-        pump.apply_mp4_progressive_sync_seek(&mut next, &command, &mut WorkBudget::new(0), &off())
-            .unwrap()
-            .is_none()
-    );
+    assert!(matches!(
+        pump.apply_mp4_progressive_sync_seek(&mut next, &command, &mut WorkBudget::new(0), &off()),
+        Ok(pump::CatalogueStep::Yield)
+    ));
     assert!(matches!(
         pump.apply_mp4_progressive_sync_seek(&mut next, &command, &mut WorkBudget::new(1), &off()),
         Err(C::Backpressure { .. })
@@ -1564,10 +1565,12 @@ fn progressive_range_seek_promotes_the_same_fragmented_entity_through_the_pump()
 
     pump.pause(true).unwrap();
     pump.sink_mut().unwrap().refuse = false;
-    let mut retired = pump
+    let pump::CatalogueStep::Committed(mut retired) = pump
         .apply_mp4_progressive_sync_seek(&mut next, &command, &mut WorkBudget::new(1), &off())
         .unwrap()
-        .unwrap();
+    else {
+        panic!("catalogue switch did not complete");
+    };
     assert!(next.is_none());
     once(&old);
     untouched(&new);
@@ -1692,10 +1695,12 @@ fn progressive_native_seek_matches_pinned_fragment_replay_after_reopening_ranges
     assert!(p.current(&before));
     p.pause(true).unwrap();
     let mut pump = pump::Pump::new(p, Consumer::default(), 1).unwrap();
-    let retired = pump
+    let pump::CatalogueStep::Committed(retired) = pump
         .apply_mp4_progressive_demux_seek(&mut next, &command, &mut WorkBudget::new(1), &cancel)
         .unwrap()
-        .unwrap();
+    else {
+        panic!("catalogue switch did not complete");
+    };
     assert!(next.is_none());
     once(&old);
     untouched(&new);
