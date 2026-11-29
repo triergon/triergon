@@ -165,10 +165,7 @@ impl Configuration {
                     };
                     self.count = usize::from(u16::from_be_bytes([bytes[38], bytes[39]]));
                     if self.count > limits.max_fonts {
-                        return Err(Error::Limit {
-                            requested: self.count,
-                            maximum: limits.max_fonts,
-                        });
+                        return Err(Error::Policy("mov_text font count"));
                     }
                     let enough = self
                         .count

@@ -144,7 +144,8 @@ hyperlink, blink, wrap, scroll and disparity intents; see
 [TX3G-SEMANTICS.md](src/text/TX3G-SEMANTICS.md). `compat::mov_text::Decoder`
 converts a sample to the ASS event and header FFmpeg's mov_text decoder emits, with
 FFmpeg's override tags in FFmpeg's order and digits; a font name it would write that is
-not UTF-8, or holds U+FFFE, refuses the sample as such text does.
+not UTF-8, or holds U+FFFE, refuses the sample as such text does. The decoder
+reports exceeded font, style, box and cumulative work limits as `Error::Policy`.
 
 The strict tx3g sample, configuration and semantic readers and the context
 builder report exceeded record counts as `Error::Policy` and byte limits as

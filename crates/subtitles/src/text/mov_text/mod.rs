@@ -32,7 +32,8 @@ pub struct Options {
     pub frame_height: u32,
 }
 
-/// Resource bounds of the decoder; a value beyond one is `Error::Limit`.
+/// Resource bounds of the decoder. Exceeded byte bounds give `Error::Limit`
+/// and exceeded count or work bounds give `Error::Policy`.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Payload bytes, and block addition bytes, of one input; 4 MiB by
@@ -352,10 +353,7 @@ impl Funding {
         let paid = cost.saturating_sub(self.credit.0).min(available);
         let total = self.spent.checked_add(paid).ok_or(Error::Overflow)?;
         if total > self.maximum {
-            return Err(Error::Limit {
-                requested: total,
-                maximum: self.maximum,
-            });
+            return Err(Error::Policy("mov_text cumulative work"));
         }
         caller.take(paid as u64);
         self.spent = total;

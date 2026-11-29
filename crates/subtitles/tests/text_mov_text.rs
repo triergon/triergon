@@ -439,7 +439,7 @@ fn configuration_and_style_count_limits_are_explicit_core_errors() {
     let mut d = Decoder::new(&pool, Some(&config), Options::default(), limits, 6).unwrap();
     assert!(matches!(
         d.poll(&mut WorkBudget::new(4096), &AtomicBool::new(false)),
-        Err(Error::Limit { maximum: 0, .. })
+        Err(Error::Policy("mov_text font count"))
     ));
     let limits = Limits {
         max_styles: 0,
@@ -454,7 +454,7 @@ fn configuration_and_style_count_limits_are_explicit_core_errors() {
     .unwrap();
     loop {
         match d.poll(&mut WorkBudget::new(4096), &AtomicBool::new(false)) {
-            Err(Error::Limit { maximum: 0, .. }) => break,
+            Err(Error::Policy("mov_text style record count")) => break,
             Ok(Status::Yield) => (),
             other => panic!("policy error was replaced by {other:?}"),
         }

@@ -234,10 +234,7 @@ impl PacketJob {
                         continue;
                     }
                     if self.box_count >= limits.max_boxes {
-                        return Err(Error::Limit {
-                            requested: self.box_count.saturating_add(1),
-                            maximum: limits.max_boxes,
-                        });
+                        return Err(Error::Policy("mov_text modifier box count"));
                     }
                     let modifier = Modifier::of(&self.bytes()[self.at + 4..self.at + 8]);
                     self.box_end = self.at + usize::try_from(size).map_err(|_| Error::Overflow)?;
@@ -262,10 +259,7 @@ impl PacketJob {
                             let count = u16::from_be_bytes([bytes[0], bytes[1]]);
                             if 12 * usize::from(count) + 2 <= available {
                                 if usize::from(count) > limits.max_styles {
-                                    return Err(Error::Limit {
-                                        requested: count.into(),
-                                        maximum: limits.max_styles,
-                                    });
+                                    return Err(Error::Policy("mov_text style record count"));
                                 }
                                 self.styles.clear();
                                 Phase::Styles(count)
