@@ -166,17 +166,17 @@ impl Hybrid {
 /// by band, window and frequency.
 fn reorder(xr: &mut [f32; 576], bands: &Bands, from: usize) {
     let mut sorted = [0.0; 576];
-    for b in 0..13 {
-        let band = bands.short_band(b);
-        if 3 * band.start < from {
-            continue;
-        }
-        let width = band.len();
-        for w in 0..3 {
-            let source = 3 * band.start + w * width;
-            for (j, &value) in xr[source..source + width].iter().enumerate() {
-                let f = band.start + j;
-                sorted[f / 6 * SUBBAND + w * 6 + f % 6] = value;
+    let first = if from == 0 {
+        0
+    } else {
+        bands.first_mixed_short_band()
+    };
+    for band in first..13 {
+        for window in 0..3 {
+            let lines = bands.short_window(band, window);
+            let frequency = bands.short_band(band).start;
+            for (f, &value) in (frequency..).zip(&xr[lines]) {
+                sorted[f / 6 * SUBBAND + window * 6 + f % 6] = value;
             }
         }
     }
