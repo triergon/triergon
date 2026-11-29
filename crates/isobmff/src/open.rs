@@ -24,6 +24,22 @@ use triergon_core::{
 fn push<T>(v: &mut BudgetVec<T>, x: T) -> Result<()> {
     v.try_push(x).map_err(|e| e.error)
 }
+
+// Keep allocations exact for short indexes; grow long indexes in a cold path.
+#[cold]
+#[inline(never)]
+fn grow_fragmented_index<T>(items: &mut BudgetVec<T>) -> Result<()> {
+    items.try_reserve(1)
+}
+
+#[inline(always)]
+fn reserve_index_entry<T>(items: &mut BudgetVec<T>) -> Result<()> {
+    if items.len() >= 16 && items.len() == items.capacity() {
+        grow_fragmented_index(items)
+    } else {
+        items.try_reserve_exact(1)
+    }
+}
 /// A [`BoxReader`] at the cursor's position that reads root boxes of at most
 /// `metadata_bytes` into memory, as [`MovieOpen`] reads them: for the roots a caller
 /// reads itself after an open that stopped at the first media box. With `recovery` a
@@ -797,8 +813,7 @@ impl MoofWalk {
                     .next_ordinal
                     .checked_add(count)
                     .ok_or(Error::Overflow)?;
-                // Growing all open indexes after 16 entries adds 0.092% on subtitle input.
-                track.fragments.try_reserve_exact(1)?;
+                reserve_index_entry(&mut track.fragments)?;
                 if let TrafStage::Build { builder, .. } =
                     std::mem::replace(&mut self.traf, TrafStage::Next)
                 {
@@ -992,7 +1007,7 @@ impl MovieOpen {
                             maximum: self.limits.fragments,
                         });
                     }
-                    self.moofs.try_reserve_exact(1)?;
+                    reserve_index_entry(&mut self.moofs)?;
                     None
                 }
                 b"ftyp" => Some(
@@ -1004,7 +1019,7 @@ impl MovieOpen {
                 ),
                 _ => None,
             };
-            self.roots.try_reserve_exact(1)?;
+            reserve_index_entry(&mut self.roots)?;
             // Both destination capacities are present before changing source facts.
             match &raw.header().kind {
                 b"moov" => self.moov = Some(raw.clone()),
@@ -1252,5 +1267,59 @@ impl MoofWalk {
             TrafStage::Build { track, builder } if builder.is_ready() => Some(*track),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use triergon_core::{InputWindow, SourceCapabilities, SourceId};
+
+    #[test]
+    fn opening_indexes_grow_geometrically_after_the_compact_prefix() -> Result<()> {
+        let fixture = include_bytes!("../tests/fixtures/f-trex-defaults.mp4");
+        let (front, pair) = (&fixture[..607], &fixture[607..763]);
+        let mut file = front.to_vec();
+        for _ in 0..20 {
+            file.extend_from_slice(pair);
+        }
+        let pool = Budget::new(1 << 20)?;
+        let caps = SourceCapabilities {
+            length: Some(file.len() as u64),
+            random_access: true,
+        };
+        let mut input = InputCursor::new(&pool, SourceId(1), caps, 4096)?;
+        let mut opener = MovieOpen::new(&input, OpenLimits::default())?;
+        let cancel = AtomicBool::new(false);
+        let movie = loop {
+            match opener.advance(&mut input, &mut WorkBudget::new(256), &cancel)? {
+                OpenStep::NeedInput(request) => {
+                    let start = usize::try_from(request.offset).map_err(|_| Error::Overflow)?;
+                    let rest = &file[start..];
+                    if rest.is_empty() {
+                        input.finish(request.source, request.token)?;
+                    } else {
+                        let payload = Bytes::copy_from_slice(
+                            &pool,
+                            &rest[..rest.len().min(request.maximum)],
+                        )?;
+                        input.provide_owned(InputWindow::new(
+                            request.source,
+                            request.token,
+                            request.offset,
+                            payload,
+                        )?)?;
+                    }
+                }
+                OpenStep::Yield | OpenStep::Root(_) => {}
+                OpenStep::Ready => break opener.finish(&input)?,
+            }
+        };
+        assert_eq!(movie.raw_roots.len(), 22);
+        assert_eq!(movie.raw_roots.capacity(), 32);
+        let fragments = &movie.tracks.as_slice()[0].fragments;
+        assert_eq!(fragments.len(), 20);
+        assert_eq!(fragments.capacity(), 32);
+        Ok(())
     }
 }

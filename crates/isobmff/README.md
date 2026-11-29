@@ -304,7 +304,8 @@ media header time and the creation tag the metadata view reports.
 - **Bounds.** `Limits` caps boxes, table records and sample descriptions
   (defaults 1,000,000 / 1,000,000 / 256). All storage is charged to the shared
   `Budget`; tables stay as compact wire runs and nothing allocates per sample.
-  Every operation can yield and be cancelled.
+  Long opening indexes grow geometrically when the pool can hold the spare
+  capacity. Every operation can yield and be cancelled.
 - **Clocks.** `Sample` carries exact source ticks; `Sample::source_times`
   converts to core `Time`. A fragment with no `tfdt` and no caller-supplied
   `FragmentContext::decode_origin` has unknown DTS/CTS, not zero.
