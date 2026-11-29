@@ -168,7 +168,7 @@ pub struct EncodedStreamJob<'a> {
     state: StreamState,
     view: DescriptionView,
     major: Option<[u8; 4]>,
-    sound_source: Option<crate::compat::mov::encoded_metadata::SoundV1Source>,
+    sound_source: Option<crate::quicktime::SoundV1Source>,
     requires_wave: bool,
     wave_fields: Option<Wave>,
     inspected_boxes: u32,
@@ -351,9 +351,9 @@ impl<'a> EncodedStreamJob<'a> {
         let sound_source = if sound_version == 1 {
             Some(match view {
                 DescriptionView::Contexts | DescriptionView::RangePlayback => {
-                    crate::compat::mov::encoded_metadata::SoundV1Source::parse_contexts(&entry)?
+                    crate::quicktime::SoundV1Source::parse_contexts(&entry)?
                 }
-                _ => crate::compat::mov::encoded_metadata::SoundV1Source::parse(&entry)?,
+                _ => crate::quicktime::SoundV1Source::parse(&entry)?,
             })
         } else {
             None

@@ -489,7 +489,7 @@ impl EsdsDescriptionWalk {
             b"mp4s" => (entry.raw().children(8, child_limits)?, false),
             b"mp4a" => match fields::u16_at(entry.raw().payload(), 8)? {
                 1 => {
-                    crate::compat::mov::encoded_metadata::SoundV1Source::parse_contexts(entry)?;
+                    crate::quicktime::SoundV1Source::parse_contexts(entry)?;
                     (entry.raw().children(44, child_limits)?, false)
                 }
                 2 => (

@@ -9,7 +9,9 @@ mod pcm;
 pub use pcm::PcmDescription;
 
 use crate::{
-    Sample, fields,
+    Sample,
+    boxes::BoxView,
+    fields,
     movie::{SampleDescription, TrackHeader},
     payload::{SampleReader, SourcePacket},
 };
@@ -32,6 +34,54 @@ pub struct SoundDescriptionV0 {
     packet_size: u16,
     sample_rate_16_16: u32,
 }
+/// The four fields a QuickTime sound description version 1 adds, as stored. They
+/// describe the codec's packets and never replace the sample table's durations,
+/// timescale, sizes or sample boundaries.
+#[derive(Clone, Debug)]
+pub struct SoundV1Source {
+    raw: BoxView,
+    /// Uncompressed frames per compressed packet (`samplesPerPacket`).
+    pub samples_per_packet: u32,
+    /// Bytes per packet for a single channel (`bytesPerPacket`).
+    pub bytes_per_packet: u32,
+    /// Bytes per frame across all channels (`bytesPerFrame`).
+    pub bytes_per_frame: u32,
+    /// Bytes of one uncompressed sample (`bytesPerSample`).
+    pub bytes_per_sample: u32,
+}
+impl SoundV1Source {
+    pub(crate) fn parse(entry: &SampleDescription) -> Result<Self> {
+        Self::parse_mode(entry, false)
+    }
+    pub(crate) fn parse_contexts(entry: &SampleDescription) -> Result<Self> {
+        Self::parse_mode(entry, true)
+    }
+    pub(crate) fn compression_id(&self) -> i16 {
+        let b = self.raw.payload();
+        i16::from_be_bytes([b[20], b[21]])
+    }
+    fn parse_mode(entry: &SampleDescription, context_receiver: bool) -> Result<Self> {
+        let raw = entry.raw().clone();
+        let b = raw.payload();
+        if fields::u16_at(b, 8)? != 1 {
+            return Err(Error::Invalid("not sound description version1"));
+        }
+        fields::slice(b, 0, 44)?;
+        if fields::u16_at(b, 20)? != 0xfffe && !(context_receiver && fields::u16_at(b, 20)? == 0) {
+            return Err(Error::Unsupported(
+                "encoded sound-v1 frame-table compression ID",
+            ));
+        }
+        Ok(Self {
+            samples_per_packet: fields::u32_at(b, 28)?,
+            bytes_per_packet: fields::u32_at(b, 32)?,
+            bytes_per_frame: fields::u32_at(b, 36)?,
+            bytes_per_sample: fields::u32_at(b, 40)?,
+            raw,
+        })
+    }
+}
+
 /// A PCM sample format that [`PcmLayout`] supports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PcmEncoding {

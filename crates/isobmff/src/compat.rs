@@ -103,11 +103,12 @@ pub mod mov {
         pub use super::encoded_contexts::{SourceProfileFault, WaveObservation};
         pub use super::encoded_metadata::{
             EncodedCreationSource, EncodedSelection, EncodedSource, HandlerSource, LanguageCause,
-            LanguageSource, SoundV1Source,
+            LanguageSource,
         };
         pub use super::encoded_recovery::{RecoveryFacts, RecoveryGroup};
         pub use super::encoded_recovery_context::RecoveryObservation;
         pub use super::encoded_stream::{EncodedEntryKind, EncodedStream, EncodedStreamJob};
+        pub use crate::quicktime::SoundV1Source;
     }
 
     pub mod recovery {
