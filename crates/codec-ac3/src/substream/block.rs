@@ -32,8 +32,8 @@ impl Substream {
             if spxstre {
                 self.parse_spx_strategy(br)?;
             }
-            if self.spxinu {
-                self.parse_spx_coords(br, rng.compatible());
+            if let Some(range) = self.spectral.range {
+                self.parse_spx_coords(br, range, rng.compatible());
             }
         }
 
@@ -137,8 +137,13 @@ impl Substream {
             } else {
                 4
             }
-        } else if self.eac3 && self.spxinu {
-            if self.spectral.begin_code < 2 { 3 } else { 4 }
+        } else if self.eac3
+            && self
+                .spectral
+                .range
+                .is_some_and(|range| range.start.get() < 4)
+        {
+            3
         } else {
             4
         }

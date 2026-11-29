@@ -43,8 +43,11 @@ impl Substream {
             if self.expstr[ch][blk] != ExpStrategy::Reuse {
                 if self.chincpl[ch] && cplinu {
                     self.endmant[ch] = self.coupling.start;
-                } else if eac3 && self.spxinu && self.chinspx[ch] {
-                    self.endmant[ch] = spx_band_start(self.spectral.begin);
+                } else if eac3
+                    && self.chinspx[ch]
+                    && let Some(range) = self.spectral.range
+                {
+                    self.endmant[ch] = spx_band_start(range.start.get());
                 } else {
                     let chbwcod = br.read(6) as usize;
                     if chbwcod > 60 {

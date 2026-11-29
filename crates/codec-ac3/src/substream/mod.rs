@@ -13,6 +13,8 @@ mod reconstruct;
 pub(crate) use exponents::ExpStrategy;
 
 use crate::DecoderOptions;
+use core::num::NonZeroUsize;
+
 use crate::bitalloc::{BaCache, BaParams, BaRerun, Dba};
 use crate::compat::ffmpeg::Policy;
 use crate::error::DecodeError;
@@ -119,15 +121,22 @@ const _: () = assert!(size_of::<Option<FrameConfig>>() == 4);
 #[derive(Debug, Default)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 struct SpectralExtension {
-    copy_start: usize,
-    begin_code: usize,
-    begin: usize,
-    end: usize,
+    range: Option<SpectralRange>,
+    #[cfg(target_pointer_width = "64")]
+    _range_padding: usize,
     bands: usize,
     band_lengths: [usize; 18],
     coordinates: [[f32; 18]; 5],
     noise_blend: [[f32; 18]; 5],
     signal_blend: [[f32; 18]; 5],
+}
+
+/// Band boundaries of active spectral extension. Its first band is always positive.
+#[derive(Clone, Copy, Debug)]
+struct SpectralRange {
+    start: NonZeroUsize,
+    end: usize,
+    copy_start: usize,
 }
 
 #[derive(Debug, Default)]
@@ -256,7 +265,8 @@ pub(crate) struct Substream {
     cplbndstrc_set_in_frame: bool,
     blksw: [bool; 5],
     dithflag: [bool; 5],
-    spxinu: bool,
+    #[cfg(target_pointer_width = "64")]
+    _spx_padding: u8,
     chinspx: [bool; 5],
     cplinu: bool,
     chincpl: [bool; 5],
@@ -331,7 +341,8 @@ impl Substream {
             blksw: [false; 5],
             dithflag: [false; 5],
             dynrng: [1.0; 2],
-            spxinu: false,
+            #[cfg(target_pointer_width = "64")]
+            _spx_padding: 0,
             chinspx: [false; 5],
             spectral: SpectralExtension::default(),
             spxbndstrc: [false; 18],
@@ -519,9 +530,12 @@ mod noise_tests {
         let mut sub = Substream::new();
         sub.eac3 = true;
         sub.nfchans = 2;
-        sub.spxinu = true;
         sub.chinspx[..2].fill(true);
-        sub.spectral.begin = 1;
+        sub.spectral.range = Some(SpectralRange {
+            start: NonZeroUsize::MIN,
+            end: 2,
+            copy_start: 0,
+        });
         sub.spectral.bands = 1;
         sub.spectral.band_lengths[0] = 12;
         sub.spectral.coordinates[0][0] = 1.0 / 32.0;

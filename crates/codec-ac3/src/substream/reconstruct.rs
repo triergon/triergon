@@ -1,6 +1,7 @@
 //! Coefficient reconstruction (decoupling, rematrixing, spectral extension, dynamic
 //! range) and the inverse transform with overlap-add (7.4-7.9).
 
+use super::SpectralRange;
 use super::{BlockSink, CPL, LFE, NCH, NoiseMode, Substream};
 use crate::header::AudioCodingMode;
 use crate::imdct::Imdct;
@@ -70,10 +71,12 @@ impl Substream {
             self.coef_end[ch] = n;
         }
         // Spectral extension (Annex E 3.6).
-        if self.eac3 && self.spxinu {
+        if self.eac3
+            && let Some(range) = self.spectral.range
+        {
             for ch in 0..nfch {
                 if self.chinspx[ch] {
-                    let end = self.apply_spx(ch, rng, noise);
+                    let end = self.apply_spx(ch, range, rng, noise);
                     self.coef_end[ch] = self.coef_end[ch].max(end);
                 }
             }
@@ -118,10 +121,16 @@ impl Substream {
     }
 
     /// Returns the end of the extended bins.
-    fn apply_spx(&mut self, ch: usize, rng: &mut Rng, noise: NoiseMode) -> usize {
+    fn apply_spx(
+        &mut self,
+        ch: usize,
+        range: SpectralRange,
+        rng: &mut Rng,
+        noise: NoiseMode,
+    ) -> usize {
         let tc = &mut self.coef[ch];
-        let copystart = spx_band_start(self.spectral.copy_start);
-        let copyend = spx_band_start(self.spectral.begin);
+        let copystart = spx_band_start(range.copy_start);
+        let copyend = spx_band_start(range.start.get());
         let mut copy = copystart;
         let mut insert = copyend;
         let mut wrap = [false; 18];

@@ -1,11 +1,13 @@
 //! Coupling and spectral extension side information (5.4.3, Annex E 2.3.3).
 
+use super::SpectralRange;
 use super::Substream;
 use crate::error::{DecodeError, Feature};
 use crate::header::AudioCodingMode;
 use crate::quant::EXP_SCALE;
 use crate::tables::{DEF_CPL_BNDSTRC, spx_band_start};
 use crate::trace::{BlockTrace, Trace};
+use core::num::NonZeroUsize;
 use triergon_bitstream::BitReader;
 
 impl Substream {
@@ -107,8 +109,8 @@ impl Substream {
     }
 
     pub(super) fn parse_spx_strategy(&mut self, br: &mut BitReader<'_>) -> Result<(), DecodeError> {
-        self.spxinu = br.bit();
-        if !self.spxinu {
+        if !br.bit() {
+            self.spectral.range = None;
             self.chinspx = [false; 5];
             self.firstspxcos = [true; 5];
             return Ok(());
@@ -121,35 +123,39 @@ impl Substream {
                 self.chinspx[ch] = br.bit();
             }
         }
-        self.spectral.copy_start = br.read(2) as usize;
-        let spxbegf = br.read(3) as usize;
-        let spxendf = br.read(3) as usize;
-        self.spectral.begin_code = spxbegf;
-        self.spectral.begin = if spxbegf < 6 {
-            spxbegf + 2
+        let copy_start = br.read(2) as usize;
+        let begin_code = br.read(3) as usize;
+        let end_code = br.read(3) as usize;
+        let begin = if begin_code < 6 {
+            begin_code + 2
         } else {
-            spxbegf * 2 - 3
+            2 * begin_code - 3
         };
-        self.spectral.end = if spxendf < 3 {
-            spxendf + 5
+        let end = if end_code < 3 {
+            end_code + 5
         } else {
-            spxendf * 2 + 3
+            2 * end_code + 3
         };
-        if self.spectral.begin >= self.spectral.end {
+        if begin >= end {
             return Err(DecodeError::Invalid("spx begin >= end"));
         }
-        if self.spectral.copy_start >= self.spectral.begin {
+        if copy_start >= begin {
             return Err(DecodeError::Invalid("spx copy start >= begin"));
         }
+        self.spectral.range = NonZeroUsize::new(begin).map(|start| SpectralRange {
+            start,
+            end,
+            copy_start,
+        });
         if br.bit() {
-            for bnd in self.spectral.begin + 1..self.spectral.end {
+            for bnd in begin + 1..end {
                 self.spxbndstrc[bnd] = br.bit();
             }
         }
         // Band sizes (Annex E 3.6.2).
         self.spectral.bands = 1;
         self.spectral.band_lengths[0] = 12;
-        for bnd in self.spectral.begin + 1..self.spectral.end {
+        for bnd in begin + 1..end {
             if !self.spxbndstrc[bnd] {
                 self.spectral.band_lengths[self.spectral.bands] = 12;
                 self.spectral.bands += 1;
@@ -160,7 +166,12 @@ impl Substream {
         Ok(())
     }
 
-    pub(super) fn parse_spx_coords(&mut self, br: &mut BitReader<'_>, compatible_noise: bool) {
+    pub(super) fn parse_spx_coords(
+        &mut self,
+        br: &mut BitReader<'_>,
+        range: SpectralRange,
+        compatible_noise: bool,
+    ) {
         for ch in 0..self.nfchans {
             if !self.chinspx[ch] {
                 self.firstspxcos[ch] = true;
@@ -178,8 +189,8 @@ impl Substream {
             let spxblnd = br.read(5) as f32;
             let mstrspxco = br.read(2) as usize;
             let noffset = spxblnd / 32.0;
-            let spx_end_mant = spx_band_start(self.spectral.end) as f32;
-            let mut spxmant = spx_band_start(self.spectral.begin);
+            let spx_end_mant = spx_band_start(range.end) as f32;
+            let mut spxmant = spx_band_start(range.start.get());
             for bnd in 0..self.spectral.bands {
                 let e = br.read(4) as usize;
                 let m = br.read(2) as f32;
@@ -224,12 +235,11 @@ impl Substream {
         }
         self.phsflginu = stereo && br.bit();
         self.cplbegf = br.read(4) as i32;
-        if eac3 && self.spxinu {
-            let s = self.spectral.begin_code as i32;
-            self.cplendf = if s < 6 { s - 2 } else { s * 2 - 7 };
+        self.cplendf = if eac3 && let Some(range) = self.spectral.range {
+            range.start.get() as i32 - 4
         } else {
-            self.cplendf = br.read(4) as i32;
-        }
+            br.read(4) as i32
+        };
         let ncplsubnd = 3 + self.cplendf - self.cplbegf;
         if ncplsubnd < 1 {
             return Err(DecodeError::Invalid("coupling end before begin"));
