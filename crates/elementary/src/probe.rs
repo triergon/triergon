@@ -1,4 +1,5 @@
 //! Recognising an elementary stream from its first bytes.
+use crate::tags::{ID3V2_HEADER, id3v2_extent};
 use triergon_bitstream::crc::crc16_a52;
 use triergon_framing::{
     aac::{AacAdtsHeader, inspect_adts_header},
@@ -139,15 +140,11 @@ fn ac3_frame(b: &[u8]) -> Option<(u32, usize)> {
 /// Bytes to skip while probing, counting a signalled footer for any version.
 /// [`crate::tags::id3v2`] validates version bytes and counts a footer only from v2.4.
 fn id3v2_len(bytes: &[u8]) -> Option<usize> {
-    let header = bytes.get(..10)?;
-    if &header[..3] != b"ID3" || header[6..10].iter().any(|&b| b & 0x80 != 0) {
+    let header = bytes.get(..ID3V2_HEADER)?;
+    if &header[..3] != b"ID3" {
         return None;
     }
-    let size = header[6..10]
-        .iter()
-        .fold(0usize, |size, &b| (size << 7) | usize::from(b));
-    let footer = if header[5] & 0x10 != 0 { 10 } else { 0 };
-    Some(10 + size + footer)
+    id3v2_extent(header, true)
 }
 
 #[cfg(test)]
