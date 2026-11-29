@@ -681,7 +681,7 @@ impl InputCursor {
         let count = work.take(maximum) as usize; // bounded by the original window length
         let complete = count == self.remaining();
         let range = self.consumed..self.consumed + count;
-        // Taking and restoring the window added 549,000 instructions on a co64 seek.
+        // Taking and restoring the window added 183,101 instructions on an ISO BMFF seek.
         let bytes = if complete {
             self.window
                 .take()
