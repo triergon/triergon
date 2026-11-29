@@ -68,16 +68,13 @@ enum Owner {
 }
 
 /// The access unit being delimited. Offsets are from the start of the view.
-// Typed header, unit and end stages add 0.533% on six-channel FLAC.
 #[derive(Clone, Copy, Debug)]
 struct Cut<H> {
     /// Bytes before the unit's first header that belong to its packet.
     lead: usize,
-    unit: Option<H>,
     /// Start of the frame being measured.
     frame: usize,
-    header: Option<H>,
-    end: Option<usize>,
+    stage: CutStage<H>,
     /// Next candidate of a frame-end search.
     search: usize,
     /// A tentative recovery boundary during length search, or the next unscanned
@@ -85,14 +82,22 @@ struct Cut<H> {
     gap: usize,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum CutStage<H> {
+    Header,
+    Frame {
+        unit: H,
+        header: H,
+        end: Option<usize>,
+    },
+}
+
 impl<H: Copy> Cut<H> {
     fn at(lead: usize) -> Cut<H> {
         Cut {
             lead,
-            unit: None,
             frame: lead,
-            header: None,
-            end: None,
+            stage: CutStage::Header,
             search: 0,
             gap: 0,
         }
@@ -100,8 +105,11 @@ impl<H: Copy> Cut<H> {
 
     fn found(header: H) -> Cut<H> {
         Cut {
-            unit: Some(header),
-            header: Some(header),
+            stage: CutStage::Frame {
+                unit: header,
+                header,
+                end: None,
+            },
             ..Cut::at(0)
         }
     }
@@ -891,37 +899,42 @@ impl<F: Format> Reader<F> {
         cancel: &AtomicBool,
     ) -> Result<Flow<Option<Unit<F::Header>>>> {
         loop {
-            let header = if let Some(header) = cut.header {
-                header
-            } else {
-                let at_end = match self.need(cut.frame + F::PROBE, work, cancel)? {
-                    Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
-                    Flow::Ready(_) => self.input.ended(),
-                };
-                let view = self.input.view();
-                if at_end && cut.frame >= view.len() {
-                    // Bytes after the last frame that start none (FFmpeg delivers them).
-                    return Ok(match (cut.lead, self.last) {
-                        (0, _) | (_, None) => Flow::Wait(Wait::End),
-                        (lead, Some(header)) => Flow::Ready(Some(Unit {
-                            len: lead.min(view.len()),
-                            header,
-                            complete: false,
-                            after: After::End,
-                        })),
-                    });
-                }
-                match self.format.probe(&view[cut.frame..]) {
-                    Probe::Header(header) if self.continues(&header) => header,
-                    _ => {
-                        debug_assert_eq!(cut.frame, cut.lead);
-                        self.phase = Phase::Sync { at: 0, scanned: 0 };
-                        return Ok(Flow::Ready(None));
+            let (unit, header, saved_end) = match cut.stage {
+                CutStage::Frame { unit, header, end } => (unit, header, end),
+                CutStage::Header => {
+                    let at_end = match self.need(cut.frame + F::PROBE, work, cancel)? {
+                        Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
+                        Flow::Ready(_) => self.input.ended(),
+                    };
+                    let view = self.input.view();
+                    if at_end && cut.frame >= view.len() {
+                        // Bytes after the last frame that start none (FFmpeg delivers them).
+                        return Ok(match (cut.lead, self.last) {
+                            (0, _) | (_, None) => Flow::Wait(Wait::End),
+                            (lead, Some(header)) => Flow::Ready(Some(Unit {
+                                len: lead.min(view.len()),
+                                header,
+                                complete: false,
+                                after: After::End,
+                            })),
+                        });
                     }
+                    let header = match self.format.probe(&view[cut.frame..]) {
+                        Probe::Header(header) if self.continues(&header) => header,
+                        _ => {
+                            debug_assert_eq!(cut.frame, cut.lead);
+                            self.phase = Phase::Sync { at: 0, scanned: 0 };
+                            return Ok(Flow::Ready(None));
+                        }
+                    };
+                    cut.stage = CutStage::Frame {
+                        unit: header,
+                        header,
+                        end: None,
+                    };
+                    (header, header, None)
                 }
             };
-            cut.header = Some(header);
-            let unit = *cut.unit.get_or_insert(header);
             let framed = |len, complete, after| {
                 Ok(Flow::Ready(Some(Unit {
                     len,
@@ -930,7 +943,7 @@ impl<F: Format> Reader<F> {
                     after,
                 })))
             };
-            let end = match cut.end {
+            let end = match saved_end {
                 Some(end) => end,
                 None => match self.format.length(&header) {
                     Length::Known(len) => cut.frame + len,
@@ -958,7 +971,11 @@ impl<F: Format> Reader<F> {
                     maximum: self.limits.frame_bytes,
                 });
             }
-            cut.end = Some(end);
+            cut.stage = CutStage::Frame {
+                unit,
+                header,
+                end: Some(end),
+            };
             let mut at_end = match self.need(end + F::PROBE.max(TRAILING_PROBE), work, cancel)? {
                 Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
                 Flow::Ready(_) => self.input.ended(),
@@ -986,8 +1003,11 @@ impl<F: Format> Reader<F> {
                 if self.continues(&next) {
                     if self.format.joins(&unit, &next) {
                         cut.frame = end;
-                        cut.header = Some(next);
-                        cut.end = None;
+                        cut.stage = CutStage::Frame {
+                            unit,
+                            header: next,
+                            end: None,
+                        };
                         continue;
                     }
                     return framed(end, true, After::Frame { lead: 0 });
