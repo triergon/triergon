@@ -375,8 +375,8 @@ const ADDITIONAL_CANDIDATES: [Candidate; 23] = [
         ..Candidate::binary("transport-views-worker", "transport-worker")
     },
     Candidate {
-        features: &["views"],
-        ..Candidate::binary("playback-views-worker", "playback-worker")
+        features: &["playback-views"],
+        ..Candidate::binary("playback-views-worker", "views-worker")
     },
     Candidate {
         features: &["play"],

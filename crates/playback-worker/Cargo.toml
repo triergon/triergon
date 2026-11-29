@@ -23,16 +23,7 @@ triergon-matroska = { path = "../matroska" }
 triergon-mpegts = { path = "../mpegts" }
 triergon-playback = { path = "../playback", features = ["reference-trace"] }
 triergon-raw-video = { path = "../raw-video" }
-triergon-subtitles = { path = "../subtitles", optional = true }
 triergon-worker-entry = { path = "../worker-entry" }
-
-[features]
-views = ["dep:triergon-subtitles"]
-
-[[bin]]
-name = "playback-views-worker"
-path = "src/bin/playback-views-worker/main.rs"
-required-features = ["views"]
 
 [lints]
 workspace = true
