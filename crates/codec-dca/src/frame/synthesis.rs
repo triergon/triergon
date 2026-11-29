@@ -2,7 +2,9 @@
 //! post-processing (X96 recombination, XCh down-mix removal, sum/difference), QMF
 //! synthesis and LFE interpolation.
 
-use super::{CoreFrame, DecodedExtension, LFE_FIR, MAX_SLOTS, Synthesis, X96Ready};
+use super::{
+    CoreFrame, DecodedExtension, LFE_FIR, MAX_SLOTS, QMF_NONPERFECT, QMF_X96, Synthesis, X96Ready,
+};
 use crate::compat::ffmpeg::Policy;
 use crate::header::{ArrangementMode, LfeInterpolation};
 use crate::qmf::{Qmf, QmfState};
@@ -61,7 +63,9 @@ impl Synthesis {
         core.save_history(0..nslots, blocks);
         if let Some(x96) = x96 {
             if !previous_x96 {
-                x96.bank.reset();
+                for history in &mut *x96.bank {
+                    history.reset();
+                }
             }
             x96.rows.save_history(0..f.set.channels, blocks);
         }
@@ -84,8 +88,8 @@ impl Synthesis {
         if let Some(x96) = x96 {
             synthesize_slots::<1024, 64, 32>(
                 x96.rows,
-                x96.bank.qmf,
-                &mut x96.bank.state,
+                &QMF_X96,
+                x96.bank,
                 &mut self.tbuf,
                 &mut out.planes,
                 &plane_of[..nslots],
@@ -95,7 +99,7 @@ impl Synthesis {
             let qmf = if f.h.perfect_reconstruction {
                 self.qmf_pr
             } else {
-                self.qmf_np
+                &QMF_NONPERFECT
             };
             synthesize_slots::<512, 32, 16>(
                 core,

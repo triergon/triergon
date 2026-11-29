@@ -13,7 +13,7 @@ use crate::qmf::{Qmf, QmfState};
 use crate::subframe::{self, SideInfo, SubBuf, SubframeParams};
 use crate::{AudioFrame, DecodeError, Speaker, tables, x96};
 use triergon_bitstream::CachedBitReader as BitReader;
-use triergon_codec::{Budget, BudgetVec, Charged, Error, Reservation};
+use triergon_codec::{Budget, BudgetVec, Error, Reservation};
 
 /// Maximum coded primary channels (core 5 + extension channels).
 const MAX_SLOTS: usize = 8;
@@ -67,28 +67,17 @@ struct PreviousFrame {
     max_blocks: u8,
 }
 
-/// 32-band synthesis history of one slot.
-type History32 = QmfState<512>;
-
-/// The X96 64-band filter bank, created when a stream first carries X96.
-#[derive(Debug)]
-struct X96Bank {
-    qmf: &'static Qmf<1024>,
-    /// One history per coded slot.
-    state: BudgetVec<QmfState<1024>>,
-}
-
 /// Rows are allocated at the first supported X96 header. The synthesis bank
 /// is charged only after the extension has decoded and the output fits.
 #[derive(Debug)]
 struct X96Rows {
     rows: SubBuf,
-    bank: Option<Charged<Box<X96Bank>>>,
+    bank: Option<BudgetVec<QmfState<1024>>>,
 }
 
 struct X96Ready<'a> {
     rows: &'a mut SubBuf,
-    bank: &'a mut X96Bank,
+    bank: &'a mut [QmfState<1024>],
     noise: x96::Noise,
 }
 
@@ -108,7 +97,7 @@ impl<'a> X96Frame<'a> {
     fn ready(self, budget: &Budget) -> Result<X96Ready<'a>, Error> {
         let bank = match &mut self.rows.bank {
             Some(bank) => bank,
-            slot => slot.insert(X96Bank::new(budget)?),
+            slot => slot.insert(BudgetVec::try_filled(budget, QmfState::new(), MAX_SLOTS)?),
         };
         Ok(X96Ready {
             rows: &mut self.rows.rows,
@@ -132,9 +121,8 @@ pub(crate) struct FrameDecoder {
 
 #[derive(Debug)]
 struct Synthesis {
-    qmf_np: &'static Qmf<512>,
     qmf_pr: &'static Qmf<512>,
-    qstate: Box<[History32]>,
+    qstate: Box<[QmfState<512>]>,
     lfe_state: LfeState,
     lfe_dec: [f32; 128],
     /// Time-major synthesis input of one slot (blocks x bands).
@@ -142,25 +130,6 @@ struct Synthesis {
     lfe2x: Lfe2x,
     lfe48: BudgetVec<f32>,
     output_charge: Reservation,
-}
-
-impl X96Bank {
-    fn new(budget: &Budget) -> Result<Charged<Box<Self>>, Error> {
-        let state = BudgetVec::try_filled(budget, QmfState::new(), MAX_SLOTS)?;
-        Charged::boxed(
-            budget,
-            Self {
-                qmf: &QMF_X96,
-                state,
-            },
-        )
-    }
-
-    fn reset(&mut self) {
-        for q in self.state.iter_mut() {
-            q.reset();
-        }
-    }
 }
 
 impl FrameDecoder {
@@ -176,7 +145,6 @@ impl FrameDecoder {
                 noise: x96::Noise::INITIAL,
             },
             synthesis: Synthesis {
-                qmf_np: &QMF_NONPERFECT,
                 qmf_pr: perfect_bank(policy),
                 qstate: (0..MAX_SLOTS).map(|_| QmfState::new()).collect(),
                 lfe_state: LfeState::default(),
@@ -208,7 +176,9 @@ impl FrameDecoder {
             .as_mut()
             .and_then(|x96| x96.bank.as_deref_mut())
         {
-            bank.reset();
+            for history in bank {
+                history.reset();
+            }
         }
         self.synthesis.lfe_state.reset();
         self.synthesis.lfe2x.reset();

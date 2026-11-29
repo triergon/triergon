@@ -66,7 +66,7 @@ that are missing or skipped.
   are reported as unchecked under the decoder's fixed `CrcPolicy::Ignore`.
   ETSI TS 102 114 §5.3 specifies that the core CRCs are read without testing them.
 - Buffers are sized to the stream; there is no steady-state allocation. Subband sample
-  rows, the X96 rows and 64-band filter bank, synthesis scratch, the normalization buffer
+  rows, the X96 rows and 64-band synthesis history, synthesis scratch, the normalization buffer
   of 14-bit and little-endian packings and the output frame are charged to the decoder's
   budget before they grow (`Limits::live_storage_bytes`, 2 MiB by default; the largest
   frame the syntax allows, 128 blocks with X96 and eight 8192-sample planes, needs about
