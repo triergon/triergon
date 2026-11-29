@@ -45,19 +45,36 @@ fn mb_at_row(pic: &PicView<'_>, mbx: usize, r: usize) -> (usize, usize) {
     }
 }
 
-/// Luma origin row and line step (dy) of an MB in picture coordinates (6.4.1).
+/// Macroblock column, luma row and line step in picture coordinates (6.4.1).
+#[derive(Clone, Copy)]
+struct MbOrigin {
+    column: usize,
+    row: usize,
+    step: usize,
+    field: bool,
+}
+
 #[inline]
-fn mb_origin(pic: &PicView<'_>, addr: usize) -> (usize, usize, usize, bool) {
+fn mb_origin(pic: &PicView<'_>, addr: usize) -> MbOrigin {
     if pic.mbaff {
-        let (mbx, py) = pic.w.split(addr / 2);
-        if pic.mbs[addr].field {
-            (mbx, py * 32 + (addr & 1), 2, true)
-        } else {
-            (mbx, py * 32 + (addr & 1) * 16, 1, false)
+        let (column, pair_row) = pic.w.split(addr / 2);
+        let field = pic.mbs[addr].field;
+        let step = if field { 2 } else { 1 };
+        let second = if field { 1 } else { 16 };
+        MbOrigin {
+            column,
+            row: pair_row * 32 + (addr & 1) * second,
+            step,
+            field,
         }
     } else {
-        let (mbx, mby) = pic.w.split(addr);
-        (mbx, mby * 16, 1, pic.structure.is_field())
+        let (column, row) = pic.w.split(addr);
+        MbOrigin {
+            column,
+            row: row * 16,
+            step: 1,
+            field: pic.structure.is_field(),
+        }
     }
 }
 
@@ -909,7 +926,13 @@ fn deblock_mb(
         field_pic,
         mbaff: pic.mbaff,
     };
-    let (mbx, yi, dy, qfield) = mb_origin(pic, addr);
+    let origin = mb_origin(pic, addr);
+    let MbOrigin {
+        column: mbx,
+        row: yi,
+        step: dy,
+        field: qfield,
+    } = origin;
     let chroma = pic.chroma;
     let a_off = sp.alpha_off;
     let b_off = sp.beta_off;
@@ -965,8 +988,8 @@ fn deblock_mb(
         }
     } else if left_exists {
         mixed_left_edge(
-            pic, &ctx, addr, sp, mbx, yi, dy, qfield, ybase_q, lstride, cbase_q, cstride, ys, cbs,
-            crs, &mut lanes,
+            pic, &ctx, addr, sp, origin, ybase_q, lstride, cbase_q, cstride, ys, cbs, crs,
+            &mut lanes,
         );
     }
     if !int_zero {
@@ -1058,10 +1081,7 @@ fn mixed_left_edge(
     ctx: &BsCtx<'_>,
     addr: usize,
     sp: SliceDbk,
-    mbx: usize,
-    yi: usize,
-    dy: usize,
-    qfield: bool,
+    origin: MbOrigin,
     ybase_q: usize,
     lstride: usize,
     cbase_q: usize,
@@ -1071,6 +1091,12 @@ fn mixed_left_edge(
     crs: &mut [u8],
     lanes: &mut Lanes,
 ) {
+    let MbOrigin {
+        column: mbx,
+        row: yi,
+        step: dy,
+        field: qfield,
+    } = origin;
     let q = &pic.mbs[addr];
     let qp_q = i32::from(q.qp);
     let qpc_q = q.qpc.map(i32::from);
