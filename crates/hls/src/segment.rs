@@ -890,68 +890,65 @@ fn select_tracks(
     limits: ParseLimits,
 ) -> Result<ProgramTracks> {
     const AMBIGUOUS: &str = "HLS segment requires explicit PID selection";
-    let (video, audio) = match selection {
+    let (video_type, video_pid, video_missing, audio) = match selection {
         TrackSelection::AvcAac(tracks) => {
-            let video = select_pid(
-                map,
-                tracks.video_pid,
-                |stream| Ok(stream.stream_type == stream_type::H264),
-                AMBIGUOUS,
-            )?
-            .ok_or(Error::Unsupported("HLS segment has no selected AVC track"))?;
-            let aac = |pid| {
-                select_pid(
-                    map,
-                    pid,
-                    |stream| Ok(stream.stream_type == stream_type::AAC_ADTS),
-                    AMBIGUOUS,
-                )
-            };
             let audio = match tracks.audio {
                 HlsSegmentAudio::Disabled => None,
-                HlsSegmentAudio::Optional => aac(None)?,
-                HlsSegmentAudio::Required => Some(
-                    aac(None)?
-                        .ok_or(Error::Unsupported("HLS segment has no required AAC track"))?,
-                ),
-                HlsSegmentAudio::Pid(pid) => Some(
-                    aac(Some(pid))?
-                        .ok_or(Error::Unsupported("HLS segment has no requested AAC PID"))?,
-                ),
+                HlsSegmentAudio::Optional => Some((HlsAudioCodec::Aac, None, None)),
+                HlsSegmentAudio::Required => Some((
+                    HlsAudioCodec::Aac,
+                    None,
+                    Some("HLS segment has no required AAC track"),
+                )),
+                HlsSegmentAudio::Pid(pid) => Some((
+                    HlsAudioCodec::Aac,
+                    Some(pid),
+                    Some("HLS segment has no requested AAC PID"),
+                )),
             };
-            (video, audio)
+            (
+                stream_type::H264,
+                tracks.video_pid,
+                "HLS segment has no selected AVC track",
+                audio,
+            )
         }
         TrackSelection::Media(profile) => {
             let video_type = match profile.video {
                 HlsVideoCodec::Avc => stream_type::H264,
                 HlsVideoCodec::Hevc => stream_type::HEVC,
             };
-            let video = select_pid(
-                map,
+            let audio = profile
+                .audio
+                .map(|codec| (codec, None, Some("HLS segment has no matching audio track")));
+            (
+                video_type,
                 None,
-                |stream| Ok(stream.stream_type == video_type),
-                AMBIGUOUS,
-            )?
-            .ok_or(Error::Unsupported(
                 "HLS segment has no matching video track",
-            ))?;
-            let audio = if let Some(codec) = profile.audio {
-                Some(
-                    select_pid(
-                        map,
-                        None,
-                        |stream| media_audio_matches(map, stream, codec, limits),
-                        AMBIGUOUS,
-                    )?
-                    .ok_or(Error::Unsupported(
-                        "HLS segment has no matching audio track",
-                    ))?,
-                )
-            } else {
-                None
-            };
-            (video, audio)
+                audio,
+            )
         }
+    };
+    let video = select_pid(
+        map,
+        video_pid,
+        |stream| Ok(stream.stream_type == video_type),
+        AMBIGUOUS,
+    )?
+    .ok_or(Error::Unsupported(video_missing))?;
+    let audio = if let Some((codec, pid, missing)) = audio {
+        let selected = select_pid(
+            map,
+            pid,
+            |stream| media_audio_matches(map, stream, codec, limits),
+            AMBIGUOUS,
+        )?;
+        if let (None, Some(reason)) = (selected, missing) {
+            return Err(Error::Unsupported(reason));
+        }
+        selected
+    } else {
+        None
     };
     Ok(ProgramTracks {
         program: map.header.extension,
