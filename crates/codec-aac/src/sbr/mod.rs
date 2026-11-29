@@ -322,6 +322,35 @@ impl Chan {
         ) = (num_env, t_env, num_noise, t_q, transient, freq_res, amp_res);
     }
 
+    /// Dequantizes this channel's envelope and noise energies.
+    fn dequantize(&mut self, ft: &FreqTables) {
+        let alpha = if self.amp_res { 1.0f32 } else { 0.5 };
+        for e in 0..self.num_env {
+            let n = if self.freq_res[e] {
+                ft.high_bands()
+            } else {
+                ft.low_bands()
+            };
+            for k in 0..n {
+                self.e_orig[e][k] = (self.env_q[e + 1][k] as f32 * alpha + 6.0).exp2();
+            }
+        }
+        for nn in 0..self.num_noise {
+            for k in 0..ft.noise_bands() {
+                self.q_orig[nn][k] = (6.0 - self.noise_q[nn + 1][k] as f32).exp2();
+            }
+        }
+        self.save_envelopes();
+    }
+
+    /// Keeps the final envelope and noise floor as references for differential coding.
+    fn save_envelopes(&mut self) {
+        let ne = self.num_env;
+        self.env_q[0] = self.env_q[ne];
+        self.env_prev_res = self.freq_res[ne - 1];
+        self.noise_q[0] = self.noise_q[self.num_noise];
+    }
+
     fn reset_signal(&mut self) {
         self.analysis.reset();
         self.synthesis.reset();
@@ -767,16 +796,15 @@ impl Sbr {
             } => (std::slice::from_mut(channel), ps.then_some((right, stereo))),
             Channels::Pair(pair) => (pair.as_mut_slice(), None),
         };
-        let nch = channels.len();
         if let Some(running) = &running {
-            for c in 0..nch {
-                dequant(
-                    channels,
-                    c,
-                    &running.tables,
-                    self.payload == Payload::Coupled,
-                    nch,
-                );
+            if self.payload == Payload::Coupled
+                && let [left, right] = &mut *channels
+            {
+                dequantize_pair(left, right, &running.tables);
+            } else {
+                for channel in channels.iter_mut() {
+                    channel.dequantize(&running.tables);
+                }
             }
         }
         for (c, ch) in channels.iter_mut().enumerate() {
@@ -1189,69 +1217,33 @@ fn parse_noise(
     Ok(())
 }
 
-/// Envelope / noise dequantisation (4.6.18.3.5) incl. the coupled stereo case, then the
-/// bookkeeping that makes the last envelope / noise floor the "previous" for delta decoding.
-fn dequant(chans: &mut [Chan], ci: usize, ft: &FreqTables, coupling: bool, nch: usize) {
-    if coupling && nch == 2 {
-        if ci == 1 {
-            return; // both channels handled together with ci == 0
-        }
-        let (a, b) = chans.split_at_mut(1);
-        let (c0, c1) = (&mut a[0], &mut b[0]);
-        let alpha = if c0.amp_res { 1.0f32 } else { 0.5 };
-        let pan = if c0.amp_res { 12.0f32 } else { 24.0 };
-        for e in 0..c0.num_env {
-            let n = if c0.freq_res[e] {
-                ft.high_bands()
-            } else {
-                ft.low_bands()
-            };
-            for k in 0..n {
-                let t1 = (c0.env_q[e + 1][k] as f32 * alpha + 7.0).exp2();
-                let t2 = ((pan - c1.env_q[e + 1][k] as f32) * alpha).exp2();
-                c0.e_orig[e][k] = t1 / (1.0 + t2);
-                c1.e_orig[e][k] = c0.e_orig[e][k] * t2;
-            }
-        }
-        for nn in 0..c0.num_noise {
-            for k in 0..ft.noise_bands() {
-                let t1 = (6.0 - c0.noise_q[nn + 1][k] as f32 + 1.0).exp2();
-                let t2 = (12.0 - c1.noise_q[nn + 1][k] as f32).exp2();
-                c0.q_orig[nn][k] = t1 / (1.0 + t2);
-                c1.q_orig[nn][k] = c0.q_orig[nn][k] * t2;
-            }
-        }
-        for c in [c0, c1] {
-            finish_dequant(c);
-        }
-        return;
-    }
-    let c = &mut chans[ci];
-    let alpha = if c.amp_res { 1.0f32 } else { 0.5 };
-    for e in 0..c.num_env {
-        let n = if c.freq_res[e] {
+/// Dequantizes the level and balance into a pair's envelope and noise energies.
+fn dequantize_pair(c0: &mut Chan, c1: &mut Chan, ft: &FreqTables) {
+    let alpha = if c0.amp_res { 1.0f32 } else { 0.5 };
+    let pan = if c0.amp_res { 12.0f32 } else { 24.0 };
+    for e in 0..c0.num_env {
+        let n = if c0.freq_res[e] {
             ft.high_bands()
         } else {
             ft.low_bands()
         };
         for k in 0..n {
-            c.e_orig[e][k] = (c.env_q[e + 1][k] as f32 * alpha + 6.0).exp2();
+            let t1 = (c0.env_q[e + 1][k] as f32 * alpha + 7.0).exp2();
+            let t2 = ((pan - c1.env_q[e + 1][k] as f32) * alpha).exp2();
+            c0.e_orig[e][k] = t1 / (1.0 + t2);
+            c1.e_orig[e][k] = c0.e_orig[e][k] * t2;
         }
     }
-    for nn in 0..c.num_noise {
+    for nn in 0..c0.num_noise {
         for k in 0..ft.noise_bands() {
-            c.q_orig[nn][k] = (6.0 - c.noise_q[nn + 1][k] as f32).exp2();
+            let t1 = (6.0 - c0.noise_q[nn + 1][k] as f32 + 1.0).exp2();
+            let t2 = (12.0 - c1.noise_q[nn + 1][k] as f32).exp2();
+            c0.q_orig[nn][k] = t1 / (1.0 + t2);
+            c1.q_orig[nn][k] = c0.q_orig[nn][k] * t2;
         }
     }
-    finish_dequant(c);
-}
-
-fn finish_dequant(c: &mut Chan) {
-    // last envelope / noise floor become the reference for the next frame's delta coding
-    let ne = c.num_env;
-    c.env_q[0] = c.env_q[ne];
-    c.env_prev_res = c.freq_res[ne - 1];
-    c.noise_q[0] = c.noise_q[c.num_noise];
+    c0.save_envelopes();
+    c1.save_envelopes();
 }
 
 /// Chirp factors per noise band (4.6.18.6.2, Table 4.177/4.178).
