@@ -54,18 +54,6 @@ pub(crate) fn sample_book(abits: u32, sel: u32) -> Option<&'static HuffBook> {
     b.get(sel as usize).copied()
 }
 
-/// Number of SEL values that denote Huffman books for ABITS (the next SEL value
-/// denotes block code for ABITS <= 7, or no further encoding above).
-#[inline]
-pub(crate) fn huffman_sel_count(abits: u32) -> u32 {
-    match abits {
-        1 => 1,
-        2..=5 => 3,
-        6..=10 => 7,
-        _ => 0,
-    }
-}
-
 /// Block code (Table D.6) of one ABITS: four base-`levels` quantizer indices packed into
 /// a `bits`-bit code, least significant digit first.
 #[derive(Clone, Copy, Debug)]
@@ -118,8 +106,8 @@ const BLOCK_CODES: [BlockCode; 7] = [
 
 /// Block code for ABITS 1..=7.
 #[inline]
-pub(crate) fn block_code(abits: u32) -> BlockCode {
-    BLOCK_CODES[(abits as usize).clamp(1, 7) - 1]
+pub(crate) fn block_code(abits: u32) -> Option<BlockCode> {
+    BLOCK_CODES.get(abits.wrapping_sub(1) as usize).copied()
 }
 
 #[cfg(test)]

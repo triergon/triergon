@@ -344,7 +344,7 @@ fn read_audio_arrays(
                 } else {
                     0
                 };
-                read_indices(br, a, sel, &mut q, "X96 codebook", "X96 block code")?;
+                read_indices::<true>(br, a, sel, &mut q)?;
                 let scale = steps[a as usize] as f32 * (1.0 / 4_194_304.0) * side.scale[ch][n];
                 let row = buf.row_mut(ch, n);
                 let base = HIST + t0 + ssf * 8;

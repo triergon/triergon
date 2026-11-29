@@ -436,7 +436,7 @@ fn read_audio_arrays(
                     } else {
                         0
                     };
-                    if read_indices(br, abits, sel, &mut q, "sample codebook", "block code")? {
+                    if read_indices::<false>(br, abits, sel, &mut q)? == IndexCoding::Huffman {
                         adj = hdr.adj[ch][abits as usize - 1];
                     }
                 }
@@ -492,42 +492,44 @@ fn apply_joint(
     }
 }
 
-/// Reads the eight quantization indices of one subband and subsubframe into `q`
-/// (Table 5-29): Huffman codes from codebook `sel` of quantizer group `abits` (1..=26),
-/// else a block code (`abits` up to 7), else linear codes. Returns whether a Huffman
-/// codebook coded them; the errors name the failing codebook and block code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IndexCoding {
+    Huffman,
+    Direct,
+}
+
+/// Reads eight quantization indices (Tables 5-29 and 6-10). Huffman-coded indices
+/// use the codebook's adjustment. Block and linear codes use the direct scale.
 #[inline(always)]
-pub(crate) fn read_indices(
+pub(crate) fn read_indices<const X96: bool>(
     br: &mut BitReader<'_>,
     abits: u32,
     sel: u32,
     q: &mut [i32; 8],
-    codebook_error: &'static str,
-    block_code_error: &'static str,
-) -> Result<bool, DecodeError> {
-    let nh = books::huffman_sel_count(abits);
-    if abits <= 10 && sel < nh {
-        let book = books::sample_book(abits, sel).ok_or(DecodeError::Invalid(codebook_error))?;
+) -> Result<IndexCoding, DecodeError> {
+    if let Some(book) = books::sample_book(abits, sel) {
         for v in q {
             *v = br.huff(book);
         }
-        Ok(true)
-    } else if abits <= 7 {
-        let bc = books::block_code(abits);
-        for blk in 0..2 {
-            let digits = bc
+        return Ok(IndexCoding::Huffman);
+    }
+    if let Some(bc) = books::block_code(abits) {
+        for block in q.as_chunks_mut::<4>().0 {
+            *block = bc
                 .split(br.read(bc.bits))
-                .ok_or(DecodeError::Invalid(block_code_error))?;
-            q[blk * 4..blk * 4 + 4].copy_from_slice(&digits);
+                .ok_or(DecodeError::Invalid(if X96 {
+                    "X96 block code"
+                } else {
+                    "block code"
+                }))?;
         }
-        Ok(false)
     } else {
         let bits = abits - 3;
         for v in q {
             *v = br.read_signed(bits);
         }
-        Ok(false)
     }
+    Ok(IndexCoding::Direct)
 }
 
 /// Inverse ADPCM (C.3.3) of `row[span]` with prediction vector `pvq`; each sample is
