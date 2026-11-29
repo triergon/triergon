@@ -108,7 +108,7 @@ pub(crate) fn overlap_add(previous: &[f32], current: &[f32], slope: &Slope, out:
     }
 }
 
-// Combining fade and overlap adds at least 10.252558% instructions on 5.1.
+// Combining fade and overlap adds 10.290688% instructions on 5.1.
 /// [`overlap_add`] with a silent current block: the previous block fades out.
 pub(crate) fn fade_out(previous: &[f32], slope: &Slope, out: &mut [f32]) {
     let half = slope.len() / 2;

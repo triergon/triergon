@@ -268,7 +268,7 @@ pub(crate) struct Substream {
     #[cfg(target_pointer_width = "64")]
     _spx_padding: u8,
     chinspx: [bool; 5],
-    // Niche-encoded coupling bounds add 3.505795% instructions on stereo AC-3.
+    // Niche-encoded coupling bounds add 3.515078% instructions on stereo AC-3.
     cplinu: bool,
     chincpl: [bool; 5],
     phsflginu: bool,
