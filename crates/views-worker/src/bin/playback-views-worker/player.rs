@@ -446,19 +446,6 @@ mod worker {
         Ok((engine, opened.source, opened.movie))
     }
 
-    fn new_player(
-        engine: Engine,
-        source: SourceOwner<ByteSource>,
-        selection: Selection,
-        pathway: Pathway,
-    ) -> triergon_core::Result<Player<ByteSource>> {
-        let policy = PlayerPolicy::default();
-        match pathway {
-            Pathway::Direct => Player::new(engine, source, selection, policy),
-            _ => Player::new(engine, source, selection, policy),
-        }
-    }
-
     fn next_output(
         player: &mut Player<ByteSource>,
         pathway: Pathway,
@@ -621,7 +608,7 @@ mod worker {
             ..Geometry::FILE
         };
         let (engine, source) = matroska(pool, bytes, geometry)?;
-        let mut player = new_player(engine, source, Selection::All, pathway)?;
+        let mut player = Player::new(engine, source, Selection::All, PlayerPolicy::default())?;
         let seed_path = if matches!(pathway, Pathway::Pump) {
             Pathway::Fifo
         } else {
@@ -690,7 +677,7 @@ mod worker {
         };
         let (plan, mode) = mp4_plan(&opened, geometry, index, plans.as_slice(), cancel)?;
         let (engine, source, _) = mp4_engine(opened, plan, mode)?;
-        let player = new_player(engine, source, Selection::All, pathway)?;
+        let player = Player::new(engine, source, Selection::All, PlayerPolicy::default())?;
         deliver(player, pathway, geometry, cancel, None, rows)
     }
 
@@ -707,7 +694,7 @@ mod worker {
         let opened = open_mp4(pool, raw, SOURCE, g, Index::Demux, cancel)?;
         let (plan, mode) = mp4_plan(&opened, g, Index::Demux, &[], cancel)?;
         let (engine, source, _) = mp4_engine(opened, plan, mode)?;
-        let mut player = new_player(engine, source, Selection::All, Pathway::Direct)?;
+        let mut player = Player::new(engine, source, Selection::All, PlayerPolicy::default())?;
         prefix(&mut player, count, g, cancel, rows)?;
         let opened = open_mp4(pool, next, NEXT, g, Index::Demux, cancel)?;
         let (plan, mode) = mp4_plan(&opened, g, Index::Demux, &[], cancel)?;
@@ -793,7 +780,7 @@ mod worker {
         let (plan, catalogue_mode) = mp4_plan(&opened, front, index, plans, cancel)?;
         let base = plan.track(video)?.snapshot.base.require()?;
         let (engine, owner, movie) = mp4_engine(opened, plan, catalogue_mode)?;
-        let mut player = new_player(engine, owner, Selection::All, Pathway::Direct)?;
+        let mut player = Player::new(engine, owner, Selection::All, PlayerPolicy::default())?;
         if !source {
             player.set_clock_view(ClockChoice::Demux)?;
         }
@@ -1062,7 +1049,7 @@ mod worker {
                 (engine, selected.source)
             }
         };
-        let mut player = new_player(engine, owner, selection, Pathway::Direct)?;
+        let mut player = Player::new(engine, owner, selection, PlayerPolicy::default())?;
         if !matches!(container, Container::Mk) {
             player.set_clock_view(ClockChoice::Demux)?;
         }
@@ -1205,11 +1192,21 @@ mod worker {
                     },
                     &[PidSelection::private_audio(*pid, *carriage)],
                 )?;
-                new_player(engine, selected.source, Selection::All, Pathway::Direct)?
+                Player::new(
+                    engine,
+                    selected.source,
+                    Selection::All,
+                    PlayerPolicy::default(),
+                )?
             }
             (PesOpen::Segment, _) if format == PacketFormat::Ts188 => {
                 let engine = pes::open_segment(selected.input, limits, policy, NAMESPACE)?;
-                new_player(engine, selected.source, Selection::All, Pathway::Direct)?
+                Player::new(
+                    engine,
+                    selected.source,
+                    Selection::All,
+                    PlayerPolicy::default(),
+                )?
             }
             _ => return Err("PES opener cannot express the requested carriage selection".into()),
         };
