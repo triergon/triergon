@@ -41,6 +41,20 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    #[cfg(test)]
+    pub(crate) fn single_ts188(pool: &Budget, input: &[u8]) -> Self {
+        Self {
+            format: PacketFormat::Ts188,
+            program: 1,
+            namespace: DescriptorNamespace::Unspecified,
+            unlabelled_dts_core: None,
+            probe_dts_core: false,
+            pcr_policy: PcrPolicy::Strict,
+            input: Bytes::copy_from_slice(pool, input).unwrap(),
+            following: BudgetVec::new(pool),
+        }
+    }
+
     pub(crate) fn position_base(&self, source: SourceId) -> Option<u64> {
         if source == FIRST_SOURCE {
             return Some(0);

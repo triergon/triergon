@@ -1062,9 +1062,8 @@ mod tests {
     use super::{Fold, Request, Totals, operation, ts_input};
     use std::path::Path;
     use std::sync::atomic::AtomicBool;
-    use triergon_core::{Budget, BudgetVec, Bytes};
-    use triergon_mpegts::PacketFormat;
-    use triergon_mpegts::psi::DescriptorNamespace;
+    use triergon_core::Budget;
+    use triergon_mpegts::compat::pes::PcrPolicy;
 
     const MALFORMED_ENTITIES: [&[u8]; 4] = [
         include_bytes!("../../mpegts/tests/data/transport-afc-reserved.ts"),
@@ -1075,16 +1074,7 @@ mod tests {
 
     fn fold_single(input: &[u8]) -> Totals {
         let pool = Budget::new(1 << 20).unwrap();
-        let request = Request {
-            input: Bytes::copy_from_slice(&pool, input).unwrap(),
-            format: PacketFormat::Ts188,
-            program: 1,
-            namespace: DescriptorNamespace::Unspecified,
-            unlabelled_dts_core: None,
-            probe_dts_core: false,
-            pcr_policy: triergon_mpegts::compat::pes::PcrPolicy::Strict,
-            following: BudgetVec::new(&pool),
-        };
+        let request = Request::single_ts188(&pool, input);
         let baseline = pool.used();
         let totals = operation::<Fold>(&pool, &request, &AtomicBool::new(false)).unwrap();
         assert_eq!(pool.used(), baseline);
@@ -1104,14 +1094,10 @@ mod tests {
             .expect("first source DTS sync");
         input[sync] = 0;
         let request = Request {
-            input: Bytes::copy_from_slice(&pool, &input).unwrap(),
-            format: PacketFormat::Ts188,
             program: 7,
-            namespace: DescriptorNamespace::Unspecified,
-            unlabelled_dts_core: None,
             probe_dts_core: true,
-            pcr_policy: triergon_mpegts::compat::pes::PcrPolicy::IgnoreReservedBits,
-            following: BudgetVec::new(&pool),
+            pcr_policy: PcrPolicy::IgnoreReservedBits,
+            ..Request::single_ts188(&pool, &input)
         };
         let retained = pool.used();
         let mut first = None;

@@ -1016,8 +1016,7 @@ mod tests {
     use crate::runner::Totals;
     use std::path::Path;
     use std::sync::atomic::AtomicBool;
-    use triergon_core::{Budget, BudgetVec, Bytes, Error};
-    use triergon_mpegts::{PacketFormat, psi::DescriptorNamespace};
+    use triergon_core::{Budget, Error};
 
     fn run(file: &str, arguments: &[&str]) -> Totals {
         let pool = Budget::new(64 * 1024 * 1024).unwrap();
@@ -1092,16 +1091,7 @@ mod tests {
         next[3] = (next[3] & 0xf0) | 3;
         data.extend_from_slice(&next);
         let pool = Budget::new(1 << 20).unwrap();
-        let request = Request {
-            format: PacketFormat::Ts188,
-            program: 1,
-            namespace: DescriptorNamespace::Unspecified,
-            unlabelled_dts_core: None,
-            probe_dts_core: false,
-            pcr_policy: triergon_mpegts::compat::pes::PcrPolicy::Strict,
-            input: Bytes::copy_from_slice(&pool, &data).unwrap(),
-            following: BudgetVec::new(&pool),
-        };
+        let request = Request::single_ts188(&pool, &data);
         let totals = operation(&pool, &request, &AtomicBool::new(false)).unwrap();
         assert_eq!(
             totals
