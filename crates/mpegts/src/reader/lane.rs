@@ -591,7 +591,7 @@ impl Lane {
             || matches!(
                 self.build,
                 Some(Build {
-                    unit: BuildUnit::Unframed(..),
+                    unit: BuildUnit::Unframed { .. },
                     ..
                 })
             )
@@ -1104,25 +1104,23 @@ impl Lane {
         origins.try_reserve_exact(count)?;
         let incomplete = self.incomplete.take().expect("finished fragment copy");
         let bytes = incomplete.bytes.expect("copied fragment bytes");
-        let mut build = match incomplete.kind {
-            FragmentKind::Audio => Build::new(
+        let unit = match incomplete.kind {
+            FragmentKind::Audio => BuildUnit::Packet(
                 AccessUnit::IncompleteAudio {
                     range: incomplete.range,
                     bytes,
                     reason: Error::Truncated,
                 },
-                &self.pool,
-                self.last_anchor,
+                PayloadSources::Table(origins),
             ),
-            FragmentKind::Unframed(kind) => Build::with_unit(
-                BuildUnit::Unframed(kind, incomplete.range),
-                Some(bytes),
-                &self.pool,
-                self.last_anchor,
-            ),
+            FragmentKind::Unframed(kind) => BuildUnit::Unframed {
+                kind,
+                range: incomplete.range,
+                bytes,
+                sources: origins,
+            },
         };
-        build.origins = PayloadSources::Table(origins);
-        self.build = Some(build);
+        self.build = Some(Build::with_unit(unit, &self.pool, self.last_anchor));
         Ok(true)
     }
 

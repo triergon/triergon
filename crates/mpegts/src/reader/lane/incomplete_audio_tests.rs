@@ -65,7 +65,7 @@ fn checkpoint(reader: &Reader) -> Option<usize> {
         let build = lane.build.as_ref()?;
         if !matches!(
             build.unit,
-            BuildUnit::Packet(AccessUnit::IncompleteAudio { .. })
+            BuildUnit::Packet(AccessUnit::IncompleteAudio { .. }, _)
         ) {
             return None;
         }

@@ -2,15 +2,37 @@
 use super::*;
 
 pub(super) enum BuildUnit {
-    Packet(AccessUnit),
-    Unframed(UnframedKind, Range<u64>),
+    Packet(AccessUnit, PayloadSources),
+    Unframed {
+        kind: UnframedKind,
+        range: Range<u64>,
+        bytes: Bytes,
+        sources: BudgetVec<PayloadSource>,
+    },
 }
 
 impl BuildUnit {
     fn range_and_anchor(&self) -> (Range<u64>, u64) {
         match self {
-            Self::Packet(unit) => (unit.range(), unit.anchor_offset()),
-            Self::Unframed(_, range) => (range.clone(), range.start),
+            Self::Packet(unit, _) => (unit.range(), unit.anchor_offset()),
+            Self::Unframed { range, .. } => (range.clone(), range.start),
+        }
+    }
+
+    fn sources(&self) -> &[PayloadSource] {
+        match self {
+            Self::Packet(_, sources) => sources.as_slice(),
+            Self::Unframed { sources, .. } => sources.as_slice(),
+        }
+    }
+
+    fn push_source(&mut self, pool: &Budget, source: PayloadSource) -> Result<()> {
+        match self {
+            Self::Packet(_, sources) => sources.try_push(pool, source),
+            Self::Unframed { sources, .. } => {
+                sources.try_reserve_exact(1)?;
+                sources.try_push(source).map_err(|error| error.error)
+            }
         }
     }
 }
@@ -31,7 +53,6 @@ pub(super) struct Build {
     pub(super) nal: usize,
     pub(super) part: Part,
     pub(super) copied: usize,
-    pub(super) origins: PayloadSources,
     pub(super) origin: usize,
     pub(super) clock: Option<PacketClock>,
     pub(super) picture_origin: Option<(SourceEpochs, u64, u64)>,
@@ -44,7 +65,7 @@ pub(super) struct Build {
 impl Build {
     pub(super) fn video_copy(&self) -> Option<&RawAccessUnit> {
         match &self.unit {
-            BuildUnit::Packet(AccessUnit::Video(unit)) if self.bytes.is_none() => Some(unit),
+            BuildUnit::Packet(AccessUnit::Video(unit), _) if self.bytes.is_none() => Some(unit),
             _ => None,
         }
     }
@@ -54,29 +75,23 @@ impl Build {
     }
 
     pub(super) fn new(unit: AccessUnit, pool: &Budget, last_anchor: u64) -> Self {
-        Self::with_unit(BuildUnit::Packet(unit), None, pool, last_anchor)
-    }
-    pub(super) fn with_unit(
-        unit: BuildUnit,
-        bytes: Option<Bytes>,
-        pool: &Budget,
-        last_anchor: u64,
-    ) -> Self {
-        let origins = match &unit {
+        let sources = if matches!(unit, AccessUnit::DvbSubtitle(_)) {
             // The DVB storage check already accounts for a separate table.
-            BuildUnit::Packet(AccessUnit::DvbSubtitle(_)) => {
-                PayloadSources::Table(BudgetVec::new(pool))
-            }
-            _ => PayloadSources::Inline(None),
+            PayloadSources::Table(BudgetVec::new(pool))
+        } else {
+            PayloadSources::Inline(None)
         };
+        Self::with_unit(BuildUnit::Packet(unit, sources), pool, last_anchor)
+    }
+
+    pub(super) fn with_unit(unit: BuildUnit, pool: &Budget, last_anchor: u64) -> Self {
         Self {
             unit,
             buffer: BudgetVec::new(pool),
-            bytes,
+            bytes: None,
             nal: 0,
             part: Part::LeadingZeros,
             copied: 0,
-            origins,
             origin: 0,
             clock: None,
             picture_origin: None,
@@ -90,7 +105,7 @@ impl Build {
         if self.bytes.is_some() {
             return Ok(true);
         }
-        let BuildUnit::Packet(AccessUnit::Video(unit)) = &self.unit else {
+        let BuildUnit::Packet(AccessUnit::Video(unit), _) = &self.unit else {
             return Ok(true);
         };
         let size =
@@ -283,13 +298,13 @@ impl Lane {
                 publish_headers,
             } => {
                 let header_group = publish_headers
-                    && matches!(&build.unit, BuildUnit::Packet(AccessUnit::Video(unit)) if !unit.has_vcl);
+                    && matches!(&build.unit, BuildUnit::Packet(AccessUnit::Video(unit), _) if !unit.has_vcl);
                 !header_group
                     && (offset != range.start
                         || !matches!(self.run, PesRun::Active(_, run) if run == byte_run))
             }
         };
-        if probing && let BuildUnit::Packet(AccessUnit::Video(unit)) = &build.unit {
+        if probing && let BuildUnit::Packet(AccessUnit::Video(unit), _) = &build.unit {
             let flags = (unit.has_vcl, unit.random_access);
             return self.probe_picture(
                 range,
@@ -303,9 +318,8 @@ impl Lane {
         if !build.copy(work, cancel)? {
             return Ok(LaneStep::Yield);
         }
-        let origins = &mut build.origins;
         let consumed_end = match &build.unit {
-            BuildUnit::Packet(AccessUnit::DvbSubtitle(unit)) => unit.pes_end,
+            BuildUnit::Packet(AccessUnit::DvbSubtitle(unit), _) => unit.pes_end,
             _ => range.end,
         };
         while let Some(piece) = self.pieces.as_slice().get(build.origin) {
@@ -318,13 +332,13 @@ impl Lane {
             let start = range.start.max(piece.range.start);
             let end = range.end.min(piece.range.end);
             if start < end {
-                if !origins.as_slice().is_empty()
+                if !build.unit.sources().is_empty()
                     && self.track.stream().stream_type == stream_type::ATSC_EAC3
-                    && matches!(&build.unit, BuildUnit::Packet(AccessUnit::Ac3(_)))
+                    && matches!(&build.unit, BuildUnit::Packet(AccessUnit::Ac3(_), _))
                 {
                     return Err(Error::Invalid("ATSC E-AC-3 access unit crosses PES"));
                 }
-                origins.try_push(
+                build.unit.push_source(
                     &self.pool,
                     PayloadSource {
                         elementary_range: start..end,
@@ -370,18 +384,19 @@ impl Lane {
         if !work.try_charge(1) {
             return Ok(LaneStep::Yield);
         }
-        let epochs = origins
-            .as_slice()
+        let epochs = build
+            .unit
+            .sources()
             .first()
             .ok_or(Error::Invalid("MPEG-TS AU has no source extent"))?
             .pes
             .pes()
             .epochs;
         let (charge, duration) = match &build.unit {
-            BuildUnit::Packet(unit) => {
+            BuildUnit::Packet(unit, _) => {
                 (Shared::<PacketData>::reserve(&self.pool)?, unit.duration()?)
             }
-            BuildUnit::Unframed(..) => (Shared::<UnframedData>::reserve(&self.pool)?, None),
+            BuildUnit::Unframed { .. } => (Shared::<UnframedData>::reserve(&self.pool)?, None),
         };
         let duration90 = duration
             .map(|time| -> Result<Option<i64>> {
@@ -400,8 +415,8 @@ impl Lane {
             .transpose()?
             .flatten();
         let packet_clock = match &build.unit {
-            BuildUnit::Packet(_) => build.clock.as_ref(),
-            BuildUnit::Unframed(..) => None,
+            BuildUnit::Packet(..) => build.clock.as_ref(),
+            BuildUnit::Unframed { .. } => None,
         };
         let pts = packet_clock
             .and_then(|clock| clock.pts.ticks90)
@@ -420,14 +435,13 @@ impl Lane {
                 .as_ref()
                 .is_some_and(|clock| clock.pes.is_unbounded_adts());
         let track = self.track.clone();
-        let origins = build.origins;
         match build.unit {
-            BuildUnit::Packet(unit) => Ok(LaneStep::Packet(FramedSource(Shared::new(
+            BuildUnit::Packet(unit, sources) => Ok(LaneStep::Packet(FramedSource(Shared::new(
                 PacketData {
                     track,
                     unit,
                     video_bytes: build.bytes,
-                    sources: origins,
+                    sources,
                     clock: build.clock,
                     epochs,
                     duration,
@@ -438,12 +452,12 @@ impl Lane {
                 },
                 charge,
             )))),
-            BuildUnit::Unframed(kind, range) => {
-                let (PayloadSources::Table(sources), Some(bytes)) = (origins, build.bytes) else {
-                    return Err(Error::Invalid(
-                        "MPEG-TS unframed unit without bytes or sources",
-                    ));
-                };
+            BuildUnit::Unframed {
+                kind,
+                range,
+                bytes,
+                sources,
+            } => {
                 let data = Shared::new(
                     UnframedData {
                         track,

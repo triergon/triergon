@@ -62,7 +62,7 @@ fn coalescing_freeze_and_packet_publication_retry_without_duplicate_bytes_or_ori
     for _ in 0..1_000_000 {
         let ready = reader.run.lanes.as_slice().iter().find_map(|lane| {
             let build = lane.build.as_ref()?;
-            let BuildUnit::Packet(AccessUnit::Video(unit)) = &build.unit else {
+            let BuildUnit::Packet(AccessUnit::Video(unit), _) = &build.unit else {
                 return None;
             };
             let done = if checkpoints == 0 {
@@ -116,7 +116,7 @@ fn a_framed_copy_that_cannot_fit_beside_its_source_is_a_limit() {
                     && build.bytes.is_none()
                     && build.nal == 0
                     && build.copied == 0
-                    && let BuildUnit::Packet(AccessUnit::Video(unit)) = &build.unit
+                    && let BuildUnit::Packet(AccessUnit::Video(unit), _) = &build.unit
                 {
                     let size = usize::try_from(unit.range.end - unit.range.start).unwrap();
                     return (reader, pool, size);
