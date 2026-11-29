@@ -89,6 +89,8 @@ result, and nothing allocates. Rounded views (`to_ticks`, `to_i64_ticks`,
 `TowardZero`, `AwayFromZero`, `Floor`, `Ceil` or `NearestAway`. Results that do
 not fit return `Error::Overflow`; a zero timebase or denominator is `Invalid`.
 `TimeBase` provides constants for millisecond, microsecond and nanosecond clocks.
+`TimeBase::ticks_before` compares a source clock tick with an exact `Time`
+without rounding either operand.
 
 **Budget and storage.** `Budget::new(limit)` creates one accounting pool; clones share
 it, and its limit includes its own control block (`Budget::control_storage_bytes()`).

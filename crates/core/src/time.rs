@@ -77,6 +77,40 @@ impl TimeBase {
     pub fn denominator(self) -> u64 {
         self.denominator.get()
     }
+    /// Whether a signed tick count denotes a time strictly before `target`.
+    ///
+    /// Compares the exact times without rounding or normalizing the tick count.
+    #[inline]
+    pub fn ticks_before(self, ticks: i64, target: Time) -> bool {
+        let scaled = widening_product(ticks.unsigned_abs(), self.numerator());
+        let numerator = target.numerator().unsigned_abs();
+        let denominator = target.denominator();
+        let negative = ticks < 0;
+        if negative != (target.numerator() < 0) {
+            return negative;
+        }
+
+        let order = if let (Ok(scaled), Ok(numerator), Ok(denominator)) = (
+            u64::try_from(scaled),
+            u64::try_from(numerator),
+            u64::try_from(denominator),
+        ) {
+            widening_product(scaled, denominator)
+                .cmp(&widening_product(numerator, self.denominator()))
+        } else {
+            positive_cmp(
+                scaled,
+                u128::from(self.denominator()),
+                numerator,
+                denominator,
+            )
+        };
+        if negative {
+            order.is_gt()
+        } else {
+            order.is_lt()
+        }
+    }
     /// `ticks` of this base in ticks of `to`, rounded as asked.
     /// [`Error::Overflow`] when the result does not fit `i64`.
     pub fn rescale(self, ticks: i64, to: Self, rounding: Rounding) -> Result<i64> {
@@ -667,6 +701,15 @@ fn signed(magnitude: u128, negative: bool) -> Result<i128> {
     }
 }
 
+/// `a · b` from four 32-bit limb products, which 32-bit targets multiply in
+/// instructions.
+fn widening_product(a: u64, b: u64) -> u128 {
+    let (a_low, a_high) = (a & 0xffff_ffff, a >> 32);
+    let (b_low, b_high) = (b & 0xffff_ffff, b >> 32);
+    let middle = u128::from(a_high * b_low) + u128::from(a_low * b_high);
+    (u128::from(a_high * b_high) << 64) + (middle << 32) + u128::from(a_low * b_low)
+}
+
 fn positive_cmp(a: u128, b: u128, c: u128, d: u128) -> Ordering {
     if let Some(left) = a.checked_mul(d)
         && let Some(right) = c.checked_mul(b)
@@ -734,6 +777,80 @@ impl PartialOrd for Time {
 #[cfg(test)]
 mod tick_scale_tests {
     use super::*;
+
+    #[test]
+    fn ticks_before_compares_the_full_clock_range() {
+        let audio = TimeBase::new(1, 48_000).unwrap();
+        let wide = TimeBase::new(u64::MAX, u64::MAX - 1).unwrap();
+        for (ticks, base, target) in [
+            (-1024, audio, Time::new(-1, 48).unwrap()),
+            (1000, audio, Time::new(1, 48).unwrap()),
+            (i64::MIN, wide, Time::new(i128::MIN + 1, u128::MAX).unwrap()),
+            (i64::MAX, wide, Time::new(i128::MAX, u128::MAX).unwrap()),
+        ] {
+            let pts = Time::from_ticks(i128::from(ticks), base).unwrap();
+            assert_eq!(base.ticks_before(ticks, target), pts < target);
+        }
+        let bases = [
+            (1, 48_000),
+            (1, 90_000),
+            (1001, 30_000),
+            (1, 1),
+            (u64::MAX, 3),
+            (7, u64::MAX),
+        ]
+        .map(|(n, d)| TimeBase::new(n, d).unwrap());
+        let targets = [
+            (0, 1),
+            (3072, 125),
+            (-3072, 125),
+            (60, 1),
+            (1, 3),
+            (-1, 90_000),
+            (i128::from(i64::MAX), 1),
+            (i128::from(i64::MIN), 1),
+            (i128::MIN, 1),
+            (i128::MAX, u128::MAX),
+            (i128::from(i64::MAX) + 1, 7),
+            (5, u128::from(u64::MAX) + 2),
+        ]
+        .map(|(n, d)| Time::new(n, d).unwrap());
+        let ticks = [
+            0,
+            1,
+            -1,
+            2,
+            -2,
+            1023,
+            -1023,
+            48_000,
+            -90_000,
+            i64::MAX,
+            i64::MIN,
+            1 << 40,
+        ];
+        for base in bases {
+            for target in targets {
+                for ticks in ticks {
+                    let pts = Time::from_ticks(i128::from(ticks), base).unwrap();
+                    assert_eq!(
+                        base.ticks_before(ticks, target),
+                        pts < target,
+                        "{ticks} in {base:?} before {target:?}"
+                    );
+                }
+            }
+        }
+        for (a, b) in [
+            (0, 0),
+            (u64::MAX, u64::MAX),
+            (u64::MAX, 1),
+            (1 << 32, 1 << 32),
+            (0x1234_5678_9abc_def0, 0x0fed_cba9_8765_4321),
+        ] {
+            assert_eq!(widening_product(a, b), u128::from(a) * u128::from(b));
+        }
+    }
 
     #[test]
     fn i64_ticks_cover_the_full_clock_range() {
