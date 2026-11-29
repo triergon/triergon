@@ -98,8 +98,7 @@ pub struct SectionAssembler {
     pid: u16,
     budget: Budget,
     limits: ParseLimits,
-    // A non-optional builder with mem::replace added seven instructions to a tightly bounded MPEG-2 caption read.
-    buffer: Option<BudgetVec<u8>>,
+    buffer: BudgetVec<u8>,
     ranges: BudgetVec<SourceRange>,
     target: Option<usize>,
     crc: PsiCrc32,
@@ -117,7 +116,7 @@ impl SectionAssembler {
         limits.validate()?;
         Ok(Self {
             pid,
-            buffer: Some(BudgetVec::new(&budget)),
+            buffer: BudgetVec::new(&budget),
             ranges: BudgetVec::new(&budget),
             budget,
             limits,
@@ -130,7 +129,7 @@ impl SectionAssembler {
     }
     pub(crate) fn table_storage(&self) -> Result<usize> {
         let ranges = crate::table_storage(&self.ranges)?;
-        let data = self.buffer.as_ref().map_or(Ok(0), crate::table_storage)?;
+        let data = crate::table_storage(&self.buffer)?;
         ranges.checked_add(data).ok_or(Error::Overflow)
     }
 
@@ -192,20 +191,20 @@ impl SectionAssembler {
     }
     /// The bytes received so far for the section in progress; empty between sections.
     pub fn partial_bytes(&self) -> &[u8] {
-        self.buffer.as_ref().map_or(&[], |buffer| buffer.as_slice())
+        self.buffer.as_slice()
     }
     pub(crate) fn idle(&self) -> bool {
         self.payload.is_none()
             && self.target.is_none()
             && self.fault.is_none()
             && !self.ended
-            && self.buffer.as_ref().is_some_and(BudgetVec::is_empty)
+            && self.buffer.is_empty()
     }
     /// Drops the section in progress, a pushed payload, the sticky fault and a declared end of
     /// the source, as after a loss of continuity. The end of an entity or segment needs no
     /// discard: a section continues across it.
     pub fn discard(&mut self) {
-        self.buffer = Some(BudgetVec::new(&self.budget));
+        self.buffer = BudgetVec::new(&self.budget);
         self.ranges = BudgetVec::new(&self.budget);
         self.payload = None;
         self.target = None;
@@ -246,21 +245,15 @@ impl SectionAssembler {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            let builder = self
-                .buffer
-                .as_mut()
-                .ok_or(Error::Internal("PSI builder missing"))?;
+            let builder = &mut self.buffer;
             let length = builder.len();
             // Separating section publication added 4,207 instructions to two-rate H.264 captions.
             if self.target == Some(length) {
-                let builder = self
-                    .buffer
-                    .take()
-                    .ok_or(Error::Internal("PSI builder missing"))?;
-                let source = match builder.freeze() {
+                let buffer = std::mem::replace(builder, BudgetVec::new(&self.budget));
+                let source = match buffer.freeze() {
                     Ok(source) => source,
                     Err(rejected) => {
-                        self.buffer = Some(rejected.value);
+                        *builder = rejected.value;
                         return Err(rejected.error);
                     }
                 };
@@ -270,7 +263,6 @@ impl SectionAssembler {
                     None
                 };
                 let ranges = std::mem::replace(&mut self.ranges, BudgetVec::new(&self.budget));
-                self.buffer = Some(BudgetVec::new(&self.budget));
                 self.target = None;
                 self.crc = PsiCrc32::default();
                 if let Some(payload) = self.payload.as_mut()
