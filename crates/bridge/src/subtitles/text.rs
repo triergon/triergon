@@ -177,9 +177,13 @@ struct CopyStage {
     mapping: Mapping,
     buffer: BudgetVec<u8>,
     payload: Option<Bytes>,
-    addition: Option<usize>,
-    scan: usize,
-    scanned: bool,
+    addition: AdditionScan,
+}
+
+#[derive(Debug)]
+enum AdditionScan {
+    Reading { next: usize, found: Option<usize> },
+    Ready(Option<usize>),
 }
 
 #[derive(Debug)]
@@ -350,9 +354,10 @@ impl TextBridge {
                 mapping,
                 buffer: BudgetVec::new(&self.pool),
                 payload: None,
-                addition: None,
-                scan: 0,
-                scanned: false,
+                addition: AdditionScan::Reading {
+                    next: 0,
+                    found: None,
+                },
             }),
             Err(error) => return Err(TextRejection { source, error }),
         };
@@ -377,22 +382,25 @@ impl TextBridge {
         else {
             return Err(Error::Internal("text copy state"));
         };
-        if !stage.scanned {
-            if !work.try_charge(1) {
-                return Ok(());
-            }
-            if let Some(group) = packet.group.as_ref()
-                && let Some(addition) = group.additions().nth(stage.scan)
-            {
-                if addition.id() == 1 && stage.addition.replace(stage.scan).is_some() {
-                    return Err(Error::Invalid("duplicate source text BlockAdditional1"));
+        let addition = match &mut stage.addition {
+            AdditionScan::Ready(index) => *index,
+            AdditionScan::Reading { next, found } => {
+                if !work.try_charge(1) {
+                    return Ok(());
                 }
-                stage.scan += 1;
+                if let Some(group) = packet.group.as_ref()
+                    && let Some(addition) = group.additions().nth(*next)
+                {
+                    if addition.id() == 1 && found.replace(*next).is_some() {
+                        return Err(Error::Invalid("duplicate source text BlockAdditional1"));
+                    }
+                    *next += 1;
+                } else {
+                    stage.addition = AdditionScan::Ready(*found);
+                }
                 return Ok(());
             }
-            stage.scanned = true;
-            return Ok(());
-        }
+        };
         if stage.payload.is_none() {
             let data = &packet.packet.data;
             stage.payload = match data.shared_bytes()? {
@@ -424,7 +432,7 @@ impl TextBridge {
                 private,
             });
         }
-        let addition = if let Some(index) = stage.addition {
+        let addition = if let Some(index) = addition {
             let data = packet
                 .group
                 .as_ref()
