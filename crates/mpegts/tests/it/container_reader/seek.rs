@@ -224,26 +224,28 @@ fn seek_refusals_do_not_masquerade_as_landings() {
         target: clock(1),
         policy: SeekPolicy::PreviousRandomAccess,
     };
-    let mut disabled = Reader::new(
-        &pool,
-        ID,
-        SourceCapabilities {
-            length: Some(ts.bytes.len() as u64),
-            random_access: true,
-        },
-        ReaderConfig {
-            maximum_seek_scan_bytes: 1024,
-            ..ReaderConfig::default()
-        },
-        4096,
-    )
-    .unwrap();
-    let old = disabled.request().unwrap().token;
-    assert!(matches!(
-        disabled.request_seek(request),
-        Err(Error::Policy("MPEG-TS seek scan bytes"))
-    ));
-    assert_eq!(disabled.request().unwrap().token, old);
+    for maximum_seek_scan_bytes in [None, std::num::NonZeroU64::new(1024)] {
+        let mut disabled = Reader::new(
+            &pool,
+            ID,
+            SourceCapabilities {
+                length: Some(ts.bytes.len() as u64),
+                random_access: true,
+            },
+            ReaderConfig {
+                maximum_seek_scan_bytes,
+                ..ReaderConfig::default()
+            },
+            4096,
+        )
+        .unwrap();
+        let old = disabled.request().unwrap().token;
+        assert!(matches!(
+            disabled.request_seek(request),
+            Err(Error::Policy("MPEG-TS seek scan bytes"))
+        ));
+        assert_eq!(disabled.request().unwrap().token, old);
+    }
 
     let mut reader = reader(&pool, &ts.bytes, PacketFormat::Ts188);
     reader.request_seek(request).unwrap();

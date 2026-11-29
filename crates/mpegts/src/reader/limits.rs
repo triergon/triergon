@@ -4,7 +4,7 @@ use crate::compat::adts::{self, PacketPolicy};
 use crate::compat::latm;
 use crate::psi::DescriptorNamespace;
 use crate::{PacketFormat, ParseLimits};
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use triergon_framing::nal::RawAnnexBLimits;
 
 /// Reporting of unfinished audio bytes at logical source EOF.
@@ -101,8 +101,8 @@ pub struct ReaderConfig {
     pub maximum_pes_per_access_unit: usize,
     /// Input window, in bytes, of the elementary-stream framers; must be nonzero.
     pub elementary_input_window: usize,
-    /// Largest physical byte extent examined by a seek. Zero disables seeking.
-    pub maximum_seek_scan_bytes: u64,
+    /// Largest physical byte extent examined by a seek. `None` disables seeking.
+    pub maximum_seek_scan_bytes: Option<NonZeroU64>,
     /// How packet timestamps are lifted to exact time; [`SourceTimePolicy::RelativeEpochZero`]
     /// by default. Each carries its [`SourceTimeStatus`](crate::clock::SourceTimeStatus); a
     /// missing DTS or a per-frame timestamp is never made up.
@@ -132,7 +132,7 @@ impl Default for ReaderConfig {
             maximum_access_units: None,
             maximum_pes_per_access_unit: 4096,
             elementary_input_window: 64 * 1024,
-            maximum_seek_scan_bytes: 64 * 1024 * 1024,
+            maximum_seek_scan_bytes: NonZeroU64::new(64 * 1024 * 1024),
             time_policy: SourceTimePolicy::RelativeEpochZero,
         }
     }

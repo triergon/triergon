@@ -9,7 +9,7 @@ use crate::reader::ObservationKind;
 use crate::stream::TraceEvent;
 use crate::{SourceEpochs, clock::SourceTimePolicy};
 use retained::{Retain, RetainedOutput};
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::container::{
     CodecId, Event, PacketInfo, ReaderStep, SeekMethod, SeekPolicy, SeekReceipt, SeekRequest,
@@ -66,7 +66,7 @@ impl EntityPlan {
     fn new(
         pool: &Budget,
         entities: &[SeekEntity],
-        maximum_bytes: u64,
+        maximum_bytes: Option<NonZeroU64>,
     ) -> Result<Charged<Box<Self>>> {
         if entities.is_empty() || entities.len() > 4096 {
             return Err(Error::Policy("MPEG-TS seek entity count"));
@@ -78,8 +78,7 @@ impl EntityPlan {
             }
             total = total.checked_add(entity.length).ok_or(Error::Overflow)?;
         }
-        // A usize limit cannot represent every u64 source extent on 32-bit targets.
-        if total > maximum_bytes {
+        if maximum_bytes.is_none_or(|maximum| total > maximum.get()) {
             return Err(Error::Policy("MPEG-TS seek scan bytes"));
         }
         let mut entries = BudgetVec::new(pool);
@@ -658,8 +657,11 @@ impl Reader {
                     "MPEG-TS seek needs one length-known seekable entity",
                 ))?
         };
-        if length > self.session.limits.maximum_seek_scan_bytes
-            || self.session.limits.maximum_seek_scan_bytes == 0
+        if self
+            .session
+            .limits
+            .maximum_seek_scan_bytes
+            .is_none_or(|maximum| length > maximum.get())
         {
             return Err(Error::Policy("MPEG-TS seek scan bytes"));
         }

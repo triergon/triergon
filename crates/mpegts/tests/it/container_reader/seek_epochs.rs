@@ -726,7 +726,7 @@ fn epoch_selection_preserves_input_identity_and_seek_preconditions() {
                 random_access: true,
             },
             ReaderConfig {
-                maximum_seek_scan_bytes: 1,
+                maximum_seek_scan_bytes: std::num::NonZeroU64::new(1),
                 ..ReaderConfig::default()
             },
             PID,
