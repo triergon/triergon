@@ -211,17 +211,15 @@ impl MaskPhase {
 #[derive(Clone, Copy, Debug, Default)]
 struct Mask {
     bits: [u8; MAX_HINTS / 8],
-    count: usize,
     phase: MaskPhase,
 }
 
 impl Mask {
-    /// Sizes the mask for `count` stems; more than 96 fail the glyph.
-    fn set_count(&mut self, count: usize) -> Result<()> {
+    /// Starts a new mask for `count` stems; more than 96 fail the glyph.
+    fn begin(&mut self, count: usize) -> Result<()> {
         if count > MAX_HINTS {
             return Err(Error::Invalid("more than 96 stem hints"));
         }
-        self.count = count;
         self.phase = if self.phase.has_map() {
             MaskPhase::PendingReplacement
         } else {
@@ -232,7 +230,7 @@ impl Mask {
 
     /// Reads the mask bytes after a `hintmask` or `cntrmask`.
     fn read(&mut self, r: &mut Reader<'_>, count: usize) -> Result<()> {
-        self.set_count(count)?;
+        self.begin(count)?;
         let bytes = r.take(count.div_ceil(8))?;
         self.bits[..bytes.len()].copy_from_slice(bytes);
         Ok(())
@@ -240,7 +238,7 @@ impl Mask {
 
     /// Selects all `count` stems.
     fn set_all(&mut self, count: usize) -> Result<()> {
-        self.set_count(count)?;
+        self.begin(count)?;
         let bytes = &mut self.bits[..count.div_ceil(8)];
         bytes.fill(0xff);
         if let Some(last) = bytes.last_mut() {
@@ -955,37 +953,27 @@ impl<'b> Hints<'b> {
         r: &mut Reader<'_>,
         work: &mut WorkBudget,
     ) -> Result<()> {
-        let mut mask = Mask::default();
-        mask.read(r, self.count())?;
         let (count, horizontal) = (self.count(), self.horizontal);
+        let mut mask = Mask::default();
+        mask.read(r, count)?;
         if let Some(h) = &mut self.hinted {
             // Counter hints, and an initial map built for them, are placed
             // without the accent offset.
             h.build_initial(count, horizontal, CharCoord::ZERO, work)?;
-            if horizontal > mask.count {
-                return Ok(());
-            }
             h.place(Map::Counters, horizontal, &mask, CharCoord::ZERO, work)?;
         }
         Ok(())
     }
 
-    /// Builds the current hint map from the mask, all stems when no mask was
-    /// read. A mask over fewer stems than the horizontal ones leaves the map
-    /// without edges, and as built as it was.
+    /// Builds the map from the current mask, selecting all stems if there is
+    /// no mask yet. The first mask fixes the stem count for subsequent maps.
     pub(super) fn build_current(&mut self, work: &mut WorkBudget) -> Result<()> {
         let (count, horizontal, origin) = (self.count(), self.horizontal, self.origin);
         if let Some(h) = &mut self.hinted {
             h.build_initial(count, horizontal, origin, work)?;
         }
         if !self.are_fixed() {
-            self.mask.set_all(self.count())?;
-        }
-        if horizontal > self.mask.count {
-            if let Some(h) = &mut self.hinted {
-                h.current.count = 0;
-            }
-            return Ok(());
+            self.mask.set_all(count)?;
         }
         if let Some(h) = &mut self.hinted {
             h.place(Map::Current, horizontal, &self.mask, origin, work)?;
