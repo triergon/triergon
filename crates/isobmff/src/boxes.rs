@@ -164,6 +164,11 @@ impl BoxView {
     pub fn header(&self) -> &BoxHeader {
         &self.header
     }
+    /// Whether both views name the same box using the same retained byte range.
+    #[inline]
+    pub(crate) fn same_source(&self, other: &Self) -> bool {
+        self.header == other.header && std::ptr::eq(self.bytes.as_ref(), other.bytes.as_ref())
+    }
     /// Bytes after the 8- or 16-byte header, including the extended type of a `uuid` box.
     pub fn payload(&self) -> &[u8] {
         &self.bytes[usize::from(self.header.header_size)..]

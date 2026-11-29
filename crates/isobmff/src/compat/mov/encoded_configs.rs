@@ -104,13 +104,7 @@ pub(crate) fn validate_range_configs(
         if !actual.raw().bytes().belongs_to(pool) {
             return Err(Error::ForeignPool);
         }
-        if actual.index != declared.index
-            || actual.format != declared.format
-            || actual.data_reference_index != declared.data_reference_index
-            || actual.raw().header() != declared.raw().header()
-            || actual.raw().bytes().as_ref().as_ptr() != declared.raw().bytes().as_ref().as_ptr()
-            || actual.raw().bytes().len() != declared.raw().bytes().len()
-        {
+        if !actual.same_source(declared) {
             return Err(Error::Invalid("encoded description source association"));
         }
         if config.kind() != first.kind() || config.demux().time_base != first.demux().time_base {

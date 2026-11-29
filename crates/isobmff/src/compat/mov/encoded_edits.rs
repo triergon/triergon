@@ -259,13 +259,9 @@ impl EncodedEditPlan {
     ) -> bool {
         self.media_base == media_base
             && self.movie_base == movie_base
-            && self.source_table.header() == table.raw().header()
-            && self.source_edit.header() == edits.raw().header()
             && self.count == table.sample_count()
-            && self.source_table.bytes().as_ref().as_ptr() == table.raw().bytes().as_ref().as_ptr()
-            && self.source_table.bytes().len() == table.raw().bytes().len()
-            && self.source_edit.bytes().as_ref().as_ptr() == edits.raw().bytes().as_ref().as_ptr()
-            && self.source_edit.bytes().len() == edits.raw().bytes().len()
+            && self.source_table.same_source(table.raw())
+            && self.source_edit.same_source(edits.raw())
     }
     // Return the projected packet and its one-based edit sequence.
     pub(crate) fn project(&self, source: &Sample) -> Result<Option<(PacketView, u64)>> {
@@ -762,17 +758,9 @@ impl<'a> EncodedEditJob<'a> {
             ));
         }
         let declared = &context.table.descriptions()[0];
-        if declared.raw().header() != context.stream.source_description().raw().header()
-            || declared.raw().bytes().len()
-                != context.stream.source_description().raw().bytes().len()
-            || declared.raw().bytes().as_ref().as_ptr()
-                != context
-                    .stream
-                    .source_description()
-                    .raw()
-                    .bytes()
-                    .as_ref()
-                    .as_ptr()
+        if !declared
+            .raw()
+            .same_source(context.stream.source_description().raw())
         {
             return Err(Error::Invalid("encoded edit configuration association"));
         }

@@ -49,26 +49,6 @@ fn bounded(value: u64, maximum: u64) -> Result<()> {
 }
 use crate::quicktime::PcmDescription;
 
-fn header_binding(header: &TrackHeader) -> Result<()> {
-    let raw = TrackHeader::parse(&header.raw_tkhd, &header.raw_mdhd, &header.raw_hdlr)?;
-    if (
-        raw.track_id,
-        raw.timescale,
-        raw.duration,
-        raw.handler,
-        raw.enabled,
-    ) != (
-        header.track_id,
-        header.timescale,
-        header.duration,
-        header.handler,
-        header.enabled,
-    ) {
-        return Err(Error::Invalid("PCM track header differs from raw source"));
-    }
-    Ok(())
-}
-
 /// A QuickTime PCM track as FFmpeg's MOV demuxer lists it, beside the track's first
 /// sound description.
 #[derive(Clone, Debug)]
@@ -87,7 +67,7 @@ impl PcmStream {
         table: &SampleTable,
         major_brand: Option<[u8; 4]>,
     ) -> Result<Self> {
-        header_binding(header)?;
+        header.require_source_fields("PCM track header differs from raw source")?;
         if major_brand != Some(*b"qt  ") {
             return Err(Error::Unsupported(
                 "PCM view needs the QuickTime major brand",
@@ -299,7 +279,7 @@ impl<'a> PcmCursor<'a> {
             return Err(Error::ForeignPool);
         }
         bounded(table.sample_count(), limits.max_samples)?;
-        header_binding(header)?;
+        header.require_source_fields("PCM track header differs from raw source")?;
         if media.start > media.end {
             return Err(Error::Invalid("PCM media extent"));
         }

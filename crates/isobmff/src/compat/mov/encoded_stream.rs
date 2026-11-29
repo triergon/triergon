@@ -872,24 +872,7 @@ fn metadata(
     view: DescriptionView,
     major: Option<[u8; 4]>,
 ) -> Result<MetadataParts> {
-    let parsed = TrackHeader::parse(&header.raw_tkhd, &header.raw_mdhd, &header.raw_hdlr)?;
-    if (
-        parsed.track_id,
-        parsed.timescale,
-        parsed.duration,
-        parsed.handler,
-        parsed.enabled,
-    ) != (
-        header.track_id,
-        header.timescale,
-        header.duration,
-        header.handler,
-        header.enabled,
-    ) {
-        return Err(Error::Invalid(
-            "encoded public header differs from raw source",
-        ));
-    }
+    header.require_source_fields("encoded public header differs from raw source")?;
     let clock = MediaClock::from_source(header.time_base()?)?;
     let metadata_source = (view != DescriptionView::Regular)
         .then(|| -> Result<_> {

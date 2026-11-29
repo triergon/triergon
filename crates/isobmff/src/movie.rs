@@ -138,6 +138,20 @@ impl TrackHeader {
     pub fn time_base(&self) -> Result<TimeBase> {
         TimeBase::new(1, u64::from(self.timescale))
     }
+    /// Refuses projected header fields that differ from their source boxes.
+    pub(crate) fn require_source_fields(&self, reason: &'static str) -> Result<()> {
+        let parsed = Self::parse(&self.raw_tkhd, &self.raw_mdhd, &self.raw_hdlr)?;
+        if parsed.track_id != self.track_id
+            || parsed.timescale != self.timescale
+            || parsed.duration != self.duration
+            || parsed.handler != self.handler
+            || parsed.enabled != self.enabled
+        {
+            return Err(Error::Invalid(reason));
+        }
+        Ok(())
+    }
+
     pub(crate) fn language_word(&self, version_error: &'static str) -> Result<u16> {
         let mdhd = self.raw_mdhd.payload();
         let at = match fields::full(mdhd)?.0 {
@@ -318,6 +332,13 @@ impl SampleDescription {
     pub fn raw(&self) -> &BoxView {
         &self.raw
     }
+    pub(crate) fn same_source(&self, other: &Self) -> bool {
+        self.index == other.index
+            && self.format == other.format
+            && self.data_reference_index == other.data_reference_index
+            && self.raw.same_source(&other.raw)
+    }
+
     /// Walks the child boxes after the fixed fields of `layout`, which the caller picks;
     /// nothing is inferred from the format. `Error::Invalid` for [`EntryLayout::Tx3g`] on
     /// another format, `Error::Unsupported` for [`EntryLayout::AudioV0`] on a version 1 or

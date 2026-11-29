@@ -247,13 +247,7 @@ impl StreamView {
         if entry.format != *b"raw " {
             return Err(Error::Unsupported("private catalogue raw source coding"));
         }
-        if entry.index != owned.index
-            || entry.format != owned.format
-            || entry.data_reference_index != owned.data_reference_index
-            || entry.raw().header() != owned.raw().header()
-            || entry.raw().bytes().as_ref().as_ptr() != owned.raw().bytes().as_ref().as_ptr()
-            || entry.raw().bytes().len() != owned.raw().bytes().len()
-        {
+        if !entry.same_source(owned) {
             return Err(Error::Invalid("private catalogue source association"));
         }
         if configuration.source().demux_open_result().is_some() {
