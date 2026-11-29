@@ -105,7 +105,8 @@ releases its source. Retry with a new reader.
 
 **Progressive TS188.** One sequential input with a stable PAT, PMT and clock,
 one AVC track and one ADTS AAC track. AVC starts on a timed IDR with an
-access-unit delimiter. AAC needs an initial PES timestamp, then advances
+access-unit delimiter. Use `compat::progressive` to accept one leading SEI
+in the delimiter's PES. AAC needs an initial PES timestamp, then advances
 by the exact ADTS duration when an anchor is absent. Source timestamps stay
 available alongside the playback clocks. Completed units can be delivered
 before the end of input. The AVC reader transfers its assembly buffer to each

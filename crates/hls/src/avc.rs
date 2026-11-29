@@ -3,6 +3,7 @@
 //! prefixes used for active SPS/PPS resolution follow H.264 §7.3 and Annex B.
 
 use crate::Life;
+use crate::compat::StartupSei;
 use crate::pes::{PesRule, admit, clock_describes};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, SourceId, WorkBudget};
@@ -253,7 +254,7 @@ pub struct AvcTsReader {
     bytes: BudgetVec<u8>,
     sps: BudgetVec<ParameterSet<AvcRaster>>,
     pps: BudgetVec<ParameterSet<u8>>,
-    allow_startup_sei: bool,
+    startup_sei: StartupSei,
     life: Life,
     spent: SpentLists,
 }
@@ -298,19 +299,20 @@ impl AvcTsReader {
             bytes: BudgetVec::new(pool),
             sps: BudgetVec::new(pool),
             pps: BudgetVec::new(pool),
-            allow_startup_sei: false,
+            startup_sei: StartupSei::RequireDelimiter,
             life: Life::Open,
             spent: SpentLists::default(),
         })
     }
 
-    pub(crate) fn new_progressive(
+    pub(crate) fn with_startup(
         pool: &Budget,
         config: AdmittedCarriage,
         limits: AvcTsLimits,
+        startup_sei: StartupSei,
     ) -> Result<Self> {
         let mut reader = Self::new(pool, config, limits)?;
-        reader.allow_startup_sei = true;
+        reader.startup_sei = startup_sei;
         Ok(reader)
     }
 
@@ -482,7 +484,7 @@ impl AvcTsReader {
                     self.begin(next)?;
                 } else {
                     if self.unit.is_none()
-                        && !(self.allow_startup_sei
+                        && !(self.startup_sei == StartupSei::AllowSamePes
                             && self.unit_serial == 0
                             && next.kind == SEI
                             && next.prefix.anchor.is_some())

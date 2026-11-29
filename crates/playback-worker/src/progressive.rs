@@ -15,9 +15,7 @@ use triergon_core::{
     WorkBudget,
 };
 use triergon_harness_protocol::digest::{fold, fold_bytes};
-use triergon_hls::progressive::{
-    TsProgressiveLimits, TsProgressiveReader, TsProgressiveStep, TsProgressiveUnit,
-};
+use triergon_hls::progressive::{TsProgressiveLimits, TsProgressiveStep, TsProgressiveUnit};
 
 pub const PREFIX: &str = "progressive-";
 const OP: &str = "progressive-avc-aac-ts188";
@@ -338,7 +336,7 @@ fn operation(
         },
         WINDOW,
     )?;
-    let mut reader = TsProgressiveReader::new(
+    let mut reader = triergon_hls::compat::progressive(
         cursor,
         Forward(lifetime.clone()),
         TsProgressiveLimits::default(),

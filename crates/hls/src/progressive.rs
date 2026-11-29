@@ -1,5 +1,6 @@
 //! Sequential TS188 feed for AVC and ADTS AAC.
 
+use crate::compat::StartupSei;
 use crate::transport::{Transport, TransportStep};
 use crate::{
     aac::{HlsAac, HlsAacFrame, MAXIMUM_ADTS_BYTES},
@@ -114,8 +115,7 @@ enum NextAudioTime {
 
 /// One sequential stream with a stable PAT/PMT and clock, one unambiguous
 /// AVC track and one unambiguous ADTS AAC track. AVC must start with a
-/// delimited IDR and pictures need PTS. One leading SEI NAL in the first
-/// delimiter's PES is retained for compatibility with muxed startup packets.
+/// delimited IDR and pictures need PTS.
 /// The first AAC frame needs a PES time anchor.
 ///
 /// Each completed unit is delivered in assembler output order, including
@@ -135,6 +135,7 @@ pub struct TsProgressiveReader<S: Source> {
     pat: Option<PatBinding>,
     lanes: Option<ProgramLanes>,
     saw_video: bool,
+    startup_sei: StartupSei,
     audio_times: Option<(Time, NextAudioTime)>,
 }
 
@@ -145,6 +146,15 @@ impl<S: Source> TsProgressiveReader<S> {
     /// A reader of `source` from byte zero. Fails with `Invalid` unless `input` is at
     /// offset zero of a sequential source.
     pub fn new(input: InputCursor, source: S, limits: TsProgressiveLimits) -> Result<Self> {
+        Self::with_startup(input, source, limits, StartupSei::RequireDelimiter)
+    }
+
+    pub(crate) fn with_startup(
+        input: InputCursor,
+        source: S,
+        limits: TsProgressiveLimits,
+        startup_sei: StartupSei,
+    ) -> Result<Self> {
         let source = SourceOwner::new(source);
         if input.position() != 0 || input.capabilities().random_access {
             return Err(Error::Invalid("progressive TS requires a sequential body"));
@@ -159,6 +169,7 @@ impl<S: Source> TsProgressiveReader<S> {
             pat: None,
             lanes: None,
             saw_video: false,
+            startup_sei,
             audio_times: None,
         })
     }
@@ -343,7 +354,12 @@ impl<S: Source> TsProgressiveReader<S> {
             .input()
             .budget();
         if lanes.tracks.is_video(config.track) {
-            lanes.video = Some(AvcTsReader::new_progressive(pool, config, self.limits.avc)?);
+            lanes.video = Some(AvcTsReader::with_startup(
+                pool,
+                config,
+                self.limits.avc,
+                self.startup_sei,
+            )?);
         } else if lanes.tracks.is_audio(config.track) {
             lanes.audio = Some(HlsAac::new(pool, config, MAXIMUM_ADTS_BYTES)?);
         }

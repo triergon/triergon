@@ -85,8 +85,13 @@ fn progressive_keeps_startup_sei_and_requires_the_delimiter_in_that_pes() {
         serial: 1,
         clock: clock(9000),
     };
-    let mut progressive =
-        AvcTsReader::new_progressive(&pool, strict.config, strict.limits).unwrap();
+    let mut progressive = AvcTsReader::with_startup(
+        &pool,
+        strict.config,
+        strict.limits,
+        StartupSei::AllowSamePes,
+    )
+    .unwrap();
     strict.remember_clock(anchor.clock).unwrap();
     push_span(&mut strict, &first);
     assert!(matches!(
@@ -109,7 +114,13 @@ fn progressive_keeps_startup_sei_and_requires_the_delimiter_in_that_pes() {
     assert_eq!(units[0].clock, Some(anchor.clock));
     assert_eq!(units[0].source_bytes().as_ref(), first);
 
-    let mut split = AvcTsReader::new_progressive(&pool, strict.config, strict.limits).unwrap();
+    let mut split = AvcTsReader::with_startup(
+        &pool,
+        strict.config,
+        strict.limits,
+        StartupSei::AllowSamePes,
+    )
+    .unwrap();
     split.remember_clock(anchor.clock).unwrap();
     push_span(&mut split, &leading_sei);
     drain(&mut split, &mut Vec::new());

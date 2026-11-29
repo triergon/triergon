@@ -13,9 +13,7 @@ use triergon_harness_runner::{Outcome, measure_outcome};
 use triergon_hls::aac::{HlsAac, HlsAacFrame};
 use triergon_hls::avc::{AvcTsLimits, AvcTsReader};
 use triergon_hls::clock::{HlsAacClock, HlsAacPtsOrigin, resolve_hls_aac_clocks};
-use triergon_hls::progressive::{
-    TsProgressiveLimits, TsProgressiveReader, TsProgressiveStep, TsProgressiveUnit,
-};
+use triergon_hls::progressive::{TsProgressiveLimits, TsProgressiveStep, TsProgressiveUnit};
 use triergon_hls::segment::{
     HlsAudioCodec, HlsFeedUnit, HlsMediaProfile, HlsMediaSegment, HlsMediaSegmentReader,
     HlsSegment, HlsSegmentAudio, HlsSegmentLimits, HlsSegmentProgress, HlsSegmentReader,
@@ -545,7 +543,8 @@ fn clock_records(
 
 fn progressive(input: InputCursor, read: &ReadBody<'_>, view: View, trace: bool) -> Result<Totals> {
     let pool = input.budget().clone();
-    let mut reader = TsProgressiveReader::new(input, Pending, TsProgressiveLimits::default())?;
+    let mut reader =
+        triergon_hls::compat::progressive(input, Pending, TsProgressiveLimits::default())?;
     let (mut video, mut audio) = (BudgetVec::new(&pool), BudgetVec::new(&pool));
     loop {
         match reader.advance(&mut WorkBudget::new(1 << 18), read.cancel)? {
