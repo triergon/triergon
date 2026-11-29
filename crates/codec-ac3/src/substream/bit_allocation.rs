@@ -1,7 +1,7 @@
 //! Bit allocation side information (5.4.3) and the per-channel allocation run (7.2).
 
 use super::{Aht, CPL, LFE, NCH, SnrOffsets, Substream};
-use crate::bitalloc::{self, BaParams, BaRerun, MaskParams};
+use crate::bitalloc::{self, BaParams, BaRerun, CouplingLeak, MaskParams};
 use crate::error::DecodeError;
 use crate::header::StreamType;
 use crate::tables::FASTGAIN;
@@ -79,8 +79,10 @@ impl Substream {
                 br.bit()
             };
             if cplleake {
-                self.allocation.fast_leak = br.read(3) as u8;
-                self.allocation.slow_leak = br.read(3) as u8;
+                self.allocation.coupling_leak = CouplingLeak {
+                    fast: br.read(3) as u8,
+                    slow: br.read(3) as u8,
+                };
                 self.ba_rerun[CPL] = self.ba_rerun[CPL].max(BaRerun::Mask);
             } else if !eac3 && new_cpl_strategy && blk == 0 {
                 return Err(DecodeError::Invalid("coupling leak info missing"));
@@ -273,8 +275,7 @@ impl Substream {
                     rate_shift: self.rate_shift,
                     params: self.allocation.params,
                     fgain: FASTGAIN[self.allocation.fast_gain[ch] as usize],
-                    cpl_leak: (ch == CPL)
-                        .then_some((self.allocation.fast_leak, self.allocation.slow_leak)),
+                    coupling_leak: self.allocation.coupling_leak,
                     dba: &self.dba[ch],
                 };
                 bitalloc::stage_mask(&p, cache)?;

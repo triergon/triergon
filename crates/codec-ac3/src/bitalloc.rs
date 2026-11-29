@@ -39,6 +39,14 @@ pub(crate) struct Dba {
     pub ba: [u8; 8],
 }
 
+/// Coupling excitation's initial leak codes (cplfleak and cplsleak).
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+pub(crate) struct CouplingLeak {
+    pub(crate) fast: u8,
+    pub(crate) slow: u8,
+}
+
 /// Inputs of the excitation / masking stages for one exponent set.
 pub(crate) struct MaskParams<'a> {
     pub start: usize,
@@ -49,8 +57,7 @@ pub(crate) struct MaskParams<'a> {
     pub rate_shift: u32,
     pub params: BaParams,
     pub fgain: i32,
-    /// Coupling channel fast/slow leak initialisation (cplfleak, cplsleak).
-    pub cpl_leak: Option<(u8, u8)>,
+    pub coupling_leak: CouplingLeak,
     pub dba: &'a Dba,
 }
 
@@ -185,9 +192,8 @@ pub(crate) fn stage_mask(p: &MaskParams<'_>, c: &mut BaCache) -> Result<(), Deco
         }
         begin = 22;
     } else {
-        let (fl, sl) = p.cpl_leak.unwrap_or((0, 0));
-        fastleak = ((fl as i32) << 8) + 768;
-        slowleak = ((sl as i32) << 8) + 768;
+        fastleak = (i32::from(p.coupling_leak.fast) << 8) + 768;
+        slowleak = (i32::from(p.coupling_leak.slow) << 8) + 768;
         begin = bndstrt;
     }
     for bin in begin..bndend {

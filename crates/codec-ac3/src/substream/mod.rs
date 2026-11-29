@@ -15,7 +15,7 @@ pub(crate) use exponents::ExpStrategy;
 use crate::DecoderOptions;
 use core::num::NonZeroUsize;
 
-use crate::bitalloc::{BaCache, BaParams, BaRerun, Dba};
+use crate::bitalloc::{BaCache, BaParams, BaRerun, CouplingLeak, Dba};
 use crate::compat::ffmpeg::Policy;
 use crate::error::DecodeError;
 use crate::header::{
@@ -157,8 +157,7 @@ struct BitAllocation {
     coarse_offset: u8,
     fine_offset: [u8; NCH],
     fast_gain: [u8; NCH],
-    fast_leak: u8,
-    slow_leak: u8,
+    coupling_leak: CouplingLeak,
 }
 
 /// Placement of E-AC-3 fine SNR offsets (Annex E, snroffststr).
