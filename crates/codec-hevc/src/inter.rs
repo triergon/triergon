@@ -32,12 +32,6 @@ impl<P: Pixel> McScratch<P> {
     }
 }
 
-impl<P: Pixel> Default for McScratch<P> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// Returns (samples, index of sample (x, y), stride) covering [x - before, x + w + after) x
 /// [y - before, y + h + after), using edge emulation when needed.
 #[inline]
@@ -75,18 +69,10 @@ fn source<'a, P: Pixel>(
             drow[l..r].copy_from_slice(&srow[sx0..sx0 + (r - l)]);
             drow[..l].fill(srow[0]);
             drow[r..].fill(srow[plane.width - 1]);
-        } else if r == 0 && x0 >= pw {
-            drow.fill(srow[plane.width - 1]);
-        } else if r == 0 {
-            // block entirely left of the picture, or right
-            let v = if x0 < 0 && x1 <= 0 {
-                srow[0]
-            } else {
-                srow[plane.width - 1]
-            };
-            drow.fill(v);
         } else {
-            drow.fill(srow[0]);
+            // The entire block lies beyond a single horizontal edge.
+            let nearest = if x0 >= pw { plane.width - 1 } else { 0 };
+            drow.fill(srow[nearest]);
         }
     }
     let off = before as usize * EDGE_STRIDE + before as usize;
