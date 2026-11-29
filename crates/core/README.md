@@ -75,6 +75,9 @@ returns `Error::Io(InvalidData)` before accepting bytes. A response whose end
 offset exceeds `u64::MAX` returns `Error::Overflow`. `blocking::read_retrying`
 retries interrupted reads and returns other I/O errors unchanged.
 
+A validated `BytesView` becomes an owned `Bytes` through `into_bytes()` without
+copying, allocating or taking a new charge.
+
 ## Behaviour and limits
 
 **Source signatures.** `signature::select_displaced_transport` is an opt-in

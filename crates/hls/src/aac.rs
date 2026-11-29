@@ -411,7 +411,7 @@ impl HlsAac {
                     {
                         let bytes = span
                             .slice(input.offset - PREFIX_BYTES..input.offset + body)?
-                            .into_bytes()?;
+                            .into_bytes();
                         input.offset += body;
                         return self.publish(header, Some(bytes));
                     }

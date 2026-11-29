@@ -56,22 +56,28 @@ impl<'a> BytesView<'a> {
     /// The sub-range `range`, relative to this one. A reversed range or one
     /// past the end is [`Error::Invalid`].
     pub fn slice(self, range: Range<usize>) -> Result<Self> {
-        if range.start > range.end || range.end > self.len() {
-            return Err(Error::Invalid("byte span range"));
-        }
+        let range = subrange(self.start..self.end, range)?;
         Ok(Self {
             backing: self.backing,
-            start: self.start + range.start,
-            end: self.start + range.end,
+            start: range.start,
+            end: range.end,
         })
     }
     /// An owner of exactly this range, sharing the allocation.
-    pub fn into_bytes(self) -> Result<Bytes> {
-        Ok(Bytes {
+    pub fn into_bytes(self) -> Bytes {
+        Bytes {
             storage: Arc::clone(&self.backing.storage),
             range: self.start..self.end,
-        })
+        }
     }
+}
+
+/// Translate a range within a validated span to backing offsets.
+fn subrange(base: Range<usize>, range: Range<usize>) -> Result<Range<usize>> {
+    if range.start > range.end || range.end > base.end - base.start {
+        return Err(Error::Invalid("byte span range"));
+    }
+    Ok(base.start + range.start..base.start + range.end)
 }
 
 impl std::fmt::Debug for BytesView<'_> {
@@ -135,7 +141,7 @@ impl Bytes {
     /// Another owner showing `range` of this span. A reversed range or one
     /// past the end is [`Error::Invalid`].
     pub fn slice(&self, range: Range<usize>) -> Result<Self> {
-        let range = self.subrange(range)?;
+        let range = subrange(self.range.clone(), range)?;
         Ok(Self {
             storage: Arc::clone(&self.storage),
             range,
@@ -143,7 +149,7 @@ impl Bytes {
     }
     /// [`slice`](Self::slice) as a borrow, which adds no owner.
     pub fn view(&self, range: Range<usize>) -> Result<BytesView<'_>> {
-        let range = self.subrange(range)?;
+        let range = subrange(self.range.clone(), range)?;
         Ok(BytesView {
             backing: self,
             start: range.start,
@@ -153,25 +159,8 @@ impl Bytes {
     /// [`slice`](Self::slice) of this handle itself, which adds no owner. An
     /// invalid range drops the handle.
     pub fn into_slice(mut self, range: Range<usize>) -> Result<Self> {
-        self.range = self.subrange(range)?;
+        self.range = subrange(self.range.clone(), range)?;
         Ok(self)
-    }
-    // Shared range checks and a direct Bytes return add 42 instructions on decorated ASS rendering.
-    fn subrange(&self, range: Range<usize>) -> Result<Range<usize>> {
-        if range.start > range.end || range.end > self.len() {
-            return Err(Error::Invalid("byte span range"));
-        }
-        let start = self
-            .range
-            .start
-            .checked_add(range.start)
-            .ok_or(Error::Overflow)?;
-        let end = self
-            .range
-            .start
-            .checked_add(range.end)
-            .ok_or(Error::Overflow)?;
-        Ok(start..end)
     }
     /// Bytes in the span.
     pub fn len(&self) -> usize {
@@ -974,7 +963,7 @@ mod tests {
         for (start, end) in [(5, 4), (0, 8), (usize::MAX, usize::MAX)] {
             assert!(view.slice(start..end).is_err());
         }
-        let retained = view.into_bytes().unwrap();
+        let retained = view.into_bytes();
         assert!(nested.has_shared_storage());
         drop(nested);
         assert_eq!(retained.as_ref(), b"3456");
@@ -996,7 +985,7 @@ mod tests {
                     for start in 0..=view.len() {
                         for end in start..=view.len() {
                             let borrowed = view.slice(start..end).unwrap();
-                            let retained = borrowed.into_bytes().unwrap();
+                            let retained = borrowed.into_bytes();
                             assert_eq!(
                                 retained.as_ref(),
                                 &input[outer_start + start..outer_start + end]
