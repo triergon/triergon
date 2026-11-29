@@ -394,7 +394,7 @@ fn mutated_packets() {
                     &cancel,
                 );
                 assert!(
-                    !matches!(status, Ok(Status::Yield | Status::NeedOutput(_))),
+                    !matches!(status, Ok(Status::Yield | Status::Backpressure(_))),
                     "{}: {status:?}",
                     case.id
                 );
@@ -581,7 +581,7 @@ fn refused_packet_changes_nothing() {
 }
 
 /// A packet the pool could never hold is refused with `Limit`, one it cannot
-/// hold now with `NeedOutput`; neither is kept, and both pay for the check.
+/// hold now with `Backpressure`; neither is kept, and both pay for the check.
 #[test]
 fn refusals_pay_for_the_check_and_say_whether_to_retry() {
     let large = packet(&[
@@ -615,7 +615,7 @@ fn refusals_pay_for_the_check_and_say_whether_to_retry() {
             &mut work,
             &cancel
         ),
-        Ok(Status::NeedOutput(Error::Backpressure { .. }))
+        Ok(Status::Backpressure(_))
     ));
     assert!(work.spent() >= large.len() as u64);
     assert!(!decoder.has_kept_packet());
@@ -631,7 +631,7 @@ fn refusals_pay_for_the_check_and_say_whether_to_retry() {
 }
 
 /// A packet that fits the pool but never beside what the decoder holds is
-/// refused with `Limit`, so a caller that retries `NeedOutput` moves on.
+/// refused with `Limit`, so a caller that retries `Backpressure` moves on.
 #[test]
 fn a_packet_that_never_fits_beside_the_decoder_is_refused_with_limit() {
     let drawn = packet(&[
@@ -823,13 +823,13 @@ fn a_stalled_packet_resumes_to_the_same_output() {
         let taken = take(&pool, pool.available());
         let mut work = WorkBudget::new(u64::MAX);
         let status = decoder.resume(&mut work, &cancel).unwrap();
-        if let Status::NeedOutput(error) = status {
-            assert!(matches!(error, Error::Backpressure { .. }), "{error:?}");
+        if let Status::Backpressure(pressure) = status {
+            assert!(pressure.requested > pressure.available, "{pressure:?}");
             stalls += 1;
             // Still no room: stalled again, at the same segment.
             assert!(matches!(
                 decoder.resume(&mut work, &cancel),
-                Ok(Status::NeedOutput(_))
+                Ok(Status::Backpressure(_))
             ));
             drop(taken);
             let status = decoder.resume(&mut work, &cancel).unwrap();
@@ -886,12 +886,10 @@ fn admitted_packets_never_stall() {
                     );
                     drop(taken);
                     match status {
-                        Ok(Status::NeedOutput(Error::Backpressure(
-                            triergon_core::Backpressure {
-                                requested,
-                                available,
-                            },
-                        ))) => {
+                        Ok(Status::Backpressure(triergon_core::Backpressure {
+                            requested,
+                            available,
+                        })) => {
                             assert!(!decoder.has_kept_packet(), "{}", case.id);
                             room += requested - available;
                         }

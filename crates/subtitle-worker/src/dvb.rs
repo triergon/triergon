@@ -110,7 +110,10 @@ impl Prepared for Dvb {
                     sink.refused(index, INVALID_DATA)?;
                     continue;
                 }
-                Ok(Status::NeedOutput(error)) | Err(error) => return Err(error).at(index),
+                Ok(Status::Backpressure(pressure)) => {
+                    return Err(triergon_core::Error::from(pressure)).at(index);
+                }
+                Err(error) => return Err(error).at(index),
             };
             sink.begin(EventHead {
                 packet: index as u64,

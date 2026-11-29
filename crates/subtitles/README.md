@@ -237,6 +237,8 @@ reports its colour, canvas and selection settings through `options()`.
   configured limit returns its original bytes and metadata. The next packet
   can proceed. `compat::cc::VideoInput` holds borrowed or owned video bytes
   with their packet times and lends them to the caption extractor.
+  The DVB receiver reports retryable pool pressure with requested and
+  available bytes. Permanent allocation refusals end the packet.
 - **Bounds.** Operations with configurable bounds take a `Limits` struct
   (input bytes, cues, modifiers, planes, objects, palettes). The remaining
   operations use format-specific bounds and the caller's storage budget.

@@ -326,8 +326,8 @@ impl DvbTsBridge {
             // The decoder keeps the packet, or refused all of it for want of
             // memory: either way the next poll tries it again. A cancelled
             // packet is dropped by the poll that sees the cancellation.
-            Ok(Status::NeedOutput(error))
-            | Err(error @ (Error::Backpressure { .. } | Error::Cancelled)) => Err(error),
+            Ok(Status::Backpressure(pressure)) => Err(pressure.into()),
+            Err(error @ Error::Cancelled) => Err(error),
             Err(error) => {
                 self.pending = None;
                 Err(error)

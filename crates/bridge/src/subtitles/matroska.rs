@@ -89,7 +89,8 @@ impl MatroskaDvbPacket {
             Ok(Status::Yield) => return Ok(MatroskaDvbStep::Yield),
             Ok(Status::Nothing) => return Ok(MatroskaDvbStep::Decoded),
             Err(error @ Error::Invalid(_)) => return Ok(MatroskaDvbStep::Refused(error)),
-            Ok(Status::NeedOutput(error)) | Err(error) => return Err(error),
+            Ok(Status::Backpressure(pressure)) => return Err(pressure.into()),
+            Err(error) => return Err(error),
         };
         if matches!(
             self.source.delivery,
@@ -115,7 +116,7 @@ pub enum MatroskaDvbStep<'a> {
     /// The work budget ran out. The decoder keeps the packet: decode the same
     /// packet again to resume it, or drop it with
     /// [`Decoder::abandon`]. A memory refusal after the packet was
-    /// admitted ([`Status::NeedOutput`]) is returned as its error and keeps the
+    /// admitted ([`Status::Backpressure`]) is returned as its error and keeps the
     /// packet the same way.
     Yield,
 }

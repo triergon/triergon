@@ -31,7 +31,7 @@ use segment::{
     RegionComposition, Segment, Segments,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
+use triergon_core::{Backpressure, Budget, BudgetVec, Error, Result, WorkBudget};
 
 /// When a region's palette is replaced by the automatic one (`compute_clut`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -80,7 +80,7 @@ pub enum Status<'a> {
     Yield,
     /// The pool has insufficient room. After releasing storage, resume if
     /// [`Decoder::has_kept_packet`] is true, or submit the packet again.
-    NeedOutput(Error),
+    Backpressure(Backpressure),
 }
 
 impl<'a> Status<'a> {
@@ -88,7 +88,7 @@ impl<'a> Status<'a> {
     pub fn subtitle(self) -> Option<Subtitle<'a>> {
         match self {
             Self::Ready(subtitle) => Some(subtitle),
-            Self::Nothing | Self::Yield | Self::NeedOutput(_) => None,
+            Self::Nothing | Self::Yield | Self::Backpressure(_) => None,
         }
     }
 }
@@ -402,7 +402,7 @@ impl Decoder {
     ///
     /// The memory the packet's segments may allocate, and room to keep the
     /// packet, are checked against the pool before any segment is decoded: a
-    /// packet the pool cannot hold now returns [`Status::NeedOutput`],
+    /// packet the pool cannot hold now returns [`Status::Backpressure`],
     /// one it could never hold beside what the decoder holds
     /// (`Error::Limit`), and either changes nothing but the work of the
     /// check. Each segment's work, one unit per byte, per
@@ -414,7 +414,7 @@ impl Decoder {
     /// over counts towards the next segment, or [`abandon`](Self::abandon) it.
     /// Cancellation is checked before each segment and each object placement,
     /// and a cancelled packet is kept the same way, as is one whose memory
-    /// another user of the pool took after the check ([`Status::NeedOutput`]).
+    /// another user of the pool took after the check ([`Status::Backpressure`]).
     /// `decode` refuses another packet while one is kept.
     ///
     /// The leftover work of a yielded call is banked whole, and a segment is
@@ -451,7 +451,7 @@ impl Decoder {
         self.held = Held::default();
         let plan = match self.packet_memory(packet) {
             Ok(plan) => plan,
-            Err(error @ Error::Backpressure { .. }) => return Ok(Status::NeedOutput(error)),
+            Err(Error::Backpressure(pressure)) => return Ok(Status::Backpressure(pressure)),
             Err(error) => return Err(error),
         };
         // Room to keep the packet, while what the copy replaces is held.
@@ -474,7 +474,7 @@ impl Decoder {
             Some(if requested > maximum {
                 Error::Limit { requested, maximum }
             } else {
-                Error::Backpressure(triergon_core::Backpressure {
+                Error::Backpressure(Backpressure {
                     requested,
                     available,
                 })
@@ -488,7 +488,7 @@ impl Decoder {
         if let Some(error) = refusal {
             work.take(plan.work);
             return match error {
-                Error::Backpressure { .. } => Ok(Status::NeedOutput(error)),
+                Error::Backpressure(pressure) => Ok(Status::Backpressure(pressure)),
                 _ => Err(error),
             };
         }
@@ -565,6 +565,16 @@ impl Decoder {
             self.owed = 0;
             return Ok(self.status());
         };
+        let status = match why {
+            Halt::Yield => Ok(Status::Yield),
+            Halt::Cancelled => Err(Error::Cancelled),
+            Halt::Refused(Error::Backpressure(pressure)) => Ok(Status::Backpressure(pressure)),
+            Halt::Refused(error) => {
+                work.take(banked.spent().saturating_sub(self.credit.0));
+                self.abandon();
+                return Err(error);
+            }
+        };
         // The packet is kept, with the work left over and the work of the
         // segment it stopped at, which that segment is charged again.
         work.take(granted);
@@ -573,11 +583,7 @@ impl Decoder {
             self.packet_buffer()?.extend_reserved(packet)?;
         }
         self.suspended = Some(Suspended { pts, offset: at });
-        match why {
-            Halt::Yield => Ok(Status::Yield),
-            Halt::Cancelled => Err(Error::Cancelled),
-            Halt::Refused(error) => Ok(Status::NeedOutput(error)),
-        }
+        status
     }
 
     /// The bytes the decoder holds, all of which stay held while a packet
