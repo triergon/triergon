@@ -19,28 +19,18 @@ pub(crate) struct PlaneRef<'a> {
 
 impl<'a> PlaneRef<'a> {
     pub(crate) fn new(data: &'a [u8], width: usize, height: usize, parity: Structure) -> Self {
-        match parity {
-            Structure::Frame => PlaneRef {
-                data,
-                base: 0,
-                stride: width,
-                w: width as i32,
-                h: height as i32,
-            },
-            Structure::Top => PlaneRef {
-                data,
-                base: 0,
-                stride: width * 2,
-                w: width as i32,
-                h: (height / 2) as i32,
-            },
-            Structure::Bottom => PlaneRef {
-                data,
-                base: width,
-                stride: width * 2,
-                w: width as i32,
-                h: (height / 2) as i32,
-            },
+        // A field is every second line, from the first (top) or second (bottom).
+        let (base, stride, height) = match parity {
+            Structure::Frame => (0, width, height),
+            Structure::Top => (0, width * 2, height / 2),
+            Structure::Bottom => (width, width * 2, height / 2),
+        };
+        PlaneRef {
+            data,
+            base,
+            stride,
+            w: width as i32,
+            h: height as i32,
         }
     }
 }
