@@ -5,10 +5,10 @@
 //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 
 use super::pes::{
-    DemuxBoundary, DemuxObserver, DemuxPacket, DemuxPayloadKind, DemuxScope, DemuxSpan,
-    PesFaultPolicy, RecoveredPes, RegisteredCarriage, SourceContext, TransportFaultRecovery,
+    DemuxBoundary, DemuxPacket, DemuxPayloadKind, DemuxSpan, RecoveredPes, SourceContext,
+    TransportFaultRecovery,
 };
-use crate::pes::{FINITE_SURPLUS, FORBIDDEN_TIME_FLAGS, TIMESTAMP_MARKERS, stream_id};
+use crate::pes::{FINITE_SURPLUS, FORBIDDEN_TIME_FLAGS, TIMESTAMP_MARKERS};
 use crate::psi::{DescriptorNamespace, ProgramMap, stream_type};
 use crate::stream::{
     FaultKind, MediaEntityEnd, ObservedTrace, TraceEvent, TraceFault, TransportStream,
@@ -532,32 +532,13 @@ impl OpaqueRecovery {
         if map.header.extension != self.program || stream.stream_type != stream_type::H264 {
             return Err(Error::Unsupported("opaque recovery requires selected AVC"));
         }
-        let scope = DemuxScope {
-            program: self.program,
-            pid: stream.pid,
-            stream_type: stream.stream_type,
-            stream_id: stream_id::VIDEO_FIRST,
-            entity: input.source(),
-            epochs: context.epochs,
-        };
-        let observer = DemuxObserver::new_registered(
-            scope,
-            RegisteredCarriage::Avc,
-            self.budget.clone(),
+        TransportFaultRecovery::for_selected_program(
+            input,
+            self.program,
+            map,
+            context.epochs,
             self.limits,
-        )?;
-        let mut observer = TransportFaultRecovery::with_policy(
-            observer,
-            PesFaultPolicy {
-                timing_headers: true,
-                rejected_clock_fields: true,
-                source_pcr_pid: Some(map.pcr_pid),
-                terminal_transport: true,
-            },
         )
-        .map_err(|failure| failure.error)?;
-        observer.bind_source_input(input)?;
-        Ok(observer)
     }
 
     fn route_fault(
