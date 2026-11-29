@@ -67,3 +67,10 @@ pub(crate) fn window(record: &Bytes, request: &InputRequest) -> Result<Option<In
         record.slice(start..end)?,
     )?))
 }
+
+/// Recover a checked view into the same immutable record supplied to a reader.
+pub(crate) fn slice(record: &Bytes, offset: u64, length: usize) -> Result<Bytes> {
+    let start = usize::try_from(offset).map_err(|_| Error::Overflow)?;
+    let end = start.checked_add(length).ok_or(Error::Overflow)?;
+    record.slice(start..end)
+}

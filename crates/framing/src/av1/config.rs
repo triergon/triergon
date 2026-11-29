@@ -8,7 +8,9 @@ use crate::{
     record_input,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, SourceId, Step, WorkBudget};
+use triergon_core::{
+    Budget, BudgetVec, Bytes, Error, InputRequest, Result, SourceId, Step, WorkBudget,
+};
 
 /// Bits: 1 marker missing, 2 nonzero upper reserved bits, 4 nonzero absent-delay
 /// reserved bits. An empty set says nothing of the Sequence Header or the samples.
@@ -185,7 +187,6 @@ impl Av1Configuration {
 /// unknown OBU types are kept.
 #[derive(Debug)]
 pub struct Av1ConfigParser {
-    pool: Budget,
     identity: SourceId,
     generation: u64,
     limits: Av1ConfigLimits,
@@ -211,6 +212,15 @@ struct Read {
     reader: Av1ObuReader,
     obus: BudgetVec<Av1Obu>,
     stage: Stage,
+}
+
+impl Read {
+    fn feed(&mut self, request: InputRequest) -> Result<()> {
+        match record_input::window(&self.source, &request)? {
+            Some(window) => self.reader.provide(&window),
+            None => self.reader.finish(request.source, request.token),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -243,7 +253,6 @@ impl Av1ConfigParser {
         let generation = cursor.generation();
         let reader = Av1ObuReader::from_cursor(cursor, Av1ObuFraming::LowOverhead, limits.obu)?;
         Ok(Self {
-            pool: pool.clone(),
             identity: source,
             generation,
             limits,
@@ -316,12 +325,7 @@ impl Av1ConfigParser {
                         }
                         Step::Yield => return Ok(BuildStep::Yield),
                         Step::End(_) => return Err(Error::Truncated),
-                        Step::NeedInput(request) => {
-                            match record_input::window(&read.source, &request)? {
-                                Some(window) => read.reader.provide(&window)?,
-                                None => read.reader.finish(request.source, request.token)?,
-                            }
-                        }
+                        Step::NeedInput(request) => read.feed(request)?,
                     }
                 }
                 &mut Stage::Header { bytes, .. } => {
@@ -346,7 +350,7 @@ impl Av1ConfigParser {
                         if read.obus.len() >= self.limits.obu.maximum_obus {
                             return Err(Error::Policy("AV1 configuration OBU count"));
                         }
-                        let obu = obu.configuration_view(&self.pool, &read.source)?;
+                        let obu = obu.configuration_view(&read.source)?;
                         if let Err(rejected) = read.obus.try_push(obu) {
                             *pending = Some(rejected.value);
                             return Err(rejected.error);
@@ -355,12 +359,7 @@ impl Av1ConfigParser {
                     match read.reader.step(work, cancel)? {
                         Step::Ready(obu) => *pending = Some(obu),
                         Step::Yield => return Ok(BuildStep::Yield),
-                        Step::NeedInput(request) => {
-                            match record_input::window(&read.source, &request)? {
-                                Some(window) => read.reader.provide(&window)?,
-                                None => read.reader.finish(request.source, request.token)?,
-                            }
-                        }
+                        Step::NeedInput(request) => read.feed(request)?,
                         Step::End(_) => {
                             if !work.try_charge(1) {
                                 return Ok(BuildStep::Yield);
@@ -368,7 +367,10 @@ impl Av1ConfigParser {
                             let configuration = Av1Configuration {
                                 raw: read.source.clone(),
                                 fields: *fields,
-                                obus: std::mem::replace(&mut read.obus, BudgetVec::new(&self.pool)),
+                                obus: std::mem::replace(
+                                    &mut read.obus,
+                                    BudgetVec::new(read.source.budget()),
+                                ),
                                 source: self.identity,
                                 generation: self.generation,
                             };

@@ -160,19 +160,12 @@ impl<F: Copy> NalUnit<F> {
     /// The config parser fed this exact immutable source starting at offset
     /// zero. Rebind the validated NAL to that source span so a configuration
     /// does not retain one maximum-sized scratch allocation per parameter set.
-    pub(crate) fn configuration_view(mut self, pool: &Budget, source: &Bytes) -> Result<Self> {
-        if !self.bytes.belongs_to(pool) || !source.belongs_to(pool) {
-            return Err(Error::ForeignPool);
-        }
-        let start = usize::try_from(self.facts.payload_offset).map_err(|_| Error::Overflow)?;
-        let end = start
-            .checked_add(self.facts.payload_length)
-            .ok_or(Error::Overflow)?;
-        let bytes = source.slice(start..end)?;
-        if NalHeader::parse(self.facts.header.codec(), bytes.as_ref())? != self.facts.header {
-            return Err(Error::Invalid("configuration source/header mismatch"));
-        }
-        self.bytes = bytes;
+    pub(crate) fn configuration_view(mut self, source: &Bytes) -> Result<Self> {
+        self.bytes = crate::record_input::slice(
+            source,
+            self.facts.payload_offset,
+            self.facts.payload_length,
+        )?;
         Ok(self)
     }
 }

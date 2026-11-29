@@ -221,15 +221,8 @@ impl Av1Obu {
 
     /// Only the private config parser calls this, after feeding that exact
     /// immutable record into the same cursor. All offsets stay record-relative.
-    pub(crate) fn configuration_view(mut self, pool: &Budget, source: &Bytes) -> Result<Self> {
-        if !self.wire.belongs_to(pool) || !source.belongs_to(pool) {
-            return Err(Error::ForeignPool);
-        }
-        let start = usize::try_from(self.facts.offset).map_err(|_| Error::Overflow)?;
-        let end = start
-            .checked_add(self.facts.wire_length)
-            .ok_or(Error::Overflow)?;
-        self.wire = source.slice(start..end)?;
+    pub(crate) fn configuration_view(mut self, source: &Bytes) -> Result<Self> {
+        self.wire = crate::record_input::slice(source, self.facts.offset, self.facts.wire_length)?;
         Ok(self)
     }
 }
