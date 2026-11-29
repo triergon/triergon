@@ -14,6 +14,23 @@ pub fn write(path: &Path, data: &[u8]) -> Result<(), String> {
     fs::write(path, data).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// An exclusive lock that releases the OS lock even after another process has
+/// inherited an open file descriptor across a fork.
+pub(crate) struct ExclusiveFile(pub(crate) fs::File);
+
+impl ExclusiveFile {
+    pub(crate) fn lock(file: fs::File) -> Result<Self, fs::TryLockError> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for ExclusiveFile {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Writes an authored fixture atomically when its bytes differ and returns their SHA-256.
 pub fn write_if_changed(path: &Path, data: &[u8]) -> Result<String, String> {
     if fs::read(path).as_deref().ok() != Some(data) {

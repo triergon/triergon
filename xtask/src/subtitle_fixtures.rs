@@ -292,9 +292,10 @@ pub fn main(root: &Path, args: &[String]) -> R<()> {
             .read(true)
             .open(name)
             .map_err(|e| format!("{}: {e}", manifest.display()))?;
-        lock.try_lock()
-            .map_err(|e| format!("locking {}: {e}", manifest.display()))?;
-        Some(lock)
+        Some(
+            crate::files::ExclusiveFile::lock(lock)
+                .map_err(|e| format!("locking {}: {e}", manifest.display()))?,
+        )
     } else {
         None
     };

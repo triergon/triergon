@@ -8,7 +8,7 @@
 //! [`validate`] grades it.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,6 +20,7 @@ use super::diff::equal;
 use super::linux::py_int;
 use super::validation::{array, field, text};
 use super::worker::{self, arg, data, ok};
+use crate::files::ExclusiveFile;
 use crate::json::Value;
 use crate::pyrandom::PyRandom;
 use crate::stats;
@@ -88,29 +89,26 @@ pub fn validate_module_absence(
 /// every 10 ms or so, and a pair can be shorter than that.
 const CONTAMINATION_WINDOW: Duration = Duration::from_millis(125);
 
-/// The exclusive host-wide measurement lock; fails at once if it is held.
-pub struct Lock(File);
+/// The exclusive host-wide measurement lock.
+pub struct Lock {
+    _file: ExclusiveFile,
+}
 
+/// Reserve the measurement lock, failing at once if it is held.
 pub fn lock() -> Result<Lock, String> {
     let path = std::env::temp_dir().join(LOCK_NAME);
-    let mut file = fs::OpenOptions::new()
+    let file = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .read(true)
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    file.try_lock()
+    let mut lock = ExclusiveFile::lock(file)
         .map_err(|_| "another measurement holds the benchmark lock".to_owned())?;
-    file.set_len(0).map_err(|e| e.to_string())?;
-    write!(file, "{}", std::process::id()).map_err(|e| e.to_string())?;
-    file.flush().map_err(|e| e.to_string())?;
-    Ok(Lock(file))
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
+    lock.0.set_len(0).map_err(|e| e.to_string())?;
+    write!(lock.0, "{}", std::process::id()).map_err(|e| e.to_string())?;
+    lock.0.flush().map_err(|e| e.to_string())?;
+    Ok(Lock { _file: lock })
 }
 
 fn is_linux() -> bool {
