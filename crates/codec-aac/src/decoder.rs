@@ -189,6 +189,14 @@ struct Slot {
     planes: [Option<u8>; 2],
 }
 
+/// Order of the output planes after resolving the speakers of a program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum PlaneOrder {
+    Native,
+    Program,
+}
+
 /// Channels that have been decoded in the current block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -328,7 +336,7 @@ pub(crate) struct Core {
     extension: ExtensionMode,
     pce: Option<Pce>,
     /// Keep slot order for planes (FFmpeg unspecified-order layouts).
-    unordered: bool,
+    plane_order: PlaneOrder,
     /// Coupling channel state (one per CCE tag)
     pub(crate) cce: Vec<Charged<Box<crate::cce::CceState>>>,
     /// The modulations of every SBR QMF bank.
@@ -382,7 +390,7 @@ impl Core {
             random: PNS_INITIAL_STATE,
             extension: ExtensionMode::Core,
             pce: None,
-            unordered: false,
+            plane_order: PlaneOrder::Native,
             cce: Vec::new(),
             qmf: sbr::Modulation::new(),
             budget: budget.clone(),
@@ -461,7 +469,7 @@ impl Core {
         self.frames_out = 0;
         self.elements = elements;
         self.configuration = Some(proposed);
-        self.unordered = false;
+        self.plane_order = PlaneOrder::Native;
         self.slots = slots;
         if channel_config != 0 {
             self.pce = None;
@@ -499,8 +507,8 @@ impl Core {
         if channels > 8 {
             return Err(DecodeError::Unsupported(Feature::TooManyChannels));
         }
-        let (slots, unordered) = pce_slots(program, false);
-        if unordered {
+        let (slots, plane_order) = pce_slots(program, false);
+        if plane_order == PlaneOrder::Program {
             return Err(DecodeError::Unsupported(Feature::RawProgramLayout));
         }
         for (index, slot) in slots.iter().enumerate() {
@@ -586,14 +594,23 @@ impl Core {
 
     fn rebuild_layout(&mut self) -> Result<()> {
         let ps_active = self.ps_active();
-        self.layout = Self::layout_of(&mut self.slots, ps_active, self.unordered)?;
+        self.layout = Self::layout_of(&mut self.slots, ps_active, self.plane_order)?;
         Ok(())
     }
 
     /// Assigns output planes to `slots` in layout order.
-    fn layout_of(slots: &mut [Slot], ps_active: bool, unordered: bool) -> Result<ChannelLayout> {
+    fn layout_of(
+        slots: &mut [Slot],
+        ps_active: bool,
+        plane_order: PlaneOrder,
+    ) -> Result<ChannelLayout> {
         // Expand slots to planes; PS doubles the single mono slot.
-        let mut entries: Vec<(Speaker, usize, usize)> = Vec::new();
+        struct Plane {
+            speaker: Speaker,
+            slot: usize,
+            channel: usize,
+        }
+        let mut entries = Vec::new();
         for (i, s) in slots.iter().enumerate() {
             let mut sp = s.speakers;
             if ps_active && s.kind == ElementId::Sce && slots.len() == 1 {
@@ -601,21 +618,25 @@ impl Core {
             }
             for (c, x) in sp.iter().enumerate() {
                 if let Some(x) = x {
-                    entries.push((*x, i, c));
+                    entries.push(Plane {
+                        speaker: *x,
+                        slot: i,
+                        channel: c,
+                    });
                 }
             }
         }
         // stable sort by speaker id: FFmpeg native order
-        if !unordered {
-            entries.sort_by_key(|e| e.0);
+        if plane_order == PlaneOrder::Native {
+            entries.sort_by_key(|plane| plane.speaker);
         }
         // A PCE yields one slot per listed element: at most CAPACITY planes.
-        let layout = ChannelLayout::new(entries.iter().map(|e| e.0))
-            .ok_or(DecodeError::Unsupported(Feature::TooManyChannels))?;
+        let layout = ChannelLayout::new(entries.iter().map(|plane| plane.speaker))
+            .ok_or(DecodeError::Policy("more than 93 output channels"))?;
         for slot in slots.iter_mut() {
             slot.planes = [None; 2];
         }
-        for (plane, (_, slot, channel)) in entries.into_iter().enumerate() {
+        for (plane, Plane { slot, channel, .. }) in entries.into_iter().enumerate() {
             slots[slot].planes[channel] = Some(plane as u8);
         }
         Ok(layout)
@@ -626,11 +647,11 @@ impl Core {
     fn switch_layout(
         &mut self,
         mut slots: Vec<Slot>,
-        unordered: bool,
+        plane_order: PlaneOrder,
         out: &mut AudioFrame,
         blocks: usize,
     ) -> Result<()> {
-        let layout = Self::layout_of(&mut slots, self.ps_active(), unordered)?;
+        let layout = Self::layout_of(&mut slots, self.ps_active(), plane_order)?;
         self.make_room(out, layout.channels(), self.frame_len(), blocks)?;
         // Both layouts together hold at most 48 identities (16 tags of each kind), so the
         // switch never holds more element state than that.
@@ -658,7 +679,7 @@ impl Core {
         self.elements.sort_by_key(first_slot);
         self.cce.clear();
         self.slots = slots;
-        self.unordered = unordered;
+        self.plane_order = plane_order;
         self.layout = layout;
         Ok(())
     }
@@ -767,7 +788,7 @@ impl Core {
                         // CPE appears (probed).
                         self.switch_layout(
                             fixed_config_slots(2, FixedLayout::Adts(self.policy)),
-                            self.unordered,
+                            self.plane_order,
                             out,
                             blocks,
                         )?;
@@ -802,8 +823,8 @@ impl Core {
                         && self.configuration().channel_config == 0
                         && self.pce.as_ref() != Some(&p)
                     {
-                        let (slots, unordered) = pce_slots(&p, true);
-                        self.switch_layout(slots, unordered, out, blocks)?;
+                        let (slots, plane_order) = pce_slots(&p, true);
+                        self.switch_layout(slots, plane_order, out, blocks)?;
                         self.pce = Some(p);
                     }
                     last_elem = None;
@@ -1417,7 +1438,7 @@ fn height_slots(p: &Pce, slots: &mut Vec<Slot>) {
 
 /// Speaker assignment for a PCE. Returns the slots and whether an ambiguous layout
 /// keeps PCE order instead of native speaker order.
-fn pce_slots(p: &Pce, adts: bool) -> (Vec<Slot>, bool) {
+fn pce_slots(p: &Pce, adts: bool) -> (Vec<Slot>, PlaneOrder) {
     let mut slots = Vec::new();
     let unordered_front = front_slots(&p.front, &mut slots);
     let unordered_side = side_slots(&p.side, &mut slots);
@@ -1467,7 +1488,12 @@ fn pce_slots(p: &Pce, adts: bool) -> (Vec<Slot>, bool) {
             .cloned()
             .collect();
     }
-    (slots, unordered)
+    let order = if unordered {
+        PlaneOrder::Program
+    } else {
+        PlaneOrder::Native
+    };
+    (slots, order)
 }
 
 /// data_stream_element(), skipped.
@@ -1554,8 +1580,8 @@ mod tests {
             lfe: List::read(1, || 0),
             ..Pce::default()
         };
-        let (mut slots, unordered) = pce_slots(&pce, true);
-        let layout = Core::layout_of(&mut slots, false, unordered).unwrap();
+        let (mut slots, plane_order) = pce_slots(&pce, true);
+        let layout = Core::layout_of(&mut slots, false, plane_order).unwrap();
         let planes: Vec<_> = slots.iter().map(|slot| slot.planes).collect();
         assert_eq!(
             layout.speakers(),

@@ -110,7 +110,8 @@ channel elements and unchecked CRCs across the raw blocks of an ADTS access unit
   without verification.
 - On error `out` is empty and the decoder stays usable. Errors are typed:
   `Unsupported(Feature)`, `Invalid(&str)` naming the syntax element,
-  `Policy(&str)`, `Truncated`, `Budget(Error)`.
+  `Policy(&str)`, `Truncated`, `Budget(Error)`. A layout above the 93-plane output
+  capacity is a policy refusal.
 - `Decoder::decode_info` reports skipped or missing SBR, PS fallback, missing
   channel elements and unchecked checksums in the last successful access unit.
   It combines conditions from every raw data block. A refusal or `reset` clears it.
