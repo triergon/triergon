@@ -104,7 +104,7 @@ pub(crate) fn apply(ps: &mut PredState, cd: &mut ChannelData, cfg: &CoreCfg) {
     }
     let nsfb = (PRED_SFB_MAX[cfg.sf_index] as usize).min(info.num_swb);
     for sfb in 0..nsfb {
-        let enable = info.predictor_data_present && info.prediction_used[sfb];
+        let enable = info.prediction_used[sfb];
         let noise = sfb < info.max_sfb && cd.band_type[sfb] == NOISE_HCB;
         for k in info.swb[sfb] as usize..info.swb[sfb + 1] as usize {
             if noise {

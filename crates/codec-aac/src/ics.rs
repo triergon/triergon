@@ -91,7 +91,6 @@ pub(crate) struct IcsInfo {
     pub num_window_groups: usize,
     pub window_group_len: [u8; 8],
     pub num_swb: usize,
-    pub predictor_data_present: bool,
     pub prediction_used: [bool; 41],
     pub window_sequence: WindowSequence,
     pub window_shape: WindowShape,
@@ -169,7 +168,6 @@ impl Default for IcsInfo {
             num_windows: 1,
             num_window_groups: 1,
             window_group_len: [1, 0, 0, 0, 0, 0, 0, 0],
-            predictor_data_present: false,
             predictor_reset_group: None,
             prediction_used: [false; 41],
             ltp: [None; 2],
@@ -283,7 +281,6 @@ pub(crate) fn parse_ics_info(
     } else {
         WindowShape::Sine
     };
-    info.predictor_data_present = false;
     info.predictor_reset_group = None;
     info.ltp = [None; 2];
     if info.window_sequence == WindowSequence::EightShort {
@@ -307,8 +304,7 @@ pub(crate) fn parse_ics_info(
         info.num_window_groups = 1;
         info.window_group_len = [1, 0, 0, 0, 0, 0, 0, 0];
         info.swb = swb_long(cfg.sf_index);
-        info.predictor_data_present = br.bit();
-        if info.predictor_data_present {
+        if br.bit() {
             match cfg.aot {
                 ObjectType::Main => {
                     if br.bit() {
@@ -334,6 +330,8 @@ pub(crate) fn parse_ics_info(
                 }
                 ObjectType::Lc => return Err(DecodeError::Invalid("predictor_data_present in LC")),
             }
+        } else if cfg.aot == ObjectType::Main {
+            info.prediction_used.fill(false);
         }
     }
     info.num_swb = info.swb.len() - 1;
