@@ -208,6 +208,26 @@ struct CoreFrame<'a> {
     params: SubframeParams,
 }
 
+impl CoreFrame<'_> {
+    /// Extension subframes share the core's sample boundaries.
+    fn subframes(&self) -> impl Iterator<Item = (usize, SubframeParams)> + '_ {
+        self.sf_nssc[..self.nsubfs]
+            .iter()
+            .copied()
+            .scan(0, |offset, nssc| {
+                let start = *offset;
+                *offset += nssc * 8;
+                Some((
+                    start,
+                    SubframeParams {
+                        nssc,
+                        ..self.params
+                    },
+                ))
+            })
+    }
+}
+
 impl FrameDecoder {
     // The split core and X96 parsers with inline stages save at least 0.000001% instructions.
     pub(crate) fn decode_normalized(
@@ -446,14 +466,9 @@ impl FrameDecoder {
         let xkeep = f.keep && f.previous_extension == DecodedExtension::Xch;
         self.sub
             .start_frame(set.channels..set.channels + 1, h.blocks, xkeep)?;
-        let mut xt0 = 0;
-        for &nssc in &f.sf_nssc[..f.nsubfs] {
-            let p = SubframeParams {
-                nssc,
-                dynamic_range_present: false,
-                lfe_mode: LfeInterpolation::Off,
-                ..f.params
-            };
+        for (start, mut p) in f.subframes() {
+            p.dynamic_range_present = false;
+            p.lfe_mode = LfeInterpolation::Off;
             subframe::decode_subframe(
                 &mut xb,
                 &xset,
@@ -461,11 +476,10 @@ impl FrameDecoder {
                 &p,
                 &mut self.sub,
                 set.channels,
-                xt0,
+                start,
                 None,
                 band_counts,
             )?;
-            xt0 += nssc * 8;
         }
         Ok(())
     }
@@ -500,18 +514,16 @@ impl X96Decoder {
         } else {
             self.noise
         };
-        let mut xt0 = 0;
-        for &nssc in &f.sf_nssc[..f.nsubfs] {
+        for (start, params) in f.subframes() {
             x96::decode_subframe(
                 &mut xb,
                 &xh,
                 &mut self.side,
-                &SubframeParams { nssc, ..f.params },
+                &params,
                 &mut x96.rows,
-                xt0,
+                start,
                 (policy == Policy::Specification).then_some(&mut noise),
             )?;
-            xt0 += nssc * 8;
         }
         Ok(Some(X96Frame { rows: x96, noise }))
     }
