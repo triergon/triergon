@@ -526,7 +526,7 @@
   {
    "id": "flac-metadata-past-end",
    "clause": "RFC 9639 §8.1, metadata block length counts all bytes following its header",
-   "reason": "a metadata block whose length runs past the end of the file: FFmpeg declares the stream STREAMINFO describes and delivers no packets; the reader refuses the stream as truncated, since no frame can follow the metadata",
+   "reason": "an invalid metadata length prevents either reader from reaching the frames. FFmpeg declares the stream STREAMINFO describes. The reader refuses before publishing a track when it reaches a forbidden metadata type or the metadata ends early.",
    "scope": [
     {
      "views": [

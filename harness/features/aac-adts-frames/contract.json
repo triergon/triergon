@@ -393,7 +393,7 @@
         "am05_44",
         "ap05_48"
       ],
-      "states": "The frame parser accepts AAC-LC"
+      "states": "The frame parser accepts AAC-LC with one raw data block"
     }
   ],
   "open_policies": [

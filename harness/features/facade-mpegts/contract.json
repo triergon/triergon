@@ -226,7 +226,7 @@
       "rule": "The strict access-unit framer refuses leading Annex B bytes with Invalid.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: its parser passes the bytes through as one packet of 1 to 896 bytes, including the unchanged 27-byte payload of ts188-basic.",
-      "compat": "none: bytes without a start code have no verified access-unit boundary; triergon_mpegts::ReaderLimits::unframed_video_policy set to triergon_mpegts::reader::UnframedVideo::Report retains the source run as IncompleteVideo",
+      "compat": "none: bytes without a start code have no verified access-unit boundary; triergon_mpegts::ReaderConfig::unframed_video_policy set to triergon_mpegts::reader::UnframedVideoPolicy::Report retains the source run as UnframedVideo",
       "cases": [
         "ts188-basic",
         "m2ts192-opaque-prefix",
@@ -290,7 +290,7 @@
       "rule": "Our rule (triergon-mpegts README, Access units): the aligned AAC-LC framer refuses the stream with Invalid (ADTS sync/layer); frames before it stay published.",
       "documented": "crates/mpegts/README.md#access-units",
       "reference_rule": "Observed rule: its parser returns one or two packets per PES sequence, including the opaque bytes before or after coded ADTS.",
-      "compat": "none: ReaderLimits::adts_packet_policy = adts::PacketPolicy::ReportFragments reproduces the parser's framing in triergon-mpegts Reader; AnyReader::open uses the default limits; AnyReader::MpegTs over a triergon_mpegts::Reader built with that option opts in",
+      "compat": "none: ReaderConfig::adts_packet_policy = adts::PacketPolicy::ReportFragments reproduces the parser's framing in triergon-mpegts Reader; AnyReader::open uses the default limits; AnyReader::MpegTs over a triergon_mpegts::Reader built with that option opts in",
       "cases": [
         "carriage-aac-adts-direct",
         "au-adts-aac-lc-two-opaque-pes",
@@ -308,7 +308,7 @@
       "rule": "Our rule (triergon-mpegts README, Access units): the aligned LOAS framer refuses the stream with Invalid (LOAS syncword, or empty LOAS multiplex element).",
       "documented": "crates/mpegts/README.md#access-units",
       "reference_rule": "Observed rule: its parser returns packets that hold the opaque bytes, or the three-byte empty envelope.",
-      "compat": "none: ReaderLimits::latm_packet_policy = latm::PacketPolicy::PreservePes publishes one LatmPes per validated PES in triergon-mpegts Reader; AnyReader::open uses the default limits; AnyReader::MpegTs over a triergon_mpegts::Reader built with that option opts in",
+      "compat": "none: ReaderConfig::latm_packet_policy = latm::PacketPolicy::PreservePes publishes one LatmPes per validated PES in triergon-mpegts Reader; AnyReader::open uses the default limits; AnyReader::MpegTs over a triergon_mpegts::Reader built with that option opts in",
       "cases": [
         "carriage-aac-latm-direct",
         "au-latm-aac-lc-opaque-prefix-in-pes",
@@ -325,7 +325,7 @@
       "rule": "Our rule (triergon-mpegts README, Recovery from nonconforming input): unfinished audio at the end returns Truncated; the fold ends with that refusal.",
       "documented": "crates/mpegts/README.md#errors",
       "reference_rule": "Observed rule: returns the unfinished extent as a packet after any complete frames.",
-      "compat": "none: ReaderLimits::audio_eof_policy = AudioEofPolicy::ReportIncomplete reports it in triergon-mpegts Reader; AnyReader::open uses the default limits; AnyReader::MpegTs over a triergon_mpegts::Reader built with that option opts in",
+      "compat": "none: ReaderConfig::audio_eof_policy = AudioEofPolicy::Report reports it in triergon-mpegts Reader; AnyReader::open uses the default limits; AnyReader::MpegTs over a triergon_mpegts::Reader built with that option opts in",
       "cases": [
         "au-adts-aac-lc-header-only-eof",
         "au-adts-aac-lc-truncated-final",
@@ -339,7 +339,7 @@
       "rule": "Our rule (triergon-mpegts README, Recovery from nonconforming input): the unbounded audio PES is rejected; a later valid PES still delivers its 195-byte frame.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: returns the bytes as a 27- or 195-byte packet, 390 bytes with the following PES, or 208 bytes with the opaque prefix.",
-      "compat": "none: ReaderLimits::adts_pes_policy = adts::PesPolicy::ReportUnbounded assembles it in triergon-mpegts Reader; AnyReader::open uses the default limits; AnyReader::MpegTs over a triergon_mpegts::Reader built with that option opts in",
+      "compat": "none: ReaderConfig::adts_pes_policy = adts::PesPolicy::ReportUnbounded assembles it in triergon-mpegts Reader; AnyReader::open uses the default limits; AnyReader::MpegTs over a triergon_mpegts::Reader built with that option opts in",
       "cases": [
         "pes-audio-zero-length-invalid",
         "au-adts-aac-lc-unbounded-at-eof",
@@ -354,7 +354,7 @@
       "rule": "Our rule (triergon-mpegts README, Opt-in policies): AnyReader::open uses DescriptorNamespace::Unspecified, so the private stream stays unknown and publishes no access unit.",
       "documented": "crates/mpegts/README.md#opt-in-policies",
       "reference_rule": "Observed rule: assumes DVB or ATSC, identifies AC-3 or E-AC-3 and publishes the 27 bytes at PTS 90000 as a key packet.",
-      "compat": "none: ReaderLimits::descriptor_namespace identifies the codec; AnyReader::open uses the default limits; AnyReader::MpegTs over a triergon_mpegts::Reader built with that option opts in; the opaque payload would still not frame as AC-3",
+      "compat": "none: ReaderConfig::descriptor_namespace identifies the codec; AnyReader::open uses the default limits; AnyReader::MpegTs over a triergon_mpegts::Reader built with that option opts in; the opaque payload would still not frame as AC-3",
       "cases": [
         "carriage-ac3-dvb",
         "carriage-eac3-dvb",
