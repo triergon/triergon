@@ -641,9 +641,26 @@ impl AacAscParser {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<BuildStep<AacAudioSpecificConfig>> {
+        if matches!(self.state, State::Complete) {
+            return Ok(BuildStep::Complete);
+        }
+        Ok(self
+            .poll(work, cancel)?
+            .map_or(BuildStep::Yield, BuildStep::Ready))
+    }
+
+    /// Returns the configuration or yields. The caller retires this parser on output.
+    pub(super) fn poll(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<AacAudioSpecificConfig>> {
         let walk = match &mut self.state {
             State::Reading(walk) => walk,
-            State::Complete => return Ok(BuildStep::Complete),
+            State::Complete => {
+                debug_assert!(false, "the AAC parser output was already taken");
+                return Ok(None);
+            }
             State::Failed(error) => return Err(*error),
         };
         let result = walk.read(
@@ -655,28 +672,11 @@ impl AacAscParser {
             cancel,
         );
         match result {
-            Ok(BuildStep::Ready(_)) => self.state = State::Complete,
-            Ok(BuildStep::Yield | BuildStep::Complete) => {}
+            Ok(Some(_)) => self.state = State::Complete,
             Err(error) if !retryable(error) => self.state = State::Failed(error),
-            Err(_) => {}
+            Ok(None) | Err(_) => {}
         }
         result
-    }
-
-    // Returning an option from the inner walk added 292 instructions to the surround AAC case.
-    /// Returns the configuration or yields. The caller retires this parser on output.
-    pub(super) fn poll(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Option<AacAudioSpecificConfig>> {
-        let step = self.step(work, cancel)?;
-        debug_assert!(!matches!(step, BuildStep::Complete));
-        Ok(if let BuildStep::Ready(config) = step {
-            Some(config)
-        } else {
-            None
-        })
     }
 }
 
@@ -691,14 +691,14 @@ impl Walk {
         source: AacSource,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<BuildStep<AacAudioSpecificConfig>> {
+    ) -> Result<Option<AacAudioSpecificConfig>> {
         let raw = self.raw.as_ref();
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
             if !work.try_charge(1) {
-                return Ok(BuildStep::Yield);
+                return Ok(None);
             }
             match &mut self.phase {
                 Phase::Config(field) => {
@@ -734,7 +734,8 @@ impl Walk {
                     BodyField::Publish => {
                         return self
                             .fields
-                            .publish(&self.raw, head, program.take(), source, *bits);
+                            .publish(&self.raw, head, program.take(), source, *bits)
+                            .map(Some);
                     }
                 },
                 Phase::Pce(head, build, field) => {
@@ -905,8 +906,7 @@ impl Fields {
             }
         })
     }
-    /// The configuration of a walk that read the whole record, sharing its bytes, as
-    /// the step that returns it.
+    /// The configuration of a completed walk, sharing the record bytes.
     fn publish(
         &self,
         raw: &Bytes,
@@ -914,7 +914,7 @@ impl Fields {
         program: Option<AacProgramConfig>,
         source: AacSource,
         bits: Bits,
-    ) -> Result<BuildStep<AacAudioSpecificConfig>> {
+    ) -> Result<AacAudioSpecificConfig> {
         let channel = head.opening.channel;
         let core_channels = match &program {
             Some(program) => program.facts.channel_count,
@@ -936,12 +936,12 @@ impl Fields {
             understood_end_bit: bits.position,
             source_bit_length: bits.end,
         };
-        Ok(BuildStep::Ready(AacAudioSpecificConfig {
+        Ok(AacAudioSpecificConfig {
             raw: raw.clone(),
             source,
             facts,
             pce: program,
-        }))
+        })
     }
 }
 
