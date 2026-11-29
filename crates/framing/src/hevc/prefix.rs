@@ -244,11 +244,11 @@ fn sps_before_vui<const LENIENT: bool, const SET_CAPACITY: usize>(
     bits.ue()?; // Luma bit depth minus eight.
     bits.ue()?; // Chroma bit depth minus eight.
     let poc_width = if LENIENT {
-        let width = bits.ue()?.wrapping_add(4);
-        if width > 16 {
+        let minus_four = bits.ue()?;
+        if minus_four > 12 {
             return Err(Error::Invalid("HEVC picture order count width"));
         }
-        width as u8
+        minus_four as u8 + 4
     } else {
         bits.bounded(12)? as u8 + 4
     };
@@ -711,6 +711,25 @@ impl<'a> Rbsp<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_compatibility_sps_cannot_wrap_a_coded_picture_order_width() {
+        let prefix = [
+            0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03, 0x00, 0x00,
+            0x03, 0x00, 0x5d, 0xa0, 0x20, 0x81, 0x05,
+        ];
+        let read = |tail: &[u8]| {
+            read_hevc_picture_sps(&[&prefix, tail].concat(), |_| Ok(())).map(|sps| sps.log2_max_lsb)
+        };
+        assert_eq!(read(&[0xe5, 0xff, 0x08, 0x40]), Ok(4));
+        assert_eq!(read(&[0x8d, 0x97, 0xfc, 0x21]), Ok(16));
+        assert_eq!(
+            read(&[
+                0x80, 0x00, 0x00, 0x03, 0x00, 0xff, 0xff, 0xff, 0xfe, 0x97, 0xfc, 0x21
+            ]),
+            Err(Error::Invalid("HEVC picture order count width"))
+        );
+    }
 
     #[test]
     fn a_predicted_set_of_more_than_32_pictures_is_refused() {
