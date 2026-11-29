@@ -1,7 +1,7 @@
 //! Access units for explicitly selected TS AAC ADTS carriage (PMT stream type
 //! 0x0f). PES boundaries are transport boundaries, even inside an ADTS header.
 use crate::Life;
-use crate::pes::{PesRule, admit, clock_describes, pes_time};
+use crate::pes::{PesRule, admit, available_pes, clock_describes, pes_time, take_payload};
 use std::{
     num::NonZeroU32,
     sync::atomic::{AtomicBool, Ordering},
@@ -246,16 +246,8 @@ impl HlsAac {
         mailbox: &mut Option<P>,
         clock: &DemuxTimeView,
     ) -> Result<bool> {
-        if let Life::Failed(error) = self.life {
-            return Err(error);
-        }
-        if matches!(self.life, Life::Ending) {
-            return Err(Error::Invalid("HLS AAC input after EOF"));
-        }
-        if self.pending.is_some() {
-            return Ok(false);
-        }
-        let Some(packet) = mailbox.as_ref() else {
+        self.life.require_open("HLS AAC input after EOF")?;
+        let Some(packet) = available_pes(mailbox, self.pending.is_some()) else {
             return Ok(false);
         };
         let packet = packet.facts();
@@ -283,12 +275,9 @@ impl HlsAac {
         }
         self.clock_epoch = Some(clock_epoch);
         let remaining = packet.payload_len;
-        if let Some(packet) = mailbox.take() {
-            let (payload, mut header) = packet.into_parts();
-            header.clear();
-            self.spent.header = Some(header);
+        if let Some(spans) = take_payload(mailbox, &mut self.spent) {
             self.pending = Some(PendingPes {
-                spans: payload.into_cursor(),
+                spans,
                 joined: None,
                 offset: 0,
                 remaining,

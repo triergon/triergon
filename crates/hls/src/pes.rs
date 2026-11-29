@@ -1,7 +1,7 @@
 //! Admission checks every HLS lane makes before accepting a PES.
 use triergon_core::{Budget, Error, Result, Time};
 use triergon_mpegts::{
-    compat::pes::{DemuxPayloadKind, DemuxTimeView, PesFacts},
+    compat::pes::{DemuxPayloadKind, DemuxTimeView, PayloadCursor, PesFacts, PesInput, SpentLists},
     pes::stream_id,
 };
 use triergon_playback::{TrackKey, compat::pes::AdmittedCarriage};
@@ -72,6 +72,22 @@ pub(crate) fn admit(
         return Err(Error::ForeignPool);
     }
     Ok(())
+}
+
+#[inline]
+pub(crate) fn available_pes<P>(mailbox: &Option<P>, busy: bool) -> Option<&P> {
+    if busy { None } else { mailbox.as_ref() }
+}
+
+#[inline]
+pub(crate) fn take_payload<P: PesInput>(
+    mailbox: &mut Option<P>,
+    spent: &mut SpentLists,
+) -> Option<PayloadCursor> {
+    let (payload, mut header) = mailbox.take()?.into_parts();
+    header.clear();
+    spent.header = Some(header);
+    Some(payload.into_cursor())
 }
 
 /// Whether the demux clock view describes this PES and its header's raw stamps.

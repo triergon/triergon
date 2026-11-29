@@ -4,7 +4,7 @@
 
 use crate::Life;
 use crate::compat::StartupSei;
-use crate::pes::{PesRule, admit, clock_describes};
+use crate::pes::{PesRule, admit, available_pes, clock_describes, take_payload};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, SourceId, WorkBudget};
 use triergon_framing::{
@@ -325,16 +325,8 @@ impl AvcTsReader {
         mailbox: &mut Option<P>,
         clock: &DemuxTimeView,
     ) -> Result<bool> {
-        if let Life::Failed(error) = self.life {
-            return Err(error);
-        }
-        if matches!(self.life, Life::Ending) {
-            return Err(Error::Invalid("AVC TS input after EOF"));
-        }
-        if self.pending_pes.is_some() {
-            return Ok(false);
-        }
-        let Some(packet) = mailbox.as_ref() else {
+        self.life.require_open("AVC TS input after EOF")?;
+        let Some(packet) = available_pes(mailbox, self.pending_pes.is_some()) else {
             return Ok(false);
         };
         let packet = packet.facts();
@@ -359,13 +351,10 @@ impl AvcTsReader {
         }
         self.source_clock_epoch = Some(origin);
         let remaining = packet.payload_len;
-        if let Some(packet) = mailbox.take() {
-            let (payload, mut header) = packet.into_parts();
-            header.clear();
-            self.spent.header = Some(header);
+        if let Some(spans) = take_payload(mailbox, &mut self.spent) {
             self.pending_pes = Some(PendingPes {
                 remaining,
-                spans: payload.into_cursor(),
+                spans,
                 may_reserve: true,
                 offset: 0,
             });
