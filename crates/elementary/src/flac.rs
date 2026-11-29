@@ -298,8 +298,12 @@ impl Syntax for Flac {
                     FlacBlockKind::StreamInfo if !first => {
                         return Err(Error::Invalid("duplicate FLAC STREAMINFO"));
                     }
-                    FlacBlockKind::StreamInfo if len < FlacStreamInfo::BYTES as u32 => {
-                        return Err(Error::Truncated);
+                    FlacBlockKind::StreamInfo if len != FlacStreamInfo::BYTES as u32 => {
+                        return Err(if len < FlacStreamInfo::BYTES as u32 {
+                            Error::Truncated
+                        } else {
+                            Error::Invalid("FLAC STREAMINFO block length")
+                        });
                     }
                     FlacBlockKind::StreamInfo => {}
                     _ if first => {
@@ -358,12 +362,9 @@ impl Syntax for Flac {
         let mut configuration = BudgetVec::new(budget);
         let (sample_rate, channels, duration) = match self.stream_info {
             Some(info) => {
-                let body = self
-                    .metadata
-                    .iter()
-                    .find(|block| block.kind == FlacBlockKind::StreamInfo)
-                    .and_then(|block| block.body.as_ref())
-                    .ok_or(Error::Invalid("FLAC STREAMINFO not kept"))?;
+                let Some(body) = self.metadata.first().and_then(|block| block.body.as_ref()) else {
+                    return Err(Error::Internal("FLAC STREAMINFO not kept"));
+                };
                 // The decoder reads the channel mask from the Vorbis comment, as FFmpeg's
                 // demuxer does.
                 let comment = self
@@ -374,7 +375,7 @@ impl Syntax for Flac {
                 let last = if comment.is_some() { 0 } else { 0x80 };
                 configuration.try_extend_from_slice(b"fLaC")?;
                 configuration.try_extend_from_slice(&[last | flac::STREAMINFO, 0, 0, 34])?;
-                configuration.try_extend_from_slice(&body[..FlacStreamInfo::BYTES])?;
+                configuration.try_extend_from_slice(body)?;
                 if let Some(comment) = comment {
                     let len = u32::try_from(comment.len()).map_err(|_| Error::Overflow)?;
                     let [_, a, b, c] = len.to_be_bytes();
