@@ -264,26 +264,64 @@ pub(crate) const B_MB_TYPES: [(u8, PartPrediction, PartPrediction); 22] = [
     (2, Bi, Bi),
 ];
 
-/// Sub-macroblock partition shape: 0 = 8x8, 1 = 8x4, 2 = 4x8, 3 = 4x4.
-/// Table 7-18: B sub_mb_type 0..=12 -> (shape, pred). Shape for direct (0) is 4x4 / per-direct.
-pub(crate) const B_SUB_TYPES: [(u8, PartPrediction); 13] = [
-    (3, Direct),
-    (0, List0),
-    (0, List1),
-    (0, Bi),
-    (1, List0),
-    (2, List0),
-    (1, List1),
-    (2, List1),
-    (1, Bi),
-    (2, Bi),
-    (3, List0),
-    (3, List1),
-    (3, Bi),
-];
+/// Geometry of the partitions inside one 8×8 luma block (6.4.2).
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum SubShape {
+    Full = 0,
+    Horizontal = 1,
+    Vertical = 2,
+    Quarter = 3,
+}
 
-/// Number of partitions for sub shape.
-pub(crate) const SUB_PARTS: [usize; 4] = [1, 2, 2, 4];
+impl SubShape {
+    pub(crate) const ALL: [Self; 4] = [Full, Horizontal, Vertical, Quarter];
+
+    #[inline(always)]
+    pub(crate) const fn count(self) -> usize {
+        [1, 2, 2, 4][self as usize]
+    }
+
+    #[inline(always)]
+    pub(crate) const fn dimensions(self) -> (i32, i32) {
+        match self {
+            Full => (8, 8),
+            Horizontal => (8, 4),
+            Vertical => (4, 8),
+            Quarter => (4, 4),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) const fn offset(self, part: usize) -> (i32, i32) {
+        let part = part as i32;
+        match self {
+            Full => (0, 0),
+            Horizontal => (0, part * 4),
+            Vertical => (part * 4, 0),
+            Quarter => ((part & 1) * 4, (part >> 1) * 4),
+        }
+    }
+}
+
+use SubShape::{Full, Horizontal, Quarter, Vertical};
+
+/// Table 7-18: B sub_mb_type -> (partition shape, prediction).
+pub(crate) const B_SUB_TYPES: [(SubShape, PartPrediction); 13] = [
+    (Quarter, Direct),
+    (Full, List0),
+    (Full, List1),
+    (Full, Bi),
+    (Horizontal, List0),
+    (Vertical, List0),
+    (Horizontal, List1),
+    (Vertical, List1),
+    (Horizontal, Bi),
+    (Vertical, Bi),
+    (Quarter, List0),
+    (Quarter, List1),
+    (Quarter, Bi),
+];
 
 #[cfg(test)]
 mod tests {

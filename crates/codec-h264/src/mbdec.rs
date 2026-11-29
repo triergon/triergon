@@ -13,7 +13,7 @@ use crate::slice::SliceType;
 use crate::slicedec::SliceDecoder;
 use crate::tables::{
     B_MB_TYPES, B_SUB_TYPES, BLK_TO_RASTER, CBP_400, CBP_420, FIELD4, FIELD8, FIELD8_I, IDENT4,
-    PartPrediction, QPC_TABLE, SUB_PARTS, ZIGZAG4, ZIGZAG8, ZIGZAG8_I,
+    PartPrediction, QPC_TABLE, SubShape, ZIGZAG4, ZIGZAG8, ZIGZAG8_I,
 };
 use triergon_bitstream::BitReader;
 
@@ -31,7 +31,7 @@ pub(crate) struct MbData {
     pub(crate) modes: [i8; 16],
     /// prev_intra_pred_mode_flag / rem per block (None = predicted).
     pub(crate) rem: [Option<u8>; 16],
-    pub(crate) sub: [u8; 4],
+    pub(crate) sub: [SubShape; 4],
     /// Prediction kind per partition (16x16: [0]; 16x8/8x16: [0..2]; 8x8: per 8x8, direct or an explicit list).
     pub(crate) part_pred: [PartPrediction; 4],
     pub(crate) ref_idx: [[i8; 4]; 2],
@@ -68,7 +68,7 @@ impl MbData {
             chroma_mode: 0,
             modes: [2; 16],
             rem: [None; 16],
-            sub: [0; 4],
+            sub: [SubShape::Full; 4],
             part_pred: [PartPrediction::Direct; 4],
             ref_idx: [[-1; 4]; 2],
             mvd: [[[0; 2]; 16]; 2],
@@ -607,26 +607,18 @@ impl SliceDecoder<'_> {
             // sub_mb_pred()
             for i in 0..4 {
                 let v = e.sub_mb_type(self, kind == Kind::B8x8);
-                if (kind == Kind::P8x8 && v > 3) || v > 12 {
-                    return Err(inval("sub_mb_type"));
-                }
-                self.mb.sub[i] = v as u8;
-                if kind == Kind::P8x8 {
-                    self.mb.part_pred[i] = PartPrediction::List0;
-                    if v != 0 {
-                        no_sub_8x8_smaller = false;
-                    }
+                let (shape, prediction) = if kind == Kind::P8x8 {
+                    (
+                        *SubShape::ALL.get(v as usize).ok_or(inval("sub_mb_type"))?,
+                        PartPrediction::List0,
+                    )
                 } else {
-                    let (shape, pred) = B_SUB_TYPES[v as usize];
-                    self.mb.part_pred[i] = pred;
-                    if v == 0 {
-                        if !self.s.direct_8x8_inference {
-                            no_sub_8x8_smaller = false;
-                        }
-                    } else if shape != 0 {
-                        no_sub_8x8_smaller = false;
-                    }
-                }
+                    *B_SUB_TYPES.get(v as usize).ok_or(inval("sub_mb_type"))?
+                };
+                self.mb.sub[i] = shape;
+                self.mb.part_pred[i] = prediction;
+                no_sub_8x8_smaller &= shape == SubShape::Full
+                    || (prediction == PartPrediction::Direct && self.s.direct_8x8_inference);
             }
             self.parse_ref_mvd_8x8(e, p8x8ref0)?;
         } else if kind.is_intra() {
@@ -769,13 +761,9 @@ impl SliceDecoder<'_> {
         p8x8ref0: bool,
     ) -> Result<(), SliceError> {
         let field_dbl = self.pic.mbaff && self.field_mb();
-        let is_b = self.mb.kind == Kind::B8x8;
         for list in 0..2 {
             let nref = self.s.sh.num_ref_idx_active[list] as i32 * (1 + field_dbl as i32);
             for i in 0..4 {
-                if is_b && self.mb.sub[i] == 0 {
-                    continue;
-                }
                 if !self.mb.part_pred[i].uses_list(list) {
                     continue;
                 }
@@ -792,32 +780,15 @@ impl SliceDecoder<'_> {
         }
         for list in 0..2 {
             for i in 0..4 {
-                if is_b && self.mb.sub[i] == 0 {
-                    continue;
-                }
                 if !self.mb.part_pred[i].uses_list(list) {
                     continue;
                 }
                 let x0 = (i as i32 & 1) * 8;
                 let y0 = (i as i32 >> 1) * 8;
-                let shape = if is_b {
-                    B_SUB_TYPES[self.mb.sub[i] as usize].0
-                } else {
-                    self.mb.sub[i]
-                };
-                let (sw, sh_) = match shape {
-                    0 => (8, 8),
-                    1 => (8, 4),
-                    2 => (4, 8),
-                    _ => (4, 4),
-                };
-                for s in 0..SUB_PARTS[shape as usize] {
-                    let (sx, sy) = match shape {
-                        0 => (0, 0),
-                        1 => (0, s as i32 * 4),
-                        2 => (s as i32 * 4, 0),
-                        _ => ((s as i32 & 1) * 4, (s as i32 >> 1) * 4),
-                    };
+                let shape = self.mb.sub[i];
+                let (sw, sh_) = shape.dimensions();
+                for sub in 0..shape.count() {
+                    let (sx, sy) = shape.offset(sub);
                     let x = x0 + sx;
                     let y = y0 + sy;
                     let mvd = self.read_mvd(e, list, x, y)?;
@@ -844,7 +815,8 @@ impl SliceDecoder<'_> {
                     let (r, direct, skip_or_intra, nfield) = if n == self.cur {
                         (
                             self.mb.ref_idx[list][b8] as i32,
-                            self.mb.kind == Kind::B8x8 && self.mb.sub[b8] == 0,
+                            self.mb.kind == Kind::B8x8
+                                && self.mb.part_pred[b8] == PartPrediction::Direct,
                             false,
                             !cur_frame,
                         )

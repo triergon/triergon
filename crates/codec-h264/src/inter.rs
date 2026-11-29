@@ -11,7 +11,7 @@ use crate::picture::{
     ref_id,
 };
 use crate::slicedec::{MbGeom, MbMotion, SliceCtx, SliceDecoder, SpatialMotion, Wp};
-use crate::tables::{B_SUB_TYPES, SUB_PARTS};
+use crate::tables::{PartPrediction, SubShape};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum VertScale {
@@ -362,39 +362,24 @@ impl SliceDecoder<'_> {
                 }
             }
             Kind::P8x8 | Kind::B8x8 => {
-                let is_b = kind == Kind::B8x8;
                 for i in 0..4 {
                     let x0 = (i as i32 & 1) * 8;
                     let y0 = (i as i32 >> 1) * 8;
-                    if is_b && self.mb.sub[i] == 0 {
+                    if self.mb.part_pred[i] == PartPrediction::Direct {
                         direct8 |= 1 << i;
                         self.direct_8x8(i)?;
                         continue;
                     }
-                    let shape = if is_b {
-                        B_SUB_TYPES[self.mb.sub[i] as usize].0
-                    } else {
-                        self.mb.sub[i]
-                    };
-                    let (sw, sh_) = match shape {
-                        0 => (8, 8),
-                        1 => (8, 4),
-                        2 => (4, 8),
-                        _ => (4, 4),
-                    };
+                    let shape = self.mb.sub[i];
+                    let (sw, sh_) = shape.dimensions();
                     for list in 0..2 {
                         if !self.mb.part_pred[i].uses_list(list) {
                             continue;
                         }
                         let r = self.mb.ref_idx[list][i] as i32;
                         self.store_ref(list, i, r);
-                        for s in 0..SUB_PARTS[shape as usize] {
-                            let (sx, sy) = match shape {
-                                0 => (0, 0),
-                                1 => (0, s as i32 * 4),
-                                2 => (s as i32 * 4, 0),
-                                _ => ((s as i32 & 1) * 4, (s as i32 >> 1) * 4),
-                            };
+                        for sub in 0..shape.count() {
+                            let (sx, sy) = shape.offset(sub);
                             let x = x0 + sx;
                             let y = y0 + sy;
                             let mvp = self.mvp(list, r, x, y, sw, 0, 0);
@@ -950,20 +935,17 @@ impl SliceDecoder<'_> {
                 for i in 0..4 {
                     let x0 = (i as i32 & 1) * 8;
                     let y0 = (i as i32 >> 1) * 8;
-                    let shape = if direct8 & (1 << i) != 0 {
-                        if self.s.direct_8x8_inference { 0 } else { 3 }
-                    } else if kind == Kind::B8x8 {
-                        B_SUB_TYPES[self.mb.sub[i] as usize].0
-                    } else {
+                    let shape = if direct8 & (1 << i) == 0 {
                         self.mb.sub[i]
+                    } else if self.s.direct_8x8_inference {
+                        SubShape::Full
+                    } else {
+                        SubShape::Quarter
                     };
-                    for s in 0..SUB_PARTS[shape as usize] {
-                        parts[n] = match shape {
-                            0 => (x0, y0, 8, 8),
-                            1 => (x0, y0 + s as i32 * 4, 8, 4),
-                            2 => (x0 + s as i32 * 4, y0, 4, 8),
-                            _ => (x0 + (s as i32 & 1) * 4, y0 + (s as i32 >> 1) * 4, 4, 4),
-                        };
+                    let (w, h) = shape.dimensions();
+                    for sub in 0..shape.count() {
+                        let (x, y) = shape.offset(sub);
+                        parts[n] = (x0 + x, y0 + y, w, h);
                         n += 1;
                     }
                 }
