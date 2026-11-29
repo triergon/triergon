@@ -587,7 +587,7 @@ impl Sbr {
                     hdr.limiter_bands,
                     &tables.low,
                     tables.kx,
-                    &tables.patch_num,
+                    tables.patches.as_slice(),
                 )?;
                 saved_limiter = Some(core::mem::replace(&mut tables.lim, limiter));
             }
@@ -1282,17 +1282,18 @@ fn hf_generate(c: &mut Chan, ft: &FreqTables) {
     let s1 = 2 * c.t_env[c.num_env] + T_HFADJ;
     // the prediction coefficients of every source band, once each: patches can share
     // source bands
-    let first = ft.patch_start.iter().copied().min().unwrap_or(0);
-    let end = (ft.patch_start.iter().zip(ft.patch_num.iter()))
-        .map(|(&start, &num)| start + num)
+    let patches = ft.patches.as_slice();
+    let first = patches.iter().map(|patch| patch.source).min().unwrap_or(0);
+    let end = patches
+        .iter()
+        .map(|patch| patch.source + patch.width)
         .max()
         .unwrap_or(0);
     let alpha = &mut c.alpha;
     kernels::predictors(&c.xl[first..end], &mut alpha[first..end]);
     let mut k = ft.kx;
-    for (p, &num) in ft.patch_num.iter().enumerate() {
-        for x in 0..num {
-            let src = ft.patch_start[p] + x;
+    for patch in patches {
+        for src in patch.source..patch.source + patch.width {
             let (a0, a1) = alpha[src];
             let mut g = 0;
             while g + 1 < ft.noise.len() - 1 && k >= ft.noise[g + 1] {

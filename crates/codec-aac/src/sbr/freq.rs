@@ -27,10 +27,6 @@ impl Bands {
         self.len -= 1;
     }
 
-    fn pop(&mut self) {
-        self.len = self.len.saturating_sub(1);
-    }
-
     fn from_slice(v: &[usize]) -> Result<Bands> {
         let mut b = Bands::default();
         b.v.get_mut(..v.len())
@@ -55,6 +51,27 @@ impl std::ops::Deref for Bands {
     }
 }
 
+/// A run of source bands copied consecutively into the high bands.
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
+pub(super) struct Patch {
+    pub(super) source: usize,
+    pub(super) width: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
+pub(super) struct Patches {
+    entries: [Patch; 7],
+    count: usize,
+}
+
+impl Patches {
+    pub(super) fn as_slice(&self) -> &[Patch] {
+        &self.entries[..self.count]
+    }
+}
+
 /// The band tables of one SBR header, at the output rate.
 #[derive(Clone, Default, Debug)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -65,8 +82,7 @@ pub(crate) struct FreqTables {
     pub low: Bands,
     pub noise: Bands,
     pub lim: Bands,
-    pub patch_num: Bands,
-    pub patch_start: Bands,
+    pub(super) patches: Patches,
 }
 
 impl FreqTables {
@@ -280,14 +296,13 @@ fn derived_tables(h: &Header, master: &[usize], k2: usize) -> Result<FreqTables>
     })
 }
 
-fn patches(master: &[usize], kx: usize, m: usize, fs: u32) -> Result<(Bands, Bands)> {
+fn patches(master: &[usize], kx: usize, m: usize, fs: u32) -> Result<Patches> {
     let k0 = master[0];
     let n_master = master.len() - 1;
     let goal_sb = nint(2.048e6 / fs as f64) as usize;
     let mut msb = k0;
     let mut usb = kx;
-    let mut patch_num = Bands::default();
-    let mut patch_start = Bands::default();
+    let mut patches = Patches::default();
     let mut k = if goal_sb < kx + m {
         let mut i = 0;
         while master[i] < goal_sb {
@@ -312,8 +327,14 @@ fn patches(master: &[usize], kx: usize, m: usize, fs: u32) -> Result<(Bands, Ban
         }
         let num = sb.saturating_sub(usb);
         if num > 0 {
-            patch_num.push(num)?;
-            patch_start.push(k0.saturating_sub(odd + num))?;
+            *patches
+                .entries
+                .get_mut(patches.count)
+                .ok_or(DecodeError::Invalid("SBR patches"))? = Patch {
+                source: k0.saturating_sub(odd + num),
+                width: num,
+            };
+            patches.count += 1;
             usb = sb;
             msb = sb;
         } else {
@@ -327,32 +348,35 @@ fn patches(master: &[usize], kx: usize, m: usize, fs: u32) -> Result<(Bands, Ban
             break;
         }
     }
-    if patch_num.len() > 1 && patch_num.last().is_some_and(|&n| n < 3) {
-        patch_num.pop();
-        patch_start.pop();
+    if patches.count > 1 && patches.entries[patches.count - 1].width < 3 {
+        patches.count -= 1;
     }
-    // The standard limits the patch count to 5, but the Coding Technologies decoder check
-    // streams (CT_DecoderCheck) need 6 and the reference decoders accept them.
-    if patch_num.is_empty() || patch_num.len() > 6 {
+    // A sixth patch is accepted for streams that exceed the five-patch limit.
+    if !(1..=6).contains(&patches.count) {
         return Err(DecodeError::Invalid("SBR patches"));
     }
-    Ok((patch_num, patch_start))
+    Ok(patches)
 }
 
 pub(crate) fn compute(h: &Header, fs: u32) -> Result<FreqTables> {
     let (k0, k2) = band_limits(h, fs)?;
     let master = master_table(h, k0, k2)?;
     let mut tables = derived_tables(h, &master, k2)?;
-    (tables.patch_num, tables.patch_start) = patches(&master, tables.kx, tables.m, fs)?;
-    tables.lim = limiter_table(h.limiter_bands, &tables.low, tables.kx, &tables.patch_num)?;
+    tables.patches = patches(&master, tables.kx, tables.m, fs)?;
+    tables.lim = limiter_table(
+        h.limiter_bands,
+        &tables.low,
+        tables.kx,
+        tables.patches.as_slice(),
+    )?;
     Ok(tables)
 }
 
-pub(crate) fn limiter_table(
+pub(super) fn limiter_table(
     limiter_bands: u8,
     low: &[usize],
     kx: usize,
-    patch_num: &[usize],
+    patches: &[Patch],
 ) -> Result<Bands> {
     let n_low = low.len() - 1;
     if limiter_bands == 0 {
@@ -362,8 +386,8 @@ pub(crate) fn limiter_table(
     let mut borders = Bands::default();
     borders.push(kx)?;
     let mut border = kx;
-    for &n in patch_num {
-        border += n;
+    for patch in patches {
+        border += patch.width;
         borders.push(border)?;
     }
     let mut t = Bands::from_slice(low)?;
