@@ -21,7 +21,7 @@ enum Phase {
 /// Reads NAL units that each follow a big-endian length field of `width` bytes.
 #[derive(Debug)]
 pub(super) struct LengthNalReader {
-    // Sharing ReaderInput for the whole step measured +1.795% on short raw AVC playback.
+    // Sharing ReaderInput cost +1.795% on short raw AVC, and sharing delivery alone added 3 instructions on a protected DVD subtitle case.
     cursor: InputCursor,
     codec: Codec,
     width: LengthSize,
