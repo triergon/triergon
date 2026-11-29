@@ -187,7 +187,9 @@ fn ts_packet(
         AccessUnit::DvbSubtitle(_) => (true, Some(pes)),
         unit => (
             match unit {
-                AccessUnit::Video(video) => video.random_access,
+                AccessUnit::Video(_) | AccessUnit::MpegVideo(_) => {
+                    packet.random_access() == RandomAccess::Sync
+                }
                 AccessUnit::Loas(_) => false,
                 _ => true,
             },

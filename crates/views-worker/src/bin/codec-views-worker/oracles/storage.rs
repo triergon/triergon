@@ -8,15 +8,15 @@ enum Allocation {
     Vector(BudgetVec<u8>),
 }
 
-fn verdict(result: Result<(), Error>) -> u64 {
-    match result {
+fn verdict(result: Result<(), Error>) -> Result<u64, String> {
+    Ok(match result {
         Ok(()) => 0,
         Err(Error::Limit { .. }) => 1,
         Err(Error::Backpressure(_)) => 2,
         Err(Error::Invalid(_)) => 3,
         Err(Error::Overflow) => 4,
-        Err(_) => 5,
-    }
+        Err(error) => return Err(format!("unexpected storage error: {error}")),
+    })
 }
 
 fn step<'a>(
@@ -87,7 +87,7 @@ fn step<'a>(
         }
         _ => return Err(format!("invalid storage step: {}", fields.join(" "))),
     };
-    Ok(verdict(result.map(drop)))
+    verdict(result.map(drop))
 }
 
 pub(super) fn prepare(input: &[u8]) -> Result<Operation<'_>, String> {
@@ -142,7 +142,9 @@ pub(super) fn prepare(input: &[u8]) -> Result<Operation<'_>, String> {
             };
             let budget = match Budget::new(limit) {
                 Ok(budget) => budget,
-                Err(error) => return work.record_trace(&mut trace, 8, &[verdict(Err(error))], &[]),
+                Err(error) => {
+                    return work.record_trace(&mut trace, 8, &[verdict(Err(error))?], &[]);
+                }
             };
             let mut live = BTreeMap::new();
             let shared_pool = budget.clone();
