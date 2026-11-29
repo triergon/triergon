@@ -92,7 +92,6 @@ impl Substream {
     }
 
     /// Per-channel signal-to-noise offsets and fast gain codes (5.4.3 and Annex E 2.3).
-    // A common coupling-first iterator adds 1.907167% instructions on E-AC-3 5.1.
     #[inline(always)]
     fn parse_snr_offsets(
         &mut self,
@@ -101,22 +100,21 @@ impl Substream {
         cplinu: bool,
         mut rerun_all: BaRerun,
     ) -> Result<BaRerun, DecodeError> {
-        let nfch = self.nfchans;
+        let (full_bandwidth, lfe) = (self.nfchans, self.lfeon);
+        let channels = || {
+            cplinu
+                .then_some(CPL)
+                .into_iter()
+                .chain(0..full_bandwidth)
+                .chain(lfe.then_some(LFE))
+        };
         let eac3 = self.is_eac3();
         if !eac3 {
             if br.bit() {
                 self.allocation.coarse_offset = br.read(6) as u8;
-                if cplinu {
-                    self.allocation.fine_offset[CPL] = br.read(4) as u8;
-                    self.allocation.fast_gain[CPL] = br.read(3) as u8;
-                }
-                for ch in 0..nfch {
+                for ch in channels() {
                     self.allocation.fine_offset[ch] = br.read(4) as u8;
                     self.allocation.fast_gain[ch] = br.read(3) as u8;
-                }
-                if self.lfeon {
-                    self.allocation.fine_offset[LFE] = br.read(4) as u8;
-                    self.allocation.fast_gain[LFE] = br.read(3) as u8;
                 }
                 rerun_all = rerun_all.max(BaRerun::Mask);
             } else if blk == 0 {
@@ -143,14 +141,8 @@ impl Substream {
                         let f = br.read(4) as u8;
                         self.allocation.fine_offset = [f; NCH];
                     } else {
-                        if cplinu {
-                            self.allocation.fine_offset[CPL] = br.read(4) as u8;
-                        }
-                        for ch in 0..nfch {
+                        for ch in channels() {
                             self.allocation.fine_offset[ch] = br.read(4) as u8;
-                        }
-                        if self.lfeon {
-                            self.allocation.fine_offset[LFE] = br.read(4) as u8;
                         }
                     }
                     rerun_all = rerun_all.max(BaRerun::Bap);
@@ -159,14 +151,8 @@ impl Substream {
             let fgaincode = self.frame_fields().fast_gain && br.bit();
             let mut new = [4u8; NCH];
             if fgaincode {
-                if cplinu {
-                    new[CPL] = br.read(3) as u8;
-                }
-                for v in new.iter_mut().take(nfch) {
-                    *v = br.read(3) as u8;
-                }
-                if self.lfeon {
-                    new[LFE] = br.read(3) as u8;
+                for ch in channels() {
+                    new[ch] = br.read(3) as u8;
                 }
             }
             for ch in 0..NCH {
