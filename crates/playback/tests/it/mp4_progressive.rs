@@ -248,3 +248,19 @@ fn progressive_pressure_at_each_poll_retries_without_losing_fragment_samples() {
     drop(p);
     assert_eq!(b.used(), Budget::control_storage_bytes());
 }
+
+#[test]
+fn later_fragment_refuses_a_zero_track_id_before_selecting_defaults() {
+    let mut bytes = include_bytes!("../fixtures/mp4/f-explicit.mp4").to_vec();
+    let header = bytes
+        .windows(4)
+        .rposition(|field| field == b"tfhd")
+        .unwrap();
+    bytes[header + 8..header + 12].fill(0);
+    let (mut player, _, _, _) = player(&bytes, true, ProgressiveLimits::default());
+    assert!(matches!(
+        collect(&mut player, 1),
+        Err(C::Invalid("zero tfhd track ID"))
+    ));
+    assert_eq!(player.state(), State::Failed);
+}

@@ -3,7 +3,7 @@
 use crate::{
     EngineStep, Event, Result,
     mp4::Mp4EmptyPacket,
-    mp4::open::{PendingMedia, RETAINED_MEDIA_BYTES, box_reader, word},
+    mp4::open::{PendingMedia, RETAINED_MEDIA_BYTES, box_reader},
     mp4::plan::{PlanView, PreparedMp4, SourceRow},
     mp4::sample_sort::SampleSort,
 };
@@ -12,7 +12,9 @@ use triergon_core::{BudgetVec, Error, InputCursor, Step, WorkBudget};
 use triergon_isobmff::{
     self as iso, BuildStatus, Next,
     boxes::{BoxChildren, BoxEvent, BoxReader, BoxView},
-    fragment::{FragmentBuilder, FragmentContext, ImplicitBase, OwnedFragmentCursor},
+    fragment::{
+        FragmentBuilder, FragmentContext, ImplicitBase, OwnedFragmentCursor, tfhd_track_id,
+    },
 };
 
 const MAXIMUM_FRAGMENTS_PER_BATCH: usize = 64;
@@ -515,7 +517,7 @@ impl ProgressiveState {
             TrafWork::Scan { raw, boxes } => match boxes.poll(w)? {
                 Next::End => return Err(Error::Invalid("progressive traf missing tfhd")),
                 Next::Item(header) if header.header().kind == *b"tfhd" => {
-                    let id = word(header.payload(), 4)?;
+                    let id = tfhd_track_id(header.payload())?;
                     let at = engine
                         .plan
                         .track_index(id)

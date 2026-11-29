@@ -34,14 +34,6 @@ pub enum OpenProgress {
     /// The movie is open: call `finish`.
     Ready,
 }
-pub(crate) fn word(b: &[u8], at: usize) -> Result<u32> {
-    Ok(u32::from_be_bytes(
-        b.get(at..at.checked_add(4).ok_or(Error::Overflow)?)
-            .ok_or(Error::Truncated)?
-            .try_into()
-            .map_err(|_| Error::Truncated)?,
-    ))
-}
 /// Opens the movie of a selected MP4 input: reads its metadata within work budgets.
 #[derive(Debug)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]

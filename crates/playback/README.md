@@ -251,6 +251,7 @@ source delivery with a data refusal after the complete samples.
 Progressive playback of a front-`moov` file continues through later
 `moof`/`mdat` pairs with at most 64 pending fragment slots. Exceeding the configured
 root, media-extent, pending-fragment or sample count returns `Error::Policy`.
+A zero fragment track ID is invalid before track defaults are selected.
 A size-zero terminal `mdat` ends only on a matching `SourceReply::End`. A track whose
 later fragment lies before an earlier one in the file still leaves in decode order:
 a forward-only source holds that media extent, at most 32 KiB, and refuses a
