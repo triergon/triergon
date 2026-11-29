@@ -385,6 +385,13 @@ enum Step {
     Commit,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum SampleSizePolicy {
+    AllowEmpty,
+    RequireNonempty,
+}
+
 /// Indexes one `traf` into a [`FragmentIndex`] under a work budget, reading no media.
 /// Poll until [`BuildStatus::Ready`], then call [`finish`](Self::finish). A failure other
 /// than backpressure is kept for later polls.
@@ -411,8 +418,7 @@ pub struct FragmentBuilder {
     total_bytes: u64,
     total_duration: u64,
     implicit_safe: bool,
-    // An explicit sample size policy adds 0.079% on subtitle input.
-    reject_zero_size: bool,
+    sample_sizes: SampleSizePolicy,
     failed: Option<Error>,
 }
 impl FragmentBuilder {
@@ -439,6 +445,26 @@ impl FragmentBuilder {
         budget: Budget,
         limits: Limits,
         end: Option<i128>,
+    ) -> Result<Self> {
+        Self::with_sample_size_policy(
+            raw,
+            trex,
+            context,
+            budget,
+            limits,
+            end,
+            SampleSizePolicy::AllowEmpty,
+        )
+    }
+
+    pub(crate) fn with_sample_size_policy(
+        raw: BoxView,
+        trex: Trex,
+        context: FragmentContext,
+        budget: Budget,
+        limits: Limits,
+        end: Option<i128>,
+        sample_sizes: SampleSizePolicy,
     ) -> Result<Self> {
         if raw.header().kind != *b"traf" {
             return Err(Error::Invalid("not traf"));
@@ -470,24 +496,9 @@ impl FragmentBuilder {
             total_bytes: 0,
             total_duration: 0,
             implicit_safe: true,
-            reject_zero_size: false,
+            sample_sizes,
             failed: None,
         })
-    }
-    /// [`new`](Self::new), also refusing a zero-size sample, as FFmpeg's MOV demuxer
-    /// does in the fragments it reads while opening a file.
-    pub(crate) fn new_header_open(
-        raw: BoxView,
-        trex: Trex,
-        context: FragmentContext,
-        budget: Budget,
-        limits: Limits,
-        end: Option<i128>,
-    ) -> Result<Self> {
-        let mut builder =
-            Self::new_with_inherited_decode_end(raw, trex, context, budget, limits, end)?;
-        builder.reject_zero_size = true;
-        Ok(builder)
     }
     /// The `traf` box being indexed.
     pub fn raw(&self) -> &BoxView {
@@ -653,7 +664,10 @@ impl FragmentBuilder {
                         .ok_or(Error::Invalid("run index"))?;
                     let defaults = &self.defaults;
                     if run.wire.constant_extents() {
-                        if self.reject_zero_size && run.wire.count != 0 && defaults.size == 0 {
+                        if self.sample_sizes == SampleSizePolicy::RequireNonempty
+                            && run.wire.count != 0
+                            && defaults.size == 0
+                        {
                             return Err(Error::Invalid("zero-size fragment sample while opening"));
                         }
                         self.total_bytes = u64::from(run.wire.count)
@@ -667,7 +681,9 @@ impl FragmentBuilder {
                         // One unit per sample: the first was charged above.
                         loop {
                             let value = run.wire.values(self.sample, defaults)?;
-                            if self.reject_zero_size && value.size == 0 {
+                            if self.sample_sizes == SampleSizePolicy::RequireNonempty
+                                && value.size == 0
+                            {
                                 return Err(Error::Invalid(
                                     "zero-size fragment sample while opening",
                                 ));

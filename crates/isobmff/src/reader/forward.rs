@@ -13,7 +13,7 @@ use super::{
     Output, Read, Reader, ReaderEvent, ReaderLimits, Reading, Track, fill_heads, take_earliest,
 };
 use crate::boxes::{BoxEvent, BoxHeader, BoxReader};
-use crate::fragment::Trex;
+use crate::fragment::{SampleSizePolicy, Trex};
 use crate::open::{MoofWalk, fragment_defaults};
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::Event as Neutral;
@@ -245,7 +245,7 @@ impl Forward {
                         |id| fragment_defaults(trex, id),
                         input.budget(),
                         limits.open.format,
-                        false,
+                        SampleSizePolicy::AllowEmpty,
                         work,
                     )? {
                         *root = Root::Next;

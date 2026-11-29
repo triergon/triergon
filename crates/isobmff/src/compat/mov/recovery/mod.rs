@@ -34,9 +34,14 @@ pub fn open_movie(
     input: &triergon_core::InputCursor,
     limits: crate::open::OpenLimits,
 ) -> Result<crate::open::MovieOpen> {
-    crate::open::MovieOpen::with_recovery(input, limits, |tkhd, mdhd, hdlr| {
-        RecoveryTrackHeader::parse(tkhd, mdhd, hdlr).map(RecoveryTrackHeader::into_source)
-    })
+    crate::open::MovieOpen::with_recovery(
+        input,
+        limits,
+        |tkhd, mdhd, hdlr| {
+            RecoveryTrackHeader::parse(tkhd, mdhd, hdlr).map(RecoveryTrackHeader::into_source)
+        },
+        crate::fragment::SampleSizePolicy::RequireNonempty,
+    )
 }
 
 /// Builds a [`RunRecoveryTable`] from an `stbl` box whose runs overrun its sample count, as

@@ -8,7 +8,9 @@ use crate::{
     Limits, Next,
     boxes::{BoxChildren, BoxEvent, BoxHeader, BoxReader, BoxView},
     fields,
-    fragment::{FragmentBuilder, FragmentContext, FragmentIndex, ImplicitBase, Trex},
+    fragment::{
+        FragmentBuilder, FragmentContext, FragmentIndex, ImplicitBase, SampleSizePolicy, Trex,
+    },
     movie::{EditList, MovieHeader, TrackHeader},
     payload::TerminalMdat,
     table::{SampleTable, SampleTableBuilder, TimingRunPolicy},
@@ -749,8 +751,7 @@ impl MoofWalk {
         })
     }
     /// One bounded step; `true` once the `moof` holds no further box. `defaults` gives a
-    /// track's `trex` by its `track_ID`. With `recovery` a zero-size sample is refused, as
-    /// the recovery opener does.
+    /// track's `trex` by its `track_ID`. `sample_sizes` controls zero-length samples.
     #[inline(always)]
     pub(crate) fn poll<T: FragmentTrack>(
         &mut self,
@@ -758,7 +759,7 @@ impl MoofWalk {
         defaults: impl FnOnce(u32) -> Result<Trex>,
         pool: &Budget,
         limits: Limits,
-        recovery: bool,
+        sample_sizes: SampleSizePolicy,
         w: &mut WorkBudget,
     ) -> Result<bool> {
         match &mut self.traf {
@@ -794,21 +795,17 @@ impl MoofWalk {
                         description_count: u32::try_from(t.table.descriptions().len())
                             .map_err(|_| Error::Overflow)?,
                     };
-                    let build = if recovery {
-                        FragmentBuilder::new_header_open
-                    } else {
-                        FragmentBuilder::new_with_inherited_decode_end
-                    };
                     let inherited = t.decode_end()?;
                     self.traf = TrafStage::Build {
                         track,
-                        builder: build(
+                        builder: FragmentBuilder::with_sample_size_policy(
                             raw.clone(),
                             defaults,
                             context,
                             pool.clone(),
                             limits,
                             inherited,
+                            sample_sizes,
                         )?,
                     };
                 }
@@ -866,7 +863,10 @@ enum TrafStage {
 enum OpenMode {
     Complete,
     Progressive,
-    Recovery(TrackHeaderReader),
+    Recovery {
+        read_header: TrackHeaderReader,
+        sample_sizes: SampleSizePolicy,
+    },
 }
 
 #[derive(Debug)]
@@ -966,8 +966,16 @@ impl MovieOpen {
         input: &InputCursor,
         limits: OpenLimits,
         read_header: TrackHeaderReader,
+        sample_sizes: SampleSizePolicy,
     ) -> Result<Self> {
-        Self::new_inner(input, limits, OpenMode::Recovery(read_header))
+        Self::new_inner(
+            input,
+            limits,
+            OpenMode::Recovery {
+                read_header,
+                sample_sizes,
+            },
+        )
     }
 
     fn new_inner(input: &InputCursor, limits: OpenLimits, mode: OpenMode) -> Result<Self> {
@@ -983,7 +991,7 @@ impl MovieOpen {
         let reader = box_reader(
             input,
             limits.metadata_bytes,
-            matches!(mode, OpenMode::Recovery(_)),
+            matches!(mode, OpenMode::Recovery { .. }),
         )?;
         Ok(Self {
             stage: OpenStage::Roots {
@@ -1128,7 +1136,7 @@ impl MovieOpen {
                                     *reader = box_reader(
                                         input,
                                         data.limits.metadata_bytes,
-                                        matches!(data.mode, OpenMode::Recovery(_)),
+                                        matches!(data.mode, OpenMode::Recovery { .. }),
                                     )?;
                                     Ok(OpenStep::Yield)
                                 }
@@ -1161,7 +1169,7 @@ impl MovieOpen {
                             limits: data.limits.format,
                             timing_policy: data.timing_policy,
                             recovery: match data.mode {
-                                OpenMode::Recovery(read) => Some(read),
+                                OpenMode::Recovery { read_header, .. } => Some(read_header),
                                 _ => None,
                             },
                         }
@@ -1189,7 +1197,10 @@ impl MovieOpen {
                             |id| fragment_defaults(trex, id),
                             &data.pool,
                             data.limits.format,
-                            matches!(data.mode, OpenMode::Recovery(_)),
+                            match data.mode {
+                                OpenMode::Recovery { sample_sizes, .. } => sample_sizes,
+                                _ => SampleSizePolicy::AllowEmpty,
+                            },
                             w,
                         )? {
                             *walk = None;
@@ -1222,7 +1233,7 @@ impl MovieOpen {
         let data = &mut self.data;
         Ok(Movie {
             read_scope: data.read_scope,
-            recovery: matches!(data.mode, OpenMode::Recovery(_)),
+            recovery: matches!(data.mode, OpenMode::Recovery { .. }),
             source: input.source(),
             generation: input.generation(),
             source_length: input.capabilities().length,
@@ -1251,7 +1262,7 @@ impl OpenData {
             &self.pool,
             self.limits,
             self.brand,
-            matches!(self.mode, OpenMode::Recovery(_)),
+            matches!(self.mode, OpenMode::Recovery { .. }),
         )
     }
 
@@ -1309,7 +1320,7 @@ impl OpenData {
                 "open MDAT startup needs front movie before media",
             ));
         }
-        let end = if matches!(self.mode, OpenMode::Recovery(_))
+        let end = if matches!(self.mode, OpenMode::Recovery { .. })
             && input.capabilities().random_access
             && self.moov.is_some()
         {
