@@ -98,7 +98,7 @@ struct AvcHeld {
 }
 
 /// The decoder's state between steps, besides its buffers.
-// Splitting AVC and HEVC progress adds up to 178 instructions per MPEG-2 caption workload.
+// Separate AVC and HEVC progress and held pictures add 119 source lines.
 #[derive(Clone, Copy, Debug)]
 struct Progress {
     avc: AvcState,
