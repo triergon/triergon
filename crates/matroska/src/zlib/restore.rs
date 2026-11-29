@@ -67,8 +67,6 @@ pub(crate) struct CopyJob {
     prefix: SharedBytes,
     input: SharedBytes,
     buffer: Option<BudgetVec<u8>>,
-    // Plain results at the same offsets cost up to 0.78321% more instructions on laced zlib.
-    result: Option<SharedBytes>,
     size: usize,
     at: usize,
     phase: CopyPhase,
@@ -93,7 +91,6 @@ impl CopyJob {
             prefix,
             input,
             buffer: Some(BudgetVec::new(pool)),
-            result: None,
             size,
             at: 0,
             phase: CopyPhase::Reserve,
@@ -107,15 +104,7 @@ impl CopyJob {
         loop {
             cancelled(cancel)?;
             match self.phase {
-                CopyPhase::Done => {
-                    // Returning bytes directly adds up to 0.85023% instructions on laced zlib.
-                    return Ok(ParseStep::Event(
-                        self.result
-                            .as_ref()
-                            .required("missing restored result")?
-                            .clone(),
-                    ));
-                }
+                CopyPhase::Done => return Ok(ParseStep::Finished),
                 CopyPhase::Reserve => {
                     if self.prefix.is_empty()
                         && self.size <= COPY_CHUNK_BYTES
@@ -127,10 +116,10 @@ impl CopyJob {
                         // Charge reserve, the copy and publication as in the
                         // resumable path. Each frame keeps its own exact span.
                         work.take(self.size as u64 + 2);
-                        self.result = Some(SharedBytes::from_core(bytes));
                         self.buffer = None;
                         self.phase = CopyPhase::Done;
-                        continue;
+                        cancelled(cancel)?;
+                        return Ok(ParseStep::Event(SharedBytes::from_core(bytes)));
                     }
                     if !work.try_charge(1) {
                         return Ok(ParseStep::Yield);
@@ -176,8 +165,9 @@ impl CopyJob {
                     // owned empty allocation; pure empty zlib is separate below.
                     match buffer.freeze() {
                         Ok(bytes) => {
-                            self.result = Some(SharedBytes::from_core(bytes));
                             self.phase = CopyPhase::Done;
+                            cancelled(cancel)?;
+                            return Ok(ParseStep::Event(SharedBytes::from_core(bytes)));
                         }
                         Err(error) => {
                             self.buffer = Some(error.value);
@@ -215,8 +205,6 @@ struct StoredJob {
     b: u32,
     phase: StoredPhase,
     copy: Option<CopyJob>,
-    // Plain results at the same offsets cost up to 0.78321% more instructions on laced zlib.
-    result: Option<SharedBytes>,
     borrow: bool,
 }
 impl StoredJob {
@@ -232,7 +220,6 @@ impl StoredJob {
             b: 0,
             phase: StoredPhase::Layout,
             copy: None,
-            result: None,
             borrow,
         }
     }
@@ -287,14 +274,15 @@ impl StoredJob {
                             return Err(Error::Invalid("Adler-32 mismatch"));
                         }
                         if self.borrow {
-                            self.result = Some(self.source.slice(self.range.clone())?);
+                            let bytes = self.source.slice(self.range.clone())?;
                             self.phase = StoredPhase::Done;
-                            continue;
+                            cancelled(cancel)?;
+                            return Ok(ParseStep::Event(bytes));
                         }
                         if self.range.is_empty() {
-                            self.result = Some(SharedBytes::default());
                             self.phase = StoredPhase::Done;
-                            continue;
+                            cancelled(cancel)?;
+                            return Ok(ParseStep::Event(SharedBytes::default()));
                         }
                         self.copy = Some(CopyJob::new(
                             SharedBytes::default(),
@@ -321,22 +309,15 @@ impl StoredJob {
                         .step(work, cancel)?
                     {
                         ParseStep::Event(bytes) => {
-                            self.result = Some(bytes);
                             self.copy = None;
                             self.phase = StoredPhase::Done;
+                            cancelled(cancel)?;
+                            return Ok(ParseStep::Event(bytes));
                         }
                         other => return Ok(other),
                     }
                 }
-                StoredPhase::Done => {
-                    // Returning bytes directly adds up to 0.85023% instructions on laced zlib.
-                    return Ok(ParseStep::Event(
-                        self.result
-                            .as_ref()
-                            .required("missing stored result")?
-                            .clone(),
-                    ));
-                }
+                StoredPhase::Done => return Ok(ParseStep::Finished),
             }
         }
     }
@@ -493,8 +474,8 @@ impl RestoreJob {
 }
 
 crate::storage::usage::storage!(RestorePlan, |s| [s.decoder]);
-crate::storage::usage::storage!(CopyJob, |s| [s.prefix, s.input, s.buffer, s.result]);
-crate::storage::usage::storage!(StoredJob, |s| [s.source, s.copy, s.result]);
+crate::storage::usage::storage!(CopyJob, |s| [s.prefix, s.input, s.buffer]);
+crate::storage::usage::storage!(StoredJob, |s| [s.source, s.copy]);
 crate::storage::usage::storage!(RestoreJob, |s| [s.current, s.plan, s.job]);
 // The allocation itself and every source/output/growth/result owner inside the
 // live inflater are separate terms in the deduplicated pressure walk.
