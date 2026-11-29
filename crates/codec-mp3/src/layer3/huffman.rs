@@ -145,40 +145,24 @@ const PAIR_TABLES: [&CodeTable; 15] = [
 /// The code table (an index into [`PAIR_TABLES`]) and `linbits` of each `table_select`.
 /// Selection 0 codes nothing; 4 and 14 are not used by the specification and are
 /// decoded as 0 too.
-const SELECTIONS: [Option<(usize, u32)>; 32] = [
-    None,
-    Some((0, 0)),
-    Some((1, 0)),
-    Some((2, 0)),
-    None,
-    Some((3, 0)),
-    Some((4, 0)),
-    Some((5, 0)),
-    Some((6, 0)),
-    Some((7, 0)),
-    Some((8, 0)),
-    Some((9, 0)),
-    Some((10, 0)),
-    Some((11, 0)),
-    None,
-    Some((12, 0)),
-    Some((13, 1)),
-    Some((13, 2)),
-    Some((13, 3)),
-    Some((13, 4)),
-    Some((13, 6)),
-    Some((13, 8)),
-    Some((13, 10)),
-    Some((13, 13)),
-    Some((14, 4)),
-    Some((14, 5)),
-    Some((14, 6)),
-    Some((14, 7)),
-    Some((14, 8)),
-    Some((14, 9)),
-    Some((14, 11)),
-    Some((14, 13)),
-];
+const SELECTIONS: [Option<(usize, u32)>; 32] = {
+    const LINBITS16: [u32; 8] = [1, 2, 3, 4, 6, 8, 10, 13];
+    const LINBITS24: [u32; 8] = [4, 5, 6, 7, 8, 9, 11, 13];
+    let mut table = [None; 32];
+    let mut select = 0;
+    while select < table.len() {
+        table[select] = match select {
+            0 | 4 | 14 => None,
+            1..=3 => Some((select - 1, 0)),
+            5..=13 => Some((select - 2, 0)),
+            15 => Some((12, 0)),
+            16..=23 => Some((13, LINBITS16[select - 16])),
+            _ => Some((14, LINBITS24[select - 24])),
+        };
+        select += 1;
+    }
+    table
+};
 
 #[derive(Debug)]
 struct Codebooks {
