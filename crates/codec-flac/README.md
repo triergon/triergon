@@ -73,7 +73,8 @@ channel counts that change between frames.
   configuration replaces it when the first such comment names exactly as many of the
   18 WAVEFORMATEXTENSIBLE speakers as STREAMINFO has channels. The parser accepts
   decimal and leading-zero octal as well as the hexadecimal form in RFC 9639 section
-  8.6.2. A frame with another channel count uses the default layout of its count.
+  8.6.2. It also accepts an optional sign and stops at the first non-digit. A frame
+  with another channel count uses the default layout of its count.
 - An empty configuration decodes a stream picked up at a frame header (no STREAMINFO):
   each frame then supplies its own sample rate, and its sample size or the first
   frame's.
@@ -82,8 +83,9 @@ channel counts that change between frames.
 - Storage: the channel buffers, the float output and the integer frames
   (`Decoder::integer_frame`) are charged to the decoder's `Budget` as they grow, and a
   refusal is `DecodeError::Budget`. The default `Limits::live_storage_bytes`, 7 MiB,
-  holds the largest frame RFC 9639 allows (65536 samples of 8 channels, 2 MiB) in both
-  outputs with the channel buffers of 32-bit stereo and a buffer's copy while it grows;
+  holds the largest frame RFC 9639 allows (65,535 samples across each of 8 channels,
+  about 2 MiB per output) in both outputs, with the 32-bit stereo channel buffers and
+  a buffer's copy while it grows;
   `with_limits` and `new_in` set another limit or a shared pool.
 
 ## Conformance
@@ -104,9 +106,6 @@ layout. Results are in [docs/status.md](../../docs/status.md).
 
 Where the output differs from FFmpeg's:
 
-- Channel masks accept the `0x` hexadecimal spelling in RFC 9639 section 8.6.2
-  and also accept decimal and octal values, an optional sign, and a numeric
-  prefix followed by other text.
 - FFmpeg drops the channel mask of a stream whose channel count changes within the
   frames its demuxer probes (it labels even the first frames with the default layout);
   this decoder keeps the mask for every frame with STREAMINFO's channel count.
