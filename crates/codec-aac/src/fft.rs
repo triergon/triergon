@@ -97,12 +97,6 @@ impl Fft {
         }
     }
 
-    /// Position of input sample `i` for `run_permuted` (bit reversal).
-    #[inline(always)]
-    pub(crate) fn perm(&self, i: usize) -> usize {
-        self.bitrev[i] as usize
-    }
-
     #[cfg(test)]
     pub(crate) fn run(&self, re: &mut [f32], im: &mut [f32]) {
         for (i, &j) in self.bitrev.iter().enumerate() {
@@ -192,8 +186,6 @@ struct DctKernel {
     fft: Fft,
     /// pre-twiddle exp(-i pi (n + 1/4) / m) * scale
     pre: [Vec<f32>; 2],
-    /// source index n of FFT position j (bit reversal)
-    src: Vec<u16>,
     /// post-twiddle exp(-i pi k / m)
     post: [Vec<f32>; 2],
     /// pre-twiddled input, natural order
@@ -210,10 +202,6 @@ impl Dct4 {
         let m = 2 * h;
         let pi = std::f64::consts::PI;
         let fft = Fft::new(order);
-        let mut src = vec![0u16; h];
-        for n in 0..h {
-            src[fft.perm(n)] = n as u16;
-        }
         let tw = |f: fn(f64) -> f64, off: f64, s: f64| {
             (0..h)
                 .map(|n| (f(-pi * (n as f64 + off) / m as f64) * s) as f32)
@@ -227,7 +215,6 @@ impl Dct4 {
                 m,
                 fft,
                 pre,
-                src,
                 post,
                 tr: z.clone(),
                 ti: z.clone(),
@@ -272,7 +259,8 @@ impl DctKernel {
         for ((r4, i4), s4) in re
             .chunks_exact_mut(4)
             .zip(im.chunks_exact_mut(4))
-            .zip(self.src.chunks_exact(4))
+            // Bit reversal is its own inverse, so the FFT order also gives the gather.
+            .zip(self.fft.bitrev.chunks_exact(4))
         {
             let g = |k: usize| s4[k] as usize;
             let (or, oi) = bfly4(
