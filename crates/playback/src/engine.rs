@@ -141,23 +141,22 @@ impl Engine {
     /// bytes. Fails with `Unsupported` for a front demux plan, which
     /// [`compat::mov::open_front`](crate::compat::mov::open_front) plays.
     pub fn mp4(input: InputCursor, plan: PreparedMp4, maximum_packet: usize) -> Result<Self> {
-        let engine = Mp4Engine::new(input, plan, maximum_packet)?;
-        if engine.plan.demux_front {
+        if plan.demux_front {
             return Err(Error::Unsupported(
                 "front demux plan requires progressive source completion",
             ));
         }
-        if engine.plan.terminal_mdat.is_some() {
+        if plan.terminal_mdat.is_some() {
             return Err(Error::Unsupported(
                 "open terminal MDAT needs progressive source completion",
             ));
         }
-        if engine.plan.forward_regular_extents.is_some() {
+        if plan.forward_regular_extents.is_some() {
             return Err(Error::Unsupported(
                 "forward regular MDAT needs progressive source completion",
             ));
         }
-        Ok(Self::Mp4(engine))
+        Mp4Engine::new(input, plan, maximum_packet).map(Self::Mp4)
     }
     /// As [`Self::mp4`], continuing through later `moof` and `mdat` pairs within
     /// `limits`. Fails with `Unsupported` for a front demux plan.
