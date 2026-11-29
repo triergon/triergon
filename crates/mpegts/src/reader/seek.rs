@@ -263,8 +263,8 @@ fn poll_probe(
 /// An entry whose complete envelope still needs validation.
 enum ProbeCheck {
     Complete,
-    Xll(dts_hd::Header),
-    Latm(latm::Probe),
+    Xll(dts_hd::XllEntryProbe),
+    Latm(latm::EntryProbe),
 }
 
 #[derive(Clone, Copy)]
@@ -334,7 +334,7 @@ fn packet_probe(packet: Packet, check_latm: impl FnOnce(Time) -> bool) -> Result
             // An unindexed scan still observes clocks and delivers the suffix.
             // An envelope after its target cannot supply a landing.
             if time.is_some_and(check_latm)
-                && let Some(probe) = latm::Probe::new(frame.multiplex_element())
+                && let Some(probe) = latm::EntryProbe::new(frame.multiplex_element())
             {
                 check = ProbeCheck::Latm(probe);
             }
