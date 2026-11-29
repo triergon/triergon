@@ -453,7 +453,7 @@ impl<F: Format> Reader<F> {
 
     fn prelude(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Next> {
         let mut at_end = false;
-        loop {
+        self.phase = loop {
             match self.format.prelude(self.input.view(), at_end)? {
                 Prelude::Need(len) => match self.need(len, work, cancel)? {
                     Flow::Wait(wait) => return Ok(Flow::Wait(wait)),
@@ -461,27 +461,23 @@ impl<F: Format> Reader<F> {
                     Flow::Ready(false) if at_end => return Err(Error::Truncated),
                     Flow::Ready(false) => at_end = true,
                 },
-                Prelude::Skip(len) => {
-                    self.phase = Phase::Discard {
-                        left: len,
+                Prelude::Skip(left) => {
+                    break Phase::Discard {
+                        left,
                         then: Then::Prelude,
                     };
-                    return Ok(Flow::Ready(None));
                 }
                 Prelude::Keep(len) => {
                     let phase = self.keep(len, Owner::Format, Then::Prelude)?;
                     if matches!(phase, Phase::Discard { .. }) {
                         self.format.omit()?;
                     }
-                    self.phase = phase;
-                    return Ok(Flow::Ready(None));
+                    break phase;
                 }
-                Prelude::Done => {
-                    self.phase = Phase::Sync { at: 0, scanned: 0 };
-                    return Ok(Flow::Ready(None));
-                }
+                Prelude::Done => break Phase::Sync { at: 0, scanned: 0 },
             }
-        }
+        };
+        Ok(Flow::Ready(None))
     }
 
     fn discard(
@@ -819,6 +815,7 @@ impl<F: Format> Reader<F> {
         }
         let offset = self.input.position();
         let mut start = offset;
+        let mut phase = Phase::Frame(Cut::found(header));
         if let Some(len) = self.format.inspect_first(&header) {
             if let Flow::Wait(wait) = self.need(len, work, cancel)? {
                 return Ok(Flow::Wait(wait));
@@ -828,16 +825,13 @@ impl<F: Format> Reader<F> {
             let length = self.input.capabilities().length;
             if self.format.describes(frame, &header, offset, length) {
                 start += len as u64;
-                self.phase = Phase::Discard {
+                phase = Phase::Discard {
                     left: len as u64,
                     then: Then::Frame(0),
                 };
-            } else {
-                self.phase = Phase::Frame(Cut::found(header));
             }
-        } else {
-            self.phase = Phase::Frame(Cut::found(header));
         }
+        self.phase = phase;
         self.audio_start = Some(start);
         self.announce = false;
         if let (Some((track, _)), Some(duration)) = (self.opened.as_mut(), self.format.duration()) {
