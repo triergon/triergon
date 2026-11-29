@@ -616,7 +616,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         match op {
             Op::RRCurveTo | Op::RCurveLine => {
                 while i + 6 <= n {
-                    self.curve_by(pen, args.six(i)?)?;
+                    self.curve_by(pen, args.group(i)?)?;
                     i += 6;
                 }
                 if op == Op::RCurveLine {
@@ -629,7 +629,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                     i += 2;
                 }
                 while i < n {
-                    self.curve_by(pen, args.six(i)?)?;
+                    self.curve_by(pen, args.group(i)?)?;
                     i += 6;
                 }
             }
@@ -644,11 +644,11 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                     } else {
                         ZERO
                     };
-                    let a = args.four(i)?;
+                    let [a, b, c, d] = args.group(i)?;
                     let d = if op == Op::VVCurveTo {
-                        [extra, a[0], a[1], a[2], ZERO, a[3]]
+                        [extra, a, b, c, ZERO, d]
                     } else {
-                        [a[0], extra, a[1], a[2], a[3], ZERO]
+                        [a, extra, b, c, d, ZERO]
                     };
                     self.curve_by(pen, d)?;
                     i += 4;
@@ -661,7 +661,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                 i = n - count;
                 let mut horizontal = op == Op::HVCurveTo;
                 while i < count {
-                    let a = args.four(i)?;
+                    let [a, b, c, d] = args.group(i)?;
                     let last = if count - i == 5 {
                         i += 1;
                         args.get(i + 3)?
@@ -669,9 +669,9 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                         ZERO
                     };
                     let d = if horizontal {
-                        [a[0], ZERO, a[1], a[2], last, a[3]]
+                        [a, ZERO, b, c, last, d]
                     } else {
-                        [ZERO, a[0], a[1], a[2], a[3], last]
+                        [ZERO, a, b, c, d, last]
                     };
                     self.curve_by(pen, d)?;
                     horizontal = !horizontal;
@@ -895,18 +895,12 @@ impl Operands<'_> {
             .ok_or(Error::Invalid("CFF path operator without enough operands"))
     }
 
-    fn four(self, i: usize) -> Result<[Number; 4]> {
-        Ok([
-            self.get(i)?,
-            self.get(i + 1)?,
-            self.get(i + 2)?,
-            self.get(i + 3)?,
-        ])
-    }
-
-    fn six(self, i: usize) -> Result<[Number; 6]> {
-        let [a, b, c, d] = self.four(i)?;
-        Ok([a, b, c, d, self.get(i + 4)?, self.get(i + 5)?])
+    fn group<const N: usize>(self, i: usize) -> Result<[Number; N]> {
+        self.0
+            .get(i..)
+            .and_then(<[Number]>::first_chunk)
+            .copied()
+            .ok_or(Error::Invalid("CFF path operator without enough operands"))
     }
 }
 
