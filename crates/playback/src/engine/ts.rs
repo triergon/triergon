@@ -14,7 +14,7 @@ use crate::event::TsEvent;
 use crate::{MAXIMUM_TRACKS, Result, SeekIntent, TrackKey};
 use std::{num::NonZeroU16, sync::atomic::AtomicBool};
 use triergon_core::source::SourceReply;
-use triergon_core::{BudgetVec, Error, InputCursor, Step, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Error, InputCursor, Step, WorkBudget};
 use triergon_mpegts::stream::{FeedContinuation, FeedItem, TraceEvent, TransportStream};
 use triergon_mpegts::{
     self as ts,
@@ -243,6 +243,11 @@ const _: () = assert!(size_of::<TsEngine>() <= 5_440);
 #[cfg(all(target_arch = "arm", target_os = "linux"))]
 const _: () = assert!(size_of::<TsEngine>() <= 4_104);
 
+enum Admission<'a> {
+    Selected(&'a [PidSelection]),
+    Discover(Delivery),
+}
+
 impl TsEngine {
     fn program_id(&self) -> Result<u16> {
         self.program
@@ -311,9 +316,17 @@ impl TsEngine {
         policy: SourceTimePolicy,
         namespace: DescriptorNamespace,
         stream: SourceStream,
+        admission: Admission<'_>,
     ) -> Result<Self> {
         let pool = input.budget().clone();
         let program = stream.selected_program().map(Program::new).transpose()?;
+        let (delivery, pes_tracks) = match admission {
+            Admission::Selected(tracks) => (
+                Delivery::Program,
+                Self::selected_tracks(input.budget(), tracks)?,
+            ),
+            Admission::Discover(delivery) => (delivery, PesTracks::Inline(None)),
+        };
         Ok(Self {
             binding: Binding::Unbound,
             stream,
@@ -326,14 +339,14 @@ impl TsEngine {
             facts: BudgetVec::new(&pool),
             pending: None,
             life: Life::Reading,
-            pes_tracks: PesTracks::Inline(None),
+            pes_tracks,
             pes_active: None,
             pes_adopting: 0,
             pes_pending: None,
             event_ordinal: 0,
             suppressed_events: 0,
             pes_updates_from: None,
-            delivery: Delivery::Program,
+            delivery,
             entities: Entities::One,
         })
     }
@@ -344,21 +357,7 @@ impl TsEngine {
         format: ts::PacketFormat,
         options: crate::ProgramOptions,
     ) -> Result<Self> {
-        let stream = TransportStream::new_with_namespace(
-            input.budget().clone(),
-            format,
-            options.limits,
-            options.program,
-            options.namespace,
-        )?;
-        Self::from_stream(
-            input,
-            format,
-            options.limits,
-            options.clock,
-            options.namespace,
-            SourceStream::Literal(stream),
-        )
+        Self::open_program(input, format, options, &[])
     }
 
     /// The source events of `program` and the demux PES of the selected
@@ -383,38 +382,60 @@ impl TsEngine {
                 "selected PES PID must be between 1 and 8190",
             ));
         }
-        let engine = Self::program(input, format, options)?;
-        let pes_tracks = if let [selection] = selections {
-            PesTracks::Inline(Some(PesTrack::new(*selection)))
-        } else {
-            let mut tracks = BudgetVec::new(engine.input.budget());
-            tracks.try_reserve_exact(selections.len())?;
-            for selection in selections {
-                tracks
-                    .try_push(PesTrack::new(*selection))
-                    .map_err(|e| e.error)?;
-            }
-            tracks.as_mut_slice().sort_unstable_by_key(PesTrack::pid);
-            if tracks
-                .as_slice()
-                .windows(2)
-                .any(|pair| pair[0].pid() == pair[1].pid())
-            {
-                return Err(Error::Invalid("duplicate PID in PES program selection"));
-            }
-            PesTracks::Multiple(tracks)
-        };
-        Ok(Self {
-            pes_tracks,
-            ..engine
-        })
+        Self::open_program(input, format, options, selections)
     }
 
-    /// The engine of a [`ProgressiveFeed`](crate::pes_feed::ProgressiveFeed), built
-    /// straight into it: [`Self::segment`] and a move into the feed doubled the
-    /// engine-sized temporaries of its caller (+0.66% of the instructions of a short
-    /// compact feed). Out of line, as `segment` is: inlined into the progressive
-    /// worker's operation it cost the reordered progressive input +0.074%.
+    fn open_program(
+        input: InputCursor,
+        format: ts::PacketFormat,
+        options: crate::ProgramOptions,
+        selections: &[PidSelection],
+    ) -> Result<Self> {
+        let stream = TransportStream::new_with_namespace(
+            input.budget().clone(),
+            format,
+            options.limits,
+            options.program,
+            options.namespace,
+        )?;
+        Self::from_stream(
+            input,
+            format,
+            options.limits,
+            options.clock,
+            options.namespace,
+            SourceStream::Literal(stream),
+            Admission::Selected(selections),
+        )
+    }
+
+    fn selected_tracks(pool: &Budget, selections: &[PidSelection]) -> Result<PesTracks> {
+        match selections {
+            [] => Ok(PesTracks::Inline(None)),
+            [selection] => Ok(PesTracks::Inline(Some(PesTrack::new(*selection)))),
+            _ => {
+                let mut tracks = BudgetVec::new(pool);
+                tracks.try_reserve_exact(selections.len())?;
+                for selection in selections {
+                    tracks
+                        .try_push(PesTrack::new(*selection))
+                        .map_err(|e| e.error)?;
+                }
+                tracks.as_mut_slice().sort_unstable_by_key(PesTrack::pid);
+                if tracks
+                    .as_slice()
+                    .windows(2)
+                    .any(|pair| pair[0].pid() == pair[1].pid())
+                {
+                    return Err(Error::Invalid("duplicate PID in PES program selection"));
+                }
+                Ok(PesTracks::Multiple(tracks))
+            }
+        }
+    }
+
+    /// The engine of a [`ProgressiveFeed`](crate::pes_feed::ProgressiveFeed).
+    // Inlining this opener raises the reordered progressive input by 0.074%.
     #[inline(never)]
     pub(crate) fn progressive(
         input: InputCursor,
@@ -422,18 +443,16 @@ impl TsEngine {
     ) -> Result<crate::pes_feed::ProgressiveFeed> {
         let namespace = DescriptorNamespace::Unspecified;
         let stream = TransportFeed::progressive(input.budget().clone(), limits, namespace)?;
-        let engine = Self::from_stream(
+        Self::from_stream(
             input,
             ts::PacketFormat::Ts188,
             limits,
             SourceTimePolicy::Unanchored,
             namespace,
             SourceStream::Feed(stream),
-        )?;
-        Ok(crate::pes_feed::Feed(Self {
-            delivery: Delivery::Progressive,
-            ..engine
-        }))
+            Admission::Discover(Delivery::Progressive),
+        )
+        .map(crate::pes_feed::Feed)
     }
 
     /// Opens an independent segment, discovering the tracks for its delivery mode.
@@ -454,18 +473,15 @@ impl TsEngine {
                 budget, limits, namespace,
             )?)
         };
-        let engine = Self::from_stream(
+        Self::from_stream(
             input,
             ts::PacketFormat::Ts188,
             limits,
             policy,
             namespace,
             stream,
-        )?;
-        Ok(Self {
-            delivery: discovery,
-            ..engine
-        })
+            Admission::Discover(discovery),
+        )
     }
 
     /// Hands a source reply to the input; true when it was accepted.
