@@ -600,6 +600,31 @@ impl Machine<'_> {
         }
     }
 
+    fn set_axis_vectors(&mut self, op: u8) {
+        let vector = if op & 1 == 0 { Vector::Y } else { Vector::X };
+        // SVTCA sets both vectors, SPVTCA projection, and SFVTCA freedom.
+        if op < 0x04 {
+            self.set_vector(true, vector);
+        }
+        if !(0x02..0x04).contains(&op) {
+            self.set_vector(false, vector);
+        }
+    }
+
+    fn set_line_vectors(&mut self, op: u8) {
+        let Some(line) = self.pop_line() else {
+            return;
+        };
+        let perpendicular = op & 1 != 0;
+        let vector = self.line_vector(line, perpendicular, false);
+        if op >= 0x86 {
+            self.state.dual = Some(self.line_vector(line, perpendicular, true));
+            self.state.projection = vector;
+        } else {
+            self.set_vector(op < 0x08, vector);
+        }
+    }
+
     /// The two points of a line, as SPVTL, SFVTL and SDPVTL pop them: the
     /// first in the zone zp2 points to, the second in zp1's (OpenType, "The
     /// TrueType Instruction Set").
@@ -681,29 +706,8 @@ impl Machine<'_> {
 
     fn instruction(&mut self, op: u8) -> Run {
         match op {
-            0x00..=0x05 => {
-                let v = if op & 1 == 0 { Vector::Y } else { Vector::X };
-                // SVTCA sets both vectors, SPVTCA the projection vector and
-                // SFVTCA the freedom vector.
-                if op < 0x04 {
-                    self.set_vector(true, v);
-                }
-                if !(0x02..0x04).contains(&op) {
-                    self.set_vector(false, v);
-                }
-            }
-            0x06..=0x09 => {
-                if let Some(line) = self.pop_line() {
-                    let v = self.line_vector(line, op & 1 == 1, false);
-                    self.set_vector(op < 0x08, v);
-                }
-            }
-            0x86 | 0x87 => {
-                if let Some(line) = self.pop_line() {
-                    self.state.dual = Some(self.line_vector(line, op & 1 == 1, true));
-                    self.state.projection = self.line_vector(line, op & 1 == 1, false);
-                }
-            }
+            0x00..=0x05 => self.set_axis_vectors(op),
+            0x06..=0x09 | 0x86 | 0x87 => self.set_line_vectors(op),
             0x0A | 0x0B => {
                 if let Some(v) = self.stack_vector() {
                     self.set_vector(op == 0x0A, v);
