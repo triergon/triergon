@@ -91,7 +91,7 @@ fn run_case(index: usize) {
                     result = session.take_output();
                 }
                 Status::End => break,
-                other => panic!("{} {other:?}", case.id),
+                other @ Status::NeedInput => panic!("{} {other:?}", case.id),
             }
         }
         let result = result.expect("bounded complete source must publish");

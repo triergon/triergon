@@ -294,7 +294,7 @@ impl<C: Coding> Decode<C> {
         let captions = self.captions.mark();
         let result = step(self);
         let exhausted = std::mem::take(&mut self.leaving_full);
-        let result = result.and_then(|()| {
+        let result = result.and({
             if exhausted {
                 Err(Error::Internal("caption picture reservation exhausted"))
             } else {

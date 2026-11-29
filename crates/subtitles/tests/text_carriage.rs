@@ -276,7 +276,7 @@ fn run_case(index: usize) {
                     assert!(held.is_some());
                 }
                 Status::End => break,
-                other => panic!("{} unexpected {other:?}", case.id),
+                other @ Status::NeedInput => panic!("{} unexpected {other:?}", case.id),
             }
         }
         let held = held.expect("bounded parser must publish a complete outcome");

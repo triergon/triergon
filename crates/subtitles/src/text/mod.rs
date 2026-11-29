@@ -148,6 +148,10 @@ pub struct Packet<M> {
 
 /// How a packet's reading ended.
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "The receiver returns its packet or cue without another allocation."
+)]
 pub enum PacketOutcome<M> {
     /// The decoded cue and the supplied metadata.
     Cue {
