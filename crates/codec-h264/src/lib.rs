@@ -197,29 +197,32 @@ impl LevelScale {
         } else {
             (sps.scaling4, sps.scaling8)
         };
-        for i in 0..6 {
-            let mut ws = [0i32; 16];
-            for k in 0..16 {
-                ws[ZIGZAG4[k] as usize] = s4[i][k] as i32;
-            }
-            for m in 0..6 {
-                for p in 0..16 {
-                    self.ls4[i][m][p] = ws[p] * norm_adjust4(m, p / 4, p % 4);
-                }
-            }
+        for (out, list) in self.ls4.iter_mut().zip(&s4) {
+            level_scale::<16, 4>(list, &ZIGZAG4, norm_adjust4, out);
         }
-        for i in 0..2 {
-            let mut ws = [0i32; 64];
-            for k in 0..64 {
-                ws[ZIGZAG8[k] as usize] = s8[i][k] as i32;
-            }
-            for m in 0..6 {
-                for p in 0..64 {
-                    self.ls8[i][m][p] = ws[p] * norm_adjust8(m, p / 8, p % 8);
-                }
-            }
+        for (out, list) in self.ls8.iter_mut().zip(&s8) {
+            level_scale::<64, 8>(list, &ZIGZAG8, norm_adjust8, out);
         }
         self.source = Some(source);
+    }
+}
+
+/// LevelScale4x4 or LevelScale8x8 (8-315, 8-316) of the `SIDE`×`SIDE` scaling list `list`,
+/// given in zig-zag order, for each qP % 6, in raster order.
+fn level_scale<const N: usize, const SIDE: usize>(
+    list: &[u8; N],
+    scan: &[u8; N],
+    norm_adjust: fn(usize, usize, usize) -> i32,
+    out: &mut [[i32; N]; 6],
+) {
+    let mut weights = [0i32; N];
+    for (&raster, &weight) in scan.iter().zip(list) {
+        weights[usize::from(raster)] = i32::from(weight);
+    }
+    for (m, row) in out.iter_mut().enumerate() {
+        for (p, scale) in row.iter_mut().enumerate() {
+            *scale = weights[p] * norm_adjust(m, p / SIDE, p % SIDE);
+        }
     }
 }
 
@@ -481,32 +484,27 @@ impl Decoder {
             nal::PARTITION_A..=nal::PARTITION_C => Err(DecodeError::Unsupported(
                 "data partitioning (Extended profile)",
             )),
-            avc::SPS => {
+            avc::SPS | avc::PPS => {
                 self.finish_picture();
                 let len = unescape(&nal[1..], &mut self.rbsp)?;
                 let mut r = BitReader::with_end(&self.rbsp, len * 8);
-                let sps = ps::parse_sps(&mut r)?;
-                let id = sps.id as usize;
+                // A replaced parameter set no longer supplies the cached level scales.
+                let replaced = if h.nal_unit_type == avc::SPS {
+                    let sps = ps::parse_sps(&mut r)?;
+                    let id = sps.id;
+                    self.spss[id as usize] = Some(Arc::new(sps));
+                    ScaleSource::Sequence(id)
+                } else {
+                    let pps = ps::parse_pps(&mut r, &self.spss)?;
+                    let id = pps.id;
+                    self.ppss[id as usize] = Some(Arc::new(pps));
+                    ScaleSource::Picture(id)
+                };
                 if let Some(scale) = &mut self.level_scale
-                    && scale.source == Some(ScaleSource::Sequence(sps.id))
+                    && scale.source == Some(replaced)
                 {
                     scale.source = None;
                 }
-                self.spss[id] = Some(Arc::new(sps));
-                Ok(())
-            }
-            avc::PPS => {
-                self.finish_picture();
-                let len = unescape(&nal[1..], &mut self.rbsp)?;
-                let mut r = BitReader::with_end(&self.rbsp, len * 8);
-                let pps = ps::parse_pps(&mut r, &self.spss)?;
-                let id = pps.id as usize;
-                if let Some(scale) = &mut self.level_scale
-                    && scale.source == Some(ScaleSource::Picture(pps.id))
-                {
-                    scale.source = None;
-                }
-                self.ppss[id] = Some(Arc::new(pps));
                 Ok(())
             }
             // SEI, access unit delimiter, end of sequence, end of stream: a picture boundary.
@@ -987,12 +985,12 @@ impl Decoder {
         } else {
             None
         };
-        let slice_num = pic.slices.len() as u16;
-        if slice_num >= 0xFFFE {
-            return Err(DecodeError::Policy("too many slices"));
-        }
-        let slice_tag =
-            NonZeroU16::new(slice_num + 1).ok_or(DecodeError::Policy("too many slices"))?;
+        // Tags 1 to 0xFFFE: at most 65,534 slices per picture.
+        let slice_tag = u16::try_from(pic.slices.len() + 1)
+            .ok()
+            .filter(|&tag| tag < 0xFFFF)
+            .and_then(NonZeroU16::new)
+            .ok_or(DecodeError::Policy("too many slices"))?;
         pic.slices
             .try_push(SliceDbk {
                 disable_idc: u32::from(sh.disable_deblocking_filter_idc),
