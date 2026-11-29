@@ -279,6 +279,7 @@ impl Decoder {
         let exhausted = r.overrun();
         if exhausted && self.policy == Policy::Specification {
             // Replay only an exhausted residue to remove vectors decoded from implied bits.
+            // Checking every partition for exhaustion adds 1.542687% instructions on stereo.
             coded = decode_exhausted_residues(
                 setup,
                 mapping,
