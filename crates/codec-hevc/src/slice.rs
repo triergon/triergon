@@ -120,12 +120,12 @@ pub(crate) fn peek_pps_id(rbsp: &[u8], nal_unit_type: u8) -> Result<(bool, u8)> 
 
 fn parse_pwt(r: &mut BitCursor<'_>, sh: &SliceHeader) -> Result<PredWeightTable> {
     let luma_log2_denom = r.ue_max(7, "luma_log2_weight_denom")?;
-    let dc = r.se()?;
-    let chroma_log2_denom = luma_log2_denom as i32 + dc;
-    if !(0..=7).contains(&chroma_log2_denom) {
-        return Err(DecodeError::Invalid("ChromaLog2WeightDenom"));
-    }
-    let chroma_log2_denom = chroma_log2_denom as u32;
+    let chroma_log2_denom = offset_within(
+        luma_log2_denom as i32,
+        r.se()?,
+        0..=7,
+        "ChromaLog2WeightDenom",
+    )? as u32;
     let mut t = PredWeightTable {
         luma_log2_denom,
         chroma_log2_denom,
@@ -296,12 +296,8 @@ pub(crate) fn parse_slice_header(
         if sh.slice_type != SliceType::I {
             parse_inter_slice(&mut r, pps, &mut sh)?;
         }
-        let qd = r.se()?;
-        sh.slice_qp = pps.init_qp + qd;
         let bd_off = 6 * (sps.bit_depth_luma as i32 - 8);
-        if sh.slice_qp < -bd_off || sh.slice_qp > 51 {
-            return Err(DecodeError::Invalid("SliceQpY"));
-        }
+        sh.slice_qp = offset_within(pps.init_qp, r.se()?, -bd_off..=51, "SliceQpY")?;
         if pps.slice_chroma_qp_offsets_present {
             sh.cb_qp_offset = r.se_range(-12, 12, "slice_cb_qp_offset")?;
             sh.cr_qp_offset = r.se_range(-12, 12, "slice_cr_qp_offset")?;
@@ -463,4 +459,38 @@ fn parse_inter_slice(r: &mut BitCursor<'_>, pps: &Pps, sh: &mut SliceHeader) -> 
     let five_minus = r.ue_max(4, "five_minus_max_num_merge_cand")?;
     sh.max_num_merge_cand = 5 - five_minus;
     Ok(())
+}
+
+/// `base + delta` when it lies in `range`. The delta is any se(v) value, so the sum is
+/// checked before it is formed.
+fn offset_within(
+    base: i32,
+    delta: i32,
+    range: core::ops::RangeInclusive<i32>,
+    what: &'static str,
+) -> Result<i32> {
+    base.checked_add(delta)
+        .filter(|value| range.contains(value))
+        .ok_or(DecodeError::Invalid(what))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_deltas_must_fit_before_they_are_added() {
+        assert_eq!(offset_within(7, -7, 0..=7, "d"), Ok(0));
+        assert_eq!(offset_within(26, 25, -12..=51, "q"), Ok(51));
+        for delta in [i32::MAX, i32::MIN] {
+            assert_eq!(
+                offset_within(7, delta, 0..=7, "ChromaLog2WeightDenom"),
+                Err(DecodeError::Invalid("ChromaLog2WeightDenom"))
+            );
+            assert_eq!(
+                offset_within(-12, delta, -12..=51, "SliceQpY"),
+                Err(DecodeError::Invalid("SliceQpY"))
+            );
+        }
+    }
 }
