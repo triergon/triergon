@@ -451,7 +451,7 @@ pub struct DemuxObserver {
     last_input: Option<(u64, u64)>,
     origin: Option<SourceLocation>,
     declared_total: Option<usize>,
-    body_limit: Option<usize>,
+    body_remaining: Option<usize>,
     pending: Option<Pending>,
     header: Option<PesHeader>,
     demux_input: Option<crate::compat::input::InputBinding>,
@@ -492,9 +492,12 @@ impl DemuxObserver {
     fn groups_payload_runs(&self) -> bool {
         self.payload_format == PayloadFormat::Compact
     }
-    fn set_payload_len(&mut self, bytes: usize) {
-        debug_assert!(bytes <= DEFAULT_PACKET_CAP);
-        self.payload_extent.bytes = bytes as u32;
+    fn append_payload_bytes(&mut self, count: usize) {
+        debug_assert!(self.payload_len() + count <= DEFAULT_PACKET_CAP);
+        self.payload_extent.bytes += count as u32;
+        if let Some(remaining) = &mut self.body_remaining {
+            *remaining -= count;
+        }
     }
     fn add_spans(&mut self, count: usize) {
         self.payload_extent.spans += count as u32;
@@ -551,7 +554,7 @@ impl DemuxObserver {
             raw_header: HeaderBuffer::new(),
             header: None,
             declared_total: None,
-            body_limit: None,
+            body_remaining: None,
             time_header_applies: false,
             corrupt: false,
             payload_extent: PayloadExtent::default(),
@@ -753,7 +756,7 @@ impl DemuxObserver {
             if let Some(emission) = self.emission {
                 return self.poll_emit(emission, work, cancel);
             }
-            if self.active && self.header.is_some() && self.body_limit == Some(self.payload_len()) {
+            if self.active && self.header.is_some() && self.body_remaining == Some(0) {
                 if self.pending.as_ref().is_some_and(|pending| {
                     pending.step == CarrierStep::Drained
                         || pending

@@ -112,15 +112,7 @@ impl DemuxObserver {
             self.pending = None;
             return Ok(true);
         }
-        let remaining = self
-            .body_limit
-            .map(|limit| {
-                limit.checked_sub(self.payload_len()).ok_or(Error::Internal(
-                    "PES buffer already exceeds the declared payload length",
-                ))
-            })
-            .transpose()?;
-        let cut = BodyCut::new(available, remaining);
+        let cut = BodyCut::new(available, self.body_remaining);
         let count = cut.bytes;
         if cut.surplus && !self.trim_finite_surplus(pending.carrier.payload_unit_start)? {
             return Ok(true);
@@ -206,7 +198,7 @@ impl DemuxObserver {
             CarrierStep::Started
         };
         self.add_spans(1);
-        self.set_payload_len(next);
+        self.append_payload_bytes(count);
         Ok(true)
     }
 

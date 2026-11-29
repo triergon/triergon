@@ -21,7 +21,7 @@ impl DemuxObserver {
                 "PES header stream ID disagrees with the selected carriage",
             ));
         }
-        self.body_limit = self
+        self.body_remaining = self
             .declared_total
             .map(|total| {
                 total
@@ -104,7 +104,7 @@ impl DemuxObserver {
         self.raw_header.used = used;
         self.raw_header.target = HeaderTarget::from_complete(&header);
         self.declared_total = declared;
-        self.body_limit = declared.map(|total| total - used);
+        self.body_remaining = declared.map(|total| total - used);
         self.header = Some(header);
         self.pending
             .as_mut()

@@ -135,7 +135,7 @@ impl DemuxObserver {
         self.raw_header.reset();
         self.header = None;
         self.declared_total = None;
-        self.body_limit = None;
+        self.body_remaining = None;
         self.time_header_applies = true;
         self.corrupt = false;
         self.header_ranges.clear();
@@ -159,7 +159,7 @@ impl DemuxObserver {
                 || continuation
                 || forced_corrupt
                 || self.corrupt
-                || self.body_limit != Some(self.payload_len()))
+                || self.body_remaining != Some(0))
         {
             return Err(self.finite_private_error(
                 "private audio requires a complete undamaged finite PES",
@@ -169,9 +169,7 @@ impl DemuxObserver {
         if self.payload_len() == 0 {
             return Err(Error::Unsupported("empty PES payload at emission"));
         }
-        let incomplete = self
-            .body_limit
-            .is_some_and(|expected| expected != self.payload_len());
+        let incomplete = self.body_remaining.is_some_and(|remaining| remaining != 0);
         let kind = if !self.time_header_applies {
             DemuxPayloadKind::HeaderlessContinuation
         } else if header.declared_packet_length == 0 {
@@ -251,7 +249,7 @@ impl DemuxObserver {
         if emission.continue_without_header {
             self.active = true;
             self.time_header_applies = false;
-            self.body_limit = None;
+            self.body_remaining = None;
         } else {
             self.active = false;
         }
