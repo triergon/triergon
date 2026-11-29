@@ -390,7 +390,7 @@ pub(super) fn balance_three_stems<const CJK: bool>(edges: &mut EdgeSlice<'_>, di
         _ => return,
     }
     .map(EdgeId);
-    let span = (edges[middle].opos - edges[first].opos) - (edges[last].opos - edges[middle].opos);
+    let span = 2 * edges[middle].opos.bits() - edges[first].opos.bits() - edges[last].opos.bits();
     if CJK
         && [first, middle, last]
             .into_iter()
@@ -398,17 +398,13 @@ pub(super) fn balance_three_stems<const CJK: bool>(edges: &mut EdgeSlice<'_>, di
     {
         return;
     }
-    if abs(if CJK { wrap(span) } else { span }) >= 8 {
+    if abs(span) >= 8 {
         return;
     }
-    let placement = 2 * edges[middle].pos - edges[first].pos;
-    let delta = if CJK {
-        wrap(edges[last].pos - wrap(placement))
-    } else {
-        edges[last].pos - placement
-    };
+    let placement = 2 * edges[middle].pos.bits() - edges[first].pos.bits();
+    let delta = PixelDelta::from_bits(placement - edges[last].pos.bits());
     let linked = edges[last].link;
-    let mut shift = |edge: EdgeId| edges[edge].pos = wrap(edges[edge].pos - delta);
+    let mut shift = |edge: EdgeId| edges[edge].pos = edges[edge].pos.shifted(delta);
     shift(last);
     if let Some(linked) = linked {
         shift(linked);
@@ -590,15 +586,15 @@ pub(super) struct Edge {
     /// The position in font units.
     pub(super) fpos: i16,
     /// The scaled position before hinting.
-    pub(super) opos: i64,
+    pub(super) opos: PixelPosition,
     /// The hinted position.
-    pub(super) pos: i64,
+    pub(super) pos: PixelPosition,
     pub(super) flags: EdgeFlags,
     pub(super) dir: Direction,
     /// The scale to the next edge, computed when first needed.
     pub(super) scale: HintScale,
     /// The fitted position of the blue zone edge it aligns to.
-    pub(super) blue_edge: Option<i64>,
+    pub(super) blue_edge: Option<PixelPosition>,
     pub(super) link: Option<EdgeId>,
     pub(super) serif: Option<EdgeId>,
     pub(super) first: SegmentId,
@@ -891,7 +887,7 @@ impl GlyphHints {
             let Some(edge) = segment.edge else {
                 continue;
             };
-            let position = axis.edges[edge].pos;
+            let position = axis.edges[edge].pos.bits();
             let mut p = segment.first;
             loop {
                 charge(work, 1)?;
@@ -941,9 +937,12 @@ impl GlyphHints {
                 Dimension::Horizontal => (i64::from(p.fx), p.ox),
             };
             let position = if i64::from(first.fpos) - u >= 0 {
-                wrap(first.pos - (first.opos - ou))
+                first
+                    .pos
+                    .shifted(PixelDelta::from_bits(ou - first.opos.bits()))
             } else if u - i64::from(last.fpos) >= 0 {
-                wrap(last.pos + (ou - last.opos))
+                last.pos
+                    .shifted(PixelDelta::from_bits(ou - last.opos.bits()))
             } else {
                 match enclosing(&edges, u) {
                     Ok(on) => edges[on].pos,
@@ -954,18 +953,19 @@ impl GlyphHints {
                         let (next, before) = (edges[after], &mut edges[EdgeId(after.0 - 1)]);
                         if before.scale == HintScale::ZERO {
                             before.scale = HintScale::ratio(
-                                next.pos - before.pos,
+                                next.pos.distance_from(before.pos).bits(),
                                 i64::from(next.fpos) - i64::from(before.fpos),
                             );
                         }
-                        PixelDelta::from_bits(before.scale.pixels(u - i64::from(before.fpos)))
-                            .apply_to(before.pos)
+                        before.pos.shifted(PixelDelta::from_bits(
+                            before.scale.pixels(u - i64::from(before.fpos)),
+                        ))
                     }
                 }
             };
             match dim {
-                Dimension::Horizontal => p.x = position,
-                Dimension::Vertical => p.y = position,
+                Dimension::Horizontal => p.x = position.bits(),
+                Dimension::Vertical => p.y = position.bits(),
             }
             p.flags.insert(touch);
         }

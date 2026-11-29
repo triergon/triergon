@@ -4,7 +4,7 @@
 //! variations. Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use super::super::hints::{
-    Dimension, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PixelDelta, PointFlags,
+    Dimension, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PixelDelta, PixelPosition, PointFlags,
     balance_three_stems, place_blue,
 };
 use super::{Axis, Metrics, analysis};
@@ -76,18 +76,15 @@ impl Fitter<'_> {
     /// Places edge `stem` at its fitted stem width from edge `base`.
     fn align_linked(&mut self, base: EdgeId, stem: EdgeId) {
         let (base_edge, stem_edge) = (self.edges[base], self.edges[stem]);
-        let fitted = stem_width(
-            self.axis,
-            PixelDelta::from_bits(stem_edge.opos - base_edge.opos),
-        );
-        self.edges[stem].pos = fitted.apply_to(base_edge.pos);
+        let fitted = stem_width(self.axis, stem_edge.opos.distance_from(base_edge.opos));
+        self.edges[stem].pos = base_edge.pos.shifted(fitted);
     }
 
     /// Moves edge `serif` as edge `base` moved.
     fn align_serif(&mut self, base: EdgeId, serif: EdgeId) {
         let base = self.edges[base];
         let serif = &mut self.edges[serif];
-        serif.pos = wrap(base.pos + (serif.opos - base.opos));
+        serif.pos = base.pos.shifted(serif.opos.distance_from(base.opos));
     }
 
     /// Fits the stem between edges `e` and `link` at its fitted width,
@@ -95,12 +92,12 @@ impl Fitter<'_> {
     /// [`stem_shift`] says. Returns the shift.
     fn normal_stem(&mut self, e: EdgeId, link: EdgeId, anchor: i64) -> i64 {
         let (edge1, edge2) = (self.edges[e], self.edges[link]);
-        let cur_len = stem_width(self.axis, PixelDelta::from_bits(edge2.opos - edge1.opos)).bits();
-        let org_center = wrap(wrap(edge1.opos + edge2.opos) / 2 + anchor);
+        let cur_len = stem_width(self.axis, edge2.opos.distance_from(edge1.opos)).bits();
+        let org_center = wrap(wrap(edge1.opos.bits() + edge2.opos.bits()) / 2 + anchor);
         let start = wrap(org_center - cur_len / 2);
         let delta = stem_shift(start, cur_len);
-        let start = wrap(start + delta);
-        let end = wrap(start + cur_len);
+        let start = PixelPosition::from_bits(start + delta);
+        let end = start.shifted(PixelDelta::from_bits(cur_len));
         if edge1.opos < edge2.opos {
             self.edges[e].pos = start;
             self.edges[link].pos = end;
@@ -179,7 +176,7 @@ impl Fitter<'_> {
 
     #[inline]
     fn fit_stems(&mut self, dim: Dimension, mut anchored: bool) -> i32 {
-        let mut last_stem = None;
+        let mut last_stem: Option<PixelPosition> = None;
         let mut delta = 0;
         let mut skipped = 0;
         for e in (0..self.edges.len()).map(EdgeId) {
@@ -193,7 +190,7 @@ impl Fitter<'_> {
             // An edge too close to the last stem would merge with it: it is
             // interpolated below instead.
             if let Some(last) = last_stem {
-                let limit = wrap(last + 64);
+                let limit = last.shifted(PixelDelta::from_bits(64));
                 if self.edges[e].pos < limit || self.edges[link].pos < limit {
                     skipped += 1;
                     continue;
@@ -266,7 +263,11 @@ impl Fitter<'_> {
                     self.edges[e].pos = if a_fpos == b_fpos {
                         b.pos
                     } else {
-                        wrap(b.pos + mul_div(fpos - b_fpos, a.pos - b.pos, a_fpos - b_fpos))
+                        b.pos.shifted(PixelDelta::from_bits(mul_div(
+                            fpos - b_fpos,
+                            a.pos.distance_from(b.pos).bits(),
+                            a_fpos - b_fpos,
+                        )))
                     };
                 }
             }
@@ -313,7 +314,7 @@ fn align_edge_points(hints: &mut GlyphHints, dim: Dimension, work: &mut WorkBudg
     let axis = &hints.axis[dim.index()];
     let points = hints.points.as_mut_slice();
     for edge in axis.edges.as_slice() {
-        let delta = PixelDelta::from_bits(edge.pos - edge.opos);
+        let delta = edge.pos.distance_from(edge.opos);
         let mut s = edge.first;
         loop {
             let segment = axis.segments[s];
@@ -347,7 +348,7 @@ fn align_edge_points(hints: &mut GlyphHints, dim: Dimension, work: &mut WorkBudg
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::hints::{Dimension, Edge, GlyphHints, PixelDelta};
+    use super::super::super::hints::{Dimension, Edge, GlyphHints, PixelDelta, PixelPosition};
     use super::super::Axis;
     use super::{hint_edges, stem_shift};
     use triergon_core::{Budget, WorkBudget};
@@ -431,8 +432,8 @@ mod tests {
         for (index, (at, link)) in edges.into_iter().enumerate() {
             let edge = Edge {
                 fpos: at,
-                opos: i64::from(at),
-                pos: i64::from(at),
+                opos: PixelPosition::from_bits(i64::from(at)),
+                pos: PixelPosition::from_bits(i64::from(at)),
                 link: link.map(crate::autofit::hints::EdgeId),
                 first: crate::autofit::hints::SegmentId(index),
                 last: crate::autofit::hints::SegmentId(index),
@@ -445,7 +446,7 @@ mod tests {
         let positions: Vec<i64> = hints.axis[dim.index()]
             .edges
             .iter()
-            .map(|e| e.pos)
+            .map(|e| e.pos.bits())
             .collect();
         // The first stem keeps its 60/64 width and moves 28 up, across a
         // boundary, to end at 188. The second starts less than a pixel

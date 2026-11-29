@@ -6,7 +6,7 @@
 
 use super::super::hints::{
     AxisHints, Dimension, Direction, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, HintScale,
-    Point, PointFlags, Segment, SegmentId, SegmentSliceMut,
+    PixelPosition, Point, PointFlags, Segment, SegmentId, SegmentSliceMut,
 };
 use super::{Axis, BlueFlags, Metrics, constant};
 use crate::fixed::wrap32::{abs, wrap};
@@ -543,7 +543,7 @@ pub(in super::super) fn start_edge(
 ) -> Result<()> {
     let segment = axis.segments[s];
     let at = axis.new_edge(segment.pos, segment.dir, top_to_bottom)?;
-    let opos = scale.pixels(i64::from(segment.pos));
+    let opos = scale.position(i64::from(segment.pos));
     axis.edges[at] = Edge {
         fpos: segment.pos,
         opos,
@@ -604,7 +604,7 @@ pub(super) fn compute_blue_edges(
         let mut best_dist = scale
             .pixels(i64::from(metrics.units_per_em / 40))
             .min(64 / 2);
-        let mut best: Option<(i64, bool)> = None;
+        let mut best: Option<(PixelPosition, bool)> = None;
         let fpos = i64::from(edge.fpos);
         for zone in latin.blues.as_slice() {
             if !zone.flags.intersects(BlueFlags::ACTIVE) {
@@ -621,7 +621,7 @@ pub(super) fn compute_blue_edges(
             let dist = scale.pixels(abs(fpos - zone.reference.org));
             if dist < best_dist {
                 best_dist = dist;
-                best = Some((zone.reference.fit.bits(), neutral));
+                best = Some((zone.reference.fit, neutral));
             }
             // The overshoot, for a round edge beyond the reference.
             if edge.flags.contains(EdgeFlags::ROUND) && dist != 0 && !neutral {
@@ -630,7 +630,7 @@ pub(super) fn compute_blue_edges(
                     let dist = scale.pixels(abs(fpos - zone.shoot.org));
                     if dist < best_dist {
                         best_dist = dist;
-                        best = Some((zone.shoot.fit.bits(), neutral));
+                        best = Some((zone.shoot.fit, neutral));
                     }
                 }
             }

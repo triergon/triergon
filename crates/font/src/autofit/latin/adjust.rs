@@ -148,13 +148,13 @@ pub(super) fn prepare(
         let axis = &mut hints.axis[Dimension::Vertical.index()];
         if has(ignore_top) {
             let limit = wrap(top.shoot.cur.bits() + height / 7 + 16);
-            for e in axis.edges.iter_mut().filter(|e| e.pos > limit) {
+            for e in axis.edges.iter_mut().filter(|e| e.pos.bits() > limit) {
                 e.flags.insert(EdgeFlags::NO_BLUE);
             }
         }
         if has(ignore_bottom) {
             let limit = wrap(bottom.shoot.cur.bits() - height / 7 - 16);
-            for e in axis.edges.iter_mut().filter(|e| e.pos < limit) {
+            for e in axis.edges.iter_mut().filter(|e| e.pos.bits() < limit) {
                 e.flags.insert(EdgeFlags::NO_BLUE);
             }
         }

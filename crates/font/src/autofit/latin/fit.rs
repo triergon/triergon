@@ -6,8 +6,8 @@
 //! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use super::super::hints::{
-    Dimension, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PixelDelta, Point, SegmentSlice,
-    balance_three_stems, place_blue,
+    Dimension, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PixelDelta, PixelPosition, Point,
+    SegmentSlice, balance_three_stems, place_blue,
 };
 use super::super::style::CoverageEntry;
 use super::super::tables::{SCRIPTS, STYLES};
@@ -190,8 +190,8 @@ impl Fitter<'_> {
     /// Places edge `stem` at its fitted stem width from edge `base`.
     fn align_linked(&mut self, base: EdgeId, stem: EdgeId) {
         let (base_edge, stem_edge) = (self.edges[base], self.edges[stem]);
-        let dist = PixelDelta::from_bits(stem_edge.opos - base_edge.opos);
-        let base_delta = PixelDelta::from_bits(base_edge.pos - base_edge.opos);
+        let dist = stem_edge.opos.distance_from(base_edge.opos);
+        let base_delta = base_edge.pos.distance_from(base_edge.opos);
         let fitted = stem_width(
             self.axis,
             self.dim,
@@ -201,7 +201,7 @@ impl Fitter<'_> {
             base_edge.flags,
             stem_edge.flags,
         );
-        self.edges[stem].pos = fitted.apply_to(base_edge.pos);
+        self.edges[stem].pos = base_edge.pos.shifted(fitted);
     }
 
     /// The fitted stem width between two edges, taking the first as unmoved.
@@ -211,7 +211,7 @@ impl Fitter<'_> {
             self.axis,
             self.dim,
             self.ppem,
-            PixelDelta::from_bits(b.opos - a.opos),
+            b.opos.distance_from(a.opos),
             PixelDelta::ZERO,
             a.flags,
             b.flags,
@@ -251,7 +251,7 @@ impl Fitter<'_> {
     fn fit_stems(&mut self, anchor: &mut Option<EdgeId>, top_to_bottom: bool) -> bool {
         let count = self.edges.len();
         // Whether `pos` lies before the position `limit` in the edges' order.
-        let before = |pos: i64, limit: i64| {
+        let before = |pos: PixelPosition, limit: PixelPosition| {
             if top_to_bottom {
                 pos > limit
             } else {
@@ -274,7 +274,7 @@ impl Fitter<'_> {
                 continue;
             }
             let (edge, other) = (self.edges[e], self.edges[link]);
-            let org_len = wrap(other.opos - edge.opos);
+            let org_len = other.opos.distance_from(edge.opos).bits();
             let cur_len = self.width(e, link).bits();
             // Stems up to a pixel wide centre between pixels; up to 1.5 pixels,
             // off centre.
@@ -292,11 +292,12 @@ impl Fitter<'_> {
             let Some(a) = *anchor else {
                 // The first stem.
                 if cur_len < 96 {
-                    let center = centred(wrap(edge.opos + (org_len >> 1)));
-                    self.edges[e].pos = wrap(center - cur_len / 2);
-                    self.edges[link].pos = wrap(self.edges[e].pos + cur_len);
+                    let center = centred(wrap(edge.opos.bits() + (org_len >> 1)));
+                    self.edges[e].pos = PixelPosition::from_bits(center - cur_len / 2);
+                    self.edges[link].pos =
+                        self.edges[e].pos.shifted(PixelDelta::from_bits(cur_len));
                 } else {
-                    self.edges[e].pos = pix_round(edge.opos);
+                    self.edges[e].pos = edge.opos.rounded();
                 }
                 *anchor = Some(e);
                 self.edges[e].flags.insert(EdgeFlags::DONE);
@@ -304,22 +305,26 @@ impl Fitter<'_> {
                 continue;
             };
             let anchor_edge = self.edges[a];
-            let org_pos = wrap(anchor_edge.pos + (edge.opos - anchor_edge.opos));
+            let org_pos = anchor_edge
+                .pos
+                .shifted(edge.opos.distance_from(anchor_edge.opos))
+                .bits();
             let org_center = wrap(org_pos + (org_len >> 1));
             if other.flags.contains(EdgeFlags::DONE) {
-                self.edges[e].pos = wrap(other.pos - cur_len);
+                self.edges[e].pos = other.pos.shifted(PixelDelta::from_bits(-cur_len));
             } else if cur_len < 96 {
                 let center = centred(org_center);
-                self.edges[e].pos = wrap(center - cur_len / 2);
-                self.edges[link].pos = wrap(center + cur_len / 2);
+                self.edges[e].pos = PixelPosition::from_bits(center - cur_len / 2);
+                self.edges[link].pos = PixelPosition::from_bits(center + cur_len / 2);
             } else {
                 // Round the nearer end, keeping the width.
                 let pos1 = pix_round(org_pos);
                 let delta1 = abs(pos1 + (cur_len >> 1) - org_center);
                 let pos2 = wrap(pix_round(org_pos + org_len) - cur_len);
                 let delta2 = abs(pos2 + (cur_len >> 1) - org_center);
-                self.edges[e].pos = if delta1 < delta2 { pos1 } else { pos2 };
-                self.edges[link].pos = wrap(self.edges[e].pos + cur_len);
+                self.edges[e].pos =
+                    PixelPosition::from_bits(if delta1 < delta2 { pos1 } else { pos2 });
+                self.edges[link].pos = self.edges[e].pos.shifted(PixelDelta::from_bits(cur_len));
             }
             self.edges[e].flags.insert(EdgeFlags::DONE);
             self.edges[link].flags.insert(EdgeFlags::DONE);
@@ -328,7 +333,7 @@ impl Fitter<'_> {
             {
                 // Unless the stem would (almost, by 1/4 pixel) disappear.
                 let previous = self.edges[previous].pos;
-                if abs(self.edges[link].pos - previous) > 16 {
+                if abs(self.edges[link].pos.distance_from(previous).bits()) > 16 {
                     self.edges[e].pos = previous;
                 }
             }
@@ -348,7 +353,10 @@ impl Fitter<'_> {
             }
             let mut delta = 1000;
             if let Some(serif) = self.edges[e].serif {
-                delta = wrap(self.edges[serif].opos - self.edges[e].opos);
+                delta = self.edges[serif]
+                    .opos
+                    .distance_from(self.edges[e].opos)
+                    .bits();
                 let (top, bottom) = if delta < 0 {
                     delta = wrap(-delta);
                     (e, serif)
@@ -375,26 +383,32 @@ impl Fitter<'_> {
             if delta < 64 + 16 {
                 // A serif within 1.25 pixels of its base follows it.
                 let base = self.edges[self.edges[e].serif.unwrap_or(e)];
-                self.edges[e].pos = wrap(base.pos + (opos - base.opos));
+                self.edges[e].pos = base.pos.shifted(opos.distance_from(base.opos));
             } else if let Some(a) = *anchor {
                 let done = |i: &EdgeId| self.edges[*i].flags.contains(EdgeFlags::DONE);
                 let previous = e.before().rev().find(done);
                 let next = e.next().until(EdgeId(count)).find(done);
-                self.edges[e].pos = wrap(if let (Some(b), Some(n)) = (previous, next) {
-                    // Between the fitted edges around it.
-                    let (b, n) = (self.edges[b], self.edges[n]);
-                    if n.opos == b.opos {
-                        b.pos
+                self.edges[e].pos =
+                    PixelPosition::from_bits(if let (Some(b), Some(n)) = (previous, next) {
+                        // Between the fitted edges around it.
+                        let (b, n) = (self.edges[b], self.edges[n]);
+                        if n.opos == b.opos {
+                            b.pos.bits()
+                        } else {
+                            b.pos.bits()
+                                + mul_div(
+                                    opos.distance_from(b.opos).bits(),
+                                    n.pos.distance_from(b.pos).bits(),
+                                    n.opos.distance_from(b.opos).bits(),
+                                )
+                        }
                     } else {
-                        b.pos + mul_div(opos - b.opos, n.pos - b.pos, n.opos - b.opos)
-                    }
-                } else {
-                    // From the anchor, in half pixels.
-                    let anchor = self.edges[a];
-                    anchor.pos + ((opos - anchor.opos + 16) & !31)
-                });
+                        // From the anchor, in half pixels.
+                        let anchor = self.edges[a];
+                        anchor.pos.bits() + ((opos.bits() - anchor.opos.bits() + 16) & !31)
+                    });
             } else {
-                self.edges[e].pos = pix_round(opos);
+                self.edges[e].pos = opos.rounded();
                 *anchor = Some(e);
             }
             self.edges[e].flags.insert(EdgeFlags::DONE);

@@ -486,11 +486,11 @@ impl GlyphLoad<'_> {
         let [first, .., last] = edges else {
             return Ok((0, pix_round(pp2x)));
         };
-        let old_rsb = wrap(pp2x - last.opos);
-        let old_lsb = first.opos;
-        let new_lsb = first.pos;
+        let old_rsb = wrap(pp2x - last.opos.bits());
+        let old_lsb = first.opos.bits();
+        let new_lsb = first.pos.bits();
         let mut pp1x_unhinted = new_lsb - old_lsb;
-        let mut pp2x_unhinted = last.pos + old_rsb;
+        let mut pp2x_unhinted = last.pos.bits() + old_rsb;
         // Prefer too much space to too little at very small sizes.
         if old_lsb < 24 {
             pp1x_unhinted -= 8;
@@ -503,7 +503,7 @@ impl GlyphLoad<'_> {
         if pp1x >= new_lsb && old_lsb > 0 {
             pp1x = wrap(pp1x - 64);
         }
-        if pp2x <= last.pos && old_rsb > 0 {
+        if pp2x <= last.pos.bits() && old_rsb > 0 {
             pp2x = wrap(pp2x + 64);
         }
         Ok((pp1x, pp2x))
