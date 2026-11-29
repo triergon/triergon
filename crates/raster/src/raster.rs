@@ -126,3 +126,27 @@ impl Raster {
         self.blur.apply(bitmap, be, variance, &self.limits, work)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::Vector;
+
+    #[test]
+    fn invalid_pen_clears_the_previous_border() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let mut raster = Raster::new(&budget, Limits::default());
+        let mut border = Shape::unit_box(&budget).unwrap();
+        let outline = Outline::new(&budget);
+        let pen = Pen {
+            width: Vector::new(0, 0),
+            tolerance: 1,
+        };
+        let mut work = WorkBudget::new(1 << 10);
+        assert_eq!(
+            raster.stroke(&outline, &pen, &mut border, &mut work),
+            Err(Error::Invalid("border size out of range"))
+        );
+        assert!(border.is_empty());
+    }
+}

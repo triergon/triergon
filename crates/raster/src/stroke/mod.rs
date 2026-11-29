@@ -53,6 +53,7 @@ pub(crate) fn stroke(
 ) -> Result<()> {
     let radius = pen.width.x.max(pen.width.y);
     if pen.tolerance < 1 || radius < pen.tolerance || radius > OUTLINE_MAX {
+        border.clear();
         return Err(Error::Invalid("border size out of range"));
     }
     let result = border.rebuild(|outlines| {
