@@ -343,21 +343,29 @@ impl Hasher for KeyState {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct Bucket {
+#[derive(Debug)]
+struct Bucket<T> {
     hash: u64,
-    slot: Option<SlotId>,
+    value: Option<T>,
 }
 
-/// One bucket per slot in use. Probes wrap at the end and removal closes
-/// the gap. A matching hash still needs a matching key.
+impl<T> Bucket<T> {
+    const EMPTY: Self = Self {
+        hash: 0,
+        value: None,
+    };
+}
+
+/// A charged table with wraparound probing and backshift deletion.
 #[derive(Debug)]
-pub(super) struct Index {
-    buckets: BudgetVec<Bucket>,
+pub(super) struct Table<T> {
+    buckets: BudgetVec<Bucket<T>>,
     len: usize,
 }
 
-impl Index {
+pub(super) type Index = Table<SlotId>;
+
+impl<T> Table<T> {
     pub(super) fn new(budget: &Budget) -> Self {
         Self {
             buckets: BudgetVec::new(budget),
@@ -366,15 +374,17 @@ impl Index {
     }
 
     pub(super) fn clear(&mut self) {
-        self.buckets.as_mut_slice().fill(Bucket::default());
+        for bucket in &mut *self.buckets {
+            *bucket = Bucket::EMPTY;
+        }
         self.len = 0;
     }
 
-    fn position(buckets: &[Bucket], hash: u64, matches: impl Fn(SlotId) -> bool) -> usize {
+    fn position(buckets: &[Bucket<T>], hash: u64, matches: impl Fn(&T) -> bool) -> usize {
         let mask = buckets.len() - 1;
         let mut index = hash as usize & mask;
-        while let Some(slot) = buckets[index].slot {
-            if buckets[index].hash == hash && matches(slot) {
+        while let Some(value) = &buckets[index].value {
+            if buckets[index].hash == hash && matches(value) {
                 break;
             }
             index = (index + 1) & mask;
@@ -382,36 +392,73 @@ impl Index {
         index
     }
 
-    pub(super) fn get(&self, hash: u64, matches: impl Fn(SlotId) -> bool) -> Option<SlotId> {
+    pub(super) fn get(&self, hash: u64, matches: impl Fn(&T) -> bool) -> Option<&T> {
         if self.buckets.is_empty() {
             return None;
         }
-        self.buckets[Self::position(&self.buckets, hash, matches)].slot
+        self.buckets[Self::position(&self.buckets, hash, matches)]
+            .value
+            .as_ref()
     }
 
-    pub(super) fn insert(&mut self, hash: u64, slot: SlotId) {
+    pub(super) fn get_mut(&mut self, hash: u64, matches: impl Fn(&T) -> bool) -> Option<&mut T> {
+        if self.buckets.is_empty() {
+            return None;
+        }
+        let at = Self::position(&self.buckets, hash, matches);
+        self.buckets[at].value.as_mut()
+    }
+
+    pub(super) fn insert(&mut self, hash: u64, value: T) {
         let index = Self::position(&self.buckets, hash, |_| false);
         self.buckets[index] = Bucket {
             hash,
-            slot: Some(slot),
+            value: Some(value),
         };
         self.len += 1;
     }
 
-    fn remove(&mut self, hash: u64, slot: SlotId) {
+    pub(super) fn remove(&mut self, hash: u64, matches: impl Fn(&T) -> bool) {
+        let gap = Self::position(&self.buckets, hash, matches);
+        self.remove_at(gap);
+    }
+
+    fn remove_at(&mut self, mut gap: usize) {
+        self.buckets[gap] = Bucket::EMPTY;
         let mask = self.buckets.len() - 1;
-        let mut gap = Self::position(&self.buckets, hash, |candidate| candidate == slot);
         let mut next = (gap + 1) & mask;
-        while self.buckets[next].slot.is_some() {
+        while self.buckets[next].value.is_some() {
             let home = self.buckets[next].hash as usize & mask;
             if gap.wrapping_sub(home) & mask < next.wrapping_sub(home) & mask {
-                self.buckets[gap] = self.buckets[next];
+                self.buckets.swap(gap, next);
                 gap = next;
             }
             next = (next + 1) & mask;
         }
-        self.buckets[gap] = Bucket::default();
         self.len -= 1;
+    }
+
+    pub(super) fn values(&self) -> impl Iterator<Item = &T> {
+        self.buckets.iter().filter_map(|b| b.value.as_ref())
+    }
+
+    pub(super) fn retain(&mut self, mut keep: impl FnMut(&mut T) -> bool) {
+        let Some(end) = self.buckets.iter().position(|b| b.value.is_none()) else {
+            return;
+        };
+        let mask = self.buckets.len() - 1;
+        let mut at = (end + 1) & mask;
+        while at != end {
+            if self.buckets[at]
+                .value
+                .as_mut()
+                .is_some_and(|value| !keep(value))
+            {
+                self.remove_at(at);
+            } else {
+                at = (at + 1) & mask;
+            }
+        }
     }
 
     pub(super) fn reserve(&mut self) -> Result<()> {
@@ -437,10 +484,13 @@ impl Index {
     #[cold]
     #[inline(never)]
     fn resize(&mut self, size: usize) -> Result<()> {
-        let mut buckets = BudgetVec::try_filled(self.buckets.budget(), Bucket::default(), size)?;
-        for &bucket in self.buckets.iter().filter(|bucket| bucket.slot.is_some()) {
-            let index = Self::position(&buckets, bucket.hash, |_| false);
-            buckets[index] = bucket;
+        let mut buckets = BudgetVec::new(self.buckets.budget());
+        buckets.try_extend_with(size, |_| Bucket::EMPTY)?;
+        for old in &mut *self.buckets {
+            if old.value.is_some() {
+                let index = Self::position(&buckets, old.hash, |_| false);
+                buckets[index] = std::mem::replace(old, Bucket::EMPTY);
+            }
         }
         self.buckets = buckets;
         Ok(())
@@ -682,7 +732,8 @@ impl<K: CacheKey, T> Cache<K, T> {
     fn find(&self, key: &K::View<'_>) -> Option<SlotId> {
         let hash = self.hasher.hash_one(key);
         self.index
-            .get(hash, |at| K::same(&self.entry(at).key.view(), key))
+            .get(hash, |&at| K::same(&self.entry(at).key.view(), key))
+            .copied()
     }
 
     /// The entry at `at`, a slot the index or the use queue links.
@@ -739,7 +790,7 @@ impl<K: CacheKey, T> Cache<K, T> {
     /// Takes the entry at `at` out of the cache, its key and value with it.
     fn remove(&mut self, at: SlotId) {
         self.unqueue(at);
-        self.index.remove(self.entry(at).hash, at);
+        self.index.remove(self.entry(at).hash, |&slot| slot == at);
         let state = std::mem::replace(
             &mut self.slots[at.index()],
             SlotState::Free { next: self.free },
@@ -1051,7 +1102,7 @@ mod tests {
         let values = 99 * Cache::<u32>::NODE_BYTES;
         assert!(budget.used() >= one + values, "{} {one}", budget.used());
         // At least a bucket per entry besides.
-        let buckets = 100 * size_of::<Bucket>();
+        let buckets = 100 * size_of::<Bucket<SlotId>>();
         let full = budget.used();
         assert!(full >= values + buckets);
         // The values' charges go with them.
@@ -1122,12 +1173,12 @@ mod tests {
             index.reserve().unwrap();
             index.insert(hash, slot);
         }
-        let charged = Budget::control_storage_bytes() + 4 * size_of::<Bucket>();
+        let charged = Budget::control_storage_bytes() + 4 * size_of::<Bucket<SlotId>>();
         assert_eq!(budget.used(), charged);
-        index.remove(3, first);
-        assert_eq!(index.get(3, |slot| slot == first), None);
-        assert_eq!(index.get(3, |slot| slot == collision), Some(collision));
-        assert_eq!(index.get(4, |_| true), Some(last));
+        index.remove(3, |&slot| slot == first);
+        assert_eq!(index.get(3, |&slot| slot == first), None);
+        assert_eq!(index.get(3, |&slot| slot == collision), Some(&collision));
+        assert_eq!(index.get(4, |_| true), Some(&last));
         assert_eq!(budget.used(), charged);
         drop(index);
         assert_eq!(budget.used(), Budget::control_storage_bytes());

@@ -193,7 +193,7 @@ impl Plans {
         build: impl FnOnce() -> Result<Plan>,
     ) -> Result<&Plan> {
         let hash = self.hasher.hash_one(key);
-        if let Some(id) = self.index.get(hash, |id| self.entries[id.index()].0 == key) {
+        if let Some(&id) = self.index.get(hash, |id| self.entries[id.index()].0 == key) {
             return Ok(&self.entries[id.index()].1);
         }
         if self.entries.len() == MAX_PLANS {

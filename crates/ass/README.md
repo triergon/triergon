@@ -193,7 +193,8 @@ selective style overrides), in the frame and storage size and margins of its
   and budget errors while opening fonts propagate. Shared faces retain their
   allocation's charge for as long as they are held.
   The renderer reserves the bytes of the default family before copying it.
-  Refused embedded registration can be retried with the same script.
+  Family names, request lists and registration tables charge their allocated
+  capacity. Refused embedded registration can be retried with the same script.
 - **Shaping.** Scripts per character, runs of one face, script and style,
   FriBidi levels per run (or per paragraph for `\fe-1`), and OpenType shaping of
   each run with libass's font functions and features through `triergon-shape`.
