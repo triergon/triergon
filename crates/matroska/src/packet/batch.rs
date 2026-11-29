@@ -680,47 +680,7 @@ impl PacketBatchJob {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
                         }
-                        let frames = self.frames;
-                        let track = &self.live_configuration()?.tracks()[self.track];
-                        let capacity = if frames != 1 {
-                            self.decoded_capacity
-                                .checked_add(self.ready.retained_capacity())
-                                .ok_or(Error::Overflow)?
-                        } else {
-                            0
-                        };
-                        crate::step::check_byte_limit(capacity, self.limits.block_bytes)?;
-                        let fields = FrameParameters {
-                            cluster_ticks: self.cluster_ticks,
-                            offset: self.offset,
-                            scale: self.scale,
-                            duration_ticks: self.duration,
-                            frame: self.lace.as_ref().map_or(0, LaceJob::frame) as u16,
-                            frames: frames as u16,
-                        }
-                        .fields(
-                            self.track,
-                            track,
-                            if self.simple {
-                                self.flags & 0x80 != 0
-                            } else {
-                                !self.reference
-                            },
-                            self.discard,
-                        )?;
-                        let storage = std::mem::take(&mut self.ready);
-                        let range = 0..storage.len();
-                        let packet = fields.finish(PacketData { storage, range });
-                        if let Err(rejected) = self.staged.push(packet) {
-                            self.ready = rejected.value;
-                            return Err(rejected.error);
-                        }
-                        self.decoded_capacity = capacity;
-                        self.phase = if self.lace.as_mut().is_some_and(LaceJob::advance_frame) {
-                            Phase::StartFrame
-                        } else {
-                            Phase::CompleteFrames
-                        };
+                        self.store_frame()?;
                     }
                     Phase::CompleteFrames => {
                         self.source = SharedBytes::default();
@@ -771,6 +731,52 @@ impl PacketBatchJob {
             }
         }
     }
+    #[inline]
+    fn store_frame(&mut self) -> Result<()> {
+        let frames = self.frames;
+        let track = &self.live_configuration()?.tracks()[self.track];
+        let capacity = if frames != 1 {
+            self.decoded_capacity
+                .checked_add(self.ready.retained_capacity())
+                .ok_or(Error::Overflow)?
+        } else {
+            0
+        };
+        crate::step::check_byte_limit(capacity, self.limits.block_bytes)?;
+        let fields = FrameParameters {
+            cluster_ticks: self.cluster_ticks,
+            offset: self.offset,
+            scale: self.scale,
+            duration_ticks: self.duration,
+            frame: self.lace.as_ref().map_or(0, LaceJob::frame) as u16,
+            frames: frames as u16,
+        }
+        .fields(
+            self.track,
+            track,
+            if self.simple {
+                self.flags & 0x80 != 0
+            } else {
+                !self.reference
+            },
+            self.discard,
+        )?;
+        let storage = std::mem::take(&mut self.ready);
+        let range = 0..storage.len();
+        let packet = fields.finish(PacketData { storage, range });
+        if let Err(rejected) = self.staged.push(packet) {
+            self.ready = rejected.value;
+            return Err(rejected.error);
+        }
+        self.decoded_capacity = capacity;
+        self.phase = if self.lace.as_mut().is_some_and(LaceJob::advance_frame) {
+            Phase::StartFrame
+        } else {
+            Phase::CompleteFrames
+        };
+        Ok(())
+    }
+
     /// Move the published packet and its configuration out of the batch.
     #[inline(always)]
     pub(crate) fn take_ready(&mut self) -> Result<TypedPacket> {
