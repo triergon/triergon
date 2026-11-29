@@ -52,9 +52,7 @@ impl Work<()> {
             .ok_or("missing projected packet")?;
         let clock = &row.demux;
         let bytes = packet.source.payload.as_ref();
-        let skip = packet.encoded_skip_samples.unwrap_or_default();
-        let trim_start = u32::from_le_bytes(skip[..4].try_into()?);
-        let trim_end = u32::from_le_bytes(skip[4..8].try_into()?);
+        let trim = packet.sample_trim.unwrap_or_default();
         for field in [
             u64::from(row.track_id),
             signed(clock.pts.unwrap_or(i64::MIN)),
@@ -63,10 +61,10 @@ impl Work<()> {
             packet.source.sample.range.start,
             bytes.len() as u64,
             u64::from(clock.flags),
-            u64::from(trim_start),
-            u64::from(trim_end),
-            u64::from(skip[8]),
-            u64::from(skip[9]),
+            u64::from(trim.start),
+            u64::from(trim.end),
+            0,
+            0,
         ] {
             fold(&mut self.digest, field);
         }

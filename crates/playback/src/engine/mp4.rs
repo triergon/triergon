@@ -244,19 +244,25 @@ impl Mp4Engine {
         &self,
         at_track: usize,
         occurrence: &PacketOccurrence,
-    ) -> Result<Option<[u8; 10]>> {
+    ) -> Result<Option<crate::mp4::SampleTrim>> {
         if occurrence.source.fragment_flags.is_some() && occurrence.source.ordinal == 1 {
             let samples = self.plan.tracks.as_slice()[at_track].fragment_aac_trim;
-            return Ok((samples != 0).then(|| {
-                let mut trim = [0; 10];
-                trim[..4].copy_from_slice(&samples.to_le_bytes());
-                trim
+            return Ok((samples != 0).then_some(crate::mp4::SampleTrim {
+                start: samples,
+                end: 0,
             }));
         }
         match &self.plan.encoded_edits {
             Some(plans) => plans.as_slice()[at_track]
                 .as_ref()
-                .map_or(Ok(None), |plan| plan.skip_samples(&occurrence.source)),
+                .map_or(Ok(None), |plan| {
+                    Ok(plan.skip_samples(&occurrence.source)?.map(
+                        |[a, b, c, d, e, f, g, h, _, _]| crate::mp4::SampleTrim {
+                            start: u32::from_le_bytes([a, b, c, d]),
+                            end: u32::from_le_bytes([e, f, g, h]),
+                        },
+                    ))
+                }),
             None => Ok(None),
         }
     }
@@ -272,7 +278,7 @@ impl Mp4Engine {
             Some(cursor) => Some(cursor.take_occurrence()?),
             None => self.plan.demux_row(self.row).cloned(),
         };
-        let encoded_skip_samples = occurrence.as_ref().map_or(Ok(None), |occurrence| {
+        let sample_trim = occurrence.as_ref().map_or(Ok(None), |occurrence| {
             self.skip_samples(at_track, occurrence)
         })?;
         if occurrence.is_some() && source.sample.range.is_empty() {
@@ -292,7 +298,7 @@ impl Mp4Engine {
             source,
             configuration: cfg,
             occurrence,
-            encoded_skip_samples,
+            sample_trim,
         }))))
     }
 
@@ -380,7 +386,7 @@ impl Mp4Engine {
                     .ok_or(Error::Invalid("short packet needs a demux occurrence"))?
                     .clone();
                 occurrence.demux.flags |= 2;
-                let encoded_skip_samples = self.skip_samples(at_track, &occurrence)?;
+                let sample_trim = self.skip_samples(at_track, &occurrence)?;
                 self.packet = None;
                 self.ended_short = true;
                 Ok(EngineStep::Event(Event::Mp4(Mp4Event::ShortPacket(
@@ -388,7 +394,7 @@ impl Mp4Engine {
                         prefix,
                         configuration,
                         occurrence,
-                        encoded_skip_samples,
+                        sample_trim,
                     },
                 ))))
             }

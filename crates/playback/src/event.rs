@@ -29,11 +29,26 @@ pub struct Mp4Packet {
     /// The demux view's occurrence of the sample, with its clocks; `None` on the source
     /// view.
     pub occurrence: Option<PacketOccurrence>,
-    /// Decoded samples to discard, as FFmpeg's skip-samples side data: leading
-    /// and trailing counts as little-endian `u32` in bytes 0..4 and 4..8.
-    /// [`Packet::demux_times`] reads it as a `Trim`.
-    // A typed sample count with worker-side record encoding raises MP4 views by 0.17%.
-    pub encoded_skip_samples: Option<[u8; 10]>,
+    /// Decoder output to discard on the demux clock.
+    pub sample_trim: Option<SampleTrim>,
+}
+
+/// Decoded output to discard at either end of a demux occurrence.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SampleTrim {
+    /// Leading samples, or media ticks for the leading Opus edit.
+    pub start: u32,
+    /// Trailing samples.
+    pub end: u32,
+}
+
+impl From<SampleTrim> for Trim {
+    fn from(trim: SampleTrim) -> Self {
+        Self {
+            start: (trim.start != 0).then_some(i64::from(trim.start)),
+            end: (trim.end != 0).then_some(i64::from(trim.end)),
+        }
+    }
 }
 
 /// An empty packet the demux view reports at its front read boundary. No sample
@@ -68,8 +83,8 @@ pub struct Mp4ShortPacket {
     pub configuration: Mp4Configuration,
     /// The demux view's occurrence of the declared sample.
     pub occurrence: PacketOccurrence,
-    /// The leading samples a decoder skips, as in [`Mp4Packet::encoded_skip_samples`].
-    pub encoded_skip_samples: Option<[u8; 10]>,
+    /// The leading samples a decoder skips, as in [`Mp4Packet::sample_trim`].
+    pub sample_trim: Option<SampleTrim>,
 }
 
 /// The demux view's end at a first sample that is declared with a size but
@@ -336,24 +351,6 @@ fn tick(ticks: Option<i128>) -> Option<i64> {
     ticks.and_then(|ticks| i64::try_from(ticks).ok())
 }
 
-/// The leading and trailing trim of an encoded skip-samples record: bytes 0..4
-/// and 4..8, little endian.
-#[inline]
-fn skip_samples_trim(record: Option<[u8; 10]>) -> Trim {
-    let Some(record) = record else {
-        return Trim::default();
-    };
-    let word = |at: usize| {
-        let value =
-            u32::from_le_bytes([record[at], record[at + 1], record[at + 2], record[at + 3]]);
-        (value != 0).then_some(i64::from(value))
-    };
-    Trim {
-        start: word(0),
-        end: word(4),
-    }
-}
-
 impl Packet<'_> {
     /// The packet's timestamps on the demux clock; `None` for an MP4 packet of a
     /// plan indexed in the source view, which has no demux occurrence.
@@ -371,14 +368,14 @@ impl Packet<'_> {
                 pts: occurrence.demux.pts,
                 dts: occurrence.demux.dts,
                 duration: Some(occurrence.demux.duration),
-                trim: skip_samples_trim(packet.encoded_skip_samples),
+                trim: packet.sample_trim.unwrap_or_default().into(),
             }),
             Self::Mp4Short(packet) => Some(DemuxTimes {
                 time_base: packet.occurrence.media_clock.demux_base,
                 pts: packet.occurrence.demux.pts,
                 dts: packet.occurrence.demux.dts,
                 duration: Some(packet.occurrence.demux.duration),
-                trim: skip_samples_trim(packet.encoded_skip_samples),
+                trim: packet.sample_trim.unwrap_or_default().into(),
             }),
         }
     }

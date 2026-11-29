@@ -69,11 +69,8 @@ fn forward_encoded_edits_keep_aac_preroll_and_trim_in_source_order() {
         .filter(|packet| packet.configuration.track.handler == *b"soun")
         .collect();
     let trim = |packet: &Mp4Packet| {
-        let data = packet.encoded_skip_samples.unwrap();
-        (
-            u32::from_le_bytes(data[..4].try_into().unwrap()),
-            u32::from_le_bytes(data[4..8].try_into().unwrap()),
-        )
+        let trim = packet.sample_trim.unwrap();
+        (trim.start, trim.end)
     };
     assert_eq!(
         audio
@@ -165,10 +162,12 @@ fn forward_fragment_edits_keep_source_clocks_and_trim_once() {
                 assert_eq!(source.dts_ticks, Some(i128::from(expected)));
                 assert_eq!(occurrence.demux.dts, Some(expected - 1024));
                 assert_eq!(occurrence.demux.pts, Some(expected - 1024));
-                let mut leading_trim = [0; 10];
-                leading_trim[..4].copy_from_slice(&1024u32.to_le_bytes());
+                let leading_trim = mp4::SampleTrim {
+                    start: 1024,
+                    end: 0,
+                };
                 assert_eq!(
-                    packet.encoded_skip_samples,
+                    packet.sample_trim,
                     (audio_count == 0).then_some(leading_trim)
                 );
                 audio_count += 1;

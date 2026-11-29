@@ -144,7 +144,7 @@ mod worker {
                         self.landing = None;
                     }
                     if let Some(native) = &packet.occurrence {
-                        self.mov_packet(native, payload, packet.encoded_skip_samples)?;
+                        self.mov_packet(native, payload, packet.sample_trim)?;
                     } else if self.source_clock {
                         self.packet(Packet {
                             track: u64::from(track),
@@ -168,7 +168,7 @@ mod worker {
                     self.mov_packet(
                         &packet.occurrence,
                         &packet.prefix.payload,
-                        packet.encoded_skip_samples,
+                        packet.sample_trim,
                     )?;
                 }
                 Event::Mp4(Mp4Event::EmptyPacket(packet)) => {
@@ -219,7 +219,7 @@ mod worker {
             &mut self,
             native: &triergon_isobmff::compat::mov::packets::PacketOccurrence,
             payload: &[u8],
-            skip: Option<[u8; 10]>,
+            skip: Option<triergon_playback::mp4::SampleTrim>,
         ) -> Result<()> {
             let demux = &native.demux;
             self.packet(Packet {
@@ -241,7 +241,12 @@ mod worker {
             Ok(())
         }
 
-        fn location(&mut self, offset: u64, base: TimeBase, skip: Option<[u8; 10]>) {
+        fn location(
+            &mut self,
+            offset: u64,
+            base: TimeBase,
+            skip: Option<triergon_playback::mp4::SampleTrim>,
+        ) {
             self.work.location(offset, base);
             self.work.skip_samples(skip);
             if self.trace {
@@ -250,12 +255,8 @@ mod worker {
                     base.numerator(),
                     base.denominator()
                 );
-                if let Some([a, b, c, d, e, f, g, h, i, j]) = skip {
-                    println!(
-                        "{} {} {i} {j}",
-                        u32::from_le_bytes([a, b, c, d]),
-                        u32::from_le_bytes([e, f, g, h])
-                    );
+                if let Some(trim) = skip {
+                    println!("{} {} 0 0", trim.start, trim.end);
                 } else {
                     println!("-");
                 }

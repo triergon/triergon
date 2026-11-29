@@ -190,7 +190,9 @@ packet clocks are explicit opt-in views (`ClockChoice::Demux`, the MOV demux
 plans of `compat::mov`, the demux clocks of the Matroska feeds and the
 `compat::pes` TS engines); they never overwrite source facts. Demux views can
 emit events the source view does not, such as `Mp4Event::ShortPacket`,
-`EmptyPacket`, `MissingSample` and `Event::PesRefusal`.
+`EmptyPacket`, `MissingSample` and `Event::PesRefusal`. Encoded MP4 edits
+expose leading and trailing decoder trim as `mp4::SampleTrim`; for
+Opus the leading count is in track media ticks.
 
 **Generations.** A seek, track switch or configuration change starts a new
 generation. Check outputs with `Player::may_deliver`. `Delivery::DecodeOnly`
@@ -247,8 +249,8 @@ leading empty subtitle edit delays the subtitle packet clocks. When video
 seeks before the first sync packet of a secondary fragment track, range
 playback replays that track from its first packet. An AAC track with a
 single initialization edit carries leading trim in the first packet's
-`Mp4Packet::encoded_skip_samples`. A recovered short first packet carries its
-leading trim in `Mp4ShortPacket::encoded_skip_samples`. The MPEG-4 object
+`Mp4Packet::sample_trim`. A recovered short first packet carries its
+leading trim in `Mp4ShortPacket::sample_trim`. The MPEG-4 object
 type identifies AAC. An edited MP3 track has the projected clocks without AAC
 trim. Source sample
 clocks and byte ranges stay literal while the compatibility packet clocks

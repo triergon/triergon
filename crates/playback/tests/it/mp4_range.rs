@@ -891,7 +891,7 @@ fn range_media_projection_keeps_packets_and_both_seek_paths() {
         assert_eq!(left_row.track_id, right_row.track_id);
         assert_eq!(left_row.demux, right_row.demux);
         assert_eq!(left_row.source, right_row.source);
-        assert_eq!(left.encoded_skip_samples, right.encoded_skip_samples);
+        assert_eq!(left.sample_trim, right.sample_trim);
         assert_eq!(left.source.payload.as_ref(), right.source.payload.as_ref());
     }
 }
@@ -1181,7 +1181,7 @@ fn native_range_cursor_keeps_edited_av1_and_vp9_description_transitions() {
                 (clock.pts, clock.dts, clock.duration, clock.flags),
                 (Some(pts), Some(pts), 40, flags)
             );
-            assert_eq!(packet.encoded_skip_samples, None);
+            assert_eq!(packet.sample_trim, None);
         }
     }
 }
@@ -1396,7 +1396,7 @@ fn native_range_cursor_keeps_encoded_source_clocks_and_trim() {
         for (a, e) in actual.into_iter().zip(expected) {
             assert_eq!(a.source.sample, e.source.sample);
             assert_eq!(a.source.payload.as_ref(), e.source.payload.as_ref());
-            assert_eq!(a.encoded_skip_samples, e.encoded_skip_samples);
+            assert_eq!(a.sample_trim, e.sample_trim);
             assert_eq!(
                 a.configuration.track.track_id,
                 e.configuration.track.track_id
@@ -1436,15 +1436,11 @@ fn native_range_player_carries_dolby_leading_trim() {
             .collect();
         assert_eq!(packets.len(), 6);
         assert_eq!(
-            packets[0].encoded_skip_samples,
-            Some([0, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
+            packets[0].sample_trim,
+            Some(mp4::SampleTrim { start: 256, end: 0 }),
         );
         assert_eq!(packets[0].source.payload.as_ref(), &raw[48..432]);
-        assert!(
-            packets[1..]
-                .iter()
-                .all(|p| p.encoded_skip_samples.is_none())
-        );
+        assert!(packets[1..].iter().all(|p| p.sample_trim.is_none()));
     }
 }
 
@@ -1453,14 +1449,17 @@ fn native_range_seek_replays_the_encoded_edit_occurrences() {
     let raw = include_bytes!("../../../isobmff/tests/fixtures/encoded-edit/original.mp4");
     let (mut player, movie) = encoded_range_player(raw);
     let cancel = off();
-    let leading = [0xf0, 3, 0, 0, 0, 0, 0, 0, 0, 0];
-    let trailing = [0, 0, 0, 0, 0xf0, 1, 0, 0, 0, 0];
+    let leading = mp4::SampleTrim {
+        start: 1008,
+        end: 0,
+    };
+    let trailing = mp4::SampleTrim { start: 0, end: 496 };
     let linear = collect(&mut player, 4096).unwrap();
     let audio_trim: Vec<_> = linear
         .iter()
         .filter_map(|output| match output.event() {
             Event::Mp4(Mp4Event::Packet(packet)) if packet.configuration.track.track_id == 2 => {
-                packet.encoded_skip_samples
+                packet.sample_trim
             }
             _ => None,
         })
@@ -1511,7 +1510,7 @@ fn native_range_seek_replays_the_encoded_edit_occurrences() {
     assert_eq!(
         packets
             .iter()
-            .filter_map(|packet| packet.encoded_skip_samples)
+            .filter_map(|packet| packet.sample_trim)
             .collect::<Vec<_>>(),
         [trailing],
     );
@@ -1525,13 +1524,16 @@ fn demux_index_applies_the_encoded_edits_of_a_complete_movie() {
     let raw = include_bytes!("../../../isobmff/tests/fixtures/encoded-edit/original.mp4");
     let (mut player, movie, _, _) = native_range_player(raw);
     let cancel = off();
-    let leading = [0xf0, 3, 0, 0, 0, 0, 0, 0, 0, 0];
-    let trailing = [0, 0, 0, 0, 0xf0, 1, 0, 0, 0, 0];
+    let leading = mp4::SampleTrim {
+        start: 1008,
+        end: 0,
+    };
+    let trailing = mp4::SampleTrim { start: 0, end: 496 };
     let trims = |output: &[Output]| {
         output
             .iter()
             .filter_map(|output| match output.event() {
-                Event::Mp4(Mp4Event::Packet(packet)) => packet.encoded_skip_samples,
+                Event::Mp4(Mp4Event::Packet(packet)) => packet.sample_trim,
                 _ => None,
             })
             .collect::<Vec<_>>()

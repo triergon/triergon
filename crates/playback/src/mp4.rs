@@ -9,7 +9,9 @@ pub(crate) mod plan;
 pub(crate) mod sample_sort;
 
 pub use crate::engine::mp4::progressive::ProgressiveLimits;
-pub use crate::event::{Mp4EmptyPacket, Mp4Event, Mp4MissingSample, Mp4Packet, Mp4ShortPacket};
+pub use crate::event::{
+    Mp4EmptyPacket, Mp4Event, Mp4MissingSample, Mp4Packet, Mp4ShortPacket, SampleTrim,
+};
 pub use crate::player::{
     Mp4DemuxSeekCommand, Mp4DemuxSeekJob, Mp4DemuxSeekRequest, Mp4RangeOpen, Mp4RangePlayer,
     Mp4RangeSeek, Mp4RangeSeekJob, Mp4SyncSeekCommand, Mp4SyncSeekJob, Mp4SyncSeekRequest,

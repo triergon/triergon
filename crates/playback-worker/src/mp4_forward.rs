@@ -78,16 +78,12 @@ fn fold<const INCLUDE_TRIM: bool>(work: &mut Work, event: &Mp4Event) -> Result<(
                 .occurrence
                 .as_ref()
                 .ok_or("source packet without a demux occurrence")?;
-            (
-                native,
-                packet.source.payload.as_ref(),
-                packet.encoded_skip_samples,
-            )
+            (native, packet.source.payload.as_ref(), packet.sample_trim)
         }
         Mp4Event::ShortPacket(short) => (
             &short.occurrence,
             short.prefix.payload.as_ref(),
-            short.encoded_skip_samples,
+            short.sample_trim,
         ),
         Mp4Event::EmptyPacket(_) | Mp4Event::MissingSample(_) => {
             return Err("demux packet without a track".into());

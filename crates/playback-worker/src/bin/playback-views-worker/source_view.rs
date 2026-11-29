@@ -9,7 +9,7 @@ mod worker {
     use triergon_core::{
         Budget, Bytes, Error, InputCursor, SourceCapabilities, SourceId, Step, TimeBase,
         WorkBudget,
-        container::{CodecId, MediaKind, PacketInfo, RandomAccess, TrackInfo, Trim},
+        container::{CodecId, MediaKind, PacketInfo, RandomAccess, TrackInfo},
     };
     use triergon_framing::nal::{Codec, RawAnnexBLimits};
     use triergon_harness_protocol::digest::{fold, fold_bytes, signed};
@@ -368,16 +368,6 @@ mod worker {
         Ok(())
     }
 
-    fn encoded_trim(bytes: Option<[u8; 10]>) -> Trim {
-        let [a, b, c, d, e, f, g, h, _, _] = bytes.unwrap_or([0; 10]);
-        let start = u32::from_le_bytes([a, b, c, d]);
-        let end = u32::from_le_bytes([e, f, g, h]);
-        Trim {
-            start: (start != 0).then_some(i64::from(start)),
-            end: (end != 0).then_some(i64::from(end)),
-        }
-    }
-
     fn check_demux_times(packet: &Packet<'_>) -> triergon_core::Result<Option<DemuxTimes>> {
         let checked = packet.demux_times();
         let expected = match packet {
@@ -393,14 +383,14 @@ mod worker {
                 pts: occurrence.demux.pts,
                 dts: occurrence.demux.dts,
                 duration: Some(occurrence.demux.duration),
-                trim: encoded_trim(packet.encoded_skip_samples),
+                trim: packet.sample_trim.unwrap_or_default().into(),
             }),
             Packet::Mp4Short(packet) => Some(DemuxTimes {
                 time_base: packet.occurrence.media_clock.demux_base,
                 pts: packet.occurrence.demux.pts,
                 dts: packet.occurrence.demux.dts,
                 duration: Some(packet.occurrence.demux.duration),
-                trim: encoded_trim(packet.encoded_skip_samples),
+                trim: packet.sample_trim.unwrap_or_default().into(),
             }),
         };
         if checked != expected {
