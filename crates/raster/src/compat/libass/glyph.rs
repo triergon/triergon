@@ -6,12 +6,12 @@
 use std::ops::Deref;
 use std::sync::Arc;
 
-use triergon_core::{Error, Result, WorkBudget, round_ties_even_i32};
+use triergon_core::{Error, Result, WorkBudget};
 
 use super::compose::{Border, Effects};
 use crate::bitmap::Bitmap;
 use crate::fp;
-use crate::geometry::{OUTLINE_MAX, Rect, Vector};
+use crate::geometry::{OUTLINE_MAX, Rect, Vector, round_ties_even_i32};
 use crate::raster::Raster;
 use crate::shape::Shape;
 use crate::stroke::{Pen, stroke as stroke_outline};

@@ -109,6 +109,9 @@ border in one pass over the source's contours, with libass's joins, round caps,
 spline fitting and error bounds, and matches libass point for point and segment
 for segment.
 
+`round_ties_even_i32` rounds a coordinate to the nearest saturating
+signed integer, with ties to even and NaN to zero.
+
 The arithmetic is libass's own: 26.6 integer subdivision with its rounding, the
 16-bit wrapping of the tile and blur engines, `lrint` rounding to even, and the
 treatment of NaN by C's `a > b ? a : b`. Floating-point expressions keep the C source's

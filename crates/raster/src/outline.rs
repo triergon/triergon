@@ -2,11 +2,11 @@
 //! points in 26.6 fixed point, y down.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
-use triergon_core::{Budget, BudgetVec, Error, Result, round_ties_even_i32};
+use triergon_core::{Budget, BudgetVec, Error, Result};
 use triergon_font::{OutlinePoint, Point, PointKind};
 
 use crate::fp;
-use crate::geometry::{OUTLINE_MAX, Rect, Vector};
+use crate::geometry::{OUTLINE_MAX, Rect, Vector, round_ties_even_i32};
 use crate::transform::{Matrix, Projection};
 
 const OUT_OF_RANGE: Error = Error::Invalid("outline point out of range");

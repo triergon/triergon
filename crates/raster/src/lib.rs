@@ -25,7 +25,7 @@ mod stroke;
 mod transform;
 
 pub use bitmap::Bitmap;
-pub use geometry::{OUTLINE_MAX, Rect, Vector, pixels_26_6};
+pub use geometry::{OUTLINE_MAX, Rect, Vector, pixels_26_6, round_ties_even_i32};
 pub use limits::{Limits, MAX_BITMAP_BYTES};
 pub use outline::{Outline, Segment, SegmentKind};
 pub use raster::Raster;

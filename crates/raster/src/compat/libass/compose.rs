@@ -4,12 +4,12 @@
 
 use std::ops::Deref;
 
-use triergon_core::{Error, Result, WorkBudget, round_ties_even_i32};
+use triergon_core::{Error, Result, WorkBudget};
 
 use super::glyph::{FrameScale, GlyphBitmaps, PlacedBitmap};
 use crate::bitmap::Bitmap;
 use crate::fp;
-use crate::geometry::{Vector, pixels_26_6};
+use crate::geometry::{Vector, pixels_26_6, round_ties_even_i32};
 use crate::limits::{charge, row_work};
 use crate::raster::Raster;
 use crate::transform::POSITION_PRECISION;

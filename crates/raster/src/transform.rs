@@ -7,7 +7,7 @@
 //! [`BitmapTransform::restore`] rebuilds the matrix the bitmap is drawn with.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
-use triergon_core::round_ties_even_i32;
+use crate::geometry::round_ties_even_i32;
 
 use crate::fp;
 use crate::geometry::{Rect, Vector};

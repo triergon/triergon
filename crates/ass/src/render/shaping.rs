@@ -9,12 +9,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 
-use triergon_core::{
-    Budget, BudgetVec, Error, Reservation, Result, WorkBudget, round_ties_even_i32,
-};
+use triergon_core::{Budget, BudgetVec, Error, Reservation, Result, WorkBudget};
 use triergon_font::GlyphId;
 use triergon_font::compat::libass;
-use triergon_raster::{Vector, pixels_26_6};
+use triergon_raster::{Vector, pixels_26_6, round_ties_even_i32};
 use triergon_shape::bidi::{BaseDirection, BidiClass, Level, Resolver, reorder_line};
 use triergon_shape::compat::libass::{FaceRotations, GlyphRotations, SizedMetrics};
 use triergon_shape::{

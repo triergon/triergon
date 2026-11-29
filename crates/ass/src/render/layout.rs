@@ -5,8 +5,8 @@
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use triergon_core::ordered_max;
-use triergon_core::{Budget, BudgetVec, Result, WorkBudget, round_ties_even_i32};
-use triergon_raster::{Vector, pixels_26_6};
+use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
+use triergon_raster::{Vector, pixels_26_6, round_ties_even_i32};
 use triergon_shape::bidi::Level;
 
 use super::fonts::Library;
