@@ -109,9 +109,9 @@ takes the largest input window (`BlockingReader` reads 64 KiB). The sync
 search caps candidate start offsets even in a larger input window. Frame
 confirmation grows its probe in chunks and accepts any nonzero frame limit. Every
 input-dependent allocation is charged to the reader's `Budget`; exceeding a limit is a
-typed error. A
-full pool is `Step::Backpressure`, and the step resumes once output is released.
-`BlockingReader` returns it as `Error::Backpressure`. Other step errors persist until reset.
+typed error. A full pool is `Step::Backpressure`. The step resumes once output is
+released. `BlockingReader` returns it as `Error::Backpressure`. Other step errors
+persist until reset.
 
 `probe` names the format a prefix starts, after any ID3v2 tag: native FLAC by its
 marker, MPEG audio, ADTS and AC-3 by two frames from the first byte (the second needs

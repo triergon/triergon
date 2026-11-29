@@ -43,8 +43,8 @@ headers included, with a caller-supplied packet size limit.
   `ReaderEvent::Resync`; a sequence gap drops the packet it broke (`ReaderEvent::Lost`).
   `page::write_page` writes a page.
 - **Packets**: any length across any number of pages, empty packets and 255-multiple
-  lengths. A packet inside one page shares the input window; only a packet split
-  across pages is gathered.
+  lengths. A packet inside one page shares that page's backing bytes. Split pages
+  and packets that span pages are gathered in charged storage.
 - **Logical streams**: interleaved serials of one link, each a track. A new group of
   beginning-of-stream pages after media starts a chained link (`ReaderEvent::Link`)
   whose tracks follow the previous link on one timeline. Track ids are the serial in the
