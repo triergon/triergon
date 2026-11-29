@@ -136,10 +136,6 @@ impl<'s> Path<'s> {
         self.hints.read_counter_mask(r, work)
     }
 
-    fn build_hint_map(&mut self, work: &mut WorkBudget) -> Result<()> {
-        self.hints.build_current(work)
-    }
-
     /// A point in device space: y through `map`, or scaled uniformly without
     /// one.
     fn device_point(&self, map: Option<&HintMap>, (x, y): CharPoint) -> (Fixed, Fixed) {
@@ -162,7 +158,7 @@ impl<'s> Path<'s> {
         self.start = to;
         self.subpath = Subpath::Pending;
         if !self.hints.current_is_valid() || self.hints.mask_is_new() {
-            self.build_hint_map(work)?;
+            self.hints.build_current(work)?;
         }
         self.hints.save_first();
         Ok(())
@@ -183,7 +179,7 @@ impl<'s> Path<'s> {
         }
         self.queue(b, Element::Line(to), work)?;
         if new_map {
-            self.build_hint_map(work)?;
+            self.hints.build_current(work)?;
         }
         self.current = to;
         Ok(())
@@ -200,7 +196,7 @@ impl<'s> Path<'s> {
     ) -> Result<()> {
         self.queue(b, Element::Curve([c1, c2, to]), work)?;
         if self.hints.mask_is_new() {
-            self.build_hint_map(work)?;
+            self.hints.build_current(work)?;
         }
         self.current = to;
         Ok(())
@@ -380,14 +376,13 @@ impl Contours for Builder<'_> {
         } else {
             ends.len().checked_sub(2).map_or(0, |i| ends[i] as usize)
         };
+        if open {
+            self.contour = Contour::Closed;
+        } else {
+            o.pop_contour_end();
+        }
         let len = o.len();
         if first == len {
-            // A contour without points.
-            if open {
-                self.contour = Contour::Closed;
-            } else {
-                o.pop_contour_end();
-            }
             return Ok(());
         }
         let points = o.points();
@@ -397,13 +392,7 @@ impl Contours for Builder<'_> {
         {
             o.truncate_points(len - 1);
         }
-        let len = o.len();
-        if open {
-            self.contour = Contour::Closed;
-        } else {
-            o.pop_contour_end();
-        }
-        if first + 1 == len {
+        if first + 1 == o.len() {
             o.truncate_points(first);
         } else {
             o.end_contour()?;
