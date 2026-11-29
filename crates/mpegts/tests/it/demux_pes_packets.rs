@@ -2,7 +2,7 @@
 //! Physical input assignments are independent of the output. No demux
 //! worker/comparator executes here; strict source regressions remain separate.
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{Budget, Bytes, Error, SourceId, WorkBudget};
+use triergon_core::{Budget, Error, SourceId, WorkBudget};
 use triergon_mpegts::compat::pes::{
     DemuxClock, DemuxObserver, DemuxPacket, DemuxScope, SourceContext, TimestampOrigin,
 };
@@ -688,6 +688,7 @@ fn observer_exposes_the_admitted_scope_and_limits() {
 // encoded-header evidence are distinct.
 #[cfg(feature = "reference-trace")]
 fn check_rejected_original(source: &[u8]) {
+    use triergon_core::Bytes;
     use triergon_mpegts::reference_trace::recovery::{DemuxObservation, RecoveryObserver};
     use triergon_mpegts::transport::{TransportInspection, TransportInspector};
     let budget = Budget::new(1 << 20).unwrap();
