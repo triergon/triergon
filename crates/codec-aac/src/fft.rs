@@ -304,7 +304,6 @@ pub(crate) struct Mdct {
     m: usize,
     dct: Dct4,
     tmp: Vec<f32>,
-    tmp2: Vec<f32>,
 }
 
 impl Mdct {
@@ -315,7 +314,6 @@ impl Mdct {
             m,
             dct: Dct4::new(length, scale),
             tmp: vec![0.0; m],
-            tmp2: vec![0.0; m],
         }
     }
 
@@ -348,15 +346,14 @@ impl Mdct {
     pub(crate) fn mdct(&mut self, x: &[f32], out: &mut [f32]) {
         let m = self.m;
         let h = m / 2;
-        let u = &mut self.tmp2;
+        let u = &mut self.tmp;
         for j in 0..h {
             u[j] = -x[3 * h - 1 - j] - x[j + 3 * h];
         }
         for j in h..m {
             u[j] = x[j - h] - x[3 * h - 1 - j];
         }
-        let u2: &[f32] = &self.tmp2;
-        self.dct.run(u2, &mut out[..m]);
+        self.dct.run(u, &mut out[..m]);
     }
 }
 
