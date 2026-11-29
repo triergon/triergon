@@ -428,10 +428,6 @@ impl Av1ObuReader {
         }
     }
 
-    fn buffer(&mut self) -> Result<&mut BudgetVec<u8>> {
-        Ok(started(&mut self.output, self.input.cursor()?.budget()))
-    }
-
     // One loop over every phase, as the NAL and AC-3 readers keep theirs.
     fn step_inner(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Step<Av1Obu>> {
         loop {
@@ -579,27 +575,22 @@ impl Av1ObuReader {
                     let start = self.prefix_copied;
                     let end = start.checked_add(count).ok_or(Error::Overflow)?;
                     started(&mut self.output, self.input.cursor()?.budget())
-                        .try_extend_from_slice(&self.prefix[start..end])?;
+                        .extend_reserved(&self.prefix[start..end])?;
                     self.prefix_copied = end;
                 }
                 Phase::Payload => {
-                    let length = self.buffer()?.len();
+                    let cursor = self.input.cursor()?;
+                    let buffer = started(&mut self.output, cursor.budget());
                     let remaining = self
                         .wire_length
-                        .checked_sub(length)
+                        .checked_sub(buffer.len())
                         .ok_or(Error::Overflow)?;
                     if remaining == 0 {
                         self.phase = Phase::Freeze;
                         continue;
                     }
-                    match self
-                        .input
-                        .cursor()?
-                        .read_span(remaining.min(4096), work, cancel)?
-                    {
-                        Step::Ready(bytes) => {
-                            self.buffer()?.try_extend_from_slice(bytes.as_ref())?;
-                        }
+                    match cursor.read_append(buffer, remaining.min(4096), work, cancel)? {
+                        Step::Ready(_) => {}
                         Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
                         Step::Yield => return Ok(Step::Yield),
                         Step::End(_) => return Err(Error::Truncated),
