@@ -221,13 +221,7 @@ impl<'a> Mp4DemuxSeekJob<'a> {
             return Err(Error::SourceMismatch);
         }
         selection.validate(engine)?;
-        let selected = plan.track(request.video)?;
-        if !selected.is_enabled_video() || !selection.includes(TrackKey::Mp4(request.video)) {
-            return Err(Error::Invalid(
-                "demux seek requires a selected MP4 video track",
-            ));
-        }
-        let base = MediaClock::from_source(selected.snapshot.base.require()?)?.demux_base;
+        let base = demux_seek_base(plan, selection, request.video)?;
         let target = Time::from_ticks(i128::from(request.timestamp), base)?;
         let global = demux_global_seek(
             movie,
@@ -246,6 +240,20 @@ impl<'a> Mp4DemuxSeekJob<'a> {
             anchors: [Anchor::default(); MAXIMUM_TRACKS],
         })
     }
+}
+
+pub(super) fn demux_seek_base(
+    plan: &PreparedMp4,
+    selection: Selection,
+    video: u32,
+) -> Result<triergon_core::TimeBase> {
+    let selected = plan.track(video)?;
+    if !selected.is_enabled_video() || !selection.includes(TrackKey::Mp4(video)) {
+        return Err(Error::Invalid(
+            "demux seek requires a selected MP4 video track",
+        ));
+    }
+    Ok(MediaClock::from_source(selected.snapshot.base.require()?)?.demux_base)
 }
 
 pub(super) fn demux_global_seek<'a>(

@@ -3,7 +3,7 @@
 
 use super::{
     ClockChoice, Mp4DemuxSeekRequest, Output, Player, PlayerPolicy, Progress, Selection, TrackKey,
-    mp4_demux_seek::demux_global_seek,
+    mp4_demux_seek::{demux_global_seek, demux_seek_base},
 };
 use crate::{
     Engine, Result, Source, SourceOwner,
@@ -16,7 +16,6 @@ use triergon_core::{Budget, Error, InputCursor, Time, WorkBudget};
 use triergon_isobmff::{
     BuildStatus, CursorStatus,
     compat::mov::{
-        clock::MediaClock,
         edits::EncodedEditPlan,
         packets::PacketCursor,
         seek::{GlobalSeekJob, RangeSeekJob, SeekLanding},
@@ -189,15 +188,7 @@ impl<'a, S: Source> Mp4RangePlayer<'a, S> {
         let Some(Engine::Mp4(engine)) = self.player.engine.as_ref() else {
             return Err(Error::Closed);
         };
-        let selected = engine.plan.track(request.video)?;
-        if !selected.is_enabled_video()
-            || !self.player.selection.includes(TrackKey::Mp4(request.video))
-        {
-            return Err(Error::Invalid(
-                "demux seek requires a selected MP4 video track",
-            ));
-        }
-        let base = MediaClock::from_source(selected.snapshot.base.require()?)?.demux_base;
+        let base = demux_seek_base(&engine.plan, self.player.selection, request.video)?;
         let checked = self.cursor.prepare_checked_range_seek(
             request.video,
             request.timestamp,
