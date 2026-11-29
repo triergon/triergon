@@ -50,6 +50,86 @@ pub(crate) fn options(
     Ok(o)
 }
 
+/// Assemble the probes and compare each worker dump to its reference and record.
+pub(crate) fn check<D>(
+    options: &Options,
+    extension: &str,
+    assemble: impl Fn(&str) -> Result<(D, Vec<u8>), String>,
+    dump: impl Fn(&str, &Path, &D) -> Result<String, String>,
+    compare: impl Fn(&str, &str, &str) -> Vec<String>,
+    recorded_reference: impl Fn(&D, &str) -> Result<Option<&'static str>, String>,
+) -> Result<(), String> {
+    let Options {
+        reference: worker,
+        candidate,
+        record,
+        output,
+        probes,
+        ..
+    } = options;
+    fs::create_dir_all(output).map_err(|e| format!("{}: {e}", output.display()))?;
+    let mut failed = Vec::new();
+    for probe in probes {
+        let name = probe
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| format!("{}: not a probe name", probe.display()))?;
+        let text = fs::read_to_string(probe).map_err(|e| format!("{}: {e}", probe.display()))?;
+        let (description, bytes) = assemble(&text).map_err(|e| format!("{name}: {e}"))?;
+        let font = output.join(format!("{name}.{extension}"));
+        fs::write(&font, bytes).map_err(|e| format!("{}: {e}", font.display()))?;
+        let mut reference = dump(worker, &font, &description)?;
+        let path = probe.with_extension("dump");
+        let mut differences = Vec::new();
+        let mut note = "";
+        if *record {
+            fs::write(&path, &reference).map_err(|e| format!("{}: {e}", path.display()))?;
+        } else {
+            match fs::read_to_string(&path) {
+                Ok(recorded) => {
+                    let fallback = if recorded != reference {
+                        recorded_reference(&description, worker)?
+                    } else {
+                        None
+                    };
+                    if let Some(message) = fallback {
+                        note = message;
+                        reference = recorded;
+                    } else {
+                        differences.extend(compare("record", &recorded, &reference));
+                    }
+                }
+                Err(_) => differences.push(format!("no record {}", path.display())),
+            }
+        }
+        if let Some(candidate) = candidate {
+            differences.extend(compare(
+                "reference",
+                &reference,
+                &dump(candidate, &font, &description)?,
+            ));
+        }
+        if differences.is_empty() {
+            println!("{name}: same{note}");
+        } else {
+            println!("{name}: differs");
+            for line in &differences {
+                println!("  {line}");
+            }
+            failed.push(name.to_owned());
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} probes differ: {}",
+            failed.len(),
+            failed.join(", ")
+        ))
+    }
+}
+
 /// A probe file, or the `.probe` files of a directory in name order.
 fn probe_files(path: &Path) -> Result<Vec<PathBuf>, String> {
     if !path.is_dir() {
@@ -170,4 +250,46 @@ pub(crate) fn checksum(data: &[u8]) -> u32 {
         word[..chunk.len()].copy_from_slice(chunk);
         sum.wrapping_add(u32::from_be_bytes(word))
     })
+}
+
+/// The four Windows BMP names for a regular face.
+pub(crate) fn name(family: &str) -> Vec<u8> {
+    let records: [(u16, String); 4] = [
+        (1, family.to_owned()),
+        (2, "Regular".into()),
+        (4, format!("{family} Regular")),
+        (6, format!("{}-Regular", family.replace(' ', ""))),
+    ];
+    let mut strings = Vec::new();
+    let mut t = Vec::new();
+    t.extend([0, 0]);
+    t.extend((records.len() as u16).to_be_bytes());
+    t.extend(((6 + 12 * records.len()) as u16).to_be_bytes());
+    for (id, text) in records {
+        let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        t.extend([0, 3, 0, 1, 0x04, 0x09]); // Windows, Unicode BMP, English (US)
+        t.extend(id.to_be_bytes());
+        t.extend((utf16.len() as u16).to_be_bytes());
+        t.extend((strings.len() as u16).to_be_bytes());
+        strings.extend(utf16);
+    }
+    t.extend(strings);
+    t
+}
+
+/// Version 3.0 of `post`, with underline metrics and no glyph names.
+pub(crate) fn post((position, thickness): (i16, i16)) -> Vec<u8> {
+    let mut t = vec![0, 3, 0, 0]; // version 3.0: no glyph names
+    t.extend([0; 4]); // italicAngle
+    t.extend(position.to_be_bytes()); // underlinePosition
+    t.extend(thickness.to_be_bytes()); // underlineThickness
+    t.extend([0; 20]); // isFixedPitch, memory hints
+    t
+}
+
+/// Version 0.5 of `maxp`, which carries only the glyph count.
+pub(crate) fn short_maxp(glyphs: u16) -> Vec<u8> {
+    let mut t = vec![0, 0, 0x50, 0];
+    t.extend(glyphs.to_be_bytes());
+    t
 }

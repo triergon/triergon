@@ -299,7 +299,7 @@ impl Description {
             vec![
                 (*b"head", head(self.units_per_em)),
                 (*b"hhea", hhea(glyphs, self.units_per_em)),
-                (*b"maxp", maxp(glyphs)),
+                (*b"maxp", crate::fixtures::font_probe::short_maxp(glyphs)),
                 (*b"OS/2", os2(self.units_per_em)),
                 (
                     *b"hmtx",
@@ -309,8 +309,11 @@ impl Description {
                         .collect(),
                 ),
                 (*b"cmap", cmap()),
-                (*b"name", name()),
-                (*b"post", post()),
+                (
+                    *b"name",
+                    crate::fixtures::font_probe::name("Triergon Probe"),
+                ),
+                (*b"post", crate::fixtures::font_probe::post((-100, 50))),
                 outlines,
             ],
         )
@@ -887,13 +890,6 @@ fn hhea(glyphs: u16, units_per_em: u16) -> Vec<u8> {
     t
 }
 
-/// A version 0.5 `maxp`, as CFF faces carry.
-fn maxp(glyphs: u16) -> Vec<u8> {
-    let mut t = 0x0000_5000_u32.to_be_bytes().to_vec();
-    t.extend(glyphs.to_be_bytes());
-    t
-}
-
 fn os2(units_per_em: u16) -> Vec<u8> {
     let ascender = units_per_em - units_per_em / 5;
     let descender = ascender as i16 - units_per_em as i16;
@@ -914,39 +910,6 @@ fn os2(units_per_em: u16) -> Vec<u8> {
 fn cmap() -> Vec<u8> {
     let mut t = u16s(&[0, 1, 3, 1, 0, 12]);
     t.extend(u16s(&[4, 24, 0, 2, 2, 0, 0, 0xFFFF, 0, 0xFFFF, 1, 0]));
-    t
-}
-
-fn name() -> Vec<u8> {
-    let records: [(u16, &str); 4] = [
-        (1, "Triergon Probe"),
-        (2, "Regular"),
-        (4, "Triergon Probe Regular"),
-        (6, "TriergonProbe-Regular"),
-    ];
-    let mut strings = Vec::new();
-    let mut t = u16s(&[0, records.len() as u16, (6 + 12 * records.len()) as u16]);
-    for (id, text) in records {
-        let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
-        t.extend(u16s(&[
-            3,
-            1,
-            0x0409,
-            id,
-            utf16.len() as u16,
-            strings.len() as u16,
-        ]));
-        strings.extend(utf16);
-    }
-    t.extend(strings);
-    t
-}
-
-fn post() -> Vec<u8> {
-    let mut t = vec![0, 3, 0, 0]; // version 3.0: no glyph names
-    t.extend([0; 4]); // italicAngle
-    t.extend(u16s(&[(-100_i16) as u16, 50]));
-    t.extend([0; 20]); // isFixedPitch, memory hints
     t
 }
 

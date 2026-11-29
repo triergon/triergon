@@ -17,7 +17,7 @@ mod font;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::fixtures::font_probe::{differences, options, run_dump};
+use crate::fixtures::font_probe::{check, differences, options, run_dump};
 use font::Description;
 
 pub(super) const ASSEMBLE_USAGE: &str =
@@ -94,67 +94,27 @@ pub(super) fn probe_command(root: &Path, args: &[String]) -> Result<(), String> 
         root.join("target/probes"),
         Some(root.join(super::CORPUS_FILES)),
     )?;
-    fs::create_dir_all(&o.output).map_err(|e| format!("{}: {e}", o.output.display()))?;
-    let mut failed = Vec::new();
-    for probe in &o.probes {
-        let name = probe
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| format!("{}: not a probe name", probe.display()))?;
-        let text = fs::read_to_string(probe).map_err(|e| format!("{}: {e}", probe.display()))?;
-        let mut description = Description::parse(&text).map_err(|e| format!("{name}: {e}"))?;
-        description
-            .borrow_parts(o.fonts.as_deref().expect("font probe corpus"))
-            .map_err(|e| format!("{name}: {e}"))?;
-        let font_path = o.output.join(format!("{name}.ttf"));
-        let font = description.build().map_err(|e| format!("{name}: {e}"))?;
-        fs::write(&font_path, font).map_err(|e| format!("{}: {e}", font_path.display()))?;
-        let mut reference = dump(&o.reference, &font_path, &description)?;
-        let record = probe.with_extension("dump");
-        let mut differences = Vec::new();
-        let mut note = "";
-        if o.record {
-            fs::write(&record, &reference).map_err(|e| format!("{}: {e}", record.display()))?;
-        } else {
-            match fs::read_to_string(&record) {
-                // A 64-bit reference keeps values the 32-bit one wraps; the
-                // candidate follows the 32-bit record. A 32-bit reference must
-                // match it.
-                Ok(recorded)
-                    if description.wraps_at_32_bits
-                        && recorded != reference
-                        && is_64_bit(&o.reference)? =>
-                {
-                    note = " (this reference computes in 64 bits; compared with the record)";
-                    reference = recorded;
-                }
-                Ok(recorded) => differences.extend(compare("record", &recorded, &reference)),
-                Err(_) => differences.push(format!("no record {}", record.display())),
-            }
-        }
-        if let Some(candidate) = &o.candidate {
-            let candidate = dump(candidate, &font_path, &description)?;
-            differences.extend(compare("reference", &reference, &candidate));
-        }
-        if differences.is_empty() {
-            println!("{name}: same{note}");
-        } else {
-            println!("{name}: differs");
-            for line in &differences {
-                println!("  {line}");
-            }
-            failed.push(name.to_owned());
-        }
-    }
-    if failed.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{} probes differ: {}",
-            failed.len(),
-            failed.join(", ")
-        ))
-    }
+    check(
+        &o,
+        "ttf",
+        |text| {
+            let mut description = Description::parse(text)?;
+            description.borrow_parts(o.fonts.as_deref().expect("font probe corpus"))?;
+            let font = description.build()?;
+            Ok((description, font))
+        },
+        dump,
+        compare,
+        |description, reference| {
+            // A reference with 64-bit arithmetic can disagree with the 32-bit
+            // record. The candidate is compared with the 32-bit result.
+            Ok(if description.wraps_at_32_bits && is_64_bit(reference)? {
+                Some(" (this reference computes in 64 bits; compared with the record)")
+            } else {
+                None
+            })
+        },
+    )
 }
 
 /// Whether the executable `worker` is a 64-bit ELF or Mach-O binary.

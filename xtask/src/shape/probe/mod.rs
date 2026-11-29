@@ -13,7 +13,7 @@ mod cff;
 use std::fs;
 use std::path::Path;
 
-use crate::fixtures::font_probe::{differences, options, run_dump};
+use crate::fixtures::font_probe::{check, differences, options, run_dump};
 use cff::Description;
 
 pub(super) const ASSEMBLE_USAGE: &str = "usage: cargo xtask shape assemble DESCRIPTION OUTPUT
@@ -42,52 +42,14 @@ pub(super) fn assemble_command(args: &[String]) -> Result<(), String> {
 
 pub(super) fn probe_command(root: &Path, args: &[String]) -> Result<(), String> {
     let o = options(args, PROBE_USAGE, root.join("target/shape-probes"), None)?;
-    fs::create_dir_all(&o.output).map_err(|e| format!("{}: {e}", o.output.display()))?;
-    let mut failed = Vec::new();
-    for probe in &o.probes {
-        let name = probe
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| format!("{}: not a probe name", probe.display()))?;
-        let text = fs::read_to_string(probe).map_err(|e| format!("{}: {e}", probe.display()))?;
-        let description = Description::parse(&text).map_err(|e| format!("{name}: {e}"))?;
-        let font_path = o.output.join(format!("{name}.otf"));
-        fs::write(&font_path, description.build())
-            .map_err(|e| format!("{}: {e}", font_path.display()))?;
-        let reference = dump(&o.reference, &font_path)?;
-        let record = probe.with_extension("dump");
-        let mut differences = Vec::new();
-        if o.record {
-            fs::write(&record, &reference).map_err(|e| format!("{}: {e}", record.display()))?;
-        } else {
-            match fs::read_to_string(&record) {
-                Ok(recorded) => differences.extend(compare("record", &recorded, &reference)),
-                Err(_) => differences.push(format!("no record {}", record.display())),
-            }
-        }
-        if let Some(candidate) = &o.candidate {
-            let candidate = dump(candidate, &font_path)?;
-            differences.extend(compare("reference", &reference, &candidate));
-        }
-        if differences.is_empty() {
-            println!("{name}: same");
-        } else {
-            println!("{name}: differs");
-            for line in &differences {
-                println!("  {line}");
-            }
-            failed.push(name.to_owned());
-        }
-    }
-    if failed.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{} probes differ: {}",
-            failed.len(),
-            failed.join(", ")
-        ))
-    }
+    check(
+        &o,
+        "otf",
+        |text| Ok(((), Description::parse(text)?.build())),
+        |worker, font, &()| dump(worker, font),
+        compare,
+        |&(), _| Ok(None),
+    )
 }
 
 /// The worker's extents dump of `font`; a failing run is recorded as its exit

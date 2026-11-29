@@ -369,8 +369,8 @@ impl Description {
             (*b"cmap", self.cmap()?),
             (*b"loca", loca),
             (*b"glyf", glyf),
-            (*b"name", name(&self.family)),
-            (*b"post", post(self.underline)),
+            (*b"name", crate::fixtures::font_probe::name(&self.family)),
+            (*b"post", crate::fixtures::font_probe::post(self.underline)),
         ];
         if !self.cvt.is_empty() {
             let cvt = self.cvt.iter().flat_map(|v| v.to_be_bytes()).collect();
@@ -559,9 +559,9 @@ impl Description {
 
     fn maxp(&self) -> Result<Vec<u8>, String> {
         if self.short_maxp {
-            let mut t = vec![0, 0, 0x50, 0];
-            t.extend((self.glyphs.len() as u16).to_be_bytes());
-            return Ok(t);
+            return Ok(crate::fixtures::font_probe::short_maxp(
+                self.glyphs.len() as u16
+            ));
         }
         let simple = || self.glyphs.iter().filter(|g| g.components.is_empty());
         let composite_sizes = (0..self.glyphs.len())
@@ -731,39 +731,6 @@ fn os2(ascender: i16, descender: i16, (strikeout, strikeout_size): (i16, i16)) -
     t.extend(descender.wrapping_neg().cast_unsigned().to_be_bytes()); // usWinDescent
     t.extend([0; 8]); // ulCodePageRange1, 2
     t.extend([0; 10]); // sxHeight, sCapHeight, usDefaultChar, usBreakChar, usMaxContext
-    t
-}
-
-fn name(family: &str) -> Vec<u8> {
-    let records: [(u16, String); 4] = [
-        (1, family.to_owned()),
-        (2, "Regular".into()),
-        (4, format!("{family} Regular")),
-        (6, format!("{}-Regular", family.replace(' ', ""))),
-    ];
-    let mut strings = Vec::new();
-    let mut t = Vec::new();
-    t.extend([0, 0]);
-    t.extend((records.len() as u16).to_be_bytes());
-    t.extend(((6 + 12 * records.len()) as u16).to_be_bytes());
-    for (id, text) in records {
-        let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
-        t.extend([0, 3, 0, 1, 0x04, 0x09]); // Windows, Unicode BMP, English (US)
-        t.extend(id.to_be_bytes());
-        t.extend((utf16.len() as u16).to_be_bytes());
-        t.extend((strings.len() as u16).to_be_bytes());
-        strings.extend(utf16);
-    }
-    t.extend(strings);
-    t
-}
-
-fn post((position, thickness): (i16, i16)) -> Vec<u8> {
-    let mut t = vec![0, 3, 0, 0]; // version 3.0: no glyph names
-    t.extend([0; 4]); // italicAngle
-    t.extend(position.to_be_bytes()); // underlinePosition
-    t.extend(thickness.to_be_bytes()); // underlineThickness
-    t.extend([0; 20]); // isFixedPitch, memory hints
     t
 }
 
