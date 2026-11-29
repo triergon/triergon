@@ -536,8 +536,8 @@ impl Reader {
             .iter()
             .flat_map(SharedDocument::attachments)
     }
-    /// Whether opening is complete: Tracks read, the first Cluster found and every
-    /// metadata element the SeekHead points to resolved.
+    /// Whether Tracks and the first Cluster are known, with no opening or seek
+    /// metadata lookup in progress.
     pub fn is_ready(&self) -> bool {
         !self.tracks().is_empty()
             && match &self.control {
@@ -856,9 +856,7 @@ impl Reader {
                 .map(|left| usize::try_from(left).unwrap_or(usize::MAX)),
         })
     }
-    // The refill a seek's header read may be answered with over an immutable source:
-    // up to 4096 bytes within the seek's read-ahead. Only that source's adapter
-    // answers it; the public request stays the exact one.
+    // Immutable seek headers can read ahead within the header and scan limits.
     fn seek_header_refill(
         &self,
         request: &InputRequest,

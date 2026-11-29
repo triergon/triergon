@@ -129,8 +129,7 @@ impl<'a> MappingView<'a> {
     pub fn kind_presence(self) -> Presence {
         presence(self.record.kind.map(|(span, _)| span))
     }
-    /// This is a wire conflict marker, not a hidden choice between RFC9559's
-    /// type-zero usage note and the newer codec mapping registry/draft.
+    /// Whether the mapping has BlockAddIDType zero and a BlockAddIDValue.
     pub fn type_zero_value_conflict(self) -> bool {
         self.kind() == 0 && self.value().is_some()
     }
