@@ -31,7 +31,9 @@ use crate::psi::{PrivateAudioCarriage, PrivateAudioDescriptors};
 use crate::stream::{StorageItem, TransportStorageCursor};
 use crate::{SourceEpochs, table_storage};
 use build::{Build, BuildUnit};
-use fragment::{FragmentKind, Incomplete, ResidueScan, UnframedKind, VideoResidueScan};
+use fragment::{
+    FragmentKind, FragmentStorage, Incomplete, ResidueScan, UnframedKind, VideoResidueScan,
+};
 use std::{
     ops::Range,
     sync::atomic::{AtomicBool, Ordering},
@@ -600,7 +602,7 @@ impl Lane {
         let Some(incomplete) = &mut self.incomplete else {
             return Err(Error::Internal("missing MPEG-TS fragment at storage audit"));
         };
-        incomplete.reader_storage = Some(bytes);
+        incomplete.reader_storage = FragmentStorage::Audited(bytes);
         Ok(())
     }
     /// Stops treating what the lane holds as an unframed run to publish.
@@ -613,16 +615,15 @@ impl Lane {
     /// is audited: the audit runs only if the pool refuses the copy.
     pub(super) fn copy_fragment_unaudited(&mut self) {
         if let Some(incomplete) = &mut self.incomplete {
-            incomplete.reader_storage = Some(0);
+            incomplete.reader_storage = FragmentStorage::Unaudited;
         }
     }
-    /// Whether the fragment is being copied without an audit (an audit always counts the
-    /// pool's own control storage, so it is never zero).
+    /// Whether the fragment is being copied without an audit.
     pub(super) fn copies_unaudited(&self) -> bool {
         matches!(
             self.incomplete,
             Some(Incomplete {
-                reader_storage: Some(0),
+                reader_storage: FragmentStorage::Unaudited,
                 bytes: None,
                 ..
             })
@@ -1085,7 +1086,7 @@ impl Lane {
         let Some(incomplete) = self.incomplete.as_mut() else {
             return Ok(None);
         };
-        let Some(reader_storage) = incomplete.reader_storage else {
+        let Some(reader_storage) = incomplete.reader_storage.bytes() else {
             return Ok(Some(LaneStep::DeferredFragment));
         };
         if !incomplete.copy(reader_storage, self.pieces.as_slice(), work, cancel)? {

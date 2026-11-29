@@ -95,7 +95,26 @@ pub(super) struct Incomplete {
     covered: usize,
     pub(super) origins: usize,
     /// The reader's other storage, once the reader has audited it.
-    pub(super) reader_storage: Option<usize>,
+    pub(super) reader_storage: FragmentStorage,
+}
+
+/// Whether the reader has counted the owners retained beside this copy.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(super) enum FragmentStorage {
+    Deferred,
+    Unaudited,
+    Audited(usize),
+}
+
+impl FragmentStorage {
+    pub(super) fn bytes(self) -> Option<usize> {
+        match self {
+            Self::Deferred => None,
+            Self::Unaudited => Some(0),
+            Self::Audited(bytes) => Some(bytes),
+        }
+    }
 }
 
 /// How far the copy of an unfinished tail has come.
@@ -121,7 +140,7 @@ impl Incomplete {
             copied: 0,
             covered: 0,
             origins: 0,
-            reader_storage: None,
+            reader_storage: FragmentStorage::Deferred,
         }
     }
 

@@ -186,7 +186,7 @@ fn fragment_storage_audit_counts_all_reader_owners_and_excludes_external_reserva
                     .iter()
                     .enumerate()
                     .find_map(|(index, lane)| {
-                        Some((index, lane.incomplete.as_ref()?.reader_storage?))
+                        Some((index, lane.incomplete.as_ref()?.reader_storage.bytes()?))
                     })
             });
         let lane = &reader.run.lanes.as_slice()[index];
@@ -239,7 +239,7 @@ fn tight_split_run(
                 .lanes
                 .as_slice()
                 .iter()
-                .find_map(|lane| lane.incomplete.as_ref()?.reader_storage)
+                .find_map(|lane| lane.incomplete.as_ref()?.reader_storage.bytes())
         {
             baseline = Some(pool.peak());
             minimum = storage
