@@ -131,27 +131,27 @@ impl IndexMut<ColourSlot> for Colours {
 pub enum HAlign {
     /// Neither left, centre nor right, as a v4+ style alignment of 0 or a style
     /// override can leave it.
-    None,
+    None = 0,
     /// Left.
-    Left,
+    Left = 1,
     /// Centred.
-    Center,
+    Center = 2,
     /// Right.
-    Right,
+    Right = 3,
 }
 
 /// The vertical part of an [`Alignment`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VAlign {
     /// The subtitle position, at the bottom.
-    Bottom,
+    Bottom = 0,
     /// Top.
-    Top,
+    Top = 1,
     /// Centred.
-    Middle,
+    Middle = 2,
     /// Both vertical bits, which only a style override sets; libass places it
     /// as neither.
-    TopAndMiddle,
+    TopAndMiddle = 3,
 }
 
 /// Where an event is anchored: two bits of horizontal and two of vertical
@@ -210,19 +210,7 @@ impl Alignment {
 
     /// The alignment's bits, as [`Alignment::from_bits`] reads them.
     pub const fn bits(self) -> i32 {
-        let horizontal = match self.horizontal {
-            HAlign::None => 0,
-            HAlign::Left => 1,
-            HAlign::Center => 2,
-            HAlign::Right => 3,
-        };
-        let vertical = match self.vertical {
-            VAlign::Bottom => 0,
-            VAlign::Top => 4,
-            VAlign::Middle => 8,
-            VAlign::TopAndMiddle => 12,
-        };
-        horizontal | vertical
+        (self.horizontal as i32) | ((self.vertical as i32) << 2)
     }
 }
 
