@@ -29,8 +29,8 @@ use triergon_mpegts::compat::pes::DemuxClock;
 use triergon_mpegts::reader::FramedSource;
 use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::reader::{
-    AudioEofPolicy, DvbSubtitleTailPolicy, EntityTransition, IncompleteVideo, PacketClock,
-    PayloadSource, UnframedAudio,
+    AudioEofPolicy, DvbSubtitleTailPolicy, EntityTransition, PacketClock, PayloadSource,
+    UnframedAudio, UnframedVideo,
 };
 use triergon_mpegts::reader::{LatmPes, UnframedAudioPolicy};
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
@@ -296,8 +296,8 @@ impl<'a> From<&'a FramedSource> for PacketProjection<'a> {
     }
 }
 
-impl<'a> From<&'a IncompleteVideo> for PacketProjection<'a> {
-    fn from(video: &'a IncompleteVideo) -> Self {
+impl<'a> From<&'a UnframedVideo> for PacketProjection<'a> {
+    fn from(video: &'a UnframedVideo) -> Self {
         Self {
             pid: video.track_info().stream().pid,
             clock: video.clock(),
@@ -498,7 +498,7 @@ fn fold_continuity<Policy: Observation>(
 #[inline(never)]
 fn replay_of_ended_run(event: &ReaderEvent) -> Option<au_recovery::Trigger> {
     let ended_by = match event {
-        ReaderEvent::IncompleteVideo(video) => video.ended_by(),
+        ReaderEvent::UnframedVideo(video) => video.ended_by(),
         ReaderEvent::UnframedAudio(audio) => audio.ended_by(),
         _ => None,
     }?;
@@ -537,12 +537,12 @@ fn operation<Policy: Observation>(
         unlabelled_dts_core: request.unlabelled_dts_core,
         probe_unlabelled_dts_core: request.probe_dts_core,
         pcr_policy: request.pcr_policy,
-        audio_eof_policy: AudioEofPolicy::ReportIncomplete,
+        audio_eof_policy: AudioEofPolicy::Report,
         unframed_audio_policy: UnframedAudioPolicy::Report,
         adts_packet_policy: PacketPolicy::ReportFragments,
         adts_pes_policy: PesPolicy::ReportUnbounded,
         latm_packet_policy: latm::PacketPolicy::PreservePes,
-        dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::ReportCompletePrefix,
+        dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::Report,
         ..ReaderLimits::default()
     };
     let mut reader = ContinuityReader::new(
@@ -661,7 +661,7 @@ fn operation<Policy: Observation>(
                 }
             }
             Step::Ready(Event::Other(ContinuityEvent::Source(
-                event @ (ReaderEvent::IncompleteVideo(_) | ReaderEvent::UnframedAudio(_)),
+                event @ (ReaderEvent::UnframedVideo(_) | ReaderEvent::UnframedAudio(_)),
             ))) => {
                 observed_media = true;
                 // The replay proves a run that a recoverable fault ended again, with the
@@ -675,7 +675,7 @@ fn operation<Policy: Observation>(
                     break (SourceProof::ObservedRecovery(trigger), totals);
                 }
                 let (id, projection) = match &event {
-                    ReaderEvent::IncompleteVideo(video) => (video.track_info().id(), video.into()),
+                    ReaderEvent::UnframedVideo(video) => (video.track_info().id(), video.into()),
                     ReaderEvent::UnframedAudio(audio) => (audio.track_info().id(), audio.into()),
                     _ => unreachable!("unframed observation"),
                 };

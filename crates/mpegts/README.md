@@ -203,7 +203,7 @@ PMT event that publishes them. Other events a caller handles:
 | `FramedObservation` with `ObservationKind::VideoHeaders` | an Annex B group without an admitted picture |
 | `Unsupported` | no framer for this stream |
 | `FramedObservation` with `ObservationKind::IncompleteAudio`, `DvbSubtitlePrefix` | EOF reports, only under the opt-in policies below |
-| `IncompleteVideo`, `UnframedAudio` | an unframed byte run that the source ended, only under the opt-in policies below |
+| `UnframedVideo`, `UnframedAudio` | an unframed byte run that the source ended, only under the opt-in policies below |
 | `FramedObservation` with `ObservationKind::AdtsFragment`, `RecoveredAdts`, `LatmPes` | FFmpeg-compatible packet boundaries, only under the opt-in policies below |
 
 Logical EOF drains the framers before the original `Finished` event and the final
@@ -278,9 +278,9 @@ records its clocks, source positions and packet digest.
 
 | `ReaderLimits` field | Non-default choice |
 | --- | --- |
-| `audio_eof_policy` | `ReportIncomplete`: unfinished audio at logical EOF is reported as `ObservationKind::IncompleteAudio` |
-| `unframed_video_policy` | `Report`: an AVC/HEVC byte run without an Annex B start code becomes `IncompleteVideo` when the source ends it, at logical EOF or at a fault, signalled discontinuity, clock epoch or table change (`IncompleteVideo::ended_by`) |
-| `dvb_subtitle_tail_policy` | `ReportCompletePrefix`: a PES with an unfinished final segment yields its complete segments as `ObservationKind::DvbSubtitlePrefix` |
+| `audio_eof_policy` | `Report`: unfinished audio at logical EOF is reported as `ObservationKind::IncompleteAudio` |
+| `unframed_video_policy` | `Report`: an AVC/HEVC byte run without an Annex B start code becomes `UnframedVideo` when the source ends it, at logical EOF or at a fault, signalled discontinuity, clock epoch or table change (`UnframedVideo::ended_by`) |
+| `dvb_subtitle_tail_policy` | `Report`: a PES with an unfinished final segment yields its complete segments as `ObservationKind::DvbSubtitlePrefix` |
 | `unframed_audio_policy` | `Report`: one opaque private-audio PES without a syncword becomes `UnframedAudio` when the source ends its byte run |
 | `adts_packet_policy` | `ReportFragments`: FFmpeg's parser framing, with opaque bytes as `ObservationKind::AdtsFragment` |
 | `adts_pes_policy` | `ReportUnbounded`: assemble zero-length ADTS PES (a H.222.0 §2.4.3.7 violation) |
@@ -428,9 +428,9 @@ opt-in policies above, a PES whose payload is not the track's framing syntax
 (for example AVC bytes before the first start code) fails the reader with
 `Invalid`.
 
-With `UnframedVideo::Report`, a run of complete PES that holds no start
+With `UnframedVideoPolicy::Report`, a run of complete PES that holds no start
 code at all is not a cut access unit. The reader reports it whole as
-`IncompleteVideo` before the event that ends the run, which `ended_by` names: a
+`UnframedVideo` before the event that ends the run, which `ended_by` names: a
 fault on the PID or on the carrier grid, a signalled discontinuity, a new clock
 epoch, a table change, or the first PES of another byte run. Only what the
 source view delivered as complete PES is in it; the faulted carrier and a

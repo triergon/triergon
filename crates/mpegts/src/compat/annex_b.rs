@@ -4,7 +4,7 @@
 
 mod continuity;
 
-use crate::reader::{EntityTransition, SourceEventView, UnframedVideo};
+use crate::reader::{EntityTransition, SourceEventView, UnframedVideoPolicy};
 use crate::stream::{CarrierObservation, TraceEvent};
 use crate::{Packet, Reader, ReaderEvent, ReaderLimits, Track};
 use continuity::{EofStep, Proof, SourceJob};
@@ -33,8 +33,8 @@ pub enum ContinuityEvent {
 /// logical end of the source, the unframed bytes the demuxer joins across the track's
 /// continuity changes ([`ContinuityResidue`]). Packets and source events are the reader's.
 ///
-/// The source reader uses [UnframedVideo::Report], so the run before each
-/// continuity change arrives as its own `IncompleteVideo`; the residue at EOF holds
+/// The source reader uses [UnframedVideoPolicy::Report], so the run before each
+/// continuity change arrives as its own `UnframedVideo`; the residue at EOF holds
 /// their bytes in order, with those the demuxer merges across the changes. A continuity
 /// difference must be observed within the first 16 selected carriers. A later
 /// start code, an unsupported source change, or unavailable proof storage
@@ -61,7 +61,7 @@ impl std::fmt::Debug for ContinuityReader {
 
 impl ContinuityReader {
     /// A continuity reader over `source`, with the same arguments as [`Reader::new`]; the source
-    /// reader always uses [`UnframedVideo::Report`].
+    /// reader always uses [`UnframedVideoPolicy::Report`].
     ///
     /// Fails as [`Reader::new`] does.
     pub fn new(
@@ -71,7 +71,7 @@ impl ContinuityReader {
         mut limits: ReaderLimits,
         input_window: usize,
     ) -> Result<Self> {
-        limits.unframed_video_policy = UnframedVideo::Report;
+        limits.unframed_video_policy = UnframedVideoPolicy::Report;
         Ok(Self {
             reader: Reader::new(pool, source, caps, limits, input_window)?,
             limits,
@@ -247,7 +247,7 @@ impl ContinuityReader {
                         ReaderEvent::Source(_)
                         | ReaderEvent::Transport(_)
                         | ReaderEvent::Continuity { .. }
-                        | ReaderEvent::IncompleteVideo(_) => false,
+                        | ReaderEvent::UnframedVideo(_) => false,
                         _ => {
                             self.proof.disable();
                             false

@@ -178,7 +178,7 @@ impl Envelope {
                         .checked_add(length)
                         .ok_or(Error::Overflow)?;
                     if end > pes.payload_len {
-                        if self.segments == 0 || policy == DvbSubtitleTailPolicy::RejectTruncated {
+                        if self.segments == 0 || policy == DvbSubtitleTailPolicy::Refuse {
                             return Err(Error::Truncated);
                         }
                         self.truncated = true;

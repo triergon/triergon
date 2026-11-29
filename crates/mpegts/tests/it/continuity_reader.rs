@@ -240,7 +240,7 @@ fn continuity_residue_keeps_original_carriers_and_events_with_unit_work() {
                             saw_inline_continuity = true;
                             original.push(event);
                         }
-                        ReaderEvent::IncompleteVideo(video) => {
+                        ReaderEvent::UnframedVideo(video) => {
                             assert!(reported.is_none());
                             runs.push(video.bytes().len());
                         }
@@ -354,7 +354,7 @@ fn buffered_diagnostic(reader: &mut ContinuityReader, pool: &Budget) -> InputReq
     for _ in 0..50_000 {
         match reader.step(&mut WorkBudget::new(1), &OFF).unwrap() {
             Step::NeedInput(request) => provide(reader, pool, THIRD, request),
-            Step::Ready(Event::Other(ContinuityEvent::Source(ReaderEvent::IncompleteVideo(
+            Step::Ready(Event::Other(ContinuityEvent::Source(ReaderEvent::UnframedVideo(
                 video,
             )))) => {
                 // The run the excess duplicate ends comes first. The inner reader then

@@ -21,7 +21,7 @@ use super::{
     Ac3AccessUnit, AccessUnit, AudioEofPolicy, DtsAudioFrame, DtsExtensionFrame, FramedSource,
     LoasFrame, PacketClock, PayloadSource, PesSource, ReaderLimits, Track,
 };
-use super::{LatmPes, UnframedAudioPolicy, UnframedVideo};
+use super::{LatmPes, UnframedAudioPolicy, UnframedVideoPolicy};
 use crate::clock::{SourceTimePolicy, source_timestamp};
 use crate::compat::adts::PacketPolicy;
 use crate::compat::latm;
@@ -436,7 +436,7 @@ pub(super) enum LaneStep {
     Packet(FramedSource),
     PictureProbe(SeekProbe),
     /// An unframed video run, copied and ready to report.
-    IncompleteVideo(Shared<UnframedData>),
+    UnframedVideo(Shared<UnframedData>),
     LatmPes(LatmPes),
     /// The opaque PES of a private-audio carriage, copied and ready to report.
     UnframedAudio(Shared<UnframedData>, PrivateAudioCarriage),
@@ -906,8 +906,7 @@ impl Lane {
                         self.input = None;
                         continue;
                     }
-                    if draining && self.limits.audio_eof_policy == AudioEofPolicy::ReportIncomplete
-                    {
+                    if draining && self.limits.audio_eof_policy == AudioEofPolicy::Report {
                         self.eof = true;
                         self.framer = None;
                         continue;
@@ -923,7 +922,7 @@ impl Lane {
                 Err(ANNEX_B_LEADING_BYTES)
                     if matches!(framer, ByteFramer::Video(_))
                         && self.completed == 0
-                        && self.limits.unframed_video_policy == UnframedVideo::Report =>
+                        && self.limits.unframed_video_policy == UnframedVideoPolicy::Report =>
                 {
                     let Some(piece) = self.pieces.as_slice().last() else {
                         return Err(ANNEX_B_LEADING_BYTES);
@@ -942,7 +941,7 @@ impl Lane {
                         && self.eof
                         && self.input.is_none()
                         && framer.is_audio()
-                        && self.limits.audio_eof_policy == AudioEofPolicy::ReportIncomplete =>
+                        && self.limits.audio_eof_policy == AudioEofPolicy::Report =>
                 {
                     let maximum = match framer {
                         ByteFramer::Eac3(reader) => reader.maximum_incomplete_bytes(),
@@ -972,8 +971,8 @@ impl Lane {
                 Step::Yield => return Ok(LaneStep::Yield),
                 Step::End(_) => {
                     if draining
-                        && (self.limits.audio_eof_policy == AudioEofPolicy::ReportIncomplete
-                            || self.limits.unframed_video_policy == UnframedVideo::Report
+                        && (self.limits.audio_eof_policy == AudioEofPolicy::Report
+                            || self.limits.unframed_video_policy == UnframedVideoPolicy::Report
                             || self.limits.unframed_audio_policy == UnframedAudioPolicy::Report)
                     {
                         self.framer = None;

@@ -300,7 +300,7 @@ fn incomplete_multi_extension_pes_reports_the_original_fragment() {
     let mut drive = Drive::new(
         &ts.bytes,
         ReaderLimits {
-            audio_eof_policy: AudioEofPolicy::ReportIncomplete,
+            audio_eof_policy: AudioEofPolicy::Report,
             ..audio_eof_limits()
         },
         7,

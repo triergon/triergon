@@ -941,7 +941,7 @@ pub(super) struct UnframedData {
 /// run. It is reported when the source ends the run, with its original payload and
 /// first source anchor. Clones share the charged storage.
 #[derive(Clone, Debug)]
-pub struct IncompleteVideo {
+pub struct UnframedVideo {
     pub(super) data: Shared<UnframedData>,
     pub(super) ended_by: Option<SourceEvent>,
 }
@@ -982,7 +982,7 @@ macro_rules! unframed_source_methods {
     };
 }
 
-impl IncompleteVideo {
+impl UnframedVideo {
     unframed_source_methods!();
 }
 
@@ -1077,7 +1077,7 @@ pub enum ReaderEvent {
         source: FramedSource,
     },
     /// An unframed video run that the source ended, under the explicit reporting policy.
-    IncompleteVideo(IncompleteVideo),
+    UnframedVideo(UnframedVideo),
     /// One opaque private-audio PES whose byte run the source ended, under the explicit
     /// reporting policy.
     UnframedAudio(UnframedAudio),

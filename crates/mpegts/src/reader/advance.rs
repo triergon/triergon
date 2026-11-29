@@ -2,8 +2,8 @@
 use super::lane::{FramedCopy, Lane, LaneStep, NoCause, PesRun, StorageScan};
 use super::model::{ClockContext, PesSource, ProgramMapEvent, Shared, SourceEventKind};
 use super::{
-    AccessUnit, EntityTransition, FramedSource, IncompleteVideo, ObservationKind, Packet, Reader,
-    ReaderEvent, SourceEvent, Stream, Track, Transport, UnframedAudio, seek,
+    AccessUnit, EntityTransition, FramedSource, ObservationKind, Packet, Reader, ReaderEvent,
+    SourceEvent, Stream, Track, Transport, UnframedAudio, UnframedVideo, seek,
 };
 use crate::clock::ClockKey;
 use crate::psi::stream_type;
@@ -297,8 +297,8 @@ impl Reader {
                 LaneStep::Packet(packet) => {
                     return Ok(LaneOutput::Ready(Step::Ready(Self::output(packet))));
                 }
-                LaneStep::IncompleteVideo(data) => {
-                    return ready(ReaderEvent::IncompleteVideo(IncompleteVideo {
+                LaneStep::UnframedVideo(data) => {
+                    return ready(ReaderEvent::UnframedVideo(UnframedVideo {
                         data,
                         ended_by: None,
                     }));
@@ -1001,7 +1001,7 @@ impl Reader {
         Ok(Admitted::Kept(match step {
             LaneOutput::Ready(mut step) => {
                 if let Step::Ready(Event::Other(
-                    ReaderEvent::IncompleteVideo(IncompleteVideo { ended_by, .. })
+                    ReaderEvent::UnframedVideo(UnframedVideo { ended_by, .. })
                     | ReaderEvent::UnframedAudio(UnframedAudio { ended_by, .. }),
                 )) = &mut step
                 {

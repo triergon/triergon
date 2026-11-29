@@ -7,7 +7,7 @@ use triergon_core::{
 use triergon_mpegts::compat::annex_b::{ContinuityEvent, ContinuityReader};
 use triergon_mpegts::reader::ObservationKind;
 use triergon_mpegts::reader::SourceEventView;
-use triergon_mpegts::reader::UnframedVideo;
+use triergon_mpegts::reader::UnframedVideoPolicy;
 use triergon_mpegts::reader::{AudioEofPolicy, EntityTransition};
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
 use triergon_mpegts::{Packet, Reader, ReaderEvent, ReaderLimits};
@@ -31,7 +31,7 @@ fn read(entities: &[Entity<'_>]) -> Vec<Event<Packet, ReaderEvent>> {
     read_with_limits(
         entities,
         ReaderLimits {
-            audio_eof_policy: AudioEofPolicy::ReportIncomplete,
+            audio_eof_policy: AudioEofPolicy::Report,
             ..ReaderLimits::default()
         },
         None,
@@ -451,7 +451,7 @@ fn open_pes_at_pmt_boundary(signal_drop: bool) {
 #[test]
 fn opaque_video_waits_across_continuation_and_discards_on_discontinuity() {
     let limits = ReaderLimits {
-        unframed_video_policy: UnframedVideo::Report,
+        unframed_video_policy: UnframedVideoPolicy::Report,
         ..ReaderLimits::default()
     };
     let mut transport = Transport::new();
@@ -503,7 +503,7 @@ fn opaque_video_waits_across_continuation_and_discards_on_discontinuity() {
                 {
                     pes += 1;
                 }
-                Event::Other(ReaderEvent::IncompleteVideo(video)) => {
+                Event::Other(ReaderEvent::UnframedVideo(video)) => {
                     observations += 1;
                     assert_eq!(pes, 2);
                     assert_eq!(video.bytes().as_ref(), expected);

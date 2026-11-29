@@ -35,7 +35,7 @@ fn reader(pool: &Budget, selected: bool) -> Reader {
         random_access: false,
     };
     let limits = ReaderLimits {
-        audio_eof_policy: AudioEofPolicy::ReportIncomplete,
+        audio_eof_policy: AudioEofPolicy::Report,
         ..ReaderLimits::default()
     };
     if selected {

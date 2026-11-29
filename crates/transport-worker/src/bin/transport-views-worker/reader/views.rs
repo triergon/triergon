@@ -22,7 +22,7 @@ use triergon_mpegts::psi::DescriptorNamespace;
 use triergon_mpegts::reader::SourceEventView::{self, Other};
 use triergon_mpegts::reader::{
     AudioEofPolicy, DvbSubtitleTailPolicy, EntityTransition, PacketClock, UnframedAudioPolicy,
-    UnframedVideo,
+    UnframedVideoPolicy,
 };
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
 use triergon_mpegts::transport::ContinuityOutcome;
@@ -64,13 +64,13 @@ pub(super) fn operation<'a>(
         format,
         program: Some(program),
         descriptor_namespace,
-        audio_eof_policy: AudioEofPolicy::ReportIncomplete,
+        audio_eof_policy: AudioEofPolicy::Report,
         unframed_audio_policy: UnframedAudioPolicy::Report,
         adts_packet_policy: adts::PacketPolicy::ReportFragments,
         adts_pes_policy: adts::PesPolicy::ReportUnbounded,
         latm_packet_policy: latm::PacketPolicy::PreservePes,
-        dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::ReportCompletePrefix,
-        unframed_video_policy: UnframedVideo::Report,
+        dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::Report,
+        unframed_video_policy: UnframedVideoPolicy::Report,
         ..ReaderLimits::default()
     };
     if input.len() > CAPACITY / 2 {
@@ -617,7 +617,7 @@ impl Output<'_, '_> {
     fn source(&mut self, event: ReaderEvent, cancel: &AtomicBool) -> Result<(), Stop> {
         match event {
             ReaderEvent::FramedObservation { source, .. } => self.queue_packet(source, cancel),
-            ReaderEvent::IncompleteVideo(video) => {
+            ReaderEvent::UnframedVideo(video) => {
                 self.track(video.track_info())?;
                 let first = video.sources().first().ok_or("video has no PES")?;
                 let pes = first.pes.pes();

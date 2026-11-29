@@ -330,9 +330,9 @@ fn group_may_exceed_the_default_syncframe_limit() {
             &ts.bytes,
             ReaderLimits {
                 audio_eof_policy: if incomplete {
-                    AudioEofPolicy::ReportIncomplete
+                    AudioEofPolicy::Report
                 } else {
-                    AudioEofPolicy::RejectIncomplete
+                    AudioEofPolicy::Refuse
                 },
                 ..audio_eof_limits()
             },
@@ -424,7 +424,7 @@ fn truncated_next_syncframe_leaves_the_group_unfinished() {
         let mut drive = Drive::new(
             &ts.bytes,
             ReaderLimits {
-                audio_eof_policy: AudioEofPolicy::ReportIncomplete,
+                audio_eof_policy: AudioEofPolicy::Report,
                 ..audio_eof_limits()
             },
             13,

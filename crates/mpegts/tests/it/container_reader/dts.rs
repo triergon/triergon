@@ -412,9 +412,9 @@ fn short_dts_hd_extension_keeps_truncation_and_original_bytes() {
     for report in [false, true] {
         let settings = ReaderLimits {
             audio_eof_policy: if report {
-                AudioEofPolicy::ReportIncomplete
+                AudioEofPolicy::Report
             } else {
-                AudioEofPolicy::RejectIncomplete
+                AudioEofPolicy::Refuse
             },
             ..audio_eof_limits()
         };

@@ -470,7 +470,7 @@ impl Lane {
                     charge,
                 );
                 Ok(match kind {
-                    UnframedKind::Video => LaneStep::IncompleteVideo(data),
+                    UnframedKind::Video => LaneStep::UnframedVideo(data),
                     UnframedKind::Audio(carriage) => LaneStep::UnframedAudio(data, carriage),
                 })
             }

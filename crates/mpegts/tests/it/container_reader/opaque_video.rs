@@ -6,7 +6,7 @@ use triergon_core::{
 };
 use triergon_mpegts::reader::SourceEvent;
 use triergon_mpegts::reader::SourceEventView;
-use triergon_mpegts::reader::UnframedVideo;
+use triergon_mpegts::reader::UnframedVideoPolicy;
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
 use triergon_mpegts::transport::ContinuityOutcome;
 use triergon_mpegts::{Reader, ReaderEvent, ReaderLimits};
@@ -15,7 +15,7 @@ const LEADING_BYTES: Error = Error::Invalid("Annex B leading bytes");
 
 fn report() -> ReaderLimits {
     ReaderLimits {
-        unframed_video_policy: UnframedVideo::Report,
+        unframed_video_policy: UnframedVideoPolicy::Report,
         ..ReaderLimits::default()
     }
 }
@@ -56,7 +56,7 @@ fn opaque_avc_and_hevc_report_one_original_run_at_eof() {
                     _ => (),
                 },
                 Event::Other(ReaderEvent::Transport(_) | ReaderEvent::Continuity { .. }) => (),
-                Event::Other(ReaderEvent::IncompleteVideo(observation)) => {
+                Event::Other(ReaderEvent::UnframedVideo(observation)) => {
                     assert!(!finished);
                     assert_eq!(source_pes, 2);
                     assert!(video.replace(observation).is_none());
@@ -178,7 +178,7 @@ fn seen(raw: &[u8], chunk: usize, work: u64, route_epoch: Option<u64>) -> Vec<Se
                 SourceEventView::ProgramMap { active: true, .. } => Seen::Map,
                 _ => continue,
             },
-            Event::Other(ReaderEvent::IncompleteVideo(video)) => Seen::Run(
+            Event::Other(ReaderEvent::UnframedVideo(video)) => Seen::Run(
                 video.bytes().as_ref().to_vec(),
                 video.clock().and_then(|clock| clock.pts.ticks90),
                 match video.ended_by().map(SourceEvent::event) {
@@ -404,7 +404,7 @@ impl<'a> Tight<'a> {
                     return Ok(Stop::Paused(request));
                 }
                 Step::NeedInput(request) => self.supply(request)?,
-                Step::Ready(Event::Other(ReaderEvent::IncompleteVideo(video))) => {
+                Step::Ready(Event::Other(ReaderEvent::UnframedVideo(video))) => {
                     return Ok(Stop::Run(video.bytes().as_ref().to_vec()));
                 }
                 Step::Backpressure(_) => return Ok(Stop::Pressure),

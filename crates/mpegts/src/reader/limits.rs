@@ -12,9 +12,9 @@ use triergon_framing::nal::RawAnnexBLimits;
 pub enum AudioEofPolicy {
     /// Keep the audio framer's truncation error.
     #[default]
-    RejectIncomplete,
+    Refuse,
     /// Report validated PES bytes as a source fragment, never as a complete AU.
-    ReportIncomplete,
+    Report,
 }
 
 /// Reporting of an overlong final DVB subtitle segment in a validated finite PES.
@@ -22,19 +22,19 @@ pub enum AudioEofPolicy {
 pub enum DvbSubtitleTailPolicy {
     /// Fail with `Truncated`.
     #[default]
-    RejectTruncated,
+    Refuse,
     /// Report complete preceding segments as a source event with the original PES.
-    ReportCompletePrefix,
+    Report,
 }
 
 /// Reporting of an unframed AVC or HEVC byte run when the source ends it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum UnframedVideo {
+pub enum UnframedVideoPolicy {
     /// Keep the video framer's leading-byte error.
     #[default]
     Refuse,
     /// Report a nonempty validated PES run with invalid leading bytes and no Annex B start code
-    /// as [`crate::ReaderEvent::IncompleteVideo`] when EOF, a fault, a signalled discontinuity,
+    /// as [`crate::ReaderEvent::UnframedVideo`] when EOF, a fault, a signalled discontinuity,
     /// a clock epoch change or a table change ends it. A caller-declared discontinuity
     /// discards the run and emits [`crate::ReaderEvent::Interrupted`].
     Report,
@@ -92,7 +92,7 @@ pub struct ReaderLimits {
     /// Reporting of an overlong final DVB subtitle segment.
     pub dvb_subtitle_tail_policy: DvbSubtitleTailPolicy,
     /// Reporting of an unframed AVC or HEVC byte run when the source ends it.
-    pub unframed_video_policy: UnframedVideo,
+    pub unframed_video_policy: UnframedVideoPolicy,
     /// Optional cap on units a track can publish before its lane is reset. A unit
     /// beyond the cap returns `Policy`. Codec-specific framing limits also apply.
     pub maximum_access_units: Option<NonZeroUsize>,
@@ -119,7 +119,7 @@ impl Default for ReaderLimits {
             video: RawAnnexBLimits::default(),
             maximum_audio_frame_bytes: 8192,
             maximum_dts_hd_pes_bytes: 65_535,
-            audio_eof_policy: AudioEofPolicy::RejectIncomplete,
+            audio_eof_policy: AudioEofPolicy::Refuse,
             unframed_audio_policy: UnframedAudioPolicy::Refuse,
             unlabelled_dts_core: None,
             probe_unlabelled_dts_core: false,
@@ -127,8 +127,8 @@ impl Default for ReaderLimits {
             adts_packet_policy: PacketPolicy::Strict,
             adts_pes_policy: adts::PesPolicy::Strict,
             latm_packet_policy: latm::PacketPolicy::Strict,
-            dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::RejectTruncated,
-            unframed_video_policy: UnframedVideo::Refuse,
+            dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::Refuse,
+            unframed_video_policy: UnframedVideoPolicy::Refuse,
             maximum_access_units: None,
             maximum_pes_per_access_unit: 4096,
             elementary_input_window: 64 * 1024,

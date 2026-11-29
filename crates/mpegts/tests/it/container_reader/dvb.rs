@@ -151,7 +151,7 @@ fn truncated_dvb_prefix_is_explicit_and_the_next_pes_has_its_own_clock() {
     let mut drive = Drive::new(
         &ts.bytes,
         ReaderLimits {
-            dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::ReportCompletePrefix,
+            dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::Report,
             ..audio_eof_limits()
         },
         1,
@@ -237,7 +237,7 @@ fn assert_refused(raw: &[u8], expected: Error) {
     let mut drive = Drive::new(
         raw,
         ReaderLimits {
-            dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::ReportCompletePrefix,
+            dvb_subtitle_tail_policy: DvbSubtitleTailPolicy::Report,
             ..audio_eof_limits()
         },
         1,

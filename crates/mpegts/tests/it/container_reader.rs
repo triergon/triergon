@@ -735,7 +735,7 @@ fn audio_eof_transport(ac3: bool) -> (Transport, ReaderLimits) {
         0,
     );
     let limits = ReaderLimits {
-        audio_eof_policy: AudioEofPolicy::ReportIncomplete,
+        audio_eof_policy: AudioEofPolicy::Report,
         descriptor_namespace: if ac3 {
             audio_eof_namespace()
         } else {
@@ -956,7 +956,7 @@ fn audio_eof_default_stays_truncated_and_reporting_retries_after_pressure() {
         let mut strict = Drive::new(
             &ts.bytes,
             ReaderLimits {
-                audio_eof_policy: AudioEofPolicy::RejectIncomplete,
+                audio_eof_policy: AudioEofPolicy::Refuse,
                 ..limits
             },
             1,
@@ -1149,7 +1149,7 @@ fn audio_eof_reports_each_track_before_finished_and_preserves_retained_fragments
     let mut drive = Drive::new(
         &ts.bytes,
         ReaderLimits {
-            audio_eof_policy: AudioEofPolicy::ReportIncomplete,
+            audio_eof_policy: AudioEofPolicy::Report,
             ..ReaderLimits::default()
         },
         1,
@@ -1318,7 +1318,7 @@ fn a_pat_route_change_interrupts_pending_audio_and_clears_tracks() {
 
         let limits = ReaderLimits {
             program: Some(PROGRAM),
-            audio_eof_policy: AudioEofPolicy::ReportIncomplete,
+            audio_eof_policy: AudioEofPolicy::Report,
             ..ReaderLimits::default()
         };
         let mut drive = Drive::new(&ts.bytes, limits, 7, 1);

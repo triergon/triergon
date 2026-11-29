@@ -11,7 +11,7 @@ use triergon_mpegts::clock::{
     SourceTimestamp, source_timestamp,
 };
 use triergon_mpegts::reader::SourceEventView;
-use triergon_mpegts::reader::UnframedVideo;
+use triergon_mpegts::reader::UnframedVideoPolicy;
 use triergon_mpegts::{Reader, ReaderEvent, ReaderLimits};
 
 use triergon_harness_runner::{Operation, Totals};
@@ -183,7 +183,7 @@ impl ClockCase {
         let limits = ReaderLimits {
             program: Some(self.anchor.key.program),
             time_policy: policy,
-            unframed_video_policy: UnframedVideo::Report,
+            unframed_video_policy: UnframedVideoPolicy::Report,
             ..ReaderLimits::default()
         };
         let mut reader = Reader::new(
