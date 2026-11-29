@@ -222,6 +222,8 @@ Without random access:
 - `ReaderEvent::Box` for an `mdat` follows its samples; one of size zero is passed at
   the end of the source, which the reader reads to. Fragment runs can be read
   with a one-unit work grant.
+- A confirmed end before a pending sample's bytes arrive is `Error::Truncated`,
+  including when the source ends after a complete `moof` and before its media.
 - `request_seek` fails with the cursor's `Error::Unsupported("random-access input")`
   and delivery goes on. `reset` restarts at offset zero.
 

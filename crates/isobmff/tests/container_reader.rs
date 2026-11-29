@@ -651,9 +651,9 @@ fn forward_reading_does_not_hold_the_fragments_it_has_delivered() {
 fn a_forward_only_source_that_ends_early_is_truncated() {
     let case = CASES.iter().find(|c| c.name == "f-explicit").unwrap();
     let pool = Budget::new(16 << 20).unwrap();
-    // Inside `moov`, inside the first sample, between the samples of a fragment, inside
-    // the second `moof`.
-    for cut in [300, 770, 775, 820] {
+    // Inside `moov`, inside the first sample, between the samples of a fragment,
+    // inside the second `moof` and immediately after it.
+    for cut in [300, 770, 775, 820, 947] {
         let mut reader = open_forward(&pool);
         assert_eq!(
             read_forward(&mut reader, &pool, &case.bytes[..cut], 1 << 20, 1 << 16).unwrap_err(),

@@ -47,7 +47,7 @@ enum At {
         reader: BoxReader,
         root: Root,
     },
-    /// The source has ended; a sample still indexed has no media.
+    /// The source has ended; check whether any samples still need media.
     Ending,
     End,
 }
@@ -271,7 +271,7 @@ impl Forward {
                     }
                 }
                 if let Some((_, sample)) = take_earliest(tracks) {
-                    return Err(self.unreached(&sample));
+                    return Err(self.at_source_end(&sample, input.position()));
                 }
                 self.at = At::End;
                 Ok(None)
@@ -290,6 +290,16 @@ impl Forward {
             BEHIND
         } else {
             OUTSIDE
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn at_source_end(&self, sample: &crate::Sample, position: u64) -> Error {
+        if sample.range.start >= position {
+            Error::Truncated
+        } else {
+            self.unreached(sample)
         }
     }
 
