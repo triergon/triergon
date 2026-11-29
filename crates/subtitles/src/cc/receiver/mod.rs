@@ -238,6 +238,18 @@ pub struct Clock {
     pub duration_ms: u32,
 }
 
+/// The outcome of decoding one caption packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Status {
+    /// The packet was decoded without producing events.
+    Nothing,
+    /// The packet was decoded and the output holds events.
+    Ready,
+    /// The packet needs more work and the receiver and output are unchanged.
+    Yield,
+}
+
 /// The caption receiver: one field's CEA-608 pairs to timed ASS events.
 #[derive(Debug)]
 pub struct Decoder {
@@ -299,35 +311,32 @@ impl Decoder {
             .saturating_add(CAPTION_WORK)
     }
 
-    /// Decodes one packet of `cc_data` constructs into `out`, spending from
-    /// `work` what it did. Returns whether `out` holds events.
+    /// Decodes one packet of `cc_data` constructs into `out`, spending
+    /// work for the constructs and events it processes. Returns
+    /// [`Status::Yield`] when less than [`packet_work`](Self::packet_work)
+    /// remains.
     ///
-    /// # Errors
-    ///
-    /// [`Error::Backpressure`] when `work` has less than
-    /// [`packet_work`](Self::packet_work) left, before anything changes; else
-    /// only when the budget cannot hold the text. A storage error can leave
-    /// the screen and snapshots partially updated and `out` partially filled.
+    /// A storage error can leave the screen and snapshots partially updated
+    /// and `out` partially filled.
     pub fn decode(
         &mut self,
         packet: &[u8],
         clock: Clock,
         out: &mut Subtitle,
         work: &mut WorkBudget,
-    ) -> Result<bool> {
-        let needed = Self::packet_work(packet.len());
-        // A third result variant for work shortage adds 350 instructions per short H.264 stream.
-        if work.remaining() < needed {
-            return Err(Error::Backpressure(triergon_core::Backpressure {
-                requested: usize::try_from(needed).unwrap_or(usize::MAX),
-                available: usize::try_from(work.remaining()).unwrap_or(usize::MAX),
-            }));
+    ) -> Result<Status> {
+        if work.remaining() < Self::packet_work(packet.len()) {
+            return Ok(Status::Yield);
         }
         let reported = self.receive(packet, clock, out)?;
         let constructs = (packet.len() / 3) as u64;
         let captions = out.ends.len() as u64;
         work.take(constructs * CONSTRUCT_WORK + captions * CAPTION_WORK);
-        Ok(reported)
+        Ok(if reported {
+            Status::Ready
+        } else {
+            Status::Nothing
+        })
     }
 
     fn receive(&mut self, packet: &[u8], clock: Clock, out: &mut Subtitle) -> Result<bool> {

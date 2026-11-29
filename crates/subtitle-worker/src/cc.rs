@@ -20,8 +20,8 @@ use triergon::{Budget, CodecId, TimeBase, WorkBudget};
 use triergon_mpegts::PacketFormat;
 use triergon_subtitles::cc::video::nal::{Codec, Framing};
 use triergon_subtitles::compat::cc::{
-    CaptionExtractor, Clock, DataField, Decoder, Options, ReportLatency, SccPackets, Subtitle,
-    VideoCoding, VideoPacket,
+    CaptionExtractor, Clock, DataField, Decoder, Options, ReportLatency, SccPackets, Status,
+    Subtitle, VideoCoding, VideoPacket,
 };
 
 /// The reference drains with at most this many empty packets.
@@ -340,6 +340,7 @@ impl Prepared for Captions {
             if decoder
                 .decode(&packet.data, clock, &mut subtitle, &mut work)
                 .at(index)?
+                == Status::Ready
             {
                 emit(sink, index, &subtitle)?;
             }

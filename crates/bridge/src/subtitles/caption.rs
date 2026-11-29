@@ -14,7 +14,7 @@ use crate::subtitles::text::{AssIdentity, TextSource, receiver_timing};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, Result, Rounding, SourceId, TimeBase, WorkBudget};
 use triergon_subtitles::compat::cc::{
-    CaptionExtractor, Clock, Decoder, Options, Subtitle, VideoCoding, VideoPacket,
+    CaptionExtractor, Clock, Decoder, Options, Status, Subtitle, VideoCoding, VideoPacket,
 };
 
 /// The video the captions come from.
@@ -271,6 +271,7 @@ impl CaptionBridge {
         if self
             .decoder
             .decode(frame.data, clock, &mut self.subtitle, &mut paid)?
+            == Status::Ready
         {
             self.delivered = Some(0);
         }

@@ -100,6 +100,7 @@ fn run(options: Options, packets: &[(Option<i64>, Vec<[u8; 3]>)]) -> Vec<(usize,
         if decoder
             .decode(&data, clock, &mut out, &mut work)
             .expect("decode")
+            == Status::Ready
         {
             take(index, &out);
         }

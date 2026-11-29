@@ -8,9 +8,9 @@
 
 use std::fs;
 use std::path::PathBuf;
-use triergon_core::{Budget, Error, WorkBudget};
+use triergon_core::{Budget, WorkBudget};
 use triergon_subtitles::compat::cc::{
-    ASS_HEADER, Clock, DataField, Decoder, Options, SccPackets, Subtitle,
+    ASS_HEADER, Clock, DataField, Decoder, Options, SccPackets, Status, Subtitle,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -85,7 +85,7 @@ fn decode_refusing(scc: &str, options: Options, refuse: bool) -> Vec<Event> {
         if refuse {
             let mut short = WorkBudget::new(needed - 1);
             let refused = decoder.decode(packet.data, clock, &mut subtitle, &mut short);
-            assert!(matches!(refused, Err(Error::Backpressure { .. })));
+            assert_eq!(refused.unwrap(), Status::Yield);
             assert_eq!(short.spent(), 0);
         }
         let mut work = WorkBudget::new(needed);
@@ -98,7 +98,7 @@ fn decode_refusing(scc: &str, options: Options, refuse: bool) -> Vec<Event> {
             work.spent(),
             constructs + 512 * subtitle.lines().len() as u64
         );
-        if reported {
+        if reported == Status::Ready {
             take(index, &subtitle);
         }
     }
@@ -175,6 +175,7 @@ fn packet(decoder: &mut Decoder, subtitle: &mut Subtitle, ms: i64, pairs: &[[u8;
     decoder
         .decode(&data, clock, subtitle, &mut work)
         .expect("decode")
+        == Status::Ready
 }
 
 #[test]
