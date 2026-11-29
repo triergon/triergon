@@ -94,6 +94,60 @@ fn empty_cues_still_count_toward_the_segment_limit() {
 }
 
 #[test]
+fn seek_targets_at_one_offset_must_agree_even_after_a_header_only_visit() {
+    let tracks = 0x1654_ae6b_u64;
+    let tags = 0x1254_c367_u64;
+    let initial = element(tracks, &track(1, 1, &[]));
+    let media = cluster(0, block(0, true));
+    let late = element(tracks, &track(2, 1, &[]));
+    let document = element(
+        tags,
+        &element(0x7373, &element(0x67c8, &element(0x45a3, b"TITLE"))),
+    );
+    for repeated_id in [tracks, tags] {
+        let index = |at: u64, document_at: u64| {
+            let entry = |id: u64, offset| {
+                element(
+                    0x4dbb,
+                    &[
+                        element(0x53ab, &id.to_be_bytes()[4..]),
+                        uint(0x53ac, offset),
+                    ]
+                    .concat(),
+                )
+            };
+            element(
+                0x114d_9b74,
+                &[
+                    entry(tracks, at),
+                    entry(repeated_id, at),
+                    entry(tags, document_at),
+                ]
+                .concat(),
+            )
+        };
+        let at = (initial.len() + index(0, 0).len() + media.len()) as u64;
+        let bytes = mkv(&[
+            initial.as_slice(),
+            &index(at, at + late.len() as u64),
+            &media,
+            &late,
+            &document,
+        ]
+        .concat());
+        let result = BlockingReader::open(Cursor::new(&bytes).into(), Limits::default());
+        if repeated_id == tracks {
+            assert_eq!(result.unwrap().metadata_documents().len(), 1);
+        } else {
+            assert_eq!(
+                result.err(),
+                Some(Error::Invalid("SeekID disagrees with visited target"))
+            );
+        }
+    }
+}
+
+#[test]
 fn retained_packet_view_survives_reads_and_reader_drop_without_header_bytes() {
     let bytes = fixture(
         cluster(0, [block(0, true), block(1, false)].concat()),

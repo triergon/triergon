@@ -55,6 +55,8 @@ pub(super) struct Resolver {
     at: usize,
     lookup: usize,
     seen_at: usize,
+    // Indices into the stream's SeekHead targets, including header-only visits.
+    // Native-width indices retain 204 of 215 trained media symbols.
     seen: CopyVec<u64>,
     // The job the Catalogue phase steps; new whenever that phase is not running.
     prepare: CataloguePrepareJob,
@@ -131,16 +133,20 @@ impl Resolver {
                 Phase::Seen(target) => {
                     let target = *target;
                     if self.seen_at == self.seen.len() {
-                        self.seen.push(target.position)?;
+                        self.seen.push(self.at as u64)?;
                         self.phase = Phase::WaitSeen(target);
                         continue;
                     }
                     if !work.try_charge(1) {
                         return Ok(Some(Step::Yield));
                     }
-                    let old = self.seen.as_slice()[self.seen_at];
+                    let visited = self.seen.as_slice()[self.seen_at] as usize;
                     self.seen_at += 1;
-                    if old == target.position {
+                    let (id, position) = stream.seek_targets.as_slice()[visited];
+                    if position == target.position {
+                        if id != target.id {
+                            return Err(Error::Invalid("SeekID disagrees with visited target"));
+                        }
                         self.at += 1;
                         self.phase = Phase::Next;
                     }

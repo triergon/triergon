@@ -187,6 +187,8 @@ Sequential input requires metadata before the first Cluster. Seekable
 input follows bounded SeekHead chains to load late Tracks, Cues, chapters, tags
 and attachments; it never scans media to build an index.
 Each SeekID is four bytes of binary element ID (RFC 9559 §5.1.1.1.1).
+References to the same visited offset must agree on its element ID,
+including visits that read only the header.
 Both blocking openers accept a complete Segment with Tracks and no Clusters.
 Its metadata is available and packet reads return end of input (RFC 9559 §4.5).
 A blocking input that reports the wrong seek position or produces bytes beyond
