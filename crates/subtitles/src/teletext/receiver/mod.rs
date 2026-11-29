@@ -342,32 +342,28 @@ impl Decoder {
     }
 }
 
-const TEXT_HEADER: &str = crate::ass_header!(
-    "PlayResX: 384\n",
-    "PlayResY: 288\n",
-    "ScaledBorderAndShadow: yes\n",
-    "YCbCr Matrix: None\n",
-    "\n",
-    "[V4+ Styles]\n",
-    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n",
-    "Style: Default,Arial,16,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\n",
-    "\n",
-    "[Events]\n",
-    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
-);
+macro_rules! teletext_header {
+    ($($style:literal),* $(,)?) => {
+        crate::ass_header!(
+            "PlayResX: 384\n",
+            "PlayResY: 288\n",
+            "ScaledBorderAndShadow: yes\n",
+            "YCbCr Matrix: None\n",
+            "\n",
+            "[V4+ Styles]\n",
+            "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n",
+            "Style: Default,Arial,16,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\n",
+            $($style,)*
+            "\n",
+            "[Events]\n",
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+        )
+    };
+}
 
-const ASS_HEADER: &str = crate::ass_header!(
-    "PlayResX: 384\n",
-    "PlayResY: 288\n",
-    "ScaledBorderAndShadow: yes\n",
-    "YCbCr Matrix: None\n",
-    "\n",
-    "[V4+ Styles]\n",
-    "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n",
-    "Style: Default,Arial,16,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\n",
+const TEXT_HEADER: &str = teletext_header!();
+
+const ASS_HEADER: &str = teletext_header!(
     "Style: Teletext,Monospace,11,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,160,100,0,0,3,0.1,0,5,1,1,1,0\n",
     "Style: Subtitle,Monospace,16,&Hffffff,&Hffffff,&H0,&H0,0,0,0,0,100,100,0,0,1,1,1,8,48,48,20,0\n",
-    "\n",
-    "[Events]\n",
-    "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
 );
