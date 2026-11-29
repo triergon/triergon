@@ -196,27 +196,11 @@ impl StreamView {
             }
             *byte = value + 0x60;
         }
-        let hdlr = header.raw_hdlr.payload();
-        // Other QuickTime Pascal/component-name layouts are not silently treated
-        // as this ISO-shaped, null-terminated handler-name observation profile.
-        if fields::u32_at(hdlr, 4)? != 0 || fields::slice(hdlr, 12, 12)? != [0; 12] {
-            return Err(Error::Unsupported("legacy handler catalogue"));
-        }
-        let tail = hdlr.get(24..).ok_or(Error::Truncated)?;
-        if tail.len() > 256 {
-            return Err(Error::Limit {
-                requested: tail.len(),
-                maximum: 256,
-            });
-        }
-        let name_len = tail
-            .iter()
-            .position(|&c| c == 0)
-            .ok_or(Error::Unsupported("unterminated handler name"))?;
-        if !tail[..name_len].iter().all(u8::is_ascii) {
-            return Err(Error::Unsupported("non-ASCII handler name"));
-        }
-        let name_start = usize::from(header.raw_hdlr.header().header_size) + 24;
+        let handler_name = header.iso_handler_name(
+            "legacy handler catalogue",
+            "unterminated handler name",
+            "non-ASCII handler name",
+        )?;
         Ok(Self {
             track_id: header.track_id,
             codec,
@@ -228,10 +212,7 @@ impl StreamView {
                 .bytes()
                 .slice(extra_start..entry.raw().bytes().len())?,
             language,
-            handler_name: header
-                .raw_hdlr
-                .bytes()
-                .slice(name_start..name_start + name_len)?,
+            handler_name,
             vendor_id,
         })
     }

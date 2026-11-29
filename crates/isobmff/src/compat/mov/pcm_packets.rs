@@ -126,29 +126,11 @@ impl PcmStream {
             }
             *item = u8::try_from(word).map_err(|_| Error::Overflow)? + 0x60;
         }
-        let b = header.raw_hdlr.payload();
-        if fields::u32_at(b, 4)? != 0 || fields::slice(b, 12, 12)? != [0; 12] {
-            return Err(Error::Unsupported(
-                "PCM handler with nonzero predefined or reserved fields",
-            ));
-        }
-        let tail = b.get(24..).ok_or(Error::Truncated)?;
-        if tail.len() > 256 {
-            return Err(Error::Limit {
-                requested: tail.len(),
-                maximum: 256,
-            });
-        }
-        let length = tail
-            .iter()
-            .position(|x| *x == 0)
-            .ok_or(Error::Unsupported("PCM handler name terminator"))?;
-        if !tail[..length].iter().all(u8::is_ascii) {
-            return Err(Error::Unsupported("PCM handler name not ASCII"));
-        }
-        let start = usize::from(header.raw_hdlr.header().header_size)
-            .checked_add(24)
-            .ok_or(Error::Overflow)?;
+        let handler_name = header.iso_handler_name(
+            "PCM handler with nonzero predefined or reserved fields",
+            "PCM handler name terminator",
+            "PCM handler name not ASCII",
+        )?;
         let end = entry.raw().bytes().len();
         Ok(Self {
             demux: StreamView {
@@ -163,10 +145,7 @@ impl PcmStream {
                 clock,
                 extradata: entry.raw().bytes().slice(end..end)?,
                 language,
-                handler_name: header
-                    .raw_hdlr
-                    .bytes()
-                    .slice(start..start.checked_add(length).ok_or(Error::Overflow)?)?,
+                handler_name,
                 vendor_id: Some([0; 4]),
             },
             initial,

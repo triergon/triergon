@@ -943,21 +943,6 @@ fn metadata(
     if let Some(source) = &metadata_source {
         language = source.language.demux;
     }
-    let h = header.raw_hdlr.payload();
-    if metadata_source.is_none()
-        && (fields::u32_at(h, 4)? != 0 || fields::slice(h, 12, 12)? != [0; 12])
-    {
-        return Err(Error::Unsupported(
-            "encoded handler with QuickTime component fields",
-        ));
-    }
-    let tail = h.get(24..).ok_or(Error::Truncated)?;
-    if tail.len() > 256 {
-        return Err(Error::Limit {
-            requested: tail.len(),
-            maximum: 256,
-        });
-    }
     let handler_name = if let Some(source) = &metadata_source {
         if let Some(name) = &source.handler.demux {
             name.clone()
@@ -968,15 +953,11 @@ fn metadata(
                 .slice(header.raw_hdlr.bytes().len()..header.raw_hdlr.bytes().len())?
         }
     } else {
-        let n = tail
-            .iter()
-            .position(|b| *b == 0)
-            .ok_or(Error::Unsupported("encoded unterminated handler"))?;
-        if !tail[..n].iter().all(u8::is_ascii) {
-            return Err(Error::Unsupported("encoded handler name not ASCII"));
-        }
-        let start = usize::from(header.raw_hdlr.header().header_size) + 24;
-        header.raw_hdlr.bytes().slice(start..start + n)?
+        header.iso_handler_name(
+            "encoded handler with QuickTime component fields",
+            "encoded unterminated handler",
+            "encoded handler name not ASCII",
+        )?
     };
     let video = kind.is_video();
     let encoder = if video {

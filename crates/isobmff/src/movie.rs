@@ -9,7 +9,7 @@ use crate::{
     boxes::{BoxChildren, BoxView},
     fields, policy,
 };
-use triergon_core::{Error, Result, Time, TimeBase};
+use triergon_core::{Bytes, Error, Result, Time, TimeBase};
 
 /// The movie header `mvhd`: the movie clock and duration.
 #[derive(Debug)]
@@ -138,6 +138,59 @@ impl TrackHeader {
     pub fn time_base(&self) -> Result<TimeBase> {
         TimeBase::new(1, u64::from(self.timescale))
     }
+    pub(crate) fn iso_handler_name(
+        &self,
+        reserved: &'static str,
+        unterminated: &'static str,
+        non_ascii: &'static str,
+    ) -> Result<Bytes> {
+        let body = self.raw_hdlr.payload();
+        if fields::fourcc(body, 4)? != [0; 4] || fields::slice(body, 12, 12)? != [0; 12] {
+            return Err(Error::Unsupported(reserved));
+        }
+        self.handler_name(HandlerName::Nul, unterminated, non_ascii)
+    }
+
+    pub(crate) fn handler_name(
+        &self,
+        layout: HandlerName,
+        extent_error: &'static str,
+        encoding_error: &'static str,
+    ) -> Result<Bytes> {
+        let raw = &self.raw_hdlr;
+        let tail = raw.payload().get(24..).ok_or(Error::Truncated)?;
+        if tail.len() > 256 {
+            return Err(Error::Limit {
+                requested: tail.len(),
+                maximum: 256,
+            });
+        }
+        let name = match layout {
+            HandlerName::Nul => {
+                let length = tail
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .ok_or(Error::Unsupported(extent_error))?;
+                0..length
+            }
+            HandlerName::Pascal => {
+                let length = usize::from(*tail.first().ok_or(Error::Truncated)?);
+                if tail.len() != length + 1 {
+                    return Err(Error::Unsupported(extent_error));
+                }
+                1..tail.len()
+            }
+        };
+        if !tail[name.clone()]
+            .iter()
+            .all(|byte| byte.is_ascii() && *byte != 0)
+        {
+            return Err(Error::Unsupported(encoding_error));
+        }
+        let start = usize::from(raw.header().header_size) + 24;
+        raw.bytes().slice(start + name.start..start + name.end)
+    }
+
     /// Reads the three boxes of one track. `Error::Invalid` for a wrong box type, a zero
     /// track ID or a zero timescale; `Error::Unsupported` for an unknown `tkhd` or `mdhd`
     /// version, nonzero `mdhd` flags, or nonzero `hdlr` version or flags.
@@ -186,6 +239,12 @@ impl TrackHeader {
             raw_hdlr: hdlr.clone(),
         })
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum HandlerName {
+    Nul,
+    Pascal,
 }
 
 /// The fixed fields a sample entry has before its child boxes, as the caller names them

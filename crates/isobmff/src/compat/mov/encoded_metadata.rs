@@ -5,7 +5,7 @@
 use crate::{
     boxes::BoxView,
     fields,
-    movie::{SampleDescription, TrackHeader},
+    movie::{HandlerName, SampleDescription, TrackHeader},
 };
 use triergon_core::{Bytes, Error, Result};
 
@@ -252,38 +252,23 @@ pub(crate) fn handler(header: &TrackHeader, major: Option<[u8; 4]>) -> Result<Ha
     if fields::slice(b, 12, 12)? != [0; 12] {
         return Err(Error::Unsupported("encoded handler manufacturer/flags"));
     }
-    let tail = b.get(24..).ok_or(Error::Truncated)?;
-    if tail.len() > 256 {
-        return Err(Error::Limit {
-            requested: tail.len(),
-            maximum: 256,
-        });
-    }
-    let (skip, length, pascal) = if component == [0; 4] {
-        let n = tail
-            .iter()
-            .position(|b| *b == 0)
-            .ok_or(Error::Unsupported("encoded unterminated handler"))?;
-        (0, n, false)
+    let (layout, extent, pascal) = if component == [0; 4] {
+        (HandlerName::Nul, "encoded unterminated handler", false)
     } else if component == *b"mhlr" && major == Some(*b"qt  ") {
-        let n = usize::from(*tail.first().ok_or(Error::Truncated)?);
-        if tail.len() != n.checked_add(1).ok_or(Error::Overflow)? {
-            return Err(Error::Unsupported("encoded Pascal handler extent"));
-        }
-        (1, n, true)
+        (HandlerName::Pascal, "encoded Pascal handler extent", true)
     } else {
+        // The physical name bound is checked before the namespace refusal.
+        let tail = b.get(24..).ok_or(Error::Truncated)?;
+        if tail.len() > 256 {
+            return Err(Error::Limit {
+                requested: tail.len(),
+                maximum: 256,
+            });
+        }
         return Err(Error::Unsupported("encoded legacy handler namespace"));
     };
-    let text = fields::slice(tail, skip, length)?;
-    if !text.iter().all(|b| b.is_ascii() && *b != 0) {
-        return Err(Error::Unsupported("encoded handler text character set"));
-    }
-    let start = usize::from(raw.header().header_size) + 24 + skip;
-    let demux = if length == 0 {
-        None
-    } else {
-        Some(raw.bytes().slice(start..start + length)?)
-    };
+    let name = header.handler_name(layout, extent, "encoded handler text character set")?;
+    let demux = (!name.is_empty()).then_some(name);
     Ok(HandlerSource {
         raw,
         demux,
