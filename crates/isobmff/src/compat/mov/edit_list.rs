@@ -149,6 +149,16 @@ pub(crate) struct EmitStart<'a> {
     pub(crate) limits: EditLimits,
 }
 
+fn increment_count(value: &mut u64, maximum: u64, name: &'static str) -> Result<()> {
+    if *value < maximum {
+        *value += 1;
+        Ok(())
+    } else {
+        *value = value.checked_add(1).ok_or(Error::Overflow)?;
+        Err(Error::Policy(name))
+    }
+}
+
 impl<'a> EditCursor<'a> {
     /// A cursor over `table` under `edits`, with the track's media time base and
     /// the movie's `mvhd` time base. `Error::Unsupported` for an empty table, an
@@ -219,18 +229,16 @@ impl<'a> EditCursor<'a> {
         result
     }
     fn count_read(&mut self) -> Result<()> {
-        self.scanned = self.scanned.checked_add(1).ok_or(Error::Overflow)?;
-        crate::require_count(
-            self.scanned,
+        increment_count(
+            &mut self.scanned,
             self.limits.max_scanned_samples,
             "edit source sample count",
         )
     }
 
     fn count_occurrence(&mut self) -> Result<()> {
-        self.generated = self.generated.checked_add(1).ok_or(Error::Overflow)?;
-        crate::require_count(
-            self.generated,
+        increment_count(
+            &mut self.generated,
             self.limits.max_occurrences,
             "edit occurrence count",
         )
