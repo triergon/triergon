@@ -220,6 +220,37 @@ pub(super) struct AllocationRequest<'a> {
     pub(super) lm: usize,
 }
 
+/// Sum proposed shape bits from high to low. Below-threshold bands at the top can
+/// retain one fine energy bit per channel. Once a band codes shapes, lower bands
+/// take their proposed allocation up to each band's cap. A cap is at least
+/// 16 eighth-bits per channel, so it always covers the fine energy floor.
+#[inline(always)]
+fn scan_allocation(
+    bands: Range<usize>,
+    floor: i32,
+    thresholds: &[i32; BANDS],
+    caps: &[i32; BANDS],
+    mut proposed: impl FnMut(usize) -> i32,
+    mut record: impl FnMut(usize, i32),
+) -> i32 {
+    let mut coded_shapes = false;
+    let mut total = 0;
+    for band in bands.rev() {
+        let bits = proposed(band);
+        let assigned = if coded_shapes || bits >= thresholds[band] {
+            coded_shapes = true;
+            bits.min(caps[band])
+        } else if bits >= floor {
+            floor
+        } else {
+            0
+        };
+        total += assigned;
+        record(band, assigned);
+    }
+    total
+}
+
 /// Decode the band allocation (`compute_allocation`).
 pub(super) fn allocate(rc: &mut RangeDecoder<'_>, request: &AllocationRequest<'_>) -> Allocation {
     let AllocationRequest {
@@ -288,17 +319,14 @@ pub(super) fn allocate(rc: &mut RangeDecoder<'_>, request: &AllocationRequest<'_
     let (mut lo, mut hi) = (1usize, ALLOC_VECTORS.len() - 1);
     while lo <= hi {
         let mid = (lo + hi) >> 1;
-        let mut done = false;
-        let mut psum = 0;
-        for j in bands.clone().rev() {
-            let bits = vector_bits(mid, j) + boosts[j];
-            if bits >= thresh[j] || done {
-                done = true;
-                psum += bits.min(caps[j]);
-            } else if bits >= c << BITRES {
-                psum += c << BITRES;
-            }
-        }
+        let psum = scan_allocation(
+            bands.clone(),
+            c << BITRES,
+            &thresh,
+            caps,
+            |band| vector_bits(mid, band) + boosts[band],
+            |_, _| {},
+        );
         // `mid >= 1`, so `hi` cannot wrap.
         if psum > total {
             hi = mid - 1;
@@ -379,40 +407,35 @@ fn interpolate(
     let mut out = Allocation::default();
     let alloc_floor = (p.channels as i32) << BITRES;
 
+    let interpolated =
+        |scale, band: usize| p.bits1[band] + ((scale * p.bits2[band]) >> ALLOC_STEPS);
     let (mut lo, mut hi) = (0, 1 << ALLOC_STEPS);
     for _ in 0..ALLOC_STEPS {
         let mid = (lo + hi) >> 1;
-        let mut psum = 0;
-        let mut done = false;
-        for j in p.bands.clone().rev() {
-            let tmp = p.bits1[j] + ((mid * p.bits2[j]) >> ALLOC_STEPS);
-            if tmp >= p.thresh[j] || done {
-                done = true;
-                psum += tmp.min(p.caps[j]);
-            } else if tmp >= alloc_floor {
-                psum += alloc_floor;
-            }
-        }
+        let psum = scan_allocation(
+            p.bands.clone(),
+            alloc_floor,
+            &p.thresh,
+            p.caps,
+            |band| interpolated(mid, band),
+            |_, _| {},
+        );
         if psum > total {
             hi = mid;
         } else {
             lo = mid;
         }
     }
+
     let bits = &mut out.pulses;
-    let mut psum = 0;
-    let mut done = false;
-    for j in p.bands.clone().rev() {
-        let mut tmp = p.bits1[j] + ((lo * p.bits2[j]) >> ALLOC_STEPS);
-        if tmp < p.thresh[j] && !done {
-            tmp = if tmp >= alloc_floor { alloc_floor } else { 0 };
-        } else {
-            done = true;
-        }
-        tmp = tmp.min(p.caps[j]);
-        bits[j] = tmp;
-        psum += tmp;
-    }
+    let psum = scan_allocation(
+        p.bands.clone(),
+        alloc_floor,
+        &p.thresh,
+        p.caps,
+        |band| interpolated(lo, band),
+        |band, assigned| bits[band] = assigned,
+    );
 
     let (coded, psum, intensity_reserve) = skip_bands(rc, p, bits, &mut total, psum, &reserves);
     let start = p.bands.start;
