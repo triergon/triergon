@@ -707,6 +707,16 @@ impl Reader {
             }
             Admission::Feed { .. } | Admission::Publish { .. } => (),
         }
+        self.commit_admission(step, work, cancel)
+    }
+
+    /// Queue the admitted PES and publish the source event within this grant.
+    fn commit_admission(
+        &mut self,
+        step: &mut Admission,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Admitted> {
         // Source admission can advance through queueing and publication
         // under the same grant. Each phase remains resumable.
         if let Admission::Feed { index, pes } = step {
@@ -714,7 +724,7 @@ impl Reader {
                 return Err(Error::Cancelled);
             }
             if !work.try_charge(1) {
-                return yielded();
+                return Ok(Admitted::Kept(Flow::Return(Step::Yield)));
             }
             self.feed(*index, pes)?;
             *step = Admission::Publish { rebuilt: None };
@@ -724,13 +734,13 @@ impl Reader {
                 return Err(Error::Cancelled);
             }
             if !work.try_charge(1) {
-                return yielded();
+                return Ok(Admitted::Kept(Flow::Return(Step::Yield)));
             }
             return Ok(Admitted::Publish {
                 rebuilt: rebuilt.take(),
             });
         }
-        keep(Flow::Continue)
+        Ok(Admitted::Kept(Flow::Continue))
     }
 
     /// Chooses how `source` is admitted, and returns the PES it interrupts when its lane's run
