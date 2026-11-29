@@ -1,15 +1,9 @@
 //! The source clock and neutral track and packet views of a direct player.
 
-#[cfg(not(test))]
 pub(super) use worker::run;
 
-#[cfg(test)]
-pub(super) fn run(_args: &[String]) -> playback_worker::runner::Result<()> {
-    Err("source-view requires the shared playback packet worker".into())
-}
-
-#[cfg(not(test))]
 mod worker {
+    use crate::load;
     use playback_worker::runner::{Invocation, MAX_INPUT, Mode, Result, Totals, measure};
     use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
     use triergon_core::{
@@ -156,10 +150,6 @@ mod worker {
             }
             Ok(views.finish())
         })
-    }
-
-    fn load(pool: &Budget, bytes: Vec<u8>) -> Result<Bytes> {
-        Ok(Bytes::try_from_vec(pool, bytes).map_err(|error| error.error)?)
     }
 
     fn caps(data: &Bytes, random_access: bool) -> SourceCapabilities {

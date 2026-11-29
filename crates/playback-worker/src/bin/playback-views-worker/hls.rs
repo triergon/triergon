@@ -131,8 +131,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     )?;
     let case = Case::parse(invocation.arguments)?;
     let pool = Budget::new(256 << 20)?;
-    let raw =
-        Bytes::try_from_vec(&pool, invocation.input(MAX_INPUT)?).map_err(|error| error.error)?;
+    let raw = crate::load(&pool, invocation.input(MAX_INPUT)?)?;
     let trace = invocation.mode == Mode::Trace;
     measure_outcome(&invocation, case.view.operation(), Some(&pool), || {
         let cancel = AtomicBool::new(false);

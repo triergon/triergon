@@ -1,14 +1,9 @@
 //! Packet outcomes of the public player, delivery and demux entry points.
 
-#[cfg(not(test))]
 pub(super) use worker::run;
-#[cfg(test)]
-pub(super) fn run(_: &[String]) -> playback_worker::runner::Result<()> {
-    Err("player views require the playback packet fold".into())
-}
 
-#[cfg(not(test))]
 mod worker {
+    use crate::load;
     use playback_worker::packet_fold::{Packet, Work};
     use playback_worker::runner::{Invocation, MAX_INPUT, Mode, Result, Totals};
     use std::{path::Path, sync::atomic::AtomicBool};
@@ -1253,10 +1248,6 @@ mod worker {
             "pump" => Pathway::Pump,
             _ => return Err("unknown delivery pathway".into()),
         })
-    }
-
-    fn load(pool: &Budget, data: Vec<u8>) -> Result<Bytes> {
-        Ok(Bytes::try_from_vec(pool, data).map_err(|error| error.error)?)
     }
 
     fn prepare(

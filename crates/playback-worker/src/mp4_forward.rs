@@ -1,13 +1,9 @@
 //! Open and index an MP4 or MOV input, then fold every track's native packets
 //! through the end of the source.
 //!
-//! A `regular` input is seekable and plays through the checked range index. A `progressive`
-//! input is a forward-only front-`moov` file: its native front plan
-//! (`Mp4IndexJob::new_native_terminal_v1`) plays through
-//! `Engine::mp4_native_terminal_v1`, the progressive engine with native MOV
-//! attachment, which continues through later `moof`/`mdat` pairs and ends only at
-//! the source's actual end. Times are in the track's media time base; the flags are
-//! the native packet flags.
+//! A `regular` input uses the checked range index. A forward-only `progressive`
+//! input uses the MOV front index and continues through later `moof` and `mdat`
+//! pairs until the source's actual end. The fold reads projected MOV clocks and flags.
 //! The progressive-edited operation also folds source offsets, time bases and sample trim.
 
 use crate::packet_fold::{Packet, Work, drive};

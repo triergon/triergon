@@ -179,8 +179,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         return Err("text lifecycle needs the first tx3g or Matroska UTF-8 track".into());
     }
     let pool = Budget::new(64 << 20)?;
-    let bytes =
-        Bytes::try_from_vec(&pool, invocation.input(MAX_INPUT)?).map_err(|error| error.error)?;
+    let bytes = crate::load(&pool, invocation.input(MAX_INPUT)?)?;
     let trace = invocation.mode == Mode::Trace;
     measure(&invocation, "bridge-text-control", Some(&pool), || {
         check(&case, &pool, &bytes, trace)

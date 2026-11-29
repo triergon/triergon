@@ -193,7 +193,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let invocation = Invocation::parse(args, "probe-lifecycle-", "", 0..=0, true)?;
     let input = invocation.input(MAX_INPUT)?;
     let pool = Budget::new(128 << 20)?;
-    let bytes = Bytes::try_from_vec(&pool, input).map_err(|error| error.error)?;
+    let bytes = crate::load(&pool, input)?;
     let trace = invocation.mode == Mode::Trace;
     measure(&invocation, "playback-probe-lifecycle", Some(&pool), || {
         check(&pool, &bytes, trace)

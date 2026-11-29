@@ -52,7 +52,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         return Err("probe window must be in 1..=65536".into());
     }
     let pool = Budget::new(256 << 20)?;
-    let data = Bytes::try_from_vec(&pool, data).map_err(|error| error.error)?;
+    let data = crate::load(&pool, data)?;
     let trace = invocation.mode == Mode::Trace;
     measure(&invocation, "playback-probe", Some(&pool), || {
         compare(&pool, &data, window, raw, trace)

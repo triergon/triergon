@@ -12,6 +12,7 @@ mod subtitles;
 use playback_worker::runner;
 use std::ffi::OsString;
 use std::process::ExitCode;
+use triergon_core::{Budget, Bytes, Result};
 use triergon_harness_runner::dispatch;
 
 const RUNNERS: &[(&str, runner::Run)] = &[
@@ -33,6 +34,10 @@ const RUNNERS: &[(&str, runner::Run)] = &[
     ("text-control-", subtitles::run_text_control),
     ("subtitle-bridge-", subtitles::run),
 ];
+
+fn load(pool: &Budget, bytes: Vec<u8>) -> Result<Bytes> {
+    Bytes::try_from_vec(pool, bytes).map_err(|error| error.error)
+}
 
 /// `views-smoke-`, the table workers' smoke operation.
 fn smoke(args: &[String]) -> runner::Result<()> {
