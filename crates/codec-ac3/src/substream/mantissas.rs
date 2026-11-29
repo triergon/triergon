@@ -1,7 +1,7 @@
 //! Mantissa unpacking (7.3) including the E-AC-3 adaptive hybrid transform (Annex E
 //! 3.4).
 
-use super::{Aht, CPL, LFE, NoiseMode, Substream};
+use super::{Aht, CPL, LFE, NCH, NoiseMode, Substream};
 use crate::DecoderOptions;
 use crate::compat::ffmpeg::Policy;
 use crate::noise::Rng;
@@ -59,68 +59,62 @@ impl Substream {
         options: DecoderOptions,
         groups: &GroupTables,
     ) {
-        let noise = options.noise;
-        let mut g = Groups::new();
-        let mut got_cpl = false;
+        let mut grouped = Groups::new();
+        let mut coupling_read = false;
         for ch in 0..self.nfchans {
-            if self.aht[ch].enabled() {
-                self.decode_aht(br, ch, blk, rng, options);
-            } else {
-                let (dith, end) = (
-                    self.dithflag[ch] && noise == NoiseMode::Normal,
-                    self.endmant[ch],
-                );
-                read_mantissas(
-                    br,
-                    &self.bap[ch][..end],
-                    &self.exps[ch][..end],
-                    dith,
-                    rng,
-                    groups,
-                    &mut g,
-                    &mut self.icoef[ch][..end],
-                );
-            }
-            if self.cplinu && self.chincpl[ch] && !got_cpl {
-                got_cpl = true;
-                if self.aht[CPL].enabled() {
-                    self.decode_aht(br, CPL, blk, rng, options);
-                } else {
-                    let (s, e) = (self.coupling.start, self.coupling.end);
-                    // Compatible coupling draws once here, even if every channel
-                    // suppresses the resulting noise during decoupling.
-                    read_mantissas(
-                        br,
-                        &self.bap[CPL][s..e],
-                        &self.exps[CPL][s..e],
-                        rng.compatible(),
-                        rng,
-                        groups,
-                        &mut g,
-                        &mut self.icoef[CPL][s..e],
-                    );
-                }
+            self.unpack_channel::<NCH>(br, ch, blk, rng, options, groups, &mut grouped);
+            if self.cplinu && self.chincpl[ch] && !coupling_read {
+                // Coupling data follow the first channel that uses them.
+                self.unpack_channel::<CPL>(br, CPL, blk, rng, options, groups, &mut grouped);
+                coupling_read = true;
             }
         }
         if self.lfeon {
-            if self.aht[LFE].enabled() {
-                self.decode_aht(br, LFE, blk, rng, options);
-            } else {
-                read_mantissas(
-                    br,
-                    &self.bap[LFE][..7],
-                    &self.exps[LFE][..7],
-                    false,
-                    rng,
-                    groups,
-                    &mut g,
-                    &mut self.icoef[LFE][..7],
-                );
-            }
+            self.unpack_channel::<LFE>(br, LFE, blk, rng, options, groups, &mut grouped);
         }
     }
 
-    // Sharing the full channel unpacker adds 1.190721% instructions on E-AC-3 7.1.
+    #[inline(always)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the bit reader, dither and three shared grouped quantizers are borrowed in place"
+    )]
+    fn unpack_channel<const SLOT: usize>(
+        &mut self,
+        br: &mut BitReader<'_>,
+        ch: usize,
+        blk: usize,
+        rng: &mut Rng,
+        options: DecoderOptions,
+        groups: &GroupTables,
+        grouped: &mut Groups,
+    ) {
+        if self.aht[ch].enabled() {
+            self.decode_aht(br, ch, blk, rng, options);
+            return;
+        }
+        let (start, end, dither) = match SLOT {
+            // Reference coupling draws once even when no output channel keeps the noise.
+            CPL => (self.coupling.start, self.coupling.end, rng.compatible()),
+            LFE => (0, 7, false),
+            _ => (
+                0,
+                self.endmant[ch],
+                self.dithflag[ch] && options.noise == NoiseMode::Normal,
+            ),
+        };
+        read_mantissas(
+            br,
+            &self.bap[ch][start..end],
+            &self.exps[ch][start..end],
+            dither,
+            rng,
+            groups,
+            grouped,
+            &mut self.icoef[ch][start..end],
+        );
+    }
+
     #[inline(never)]
     fn decode_aht(
         &mut self,
