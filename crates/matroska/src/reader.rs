@@ -1403,7 +1403,7 @@ impl Stream {
                         }
                         let progress = progress?;
                         if self.envelope.finish_scanned_leaf(job.header())? {
-                            job.finish();
+                            job.finish()?;
                             return Ok(Step::Yield);
                         }
                         match progress {
@@ -1429,7 +1429,7 @@ impl Stream {
                                 .envelope
                                 .resolve_scan_prefix(header, drain, work, cancel)?
                             {
-                                job.finish();
+                                job.finish()?;
                                 return Ok(Step::Yield);
                             }
                             if !drain {

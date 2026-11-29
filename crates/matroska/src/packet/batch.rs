@@ -100,6 +100,8 @@ impl FrameParameters {
     ) -> Result<PacketFields> {
         PacketFields::new(index, self.timing(track), keyframe, discard)
     }
+    // Keep the timing projection outside the scan prefix dispatcher.
+    #[inline(never)]
     pub(crate) fn scan_fields(
         self,
         index: usize,

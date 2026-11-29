@@ -133,13 +133,13 @@ pub(super) struct ScanContext<'a> {
     pub cluster_ticks: Option<u64>,
     pub scale: NonZeroU64,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 enum SimplePhase {
     Header,
-    Track,
-    Clock,
-    Drain,
-    Complete,
+    Track(BlockPrefix),
+    Clock(BlockPrefix),
+    Drain(ScanPacketFields),
+    Complete(ScanPacketFields),
 }
 /// Scalar progress only. Its actual byte owner stays in the envelope's
 /// span/direct slots until fallback or successful admission of a discard.
@@ -150,9 +150,7 @@ pub(super) struct ScanSimple {
     revision: Option<u64>,
     cluster_ticks: Option<u64>,
     scale: NonZeroU64,
-    prefix: Option<BlockPrefix>,
     track: usize,
-    fields: Option<ScanPacketFields>,
     phase: SimplePhase,
 }
 impl ScanSimple {
@@ -163,9 +161,7 @@ impl ScanSimple {
             revision: context.configuration.map(Configuration::revision),
             cluster_ticks: context.cluster_ticks,
             scale: context.scale,
-            prefix: None,
             track: 0,
-            fields: None,
             phase: SimplePhase::Header,
         }
     }
@@ -188,17 +184,20 @@ impl ScanSimple {
         .then_some((configuration, ticks))
     }
     pub(super) fn draining(&self) -> bool {
-        self.phase == SimplePhase::Drain
+        matches!(self.phase, SimplePhase::Drain(_))
     }
     pub(super) fn completed_fields(&self) -> Option<ScanPacketFields> {
-        if self.phase == SimplePhase::Complete {
-            self.fields
-        } else {
-            None
+        match self.phase {
+            SimplePhase::Complete(fields) => Some(fields),
+            _ => None,
         }
     }
-    pub(super) fn finish(&mut self) {
-        self.phase = SimplePhase::Complete;
+    pub(super) fn finish(&mut self) -> Result<()> {
+        let SimplePhase::Drain(fields) = self.phase else {
+            return Err(Error::Invalid("scan prefix has no completed drain"));
+        };
+        self.phase = SimplePhase::Complete(fields);
+        Ok(())
     }
     /// False means resume the whole body as it is, never an early packet error.
     pub(super) fn step_prefix(
@@ -215,54 +214,49 @@ impl ScanSimple {
         let Some((configuration, cluster_ticks)) = self.matching_context(context) else {
             return Ok(ParseStep::Event(false));
         };
-        if self.phase == SimplePhase::Header {
+        if matches!(self.phase, SimplePhase::Header) {
             let Ok(prefix) = block_prefix(bytes) else {
                 return Ok(ParseStep::Event(false));
             };
             if (prefix.flags >> 1) & 3 != 0 {
                 return Ok(ParseStep::Event(false));
             }
-            self.prefix = Some(prefix);
-            self.phase = SimplePhase::Track;
+            self.phase = SimplePhase::Track(prefix);
             check(cancel)?;
             if !work.try_charge(1) {
                 return Ok(ParseStep::Yield);
             }
         }
-        let track = match self.phase {
-            SimplePhase::Track => {
-                // Carrying the prefix as plain phase state adds up to 0.104% demux instructions.
-                let prefix = self.prefix.required("missing scan block prefix")?;
-                loop {
-                    let found = match block_track(configuration, self.track, prefix.number) {
-                        Ok(Some(track)) if scan_track_is_plain(track) => {
-                            self.phase = SimplePhase::Clock;
-                            Some(track)
-                        }
-                        Ok(None) => {
-                            self.track += 1;
-                            None
-                        }
-                        _ => return Ok(ParseStep::Event(false)),
-                    };
-                    check(cancel)?;
-                    if !work.try_charge(1) {
-                        return Ok(ParseStep::Yield);
+        let (track, prefix) = match self.phase {
+            SimplePhase::Track(prefix) => loop {
+                let found = match block_track(configuration, self.track, prefix.number) {
+                    Ok(Some(track)) if scan_track_is_plain(track) => {
+                        self.phase = SimplePhase::Clock(prefix);
+                        Some(track)
                     }
-                    if let Some(track) = found {
-                        break track;
+                    Ok(None) => {
+                        self.track += 1;
+                        None
                     }
+                    _ => return Ok(ParseStep::Event(false)),
+                };
+                check(cancel)?;
+                if !work.try_charge(1) {
+                    return Ok(ParseStep::Yield);
                 }
-            }
-            // Carrying the selected track's delay in plain phase state adds up to 0.104% demux instructions.
-            SimplePhase::Clock => configuration
-                .tracks()
-                .get(self.track)
-                .required("missing scan track")?,
+                if let Some(track) = found {
+                    break (track, prefix);
+                }
+            },
+            SimplePhase::Clock(prefix) => (
+                configuration
+                    .tracks()
+                    .get(self.track)
+                    .required("missing scan track")?,
+                prefix,
+            ),
             _ => return Err(Error::Invalid("scan prefix already resolved")),
         };
-        // Carrying the prefix as plain phase state adds up to 0.104% demux instructions.
-        let prefix = self.prefix.required("missing scan block prefix")?;
         let fields = FrameParameters {
             cluster_ticks,
             offset: prefix.offset,
@@ -275,8 +269,7 @@ impl ScanSimple {
         let Ok(fields) = fields else {
             return Ok(ParseStep::Event(false));
         };
-        self.fields = Some(fields);
-        self.phase = SimplePhase::Drain;
+        self.phase = SimplePhase::Drain(fields);
         Ok(ParseStep::Event(true))
     }
 }
