@@ -134,6 +134,28 @@ impl EncodingsJob {
         }
         crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
+    #[inline]
+    fn start_compression(&mut self) -> Result<()> {
+        match self.kind {
+            0 => (),
+            1 => return Err(Error::Unsupported("encrypted track")),
+            _ => return Err(Error::Unsupported("content encoding type")),
+        }
+        if self.scope == 0 {
+            return Err(Error::Invalid("empty content encoding scope"));
+        }
+        if self.scope & !3 != 0 {
+            return Err(Error::Unsupported("next-content encoding scope"));
+        }
+        let Some(range) = self.compression_range.take() else {
+            return Err(Error::Invalid("missing ContentCompression"));
+        };
+        self.algorithm = 0;
+        self.settings = 0..0;
+        self.phase = Phase::Compression(ChildCursor::new(range));
+        Ok(())
+    }
+
     fn advance(
         &mut self,
         work: &mut WorkBudget,
@@ -195,23 +217,7 @@ impl EncodingsJob {
                             _ => (),
                         },
                         ChildStep::End => {
-                            match self.kind {
-                                0 => (),
-                                1 => return Err(Error::Unsupported("encrypted track")),
-                                _ => return Err(Error::Unsupported("content encoding type")),
-                            }
-                            if self.scope == 0 {
-                                return Err(Error::Invalid("empty content encoding scope"));
-                            }
-                            if self.scope & !3 != 0 {
-                                return Err(Error::Unsupported("next-content encoding scope"));
-                            }
-                            let Some(range) = self.compression_range.take() else {
-                                return Err(Error::Invalid("missing ContentCompression"));
-                            };
-                            self.algorithm = 0;
-                            self.settings = 0..0;
-                            self.phase = Phase::Compression(ChildCursor::new(range));
+                            self.start_compression()?;
                         }
                     },
                     Phase::Compression(compression) => {
