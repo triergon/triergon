@@ -7,7 +7,7 @@ use playback_worker::runner::{Invocation, MAX_INPUT, Mode, Result, Totals, measu
 use std::sync::atomic::AtomicBool;
 use triergon_bridge::subtitles::text::{TextBridge, TextSource, TextStep};
 use triergon_core::{
-    Budget, Bytes, InputCursor, Rounding, SourceCapabilities, SourceId, Time, TimeBase, WorkBudget,
+    Budget, Bytes, InputCursor, Rounding, SourceId, Time, TimeBase, WorkBudget,
 };
 use triergon_harness_runner::{Outcome, measure_outcome};
 use triergon_mpegts::{PacketFormat, clock::SourceTimePolicy, psi::DescriptorNamespace};
@@ -231,10 +231,7 @@ fn micros(time: Option<Time>) -> Result<u64> {
 }
 
 fn player(case: &Case<'_>, pool: &Budget, raw: &Bytes) -> Result<Player<ByteSource>> {
-    let capabilities = SourceCapabilities {
-        length: Some(raw.len() as u64),
-        random_access: true,
-    };
+    let capabilities = crate::fixture::capabilities(raw, true);
     let source = SourceOwner::new(ByteSource::new(ID, raw.clone(), WINDOW)?);
     let input = InputCursor::new(pool, ID, capabilities, WINDOW)?;
     let engine = match case.container {

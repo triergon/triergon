@@ -8,17 +8,14 @@ use std::io::{Cursor, Write};
 use triergon::mpegts::{AccessUnit, Packet};
 use triergon::{
     AnyPacket, AnyReader, Blocking, Budget, ContainerReader, PacketInfo, RandomAccess, Rounding,
-    SeekPolicy, SeekRequest, SourceCapabilities, SourceFormat, SourceId, Time, TimeBase, TrackId,
+    SeekPolicy, SeekRequest, SourceFormat, SourceId, Time, TimeBase, TrackId,
 };
 use triergon_harness_protocol::digest::{fold, fold_bytes, fold_framed, signed};
 
 use triergon_harness_runner::{Operation, Totals};
 
 fn reader(input: &[u8], pool: &Budget, format: SourceFormat) -> Result<AnyReader, String> {
-    let capabilities = SourceCapabilities {
-        length: Some(input.len() as u64),
-        random_access: true,
-    };
+    let capabilities = crate::fixture::capabilities(input, true);
     if triergon::probe(input) != triergon::Probed::Format(format) {
         return Err("the requested format differs from the facade probe".into());
     }
@@ -57,10 +54,7 @@ fn access_units<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<'a>, Str
             if admission_only {
                 return ts_admission(input, &pool, work, trace);
             }
-            let capabilities = SourceCapabilities {
-                length: Some(input.len() as u64),
-                random_access: true,
-            };
+            let capabilities = crate::fixture::capabilities(input, true);
             let reader = match AnyReader::open(input, &pool, SourceId(1), capabilities) {
                 Ok(reader) => reader,
                 Err(error) => return refusal(&error, work, trace),
@@ -140,10 +134,7 @@ fn ts_admission(
     mut trace: Option<&mut dyn Write>,
 ) -> Result<(), String> {
     use triergon::Error;
-    let caps = SourceCapabilities {
-        length: Some(input.len() as u64),
-        random_access: true,
-    };
+    let caps = crate::fixture::capabilities(input, true);
     let reason = match AnyReader::open(input, pool, SourceId(1), caps) {
         Err(Error::Unsupported("source format not recognised")) => 1,
         Ok(AnyReader::MpegTs(reader)) => {

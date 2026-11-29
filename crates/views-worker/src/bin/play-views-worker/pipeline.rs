@@ -6,7 +6,7 @@ use std::{
 };
 use triergon::{
     AnyReader, Backpressure, Blocking, Budget, BudgetVec, Bytes, CodecId, ContainerReader, Error,
-    PacketInfo, Result, Rounding, SourceCapabilities, SourceId, TimeBase, TrackInfo, WorkBudget,
+    PacketInfo, Result, Rounding, SourceId, TimeBase, TrackInfo, WorkBudget,
     access::{AccessUnitLimits, AccessUnits},
     isobmff::config::ConfigurationLimits,
     mpegts::{Reader, ReaderConfig, psi::DescriptorNamespace},
@@ -60,7 +60,7 @@ fn play_movie(pool: &Budget, media: Bytes, cancel: &AtomicBool) -> Result<Player
     let mut probe = Probe::new(
         pool,
         SourceId(1),
-        capabilities(&media),
+        crate::fixture::capabilities(&media, true),
         WINDOW,
         ByteSource::new(SourceId(1), media, WINDOW)?,
     )?;
@@ -82,13 +82,6 @@ fn play_movie(pool: &Budget, media: Bytes, cancel: &AtomicBool) -> Result<Player
         Selection::All,
         PlayerPolicy::default(),
     )
-}
-
-fn capabilities(media: &[u8]) -> SourceCapabilities {
-    SourceCapabilities {
-        length: Some(media.len() as u64),
-        random_access: true,
-    }
 }
 
 fn work() -> WorkBudget {
@@ -296,7 +289,7 @@ pub(super) fn play_with(
         }
     } else {
         let mut driver = if let Format::Ts(format) = format {
-            let caps = capabilities(&media);
+            let caps = crate::fixture::capabilities(&media, true);
             let limits = ReaderConfig {
                 format,
                 descriptor_namespace: opts.namespace,

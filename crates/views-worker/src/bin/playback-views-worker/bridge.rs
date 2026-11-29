@@ -16,7 +16,7 @@ use triergon_bridge::{
 };
 use triergon_core::container::{CodecId, MediaKind, PacketInfo, RandomAccess, TrackId, TrackInfo};
 use triergon_core::{
-    Budget, Bytes, Error, InputCursor, Rounding, SourceCapabilities, SourceId, Time, WorkBudget,
+    Budget, Bytes, Error, InputCursor, Rounding, SourceId, Time, WorkBudget,
 };
 use triergon_framing::compat::nal::access::{AccessUnitLimits, AccessUnits};
 use triergon_framing::{
@@ -271,13 +271,6 @@ fn ready<T>(
     Err("bridge exceeded its poll bound".into())
 }
 
-fn capabilities(data: &Bytes) -> SourceCapabilities {
-    SourceCapabilities {
-        length: Some(data.len() as u64),
-        random_access: true,
-    }
-}
-
 fn source(data: &Bytes) -> Result<SourceOwner<ByteSource>> {
     Ok(SourceOwner::new(ByteSource::new(
         SOURCE,
@@ -290,7 +283,7 @@ fn matroska(pool: &Budget, data: &Bytes) -> Result<Engine> {
     Ok(Engine::matroska(triergon_matroska::Reader::new(
         pool,
         SOURCE,
-        capabilities(data),
+        crate::fixture::capabilities(data, true),
         triergon_matroska::Limits::default(),
         WINDOW,
     )?))
@@ -308,7 +301,7 @@ fn player(
         Container::Mp4 => {
             let mut opening = Mp4Open::new(
                 SelectedInput {
-                    input: InputCursor::new(pool, SOURCE, capabilities(data), WINDOW)?,
+                    input: InputCursor::new(pool, SOURCE, crate::fixture::capabilities(data, true), WINDOW)?,
                     source,
                     format: Format::Mp4,
                 },

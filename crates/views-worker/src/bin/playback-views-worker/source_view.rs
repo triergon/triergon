@@ -7,7 +7,7 @@ mod worker {
     use playback_worker::runner::{Invocation, MAX_INPUT, Mode, Result, Totals, measure};
     use std::{collections::BTreeMap, path::Path, sync::atomic::AtomicBool};
     use triergon_core::{
-        Budget, Bytes, Error, InputCursor, SourceCapabilities, SourceId, Step, TimeBase,
+        Budget, Bytes, Error, InputCursor, SourceId, Step, TimeBase,
         WorkBudget,
         container::{CodecId, MediaKind, PacketInfo, RandomAccess, TrackInfo},
     };
@@ -153,13 +153,6 @@ mod worker {
         })
     }
 
-    fn caps(data: &Bytes, random_access: bool) -> SourceCapabilities {
-        SourceCapabilities {
-            length: Some(data.len() as u64),
-            random_access,
-        }
-    }
-
     fn open_engine(
         pool: &Budget,
         data: &Bytes,
@@ -167,7 +160,7 @@ mod worker {
         cancel: &AtomicBool,
     ) -> triergon_core::Result<(Engine, SourceOwner<ByteSource>)> {
         let work = || WorkBudget::new(1 << 16);
-        let capabilities = caps(data, layout.seekable());
+        let capabilities = crate::fixture::capabilities(data, layout.seekable());
         let source = SourceOwner::new(ByteSource::new(SOURCE, data.clone(), WINDOW)?);
         let opened = match layout {
             Layout::Matroska => (
@@ -323,7 +316,7 @@ mod worker {
                         let mut source = Some(ByteSource::new(NEXT, data.clone(), WINDOW)?);
                         player.continue_entity(
                             NEXT,
-                            caps(data, false),
+                            crate::fixture::capabilities(data, false),
                             &mut source,
                             false,
                             &mut work(),
@@ -416,7 +409,7 @@ mod worker {
         let mut probe = RawVideoProbe::new(
             pool,
             SOURCE,
-            caps(data, false),
+            crate::fixture::capabilities(data, false),
             ByteSource::new(SOURCE, data.clone(), WINDOW)?,
             RawVideoProbeLimits::default(),
             RawAnnexBLimits::default(),
