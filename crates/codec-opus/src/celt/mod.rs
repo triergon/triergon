@@ -114,7 +114,7 @@ pub(crate) struct CeltDecoder {
 
 impl CeltDecoder {
     pub(crate) fn new(channels: usize) -> CeltDecoder {
-        let mut decoder = CeltDecoder {
+        CeltDecoder {
             channels,
             history: [[0.0; HISTORY]; 2],
             overlap: [[0.0; OVERLAP]; 2],
@@ -124,23 +124,12 @@ impl CeltDecoder {
             pitch_old: Pitch::default(),
             deemphasis: [0.0; 2],
             seed: 0,
-        };
-        decoder.reset();
-        decoder
+        }
     }
 
     /// Drop all signal history.
     pub(crate) fn reset(&mut self) {
-        for channel in &mut self.history {
-            channel.fill(0.0);
-        }
-        self.overlap = [[0.0; OVERLAP]; 2];
-        self.energy = [[0.0; BANDS]; 2];
-        self.prev_energy = [[[SILENCE; BANDS]; 2]; 2];
-        self.pitch = Pitch::default();
-        self.pitch_old = Pitch::default();
-        self.deemphasis = [0.0; 2];
-        self.seed = 0;
+        *self = Self::new(self.channels);
     }
 
     /// Decode one frame from `rc` (which a hybrid frame shares with SILK) into
