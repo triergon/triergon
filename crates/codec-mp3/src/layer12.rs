@@ -309,7 +309,7 @@ fn read_scalefactors<const SLOTS: usize>(
     channels: usize,
     sblimit: usize,
 ) -> Scales {
-    let mut selection = [[0u32; 32]; 2];
+    let mut selection = [[2u32; 32]; 2];
     for sb in 0..sblimit {
         for ch in 0..channels {
             if SLOTS == 3 && allocation[ch][sb].is_some() {
@@ -324,19 +324,15 @@ fn read_scalefactors<const SLOTS: usize>(
                 continue;
             }
             let mut read = || scalefactor(reader.read(6));
-            scales[ch][sb] = match selection[ch][sb] {
-                _ if SLOTS == 1 => [read(); 3],
-                0 => [read(), read(), read()],
-                1 => {
-                    let (first, last) = (read(), read());
-                    [first, first, last]
-                }
-                2 => [read(); 3],
-                _ => {
-                    let (first, last) = (read(), read());
-                    [first, last, last]
-                }
+            let selection = selection[ch][sb];
+            let first = read();
+            let middle = if matches!(selection, 0 | 3) {
+                read()
+            } else {
+                first
             };
+            let last = if selection < 2 { read() } else { middle };
+            scales[ch][sb] = [first, middle, last];
         }
     }
     scales
