@@ -801,6 +801,23 @@ fn extended(rows: &[Vec<u8>], commands: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn an_extended_field_offset_must_fit_the_unit() {
+    let mut commands = vec![0x83];
+    for _ in 0..256 {
+        commands.extend([32, 128, 128]);
+    }
+    commands.extend([0x84, 255]);
+    commands.extend([0; 255]);
+    let mut unit = extended(&[vec![1; 16], vec![1; 16]], &commands);
+    assert!(shows(&unit).is_some());
+    let top_field = unit.len() - 10;
+    for offset in [0x2000_000a_u32, u32::MAX] {
+        unit[top_field..top_field + 4].copy_from_slice(&offset.to_be_bytes());
+        assert!(shows(&unit).is_none());
+    }
+}
+
+#[test]
 fn extended_units_present_eight_bit_pixels_with_their_own_colours() {
     let rows: Vec<Vec<u8>> = (0..2)
         .map(|y| (0..16).map(|x| (x * 16 + y) as u8).collect())

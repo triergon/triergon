@@ -53,8 +53,9 @@ return the subtitle FFmpeg's decoder returns for it, if any:
 before doing it and return `Status::Yield` when the budget runs out. Call
 `resume` to continue the retained packet with its accumulated work credit, or
 `abandon` to discard it before submitting a new packet. A DVD bitmap above
-its configured pixel count gives `Error::Policy`. DVB reports pool pressure
-as `Status::NeedOutput`. Once the pool has room, use
+its configured pixel count gives `Error::Policy`. An extended field offset
+outside its unit drops the subpicture. DVB reports pool pressure as
+`Status::Backpressure` with the requested and available bytes. Once the pool has room, use
 `has_kept_packet()` to decide whether to resume or submit the packet again.
 DVB and teletext accept `PacketClock` and round its presentation timestamp
 to microseconds before decoding. Teletext returns `Decoded::Yield` with less
@@ -237,8 +238,6 @@ reports its colour, canvas and selection settings through `options()`.
   configured limit returns its original bytes and metadata. The next packet
   can proceed. `compat::cc::VideoInput` holds borrowed or owned video bytes
   with their packet times and lends them to the caption extractor.
-  The DVB receiver reports retryable pool pressure with requested and
-  available bytes. Permanent allocation refusals end the packet.
 - **Bounds.** Operations with configurable bounds take a `Limits` struct
   (input bytes, cues, modifiers, planes, objects, palettes). The remaining
   operations use format-specific bounds and the caller's storage budget.

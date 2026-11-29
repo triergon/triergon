@@ -1166,21 +1166,23 @@ impl Line {
 struct BitCursor<'a> {
     unit: &'a [u8],
     /// Bits consumed from the start of the unit.
-    position: usize,
+    position: u64,
 }
 
 impl<'a> BitCursor<'a> {
     fn new(unit: &'a [u8], byte: usize) -> Self {
         Self {
             unit,
-            position: byte * 8,
+            position: (byte as u64) * 8,
         }
     }
 
     /// The next 16 bits, not consumed.
     #[inline]
     fn peek(&self) -> u16 {
-        let at = self.position / 8;
+        let Ok(at) = usize::try_from(self.position / 8) else {
+            return 0;
+        };
         let word = match self.unit.get(at..).and_then(<[u8]>::first_chunk::<4>) {
             Some(&word) => u32::from_be_bytes(word),
             None => self.word_past_end(at),
@@ -1197,7 +1199,7 @@ impl<'a> BitCursor<'a> {
     }
 
     fn skip(&mut self, count: u32) {
-        self.position += count as usize;
+        self.position += u64::from(count);
     }
 
     /// Up to 16 bits.
@@ -1207,9 +1209,9 @@ impl<'a> BitCursor<'a> {
         value
     }
 
-    /// Bits consumed from the start of the unit.
-    fn position(&self) -> usize {
-        self.position
+    /// Whether the next bit starts within the unit.
+    fn within_unit(&self) -> bool {
+        self.position / 8 < self.unit.len() as u64
     }
 
     /// Skip to the next byte boundary.
@@ -1251,14 +1253,12 @@ impl Runs for TwoBitRuns<'_> {
 #[derive(Clone, Copy)]
 struct EightBitRuns<'a> {
     cursor: BitCursor<'a>,
-    end: usize,
 }
 
 impl<'a> EightBitRuns<'a> {
     fn new(unit: &'a [u8], byte: usize) -> Self {
         Self {
             cursor: BitCursor::new(unit, byte),
-            end: unit.len() * 8,
         }
     }
 }
@@ -1266,7 +1266,7 @@ impl<'a> EightBitRuns<'a> {
 impl Runs for EightBitRuns<'_> {
     fn next_run(&mut self) -> std::result::Result<(usize, u8), Halt> {
         let c = &mut self.cursor;
-        if c.position() >= self.end {
+        if !c.within_unit() {
             return Err(Halt::Malformed);
         }
         let flags = c.take(2);
