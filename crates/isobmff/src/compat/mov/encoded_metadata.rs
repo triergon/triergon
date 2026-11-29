@@ -20,37 +20,13 @@ pub struct EncodedSelection {
     /// Bounds on the entry's child boxes, descriptors and configuration size.
     pub limits: crate::config::ConfigurationLimits,
 }
-/// How [`EncodedCreationSource`] read the `mdhd` creation time, or why it has no tag.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CreationCause {
-    /// The creation time is zero: no tag.
-    SourceZero,
-    /// A version-0 time below 2,082,844,800, read as seconds since 1970 rather than 1904.
-    VersionZeroUnixObservation,
-    /// Seconds since 1904-01-01 UTC, as specified.
-    QuickTime1904Seconds,
-    /// A version-1 time above `i64::MAX`, which the demuxer reads as negative: no tag.
-    VersionOneDemuxNegativeObservation,
-    /// The time since 1970 in microseconds does not fit in an `i64`: no tag.
-    DemuxMicrosecondsUnrepresentable,
-}
 /// The `mdhd` creation time and the `creation_time` tag FFmpeg's MOV demuxer derives
 /// from it in the metadata view.
 #[derive(Clone, Debug)]
 pub struct EncodedCreationSource {
     raw: BoxView,
-    #[expect(
-        dead_code,
-        reason = "Debug reports the width of the source creation time"
-    )]
-    source_version: u8,
     source_seconds: u64,
     demux: Option<[u8; 27]>,
-    #[expect(
-        dead_code,
-        reason = "Debug distinguishes the derivation from the source value"
-    )]
-    cause: CreationCause,
 }
 impl EncodedCreationSource {
     /// Reads the creation time of `header`'s `mdhd` box. `Error::Unsupported` for
@@ -70,13 +46,10 @@ impl EncodedCreationSource {
             _ => return Err(Error::Unsupported("encoded creation header version")),
         };
         const EPOCH: i128 = 2_082_844_800;
-        let (demux, cause) = if seconds == 0 {
-            (None, CreationCause::SourceZero)
-        } else if version == 1 && seconds > i64::MAX as u64 {
-            (None, CreationCause::VersionOneDemuxNegativeObservation)
+        let demux = if seconds == 0 || (version == 1 && seconds > i64::MAX as u64) {
+            None
         } else {
-            // A version-bound receiver observation, not a QuickTime epoch rule.
-            // The source word and width survive even when this view omits a tag.
+            // Version 0 also admits early times expressed in the Unix epoch.
             let legacy = version == 0 && i128::from(seconds) < EPOCH;
             let unix = if legacy {
                 i128::from(seconds)
@@ -85,27 +58,18 @@ impl EncodedCreationSource {
             };
             let micros = unix.checked_mul(1_000_000).ok_or(Error::Overflow)?;
             if i64::try_from(micros).is_err() {
-                (None, CreationCause::DemuxMicrosecondsUnrepresentable)
+                None
             } else {
                 let represented = u64::try_from(unix + EPOCH).map_err(|_| Error::Overflow)?;
-                (
-                    Some(crate::compat::mov::encoded_configs::calendar_qt_seconds(
-                        represented,
-                    )?),
-                    if legacy {
-                        CreationCause::VersionZeroUnixObservation
-                    } else {
-                        CreationCause::QuickTime1904Seconds
-                    },
-                )
+                Some(crate::compat::mov::encoded_configs::calendar_qt_seconds(
+                    represented,
+                )?)
             }
         };
         Ok(Self {
             raw,
-            source_version: version,
             source_seconds: seconds,
             demux,
-            cause,
         })
     }
     /// The `mdhd` box.

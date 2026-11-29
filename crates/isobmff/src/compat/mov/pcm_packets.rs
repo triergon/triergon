@@ -662,13 +662,6 @@ impl Grouping {
 pub struct PcmPayload {
     plan: PcmPacket,
     payload: Bytes,
-    #[expect(dead_code, reason = "Debug identifies the source of the payload")]
-    source: SourceId,
-    #[expect(
-        dead_code,
-        reason = "Debug identifies the input transaction of the payload"
-    )]
-    token: InputToken,
 }
 impl PcmPayload {
     /// Packet metadata and the absolute byte range that produced this payload.
@@ -797,8 +790,6 @@ impl PcmReader {
                 return Ok(Step::Ready(PcmPayload {
                     plan: self.plan.clone(),
                     payload,
-                    source: input.source(),
-                    token: self.token,
                 }));
             }
             let buffer = self

@@ -106,11 +106,6 @@ impl OpusTiming {
 pub struct EncodedEditPlan {
     source_table: BoxView,
     source_edit: BoxView,
-    #[expect(
-        dead_code,
-        reason = "Retains the source box and includes it in Debug output"
-    )]
-    source_config: BoxView,
     entry: EditEntry,
     edit_ordinal: u32,
     media_base: TimeBase,
@@ -1361,7 +1356,6 @@ impl<'a> EncodedEditJob<'a> {
         Ok(EncodedEditPlan {
             source_table: self.context.table.raw().clone(),
             source_edit: self.context.edits.raw().clone(),
-            source_config: self.context.stream.configuration_box().clone(),
             entry: self.entry,
             edit_ordinal: self.edit_ordinal,
             media_base: self.context.media_base,

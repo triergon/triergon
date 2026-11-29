@@ -132,11 +132,6 @@ pub(crate) fn validate_range_configs(
 pub struct EncodedInitial {
     demux: StreamView,
     source_initial_description: u32,
-    #[expect(
-        dead_code,
-        reason = "Retains the source box and includes it in Debug output"
-    )]
-    initial_config: BoxView,
     metadata_description: BoxView,
 }
 impl EncodedInitial {
@@ -170,7 +165,6 @@ impl EncodedInitial {
         Ok(Self {
             demux,
             source_initial_description: first.description_index,
-            initial_config: used.configuration_box().clone(),
             metadata_description: configs[0].source_description().raw().clone(),
         })
     }
