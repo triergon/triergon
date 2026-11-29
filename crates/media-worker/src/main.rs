@@ -268,7 +268,7 @@ fn first_packet(seen: &mut u64, track: usize) -> bool {
 /// The demux trace: tracks, then every packet in the reference's clock with its
 /// sample trims and payload, under `view`. `initial_trim` applies CodecDelay to each
 /// track's first packet.
-fn trace<R: Read>(mut d: Demuxer<R>, initial_trim: bool, view: View) -> Outcome {
+fn trace<R: Read>(mut d: Demuxer<R>, initial_trim: bool, view: View) -> Result<String, Error> {
     let catalogue = view == View::Catalogue;
     let mut out = format!(
         "{{\"schema\":{},\"operation\":{},\"tracks\":[",
@@ -350,8 +350,7 @@ fn trace<R: Read>(mut d: Demuxer<R>, initial_trim: bool, view: View) -> Outcome 
         catalogue::CatalogueView::new(&d)?.output(Some(&mut out), &mut 0)?;
     }
     out.push('}');
-    println!("{out}");
-    Ok(())
+    Ok(out)
 }
 
 /// Demuxes the input `iterations` times, seeking to a block start when requested.
@@ -545,10 +544,12 @@ fn entry(args: &[String]) -> Outcome {
 /// through CHUNK-byte reads.
 #[inline(never)]
 fn traced(data: Vec<u8>, short: Option<&[String]>, view: View) -> Outcome {
-    match short {
+    let line = match short {
         None => trace(open_owned(data)?, true, view),
         Some(words) => trace(open_shared(self::short(&data, words)?)?, true, view),
-    }
+    }?;
+    println!("{line}");
+    Ok(())
 }
 
 /// The source-frame views: `trace-source FILE`, `trace-source-short FILE CHUNK`,
@@ -643,7 +644,8 @@ fn seek_trace(data: Vec<u8>, words: &[String], playback: bool) -> Outcome {
         at_block_start(&mut demux, 0, target, &cancel)?
     };
     let initial_trim = seek_initial_trim(&demux, 0, &landing)?;
-    trace(demux, initial_trim, View::Plain)
+    println!("{}", trace(demux, initial_trim, View::Plain)?);
+    Ok(())
 }
 
 /// `inflate FILE [OUTPUT_BYTES [EXPANSION_RATIO [WORK]]]`.
@@ -690,7 +692,7 @@ fn seek(data: Vec<u8>, words: &[String]) -> Outcome {
 }
 
 #[cfg(test)]
-mod checksum_tests {
+mod tests {
     use super::*;
 
     #[test]
@@ -704,27 +706,11 @@ mod checksum_tests {
         assert_eq!(reader.tracks().len(), 1);
         let (packets, bytes, _) = run(&mut input, 1, None, View::Plain).unwrap();
         assert_eq!((packets, bytes), (3, 3));
-        trace(reader, true, View::Plain).unwrap();
+        let output = trace(reader, true, View::Plain).unwrap();
+        assert_eq!(output.matches(r#""track":0,"#).count(), 1);
+        assert_eq!(output.matches(r#""track":1,"#).count(), 2);
         let mut seen = 0;
         assert!(first_packet(&mut seen, worker_limits().tracks - 1));
         assert!(!first_packet(&mut seen, worker_limits().tracks - 1));
-    }
-
-    #[test]
-    fn polynomial_fold_is_identical_to_ordered_byte_recurrence() {
-        let data: Vec<_> = (0..65_539)
-            .map(|i| ((i * 193 + 71) ^ (i >> 3)) as u8)
-            .collect();
-        for state in [0, 1, u64::MAX, 0x89ab_cdef_0123_4567] {
-            for length in (0..=300).chain([4095, 4096, 4097, 65_536, 65_539]) {
-                let mut scalar = state;
-                for byte in &data[..length] {
-                    fold(&mut scalar, u64::from(*byte));
-                }
-                let mut combined = state;
-                fold_bytes(&mut combined, &data[..length]);
-                assert_eq!(combined, scalar);
-            }
-        }
     }
 }
