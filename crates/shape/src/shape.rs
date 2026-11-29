@@ -116,16 +116,11 @@ impl Run<'_, '_> {
         if self.plan.fallback_mark_positioning {
             crate::fallback::recategorize_marks(buffer);
         }
-        for info in buffer.infos_mut() {
-            info.glyph = info.normalized;
-        }
         let gdef = &self.face.gdef;
         for info in buffer.infos_mut() {
-            info.glyph_props = gdef.glyph_props(info.glyph);
+            info.glyph = info.normalized;
             info.lig = LigProps::default();
-        }
-        if self.plan.fallback_glyph_classes {
-            for info in buffer.infos_mut() {
+            info.glyph_props = if self.plan.fallback_glyph_classes {
                 let mark = info.category() == GeneralCategory::NonSpacingMark
                     && !info.is_default_ignorable();
                 let class = if mark {
@@ -133,8 +128,10 @@ impl Run<'_, '_> {
                 } else {
                     GlyphClass::Base
                 };
-                info.glyph_props = GlyphProps::new(class, 0);
-            }
+                GlyphProps::new(class, 0)
+            } else {
+                gdef.glyph_props(info.glyph)
+            };
         }
         self.apply_stages(Stage::Substitute, buffer)
     }
