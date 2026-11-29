@@ -7,14 +7,13 @@
 //! bytes per call. The model reads no media and never repairs a source range, clock or end
 //! of file.
 use super::transport_window::{
-    CAPACITY, CHILD_LIMIT, DISCARD_BOUND, Revisit, Window, expected, next_kind, small_plain,
+    CAPACITY, CHILD_LIMIT, DISCARD_BOUND, Revisit, SourceWalk, WalkKind, WalkSource, Window,
     visual_entry,
 };
 use crate::{
-    BuildStatus, Limits, Next,
-    boxes::{BoxChildren, BoxHeader, BoxView},
+    BuildStatus,
+    boxes::{BoxHeader, BoxView},
     compat::mov::recovery::{DescriptionContext, DescriptionRecoveryTable},
-    fields,
 };
 use std::{
     ops::Range,
@@ -23,7 +22,6 @@ use std::{
 use triergon_core::{Budget, Error, Result, WorkBudget};
 
 const CONSUMPTION_BOUNDS: &str = "raw-video transport metadata consumption bounds";
-const PLAIN_ATOMS: &str = "raw-video transport requires bounded plain source atoms";
 const RGB24_FIELDS: &str = "raw-video transport unreviewed RGB24 entry fields";
 
 /// Selects the raw-video transport model; pass it to [`RawVideoTransportBuilder::new`].
@@ -239,15 +237,7 @@ pub struct RawVideoTransportBuilder<'a> {
     roots: &'a [BoxHeader],
     context: DescriptionContext,
     media: Range<u64>,
-    root_at: usize,
-    root_end: u64,
-    root_kind: u8,
-    level: u8,
-    matched: usize,
-    children: Option<BoxChildren>,
-    next: Option<BoxView>,
-    root_ready: bool,
-    source_ready: bool,
+    structure: SourceWalk,
     action: u8,
     window: Window,
     revisit: Revisit,
@@ -311,15 +301,7 @@ impl<'a> RawVideoTransportBuilder<'a> {
             roots,
             context,
             media,
-            root_at: 0,
-            root_end: 0,
-            root_kind: 0,
-            level: 0,
-            matched: 0,
-            children: None,
-            next: None,
-            root_ready: false,
-            source_ready: false,
+            structure: SourceWalk::new(),
             action: 0,
             window: Window::default(),
             revisit: Revisit::buffered(0),
@@ -354,152 +336,22 @@ impl<'a> RawVideoTransportBuilder<'a> {
             if self.ready {
                 return Ok(BuildStatus::Ready);
             }
-            if !self.root_ready {
-                if self.root_at == self.roots.len() {
-                    if self.root_kind != 3 || self.root_end != self.context.physical_length {
-                        return Err(Error::Unsupported(
-                            "raw-video transport incomplete source root carriage",
-                        ));
-                    }
-                    self.root_ready = true;
-                    self.children = Some(self.movie.children(
-                        0,
-                        Limits {
-                            max_boxes: CHILD_LIMIT,
-                            ..Limits::default()
-                        },
-                    )?);
-                    continue;
-                }
-                if !work.try_charge(1) {
-                    return Ok(BuildStatus::Yield);
-                }
-                let header = &self.roots[self.root_at];
-                small_plain(header, self.context.physical_length, PLAIN_ATOMS)?;
-                if header.start != self.root_end {
-                    return Err(Error::Unsupported(
-                        "raw-video transport discontinuous source root carriage",
-                    ));
-                }
-                self.root_end = header
-                    .end()?
-                    .ok_or(Error::Unsupported("raw-video transport unknown root end"))?;
-                if header.kind != *b"free" {
-                    let wanted = [*b"ftyp", *b"moov", *b"mdat"]
-                        .get(usize::from(self.root_kind))
-                        .copied();
-                    if wanted != Some(header.kind) {
-                        return Err(Error::Unsupported(
-                            "raw-video transport unreviewed source root order",
-                        ));
-                    }
-                    if (self.root_kind == 0 && header != self.ftyp.header())
-                        || (self.root_kind == 1 && header != self.movie.header())
-                        || (self.root_kind == 2 && header.payload_range()? != self.media)
-                    {
-                        return Err(Error::Unsupported(
-                            "raw-video transport metadata/root range binding",
-                        ));
-                    }
-                    self.root_kind += 1;
-                } else if self.root_kind == 3 {
-                    return Err(Error::Unsupported(
-                        "raw-video transport media is not terminal",
-                    ));
-                }
-                self.root_at += 1;
-                continue;
-            }
-            if !self.source_ready {
-                let children = self.children.as_mut().ok_or(Error::Invalid(
-                    "raw-video transport missing source iterator",
-                ))?;
-                match children.poll(work)? {
-                    Next::Yield => return Ok(BuildStatus::Yield),
-                    Next::Item(raw) => {
-                        small_plain(raw.header(), self.context.physical_length, PLAIN_ATOMS)?;
-                        if raw.header().kind == *b"free" && self.level != 5 {
-                            continue;
-                        }
-                        if expected(self.level).get(self.matched) != Some(&raw.header().kind) {
-                            return Err(Error::Unsupported(
-                                "raw-video transport unreviewed metadata child order",
-                            ));
-                        }
-                        if self.level == 2
-                            && raw.header().kind == *b"hdlr"
-                            && fields::fourcc(raw.payload(), 8)? != *b"vide"
-                        {
-                            return Err(Error::Unsupported(
-                                "raw-video transport nonvisual source handler",
-                            ));
-                        }
-                        if self.level == 3
-                            && raw.header().kind == *b"dinf"
-                            && raw.payload()
-                                != b"\0\0\0\x1cdref\0\0\0\0\0\0\0\x01\0\0\0\x0curl \0\0\0\x01"
-                        {
-                            return Err(Error::Unsupported(
-                                "raw-video transport unreviewed source data reference",
-                            ));
-                        }
-                        if self.level == 3
-                            && raw.header().kind == *b"stbl"
-                            && (raw.header() != self.table.header()
-                                || raw.bytes().as_ref() != self.table.bytes().as_ref())
-                        {
-                            return Err(Error::Unsupported(
-                                "raw-video transport source table binding",
-                            ));
-                        }
-                        if self.level == 4
-                            && raw.header().kind == *b"stsd"
-                            && (fields::u32_at(raw.payload(), 0)? != 0
-                                || fields::u32_at(raw.payload(), 4)? != 1)
-                        {
-                            return Err(Error::Unsupported(
-                                "raw-video transport unreviewed source catalogue",
-                            ));
-                        }
-                        if self.level == 5
-                            && (raw.header() != self.entry.header()
-                                || raw.bytes().as_ref() != self.entry.bytes().as_ref())
-                        {
-                            return Err(Error::Unsupported(
-                                "raw-video transport source entry binding",
-                            ));
-                        }
-                        if raw.header().kind == next_kind(self.level) {
-                            self.next = Some(raw);
-                        }
-                        self.matched += 1;
-                    }
-                    Next::End => {
-                        if self.matched != expected(self.level).len() {
-                            return Err(Error::Unsupported(
-                                "raw-video transport incomplete metadata",
-                            ));
-                        }
-                        if self.level == 5 {
-                            self.source_ready = true;
-                            self.children = None;
-                            continue;
-                        }
-                        let next = self.next.take().ok_or(Error::Unsupported(
-                            "raw-video transport missing metadata child",
-                        ))?;
-                        self.level += 1;
-                        self.matched = 0;
-                        self.children = Some(next.children(
-                            if self.level == 5 { 8 } else { 0 },
-                            Limits {
-                                max_boxes: CHILD_LIMIT,
-                                ..Limits::default()
-                            },
-                        )?);
-                    }
-                }
-                continue;
+            if self.structure.poll(
+                WalkKind::TerminalMedia,
+                WalkSource {
+                    ftyp: &self.ftyp,
+                    movie: &self.movie,
+                    table: &self.table,
+                    entry: &self.entry,
+                    roots: self.roots,
+                    physical_length: self.context.physical_length,
+                    media: &self.media,
+                },
+                work,
+                cancel,
+            )? == BuildStatus::Yield
+            {
+                return Ok(BuildStatus::Yield);
             }
             if !work.try_charge(1) {
                 return Ok(BuildStatus::Yield);
