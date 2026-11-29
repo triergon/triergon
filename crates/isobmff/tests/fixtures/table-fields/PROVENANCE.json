@@ -8,7 +8,7 @@
     "both-size-tables.bin": "49c31f08c48df5dfd89f35c9c451505307279e1b1ac560cb8547f3b295f2909d",
     "declared-u32max-short-array.bin": "4a1df160e64dd36dfd8683142be339cc1c0485298693d2eed23e04ee3be9a81a",
     "extra-full-byte-opaque-unsupported.bin": "ccd82dda38aeb1a9e5680d7158bb848aa4726ed7382cd72d7a8444ec50a02e91",
-    "refusals.txt": "eed934b7cd1a1fe971ae15c2e8e9878a39894423480198acce6861511ea004fa",
+    "refusals.txt": "619b73a676cebd8d2925b527d07ca7bfda4c4e17890a056df2389077b337e0e8",
     "reserved-nonzero.bin": "e65d88cdba44871aae22295cdfedf149ce4894417f33b881149efdfed5f99b16",
     "sizes.txt": "9bce4709954b94879f14497cda38667e56e173cb856d3c41ad7d782c383a74f1",
     "trun-caller-end-overflow.bin": "e3ade2fe2149b8a221e76ba9a2198541067855cae961d00d60c038856567a93a",
