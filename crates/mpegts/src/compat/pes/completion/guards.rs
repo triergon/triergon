@@ -45,6 +45,12 @@ fn all(v: &mut PacketCompletion, run: &mut Run) -> Result<()> {
     }
     Ok(())
 }
+fn admitted(data: &[u8], budget: &Budget) -> (PacketCompletion, Run) {
+    let mut run = source(data, budget);
+    let mut completion = view(budget);
+    all(&mut completion, &mut run).unwrap();
+    (completion, run)
+}
 fn finish(
     v: &mut PacketCompletion,
     input: &mut InputCursor,
@@ -170,9 +176,7 @@ fn original_control_only_bytes_complete_without_a_pes_scope() {
         .as_slice(),
     ] {
         let b = Budget::new(8 * 1024 * 1024).unwrap();
-        let mut run = source(data, &b);
-        let mut v = view(&b);
-        all(&mut v, &mut run).unwrap();
+        let (mut v, mut run) = admitted(data, &b);
         let confirmation = finish(&mut v, &mut run.input).unwrap().unwrap();
         assert_eq!(confirmation.source_bytes(), data.len() as u64);
         assert_eq!(confirmation.physical_carriers(), data.len() / 188);
@@ -193,9 +197,7 @@ fn atomic_pat_sections_prove_control_only_without_creating_a_scope() {
         "/tests/data/pat-atomic-two-sections.ts"
     ));
     let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut completion = view(&b);
-    all(&mut completion, &mut run).unwrap();
+    let (mut completion, mut run) = admitted(data, &b);
     let confirmation = finish(&mut completion, &mut run.input).unwrap().unwrap();
     assert_eq!(confirmation.physical_carriers(), 3);
     assert_eq!(completion.pat_facts, 2);
@@ -240,9 +242,7 @@ fn opaque_pmt_descriptors_remain_original_control_bytes() {
         "/tests/data/pmt-opaque-language-descriptors.ts"
     ));
     let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut completion = view(&b);
-    all(&mut completion, &mut run).unwrap();
+    let (mut completion, mut run) = admitted(data, &b);
     let confirmation = finish(&mut completion, &mut run.input).unwrap().unwrap();
     assert_eq!(confirmation.physical_carriers(), 2);
     assert_eq!(pmt_sections(&completion), 1);
@@ -327,9 +327,7 @@ fn storage_pressure_cannot_become_a_no_media_confirmation() {
 #[test]
 fn inactive_pat_association_stays_inactive_and_raw() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(INACTIVE, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
+    let (mut v, mut run) = admitted(INACTIVE, &b);
     finish(&mut v, &mut run.input).unwrap().unwrap();
     // The PAT is not current, and its PMT PID still has a route from it.
     assert_eq!(v.pat_facts, 1);
@@ -505,9 +503,7 @@ fn missing_physical_carrier_cannot_be_empty_completion() {
 #[test]
 fn actual_nonempty_source_pes_requires_real_scoped_observer() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BASIC, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
+    let (mut v, mut run) = admitted(BASIC, &b);
     assert!(v.empty_refusal().is_some());
     assert!(finish(&mut v, &mut run.input).is_err());
 }
@@ -522,9 +518,7 @@ macro_rules! completion_fixture {
 
 fn assert_unconfirmed_after_end(data: &[u8]) {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(data, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
+    let (mut v, mut run) = admitted(data, &b);
     assert!(finish(&mut v, &mut run.input).is_err());
 }
 
@@ -583,9 +577,7 @@ fn rejected_unreadable_transport_is_not_control_only() {
 #[test]
 fn later_transport_failure_with_same_eof_token_remains_failure() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
+    let (mut v, mut run) = admitted(BAD_CRC, &b);
     let token = run.input.token();
     let position = run.input.position();
     run.input
@@ -599,9 +591,7 @@ fn later_transport_failure_with_same_eof_token_remains_failure() {
 #[test]
 fn cancellation_after_end_does_not_publish_a_confirmation() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
+    let (mut v, mut run) = admitted(BAD_CRC, &b);
     assert_eq!(
         v.confirm_no_media(
             &mut run.input,
@@ -616,9 +606,7 @@ fn cancellation_after_end_does_not_publish_a_confirmation() {
 #[test]
 fn actual_other_core_cursor_cannot_supply_end() {
     let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
+    let (mut v, _run) = admitted(BAD_CRC, &b);
     let mut other = InputCursor::new(
         &b,
         SourceId(2),
@@ -810,26 +798,28 @@ fn zero_end_and_terminal_work_is_retryable() {
     assert!(v.confirmation().is_none());
     assert!(finish(&mut v, &mut run.input).unwrap().is_some());
 }
-#[test]
-fn duplicate_end_and_confirmation_cannot_replay_completion() {
-    let b = Budget::new(8 * 1024 * 1024).unwrap();
-    let mut run = source(BAD_CRC, &b);
-    let mut v = view(&b);
-    all(&mut v, &mut run).unwrap();
+fn seal_recorded_end(completion: &mut PacketCompletion, run: &mut Run) -> Result<bool> {
     let end = run
         .items
         .iter()
-        .find_map(|i| if let Item::End(e) = i { Some(e) } else { None })
+        .find_map(|item| match item {
+            Item::End(end) => Some(end),
+            Item::Event(..) => None,
+        })
         .unwrap();
-    assert!(
-        v.seal_physical_end(
-            end,
-            &mut run.input,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        )
-        .is_err()
-    );
+    completion.seal_physical_end(
+        end,
+        &mut run.input,
+        &mut WorkBudget::new(1_000_000),
+        &AtomicBool::new(false),
+    )
+}
+
+#[test]
+fn duplicate_end_and_confirmation_cannot_replay_completion() {
+    let b = Budget::new(8 * 1024 * 1024).unwrap();
+    let (mut v, mut run) = admitted(BAD_CRC, &b);
+    assert!(seal_recorded_end(&mut v, &mut run).is_err());
     finish(&mut v, &mut run.input).unwrap().unwrap();
     assert!(finish(&mut v, &mut run.input).is_err());
 }
@@ -869,20 +859,7 @@ fn foreign_epoch_context_cannot_relabel_real_end() {
         &AtomicBool::new(false),
     )
     .unwrap();
-    let end = run
-        .items
-        .iter()
-        .find_map(|i| if let Item::End(e) = i { Some(e) } else { None })
-        .unwrap();
-    assert!(
-        v.seal_physical_end(
-            end,
-            &mut run.input,
-            &mut WorkBudget::new(1_000_000),
-            &AtomicBool::new(false)
-        )
-        .is_err()
-    );
+    assert!(seal_recorded_end(&mut v, &mut run).is_err());
 }
 #[test]
 fn real_transport_failure_before_core_end_is_not_eof() {
