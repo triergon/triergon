@@ -883,7 +883,7 @@ fn internal_bs(ctx: &BsCtx<'_>, q: usize, t8: bool) -> ([[u8; 4]; 4], [[u8; 4]; 
 }
 
 // Factoring the vertical load and store ranges through an array helper added 2.7 KiB here on AArch64.
-// Extracting the external left and top edges adds 0.061525% instructions on progressive AVC.
+// Outlining both external edges adds 0.061525% instructions on progressive AVC.
 fn deblock_mb(
     pic: &PicView<'_>,
     uni: &[Option<Uni>],
@@ -964,56 +964,10 @@ fn deblock_mb(
             }
         }
     } else if left_exists {
-        // Mixed MBAFF left edge: per-line p MB and bS (8.7.2.1, mixedModeEdgeFlag).
-        let mut filter_left = true;
-        let mut bs_left = [0u8; 16];
-        let mut pmb_left = [0usize; 16];
-        for k in 0..16 {
-            let r = yi + dy * k;
-            let (p, prow) = mb_at_row(pic, mbx - 1, r);
-            pmb_left[k] = p;
-            if sp.disable_idc == 2 && !same_slice(p) {
-                filter_left = false;
-                break;
-            }
-            let mixed = pic.mbs[p].field != qfield;
-            bs_left[k] = ctx.bs(p, (prow / 4) * 4 + 3, addr, (k / 4) * 4, true, true, mixed);
-        }
-        if filter_left && bs_left.iter().any(|&b| b != 0) {
-            let mut pr = LineParams::new();
-            for k in 0..16 {
-                if bs_left[k] != 0 {
-                    pr.set(
-                        k,
-                        bs_left[k],
-                        (pic.mbs[pmb_left[k]].qp as i32 + qp_q + 1) >> 1,
-                        a_off,
-                        b_off,
-                    );
-                }
-            }
-            luma_edge_v(ys, ybase_q, lstride, &pr, &mut lanes);
-            if chroma {
-                // Cb's lines in lanes 0..8, Cr's in 8..16.
-                let mut pr = LineParams::new();
-                for comp in 0..2 {
-                    for k in 0..8 {
-                        // Luma line in the same field (8.7.2: luma sample (2x, 2y) of that field).
-                        let lk = if !qfield {
-                            4 * (k >> 1) + (k & 1)
-                        } else {
-                            2 * k
-                        };
-                        if bs_left[lk] != 0 {
-                            let qpav =
-                                (pic.mbs[pmb_left[lk]].qpc[comp] as i32 + qpc_q[comp] + 1) >> 1;
-                            pr.set(8 * comp + k, bs_left[lk], qpav, a_off, b_off);
-                        }
-                    }
-                }
-                chroma_edge_v([cbs, crs], cbase_q, cstride, &pr, &mut lanes);
-            }
-        }
+        mixed_left_edge(
+            pic, &ctx, addr, sp, mbx, yi, dy, qfield, ybase_q, lstride, cbase_q, cstride, ys, cbs,
+            crs, &mut lanes,
+        );
     }
     if !int_zero {
         internal_edges::<true>(
@@ -1094,6 +1048,84 @@ fn deblock_mb(
             ibs_h, t8, chroma, qp_q, qpc_q, a_off, b_off, ybase_q, lstride, cbase_q, cstride, ys,
             cbs, crs, &mut lanes,
         );
+    }
+}
+
+/// The left edge of MBAFF macroblocks with different frame and field coding.
+#[inline(never)]
+fn mixed_left_edge(
+    pic: &PicView<'_>,
+    ctx: &BsCtx<'_>,
+    addr: usize,
+    sp: SliceDbk,
+    mbx: usize,
+    yi: usize,
+    dy: usize,
+    qfield: bool,
+    ybase_q: usize,
+    lstride: usize,
+    cbase_q: usize,
+    cstride: usize,
+    ys: &mut [u8],
+    cbs: &mut [u8],
+    crs: &mut [u8],
+    lanes: &mut Lanes,
+) {
+    let q = &pic.mbs[addr];
+    let qp_q = i32::from(q.qp);
+    let qpc_q = q.qpc.map(i32::from);
+    let a_off = sp.alpha_off;
+    let b_off = sp.beta_off;
+    let same_slice = |p: usize| pic.mbs[p].slice == q.slice;
+    let chroma = pic.chroma;
+    // Mixed MBAFF left edge: per-line p MB and bS (8.7.2.1, mixedModeEdgeFlag).
+    let mut filter_left = true;
+    let mut bs_left = [0u8; 16];
+    let mut pmb_left = [0usize; 16];
+    for k in 0..16 {
+        let r = yi + dy * k;
+        let (p, prow) = mb_at_row(pic, mbx - 1, r);
+        pmb_left[k] = p;
+        if sp.disable_idc == 2 && !same_slice(p) {
+            filter_left = false;
+            break;
+        }
+        let mixed = pic.mbs[p].field != qfield;
+        bs_left[k] = ctx.bs(p, (prow / 4) * 4 + 3, addr, (k / 4) * 4, true, true, mixed);
+    }
+    if filter_left && bs_left.iter().any(|&b| b != 0) {
+        let mut pr = LineParams::new();
+        for k in 0..16 {
+            if bs_left[k] != 0 {
+                pr.set(
+                    k,
+                    bs_left[k],
+                    (pic.mbs[pmb_left[k]].qp as i32 + qp_q + 1) >> 1,
+                    a_off,
+                    b_off,
+                );
+            }
+        }
+        luma_edge_v(ys, ybase_q, lstride, &pr, lanes);
+        if chroma {
+            // Cb's lines in lanes 0..8, Cr's in 8..16.
+            let mut pr = LineParams::new();
+            for comp in 0..2 {
+                for k in 0..8 {
+                    // Luma line in the same field (8.7.2: luma sample (2x, 2y) of that field).
+                    let lk = if !qfield {
+                        4 * (k >> 1) + (k & 1)
+                    } else {
+                        2 * k
+                    };
+                    if bs_left[lk] != 0 {
+                        let qpav = (pic.mbs[pmb_left[lk]].qpc[comp] as i32 + qpc_q[comp] + 1) >> 1;
+                        pr.set(8 * comp + k, bs_left[lk], qpav, a_off, b_off);
+                    }
+                }
+            }
+            chroma_edge_v([cbs, crs], cbase_q, cstride, &pr, lanes);
+        }
     }
 }
 
