@@ -429,7 +429,7 @@ fn segment(input: InputCursor, read: &ReadBody<'_>, view: View, trace: bool) -> 
             HlsSegmentProgress::Ready(()) => {
                 break reader.take(read.cancel)?.ok_or("missing segment")?;
             }
-            HlsSegmentProgress::Backpressure { .. } => return Err("segment exhausted pool".into()),
+            HlsSegmentProgress::Backpressure(_) => return Err("segment exhausted pool".into()),
         }
     };
     segment_records(&segment, view, trace)
@@ -479,7 +479,7 @@ fn media(input: InputCursor, read: &ReadBody<'_>, case: Case, trace: bool) -> Re
             HlsSegmentProgress::Ready(()) => {
                 break reader.take(read.cancel)?.ok_or("missing media segment")?;
             }
-            HlsSegmentProgress::Backpressure { .. } => {
+            HlsSegmentProgress::Backpressure(_) => {
                 return Err("media segment exhausted pool".into());
             }
         }
@@ -561,7 +561,7 @@ fn progressive(input: InputCursor, read: &ReadBody<'_>, view: View, trace: bool)
                 audio.try_push(unit).map_err(|error| error.error)?;
             }
             TsProgressiveStep::End(()) => break,
-            TsProgressiveStep::Backpressure { .. } => {
+            TsProgressiveStep::Backpressure(_) => {
                 return Err("progressive reader exhausted pool".into());
             }
         }

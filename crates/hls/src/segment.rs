@@ -513,13 +513,7 @@ where
             return Err(Error::Cancelled);
         }
         match self.step(work, cancel) {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(HlsSegmentProgress::Backpressure {
-                requested,
-                available,
-            }),
+            Err(Error::Backpressure(pressure)) => Ok(HlsSegmentProgress::Backpressure(pressure)),
             Err(Error::Allocation) if self.phase != Phase::Failed => Err(Error::Allocation),
             Err(error) => {
                 self.fail();

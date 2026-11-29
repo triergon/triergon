@@ -117,8 +117,11 @@ fn open_segment(pool: &Budget, raw: &Bytes, profile: HlsMediaProfile) -> Result<
                 return segment.ok_or_else(|| "missing sealed segment".into());
             }
             HlsSegmentProgress::Yield | HlsSegmentProgress::NeedInput(_) => {}
-            other @ HlsSegmentProgress::Backpressure { .. } => {
-                return Err(format!("unexpected preloaded source state: {other:?}").into());
+            HlsSegmentProgress::Backpressure(pressure) => {
+                return Err(format!(
+                    "unexpected preloaded source state: Backpressure {{ requested: {}, available: {} }}",
+                    pressure.requested, pressure.available,
+                ).into());
             }
         }
     }

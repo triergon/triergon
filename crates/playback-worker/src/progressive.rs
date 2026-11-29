@@ -419,7 +419,7 @@ fn operation(
             }
             TsProgressiveStep::Yield => {}
             TsProgressiveStep::End(()) => break,
-            TsProgressiveStep::Backpressure { .. } => {
+            TsProgressiveStep::Backpressure(_) => {
                 return Err(failure("progressive pool backpressure"));
             }
         }

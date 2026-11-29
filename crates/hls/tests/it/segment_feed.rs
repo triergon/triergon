@@ -326,7 +326,7 @@ fn complete_segment_preserves_ffmpeg_cross_track_feed_order() {
                         break;
                     }
                     HlsSegmentProgress::Yield | HlsSegmentProgress::NeedInput(_) => {}
-                    other @ HlsSegmentProgress::Backpressure { .. } => {
+                    other @ HlsSegmentProgress::Backpressure(_) => {
                         panic!("unexpected segment progress {other:?}")
                     }
                 }

@@ -503,7 +503,7 @@ fn cancellation_retires_the_body_and_old_completion_cannot_end_its_replacement()
     let pressure = pool.reserve(pool.available()).unwrap();
     assert!(matches!(
         next(&mut reopened, 4096),
-        Ok(TsProgressiveStep::Backpressure { .. })
+        Ok(TsProgressiveStep::Backpressure(_))
     ));
     assert_eq!(source.read.get(), 0);
     drop(pressure);
@@ -592,7 +592,7 @@ fn progressive_units_through_packet_views_keep_their_tracks_and_times() {
             }
             TsProgressiveStep::End(()) => break,
             TsProgressiveStep::NeedInput(_) | TsProgressiveStep::Yield => {}
-            TsProgressiveStep::Backpressure { .. } => panic!("unexpected backpressure"),
+            TsProgressiveStep::Backpressure(_) => panic!("unexpected backpressure"),
         }
     }
     assert!(!video.is_empty() && !audio.is_empty());

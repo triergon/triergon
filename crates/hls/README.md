@@ -27,7 +27,7 @@ configured AAC frame count.
 ```rust
 use std::sync::atomic::AtomicBool;
 use triergon_core::source::ByteSource;
-use triergon_core::{Backpressure, Budget, Bytes, Error, InputCursor, Result,
+use triergon_core::{Budget, Bytes, Error, InputCursor, Result,
     SourceCapabilities, SourceId, WorkBudget};
 use triergon_hls::progressive::{TsProgressiveReader, TsProgressiveStep, TsProgressiveUnit};
 use triergon_hls::segment::{
@@ -50,8 +50,7 @@ fn segment(pool: &Budget, bytes: Bytes) -> Result<Option<HlsSegment>> {
         match reader.advance(&mut WorkBudget::new(16_384), &cancel)? {
             HlsSegmentProgress::Ready(()) => return reader.take(&cancel),
             HlsSegmentProgress::Yield | HlsSegmentProgress::NeedInput(_) => continue,
-            HlsSegmentProgress::Backpressure { requested, available } =>
-                return Err(Error::Backpressure(Backpressure { requested, available })),
+            HlsSegmentProgress::Backpressure(pressure) => return Err(Error::Backpressure(pressure)),
         }
     }
 }
@@ -66,8 +65,7 @@ fn media_segment(
         match reader.advance(&mut WorkBudget::new(16_384), &cancel)? {
             HlsSegmentProgress::Ready(()) => return reader.take(&cancel),
             HlsSegmentProgress::Yield | HlsSegmentProgress::NeedInput(_) => continue,
-            HlsSegmentProgress::Backpressure { requested, available } =>
-                return Err(Error::Backpressure(Backpressure { requested, available })),
+            HlsSegmentProgress::Backpressure(pressure) => return Err(Error::Backpressure(pressure)),
         }
     }
 }
@@ -86,8 +84,7 @@ fn progressive(
             }
             TsProgressiveStep::End(()) => return Ok(()),
             TsProgressiveStep::Yield | TsProgressiveStep::NeedInput(_) => continue,
-            TsProgressiveStep::Backpressure { requested, available } =>
-                return Err(Error::Backpressure(Backpressure { requested, available })),
+            TsProgressiveStep::Backpressure(pressure) => return Err(Error::Backpressure(pressure)),
         }
     }
 }

@@ -343,13 +343,7 @@ impl<S: Source> TsProgressiveReader<S> {
     #[cold]
     fn step_failure(&mut self, error: Error) -> Result<TsProgressiveStep> {
         match error {
-            Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            }) => Ok(TsProgressiveStep::Backpressure {
-                requested,
-                available,
-            }),
+            Error::Backpressure(pressure) => Ok(TsProgressiveStep::Backpressure(pressure)),
             // A refused track while reading is terminal.
             Error::Allocation if self.phase != Phase::Read => Err(Error::Allocation),
             error => {
