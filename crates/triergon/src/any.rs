@@ -105,24 +105,36 @@ pub enum AnyOther {
 }
 
 macro_rules! each {
-    ($value:expr, $inner:ident => $body:expr) => {
+    (@wrap $variant:ident, step $step:expr) => {
+        match $step {
+            Step::Ready(Event::Packet(p)) => Step::Ready(Event::Packet(AnyPacket::$variant(p))),
+            Step::Ready(Event::Seek(receipt)) => Step::Ready(Event::Seek(receipt)),
+            Step::Ready(Event::Other(o)) => Step::Ready(Event::Other(AnyOther::$variant(o))),
+            Step::NeedInput(request) => Step::NeedInput(request),
+            Step::Yield => Step::Yield,
+            Step::Backpressure(pressure) => Step::Backpressure(pressure),
+            Step::End(location) => Step::End(location),
+        }
+    };
+    (@wrap $variant:ident, $body:expr) => { $body };
+    ($value:expr, $inner:ident => $($body:tt)+) => {
         match $value {
             #[cfg(feature = "matroska")]
-            Self::Matroska($inner) => $body,
+            Self::Matroska($inner) => each!(@wrap Matroska, $($body)+),
             #[cfg(feature = "isobmff")]
-            Self::Isobmff($inner) => $body,
+            Self::Isobmff($inner) => each!(@wrap Isobmff, $($body)+),
             #[cfg(feature = "mpegts")]
-            Self::MpegTs($inner) => $body,
+            Self::MpegTs($inner) => each!(@wrap MpegTs, $($body)+),
             #[cfg(feature = "ogg")]
-            Self::Ogg($inner) => $body,
+            Self::Ogg($inner) => each!(@wrap Ogg, $($body)+),
             #[cfg(feature = "elementary")]
-            Self::Flac($inner) => $body,
+            Self::Flac($inner) => each!(@wrap Elementary, $($body)+),
             #[cfg(feature = "elementary")]
-            Self::MpegAudio($inner) => $body,
+            Self::MpegAudio($inner) => each!(@wrap Elementary, $($body)+),
             #[cfg(feature = "elementary")]
-            Self::Adts($inner) => $body,
+            Self::Adts($inner) => each!(@wrap Elementary, $($body)+),
             #[cfg(feature = "elementary")]
-            Self::Ac3($inner) => $body,
+            Self::Ac3($inner) => each!(@wrap Elementary, $($body)+),
         }
     };
 }
@@ -140,21 +152,6 @@ macro_rules! each_packet {
             Self::Ogg($inner) => $body,
             #[cfg(feature = "elementary")]
             Self::Elementary($inner) => $body,
-        }
-    };
-}
-
-/// Wrap one reader's step in the closed enums.
-macro_rules! neutral_step {
-    ($step:expr, $variant:ident) => {
-        match $step {
-            Step::Ready(Event::Packet(p)) => Step::Ready(Event::Packet(AnyPacket::$variant(p))),
-            Step::Ready(Event::Seek(receipt)) => Step::Ready(Event::Seek(receipt)),
-            Step::Ready(Event::Other(o)) => Step::Ready(Event::Other(AnyOther::$variant(o))),
-            Step::NeedInput(request) => Step::NeedInput(request),
-            Step::Yield => Step::Yield,
-            Step::Backpressure(pressure) => Step::Backpressure(pressure),
-            Step::End(location) => Step::End(location),
         }
     };
 }
@@ -342,38 +339,7 @@ impl ContainerReader for AnyReader {
     }
     #[inline]
     fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<ReaderStep<Self>> {
-        Ok(match self {
-            #[cfg(feature = "matroska")]
-            Self::Matroska(reader) => {
-                neutral_step!(ContainerReader::step(reader, work, cancel)?, Matroska)
-            }
-            #[cfg(feature = "isobmff")]
-            Self::Isobmff(reader) => {
-                neutral_step!(ContainerReader::step(reader, work, cancel)?, Isobmff)
-            }
-            #[cfg(feature = "mpegts")]
-            Self::MpegTs(reader) => {
-                neutral_step!(ContainerReader::step(reader, work, cancel)?, MpegTs)
-            }
-            #[cfg(feature = "ogg")]
-            Self::Ogg(reader) => neutral_step!(ContainerReader::step(reader, work, cancel)?, Ogg),
-            #[cfg(feature = "elementary")]
-            Self::Flac(reader) => {
-                neutral_step!(ContainerReader::step(reader, work, cancel)?, Elementary)
-            }
-            #[cfg(feature = "elementary")]
-            Self::MpegAudio(reader) => {
-                neutral_step!(ContainerReader::step(reader, work, cancel)?, Elementary)
-            }
-            #[cfg(feature = "elementary")]
-            Self::Adts(reader) => {
-                neutral_step!(ContainerReader::step(reader, work, cancel)?, Elementary)
-            }
-            #[cfg(feature = "elementary")]
-            Self::Ac3(reader) => {
-                neutral_step!(ContainerReader::step(reader, work, cancel)?, Elementary)
-            }
-        })
+        Ok(each!(self, reader => step ContainerReader::step(reader, work, cancel)?))
     }
     fn request_seek(&mut self, request: SeekRequest) -> Result<InputRequest> {
         each!(self, r => r.request_seek(request))
