@@ -79,6 +79,16 @@ fn codec(s: &str) -> &str {
     }
 }
 
+/// The channels and sample rate of an audio track.
+#[inline(always)]
+fn audio_parameters(track: &Track) -> (u64, f64) {
+    if track.kind == Track::AUDIO {
+        (track.channels, track.sample_rate)
+    } else {
+        (0, 0.0)
+    }
+}
+
 /// `ns` nanoseconds as a rounded count of samples at an integral `rate` in Hz.
 fn sample_count(ns: u64, rate: f64) -> Result<u64, Error> {
     if rate.fract() != 0.0 || !(1.0..=u32::MAX as f64).contains(&rate) {
@@ -265,6 +275,7 @@ fn trace<R: Read>(mut d: Demuxer<R>, initial_trim: bool, view: View) -> Outcome 
         if n != 0 {
             out.push(',');
         }
+        let (channels, sample_rate) = audio_parameters(t);
         write!(
             out,
             "{{\"codec\":{},\"kind\":{},\"private\":{},\"width\":{},\"height\":{},\"channels\":{},\"sample_rate\":{},\"default\":{},\"forced\":{}",
@@ -273,16 +284,8 @@ fn trace<R: Read>(mut d: Demuxer<R>, initial_trim: bool, view: View) -> Outcome 
             quoted(&hex(&t.codec_private)),
             t.width,
             t.height,
-            if t.kind == Track::AUDIO {
-                t.channels
-            } else {
-                0
-            },
-            if t.kind == Track::AUDIO {
-                t.sample_rate
-            } else {
-                0.
-            },
+            channels,
+            sample_rate,
             t.default,
             t.forced
         )?;
@@ -382,20 +385,13 @@ fn run(
                 fold_bytes(&mut digest, t.language.as_bytes());
                 fold_bytes(&mut digest, t.name.as_bytes());
             }
+            let (channels, sample_rate) = audio_parameters(t);
             for value in [
                 t.kind,
                 t.width,
                 t.height,
-                if t.kind == Track::AUDIO {
-                    t.channels
-                } else {
-                    0
-                },
-                if t.kind == Track::AUDIO {
-                    t.sample_rate as u64
-                } else {
-                    0
-                },
+                channels,
+                sample_rate as u64,
                 u64::from(t.default),
                 u64::from(t.forced),
             ] {
