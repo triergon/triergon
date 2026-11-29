@@ -1085,8 +1085,47 @@ impl Stream {
                 .ok_or(Error::Overflow)?;
         }
         let left = crate::step::byte_allowance(self.limits.metadata_bytes, used)?;
-        // Keep each large constructor tied to its selected destination arm,
-        // avoiding a merged maximum-sized enum result in this path.
+        match header.id {
+            TIMESTAMP => {
+                self.cluster_time = Some(ebml::uint(&data)?);
+                self.state = State::Envelope;
+            }
+            BLOCK_GROUP | SIMPLE_BLOCK => {
+                let configuration = self.configuration.as_ref().required("missing Tracks")?;
+                let time = self
+                    .cluster_time
+                    .required("Block before Cluster Timestamp")?;
+                self.envelope.refresh_block_replay_location(
+                    &mut self.last_location,
+                    header,
+                    self.cluster_time,
+                )?;
+                if header.id == SIMPLE_BLOCK {
+                    self.state = State::Simple(D::simple(
+                        data,
+                        time,
+                        self.scale,
+                        configuration,
+                        self.limits,
+                        &self.pool,
+                    )?);
+                } else {
+                    self.start_group_batch(header, data, configuration.clone(), time)?;
+                }
+            }
+            _ => return self.start_metadata_leaf(header, data, left),
+        }
+        Ok(())
+    }
+
+    // Keep catalogue constructors outside the packet leaf dispatch.
+    #[inline(never)]
+    fn start_metadata_leaf(
+        &mut self,
+        header: ElementHeader,
+        data: SharedBytes,
+        left: usize,
+    ) -> Result<()> {
         match header.id {
             EBML => {
                 self.state = State::Ebml {
@@ -1150,33 +1189,6 @@ impl Stream {
                         &self.pool,
                     ),
                 };
-            }
-            TIMESTAMP => {
-                self.cluster_time = Some(ebml::uint(&data)?);
-                self.state = State::Envelope;
-            }
-            BLOCK_GROUP | SIMPLE_BLOCK => {
-                let configuration = self.configuration.as_ref().required("missing Tracks")?;
-                let time = self
-                    .cluster_time
-                    .required("Block before Cluster Timestamp")?;
-                self.envelope.refresh_block_replay_location(
-                    &mut self.last_location,
-                    header,
-                    self.cluster_time,
-                )?;
-                if header.id == SIMPLE_BLOCK {
-                    self.state = State::Simple(D::simple(
-                        data,
-                        time,
-                        self.scale,
-                        configuration,
-                        self.limits,
-                        &self.pool,
-                    )?);
-                } else {
-                    self.start_group_batch(header, data, configuration.clone(), time)?;
-                }
             }
             _ => return Err(Error::Invalid("unexpected collected leaf")),
         }
