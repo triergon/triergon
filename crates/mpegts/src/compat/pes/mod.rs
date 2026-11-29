@@ -60,4 +60,5 @@ pub use observer::{
     selected_track_kind,
 };
 
+pub use crate::stream::feed::TransportFeed;
 pub use crate::transport::PcrPolicy;

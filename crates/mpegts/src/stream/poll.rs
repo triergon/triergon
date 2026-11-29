@@ -168,27 +168,19 @@ impl TransportStream {
     /// Source faults are [`TraceEvent::Diagnostic`] events, not errors. Fails with
     /// `Cancelled` when `cancel` is set, with `Invalid` after
     /// [`TraceEvent::Finished`], and with the budget's and the input cursor's errors.
-    /// A stream built as a feed omits some events and counts them; see
-    /// [`take_feed_omissions`](Self::take_feed_omissions).
     pub fn poll(
         &mut self,
         input: &mut InputCursor,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<TraceEvent>> {
-        // Select the full trace before entering the per-carrier loop.
-        if self.feed_omissions.is_none() {
-            return self.poll_inner::<TraceEvent, false, false, false, false>(
-                input,
-                work,
-                cancel,
-                |_, _, _, _| Ok(FeedContinuation::Emit),
-                |_| (),
-            );
-        }
-        self.poll_feed(input, work, cancel, &mut |_, _, _, _| {
-            Ok(FeedContinuation::Emit)
-        })
+        self.poll_inner::<TraceEvent, false, false, false, false>(
+            input,
+            work,
+            cancel,
+            |_, _, _, _| Ok(FeedContinuation::Emit),
+            |_| (),
+        )
     }
 
     /// Offer stable PES continuations to a feed before publishing a trace event.
@@ -197,6 +189,7 @@ impl TransportStream {
     /// and Yield consumes it and returns control to the feed. Both advance
     /// the omitted count. Emit and errors must leave the carrier unchanged.
     /// After an error, the carrier is retained for ordinary transport delivery.
+    #[cfg(feature = "reference-trace")]
     pub fn poll_feed(
         &mut self,
         input: &mut InputCursor,
@@ -220,6 +213,7 @@ impl TransportStream {
 
     /// Like poll_feed, with compact carriers for ordinary progressive TS188
     /// continuations. Emit and errors retain the full transport event.
+    #[cfg(any(test, feature = "reference-trace"))]
     pub fn poll_feed_carriers(
         &mut self,
         input: &mut InputCursor,
@@ -246,34 +240,10 @@ impl TransportStream {
         }
     }
 
-    /// Like [`Self::poll_feed_carriers`], with shared-window runs of complete TS188 carriers
-    /// on progressive feeds. Accept a run with
-    /// [`FeedPayloadRun::append_ready`](crate::stream::FeedPayloadRun::append_ready). The
-    /// callback’s [`FeedContinuation`] applies to ordinary carriers. Invalid input and
-    /// cancellation use the same errors as the ordinary feed, and callback errors propagate.
-    pub fn poll_feed_with_payload_runs(
-        &mut self,
-        input: &mut InputCursor,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-        consume: &mut impl FnMut(
-            FeedItem<'_>,
-            u64,
-            SourceEpochs,
-            &mut WorkBudget,
-        ) -> Result<FeedContinuation>,
-    ) -> Result<Step<TraceEvent>> {
-        if self.feed_validated_carriers {
-            self.poll_feed_inner::<true, true>(input, work, cancel, consume)
-        } else {
-            self.poll_feed_inner::<false, false>(input, work, cancel, consume)
-        }
-    }
-
     // A stream runs one of the two variants, so neither is inlined into the
     // other's caller: the one that runs stays contiguous.
     #[inline(never)]
-    fn poll_feed_inner<const DIRECT: bool, const RUNS: bool>(
+    pub(super) fn poll_feed_inner<const DIRECT: bool, const RUNS: bool>(
         &mut self,
         input: &mut InputCursor,
         work: &mut WorkBudget,
@@ -311,8 +281,7 @@ impl TransportStream {
     }
 
     /// Like [`poll`](Self::poll), returning each run of null packets as one
-    /// [`CompactTraceEvent::NullRun`] instead of one transport event per packet. On a
-    /// feed stream, suppressed events are counted as by [`Self::poll`]. The same validation,
+    /// [`CompactTraceEvent::NullRun`] instead of one transport event per packet. The same validation,
     /// cancellation and budget errors apply.
     pub fn poll_compact(
         &mut self,

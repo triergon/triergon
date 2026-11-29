@@ -3,6 +3,7 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget,
 };
+use triergon_mpegts::compat::pes::TransportFeed;
 use triergon_mpegts::compat::pes::{DemuxClock, DemuxScope, SourceContext};
 use triergon_mpegts::pes::stream_id;
 use triergon_mpegts::psi::stream_type;
@@ -39,14 +40,31 @@ fn collect_entity(case: Case, b: &Budget, entity: SourceId) -> Events {
         fixtures::selected(case),
     )
     .unwrap();
-    collect_stream(&fixtures::bytes(case), b, entity, source, 1, None).0
+    collect_stream(
+        &fixtures::bytes(case),
+        b,
+        entity,
+        Source::Literal(source),
+        1,
+        None,
+    )
+    .0
+}
+
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the source is owned by the fixture"
+)]
+enum Source {
+    Literal(TransportStream),
+    Feed(TransportFeed),
 }
 
 fn collect_stream(
     data: &[u8],
     b: &Budget,
     entity: SourceId,
-    mut source: TransportStream,
+    mut source: Source,
     quantum: u64,
     mut captured: Option<&mut FeedCapture>,
 ) -> (Events, Vec<u64>) {
@@ -70,33 +88,39 @@ fn collect_stream(
     for _ in 0..100_000 {
         let work = &mut WorkBudget::new(quantum);
         let cancel = &AtomicBool::new(false);
-        let step = if let Some(captured) = captured.as_deref_mut() {
-            source.poll_feed(
-                &mut input,
-                work,
-                cancel,
-                &mut |packet, omitted, epochs, _| {
-                    if std::mem::take(&mut captured.reject_next) {
-                        retry_offset = Some(packet.source_offset);
-                        return Err(Error::Backpressure(triergon_core::Backpressure {
-                            requested: 1,
-                            available: 0,
-                        }));
-                    }
-                    out.push((TraceEvent::Transport(packet.clone()), epochs));
-                    ordinals.push(ordinal + omitted);
-                    captured.count += 1;
-                    Ok(if captured.count % 2 == 0 {
-                        FeedContinuation::Yield
-                    } else {
-                        FeedContinuation::Buffered
-                    })
-                },
-            )
-        } else {
-            source.poll(&mut input, work, cancel)
+        let (step, epochs) = match &mut source {
+            Source::Literal(source) => (
+                source.poll(&mut input, work, cancel),
+                source.source_epochs(),
+            ),
+            Source::Feed(source) => {
+                let captured = captured.as_deref_mut().unwrap();
+                let step = source.poll_feed(
+                    &mut input,
+                    work,
+                    cancel,
+                    &mut |packet, omitted, epochs, _| {
+                        if std::mem::take(&mut captured.reject_next) {
+                            retry_offset = Some(packet.source_offset);
+                            return Err(Error::Backpressure(triergon_core::Backpressure {
+                                requested: 1,
+                                available: 0,
+                            }));
+                        }
+                        out.push((TraceEvent::Transport(packet.clone()), epochs));
+                        ordinals.push(ordinal + omitted);
+                        captured.count += 1;
+                        Ok(if captured.count.is_multiple_of(2) {
+                            FeedContinuation::Yield
+                        } else {
+                            FeedContinuation::Buffered
+                        })
+                    },
+                );
+                ordinal += source.take_feed_omissions();
+                (step, source.source_epochs())
+            }
         };
-        ordinal += source.take_feed_omissions();
         let step = match step {
             Err(Error::Backpressure(triergon_core::Backpressure {
                 requested: 1,
@@ -114,7 +138,7 @@ fn collect_stream(
         match step {
             Step::Ready(e) => {
                 let done = matches!(e, TraceEvent::Finished);
-                out.push((e, source.source_epochs()));
+                out.push((e, epochs));
                 ordinals.push(ordinal);
                 ordinal += 1;
                 if done {
@@ -141,7 +165,10 @@ fn collect_stream(
                         .unwrap();
                 }
             }
-            Step::End(_) => source.end_of_source().unwrap(),
+            Step::End(_) => match &mut source {
+                Source::Literal(source) => source.end_of_source().unwrap(),
+                Source::Feed(source) => source.end_of_source().unwrap(),
+            },
         }
     }
     panic!("source did not finish within authored bound");
@@ -173,11 +200,18 @@ fn segment_feed_preserves_source_faults_epochs_and_retained_event_ordinals() {
         let limits = ParseLimits::default();
         let ns = DescriptorNamespace::Unspecified;
         let source = TransportStream::new_single_program_segment(b.clone(), limits, ns).unwrap();
-        let feed = TransportStream::new_single_program_feed(b.clone(), limits, ns).unwrap();
-        let (raw, raw_ordinals) = collect_stream(data, &b, SourceId(1), source, 1, None);
+        let feed = TransportFeed::segment(b.clone(), limits, ns).unwrap();
+        let (raw, raw_ordinals) =
+            collect_stream(data, &b, SourceId(1), Source::Literal(source), 1, None);
         captured.reject_next = reject_next;
-        let (fed, fed_ordinals) =
-            collect_stream(data, &b, SourceId(1), feed, 4096, Some(&mut captured));
+        let (fed, fed_ordinals) = collect_stream(
+            data,
+            &b,
+            SourceId(1),
+            Source::Feed(feed),
+            4096,
+            Some(&mut captured),
+        );
         assert!(!captured.reject_next);
         let key = |(event, epochs): &(TraceEvent, SourceEpochs)| {
             let fault = match event {

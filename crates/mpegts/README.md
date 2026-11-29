@@ -80,8 +80,8 @@ file. It retains at most three transport access hints per PID.
 | --- | --- |
 | Complete source access units | `Reader`, `ReaderConfig`, `ContainerReader` |
 | Whole stream, one program | `TransportStream::{new, new_with_namespace}` |
-| One HLS segment (TS188, in-band PAT/PMT) | `TransportStream::new_single_program_segment`, `new_single_program_feed` |
-| Sequential TS188 playback input | `TransportStream::new_single_program_progressive_feed` |
+| One HLS segment (TS188, in-band PAT/PMT) | `TransportStream::new_single_program_segment`, `compat::pes::TransportFeed::segment` |
+| Sequential TS188 playback input | `compat::pes::TransportFeed::progressive` |
 | Packets only | `transport::{parse_transport, TransportFramer, SliceTransportFramer, TransportInspector}` |
 | Continuity | `transport::Continuity::observe` → `ContinuityOutcome` |
 | PSI | `psi::{SectionAssembler, PatReader, PmtReader, PatCollector}` |
@@ -103,7 +103,7 @@ A PMT track reports the codec named by its stream type. For private PES data in 
 transport identified as `DescriptorNamespace::Dvb`, the first descriptor that names
 a codec identifies the track. Unidentified tracks retain their tag in `CodecId::Other`.
 `poll_compact` coalesces null-packet runs; the feed
-polls (`poll_feed`, `poll_feed_carriers`, `poll_feed_with_payload_runs`) hand PES
+polls on `TransportFeed` hand PES
 continuations directly to a `compat::pes::DemuxObserver`.
 The owned `DemuxPacket` and
 `CompactDemuxPacket` share the same PES boundaries, timestamps and source facts.

@@ -21,7 +21,7 @@ use triergon_mpegts::{
     clock::{ClockKey, SourceTimePolicy, source_timestamp},
 };
 use ts::compat::pes::{
-    DemuxClock, FeedPacket, ReadyContinuation, SourceContext, selected_track_kind,
+    DemuxClock, FeedPacket, ReadyContinuation, SourceContext, TransportFeed, selected_track_kind,
 };
 use ts::psi::DescriptorNamespace;
 use ts::transport::pid;
@@ -165,6 +165,51 @@ impl Life {
     }
 }
 
+#[derive(Debug)]
+pub(super) enum SourceStream {
+    Literal(TransportStream),
+    Feed(TransportFeed),
+}
+
+impl std::ops::Deref for SourceStream {
+    type Target = TransportStream;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Literal(stream) => stream,
+            Self::Feed(stream) => stream,
+        }
+    }
+}
+
+impl SourceStream {
+    pub(super) fn end_of_source(&mut self) -> Result<()> {
+        match self {
+            Self::Literal(stream) => stream.end_of_source(),
+            Self::Feed(stream) => stream.end_of_source(),
+        }
+    }
+
+    pub(super) fn discontinuity(&mut self) -> Result<()> {
+        match self {
+            Self::Literal(stream) => stream.discontinuity(),
+            Self::Feed(stream) => stream.discontinuity(),
+        }
+    }
+
+    fn poll(
+        &mut self,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Step<TraceEvent>> {
+        match self {
+            Self::Literal(stream) => stream.poll(input, work, cancel),
+            Self::Feed(stream) => stream.poll(input, work, cancel),
+        }
+    }
+}
+
 /// The transport stream demuxer of one program: the engine of
 /// [`Engine::Ts`](crate::Engine::Ts) and of the PES feed.
 #[derive(Debug)]
@@ -172,7 +217,7 @@ impl Life {
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct TsEngine {
     pub(super) policy: SourceTimePolicy,
-    pub(super) stream: TransportStream,
+    pub(super) stream: SourceStream,
     pes_active: Option<TrackSlot>,
     pes_updates_from: Option<TrackSlot>,
     pub(super) pes_pending: Option<FeedPacket>,
@@ -235,13 +280,13 @@ impl TsEngine {
             return Err(Error::Unsupported("unanchored TS source time"));
         }
         self.input.reset(0)?;
-        self.stream = TransportStream::new_with_namespace(
+        self.stream = SourceStream::Literal(TransportStream::new_with_namespace(
             self.input.budget().clone(),
             self.format,
             self.limits,
             program,
             self.namespace,
-        )?;
+        )?);
         self.program = Some(Program::new(program)?);
         self.pending = None;
         self.life = Life::Reading;
@@ -265,7 +310,7 @@ impl TsEngine {
         limits: ts::ParseLimits,
         policy: SourceTimePolicy,
         namespace: DescriptorNamespace,
-        stream: TransportStream,
+        stream: SourceStream,
     ) -> Result<Self> {
         let pool = input.budget().clone();
         let program = stream.selected_program().map(Program::new).transpose()?;
@@ -312,7 +357,7 @@ impl TsEngine {
             options.limits,
             options.clock,
             options.namespace,
-            stream,
+            SourceStream::Literal(stream),
         )
     }
 
@@ -376,18 +421,14 @@ impl TsEngine {
         limits: ts::ParseLimits,
     ) -> Result<crate::pes_feed::ProgressiveFeed> {
         let namespace = DescriptorNamespace::Unspecified;
-        let stream = TransportStream::new_single_program_progressive_feed(
-            input.budget().clone(),
-            limits,
-            namespace,
-        )?;
+        let stream = TransportFeed::progressive(input.budget().clone(), limits, namespace)?;
         let engine = Self::from_stream(
             input,
             ts::PacketFormat::Ts188,
             limits,
             SourceTimePolicy::Unanchored,
             namespace,
-            stream,
+            SourceStream::Feed(stream),
         )?;
         Ok(crate::pes_feed::Feed(Self {
             delivery: Delivery::Progressive,
@@ -407,9 +448,11 @@ impl TsEngine {
     ) -> Result<Self> {
         let budget = input.budget().clone();
         let stream = if discovery.is_feed() {
-            TransportStream::new_single_program_feed(budget, limits, namespace)?
+            SourceStream::Feed(TransportFeed::segment(budget, limits, namespace)?)
         } else {
-            TransportStream::new_single_program_segment(budget, limits, namespace)?
+            SourceStream::Literal(TransportStream::new_single_program_segment(
+                budget, limits, namespace,
+            )?)
         };
         let engine = Self::from_stream(
             input,
@@ -504,7 +547,10 @@ impl TsEngine {
         let active = &mut self.pes_active;
         let ordinal = self.event_ordinal;
         let suppressed = self.suppressed_events;
-        self.stream.poll_feed_with_payload_runs(
+        let SourceStream::Feed(stream) = &mut self.stream else {
+            return self.stream.poll(&mut self.input, work, cancel);
+        };
+        stream.poll_feed_with_payload_runs(
             &mut self.input,
             work,
             cancel,
@@ -746,8 +792,8 @@ impl TsEngine {
                 } else {
                     self.stream.poll(&mut self.input, w, c)
                 };
-                if feed_only {
-                    let omitted = self.stream.take_feed_omissions();
+                if feed_only && let SourceStream::Feed(stream) = &mut self.stream {
+                    let omitted = stream.take_feed_omissions();
                     self.event_ordinal = self
                         .event_ordinal
                         .checked_add(omitted)

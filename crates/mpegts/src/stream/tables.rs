@@ -484,12 +484,13 @@ mod tests {
     fn stream() -> TransportStream {
         let pool = Budget::new(64 * 1024).unwrap();
         let limits = ParseLimits::default();
-        let mut stream = TransportStream::new_single_program_progressive_feed(
+        let mut stream = crate::compat::pes::TransportFeed::progressive(
             pool.clone(),
             limits,
             DescriptorNamespace::Unspecified,
         )
-        .unwrap();
+        .unwrap()
+        .0;
         stream.pmt = Some(PsiRoute::new(100, &pool, limits).unwrap());
         stream.pcr_pid = Some(300);
         for pid in [256, 257] {

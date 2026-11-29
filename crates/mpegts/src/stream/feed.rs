@@ -1,13 +1,184 @@
 //! Delivery of validated PES continuations to a feed.
 use super::DiscontinuityFlag;
+use super::TraceEvent;
 use super::{Route, TransportStream};
+use crate::ParseLimits;
 use crate::SourceEpochs;
 use crate::pes::PesAssembler;
+use crate::psi::DescriptorNamespace;
 use crate::transport::carrier::{PLAIN_PAYLOAD_BYTES, TS188_BYTES, payload_only_continuation};
 use crate::transport::framer::FramedCarrier;
-use crate::transport::{Continuity, TransportFramer};
+use crate::transport::{Continuity, TransportFramer, TransportPacket};
+use std::ops::Deref;
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Error, InputCursor, Result, WorkBudget};
+use triergon_core::{Budget, Error, InputCursor, Result, Step, WorkBudget};
+
+/// A TS188 source that validates PES and offers continuation carriers to a
+/// compatible PES observer. Published events retain their source order.
+#[derive(Debug)]
+#[repr(transparent)]
+pub struct TransportFeed(pub(super) TransportStream);
+
+impl Deref for TransportFeed {
+    type Target = TransportStream;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl TransportFeed {
+    /// Read one independent segment, sharing complete carriers with the
+    /// input window and validating source PES without retaining it. Feed
+    /// callers still receive transport packets, program tables and faults. Limits and
+    /// program selection follow [`TransportStream::new_single_program_segment`].
+    pub fn segment(
+        budget: Budget,
+        limits: ParseLimits,
+        descriptor_namespace: DescriptorNamespace,
+    ) -> Result<Self> {
+        let mut stream =
+            TransportStream::new_single_program_segment(budget, limits, descriptor_namespace)?;
+        stream.framer.share_input();
+        stream.feed_omissions = Some(0);
+        Ok(Self(stream))
+    }
+
+    /// Read a sequential TS188 input for a progressive feed: continuation carriers of a PES
+    /// are offered to the feed once their continuity is checked
+    /// ([`Self::poll_feed_carriers`]); PAT, PMT, continuity breaks, clock transitions and
+    /// faults are published as events. Limits and program selection follow
+    /// [`TransportStream::new_single_program_segment`].
+    pub fn progressive(
+        budget: Budget,
+        limits: ParseLimits,
+        descriptor_namespace: DescriptorNamespace,
+    ) -> Result<Self> {
+        let mut stream =
+            TransportStream::new_single_program_segment(budget, limits, descriptor_namespace)?;
+        stream.framer.compact_progressive_input();
+        stream.feed_omissions = Some(0);
+        stream.feed_validated_carriers = true;
+        Ok(Self(stream))
+    }
+
+    /// Advances to the next published source event without accepting continuations.
+    /// The parser still counts suppressed source events.
+    pub fn poll(
+        &mut self,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Step<TraceEvent>> {
+        self.poll_feed(input, work, cancel, &mut |_, _, _, _| {
+            Ok(FeedContinuation::Emit)
+        })
+    }
+
+    /// Number of source events suppressed since the last call.
+    pub fn take_feed_omissions(&mut self) -> u64 {
+        self.0.take_feed_omissions()
+    }
+
+    /// Begin a new source epoch after all pending work has drained.
+    /// Fails if a carrier or section is still being processed.
+    pub fn discontinuity(&mut self) -> Result<()> {
+        self.0.discontinuity()
+    }
+
+    /// Declare logical EOF once the last physical input entity has drained.
+    pub fn end_of_source(&mut self) -> Result<()> {
+        self.0.end_of_source()
+    }
+
+    /// Offer stable PES continuations to a feed before publishing a trace event.
+    /// The callback receives the number of preceding events omitted in this poll
+    /// window and the current source epochs. Buffered consumes the carrier,
+    /// and Yield consumes it and returns control to the feed. Both advance
+    /// the omitted count. Emit and errors must leave the carrier unchanged.
+    /// After an error, the carrier is retained for ordinary transport delivery.
+    pub fn poll_feed(
+        &mut self,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+        consume: &mut impl FnMut(
+            &mut TransportPacket,
+            u64,
+            SourceEpochs,
+            &mut WorkBudget,
+        ) -> Result<FeedContinuation>,
+    ) -> Result<Step<TraceEvent>> {
+        // This mode offers literal carriers only; anything else would be emitted as it is.
+        self.0.poll_feed_inner::<false, false>(
+            input,
+            work,
+            cancel,
+            |item, omitted, epochs, work| {
+                let FeedItem::Carrier(FeedCarrier(FramedCarrier::Packet(packet))) = item else {
+                    return Ok(FeedContinuation::Emit);
+                };
+                consume(packet, omitted, epochs, work)
+            },
+        )
+    }
+
+    /// Like poll_feed, with compact carriers for ordinary progressive TS188
+    /// continuations. Emit and errors retain the full transport event.
+    pub fn poll_feed_carriers(
+        &mut self,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+        consume: &mut impl FnMut(
+            FeedCarrier<'_>,
+            u64,
+            SourceEpochs,
+            &mut WorkBudget,
+        ) -> Result<FeedContinuation>,
+    ) -> Result<Step<TraceEvent>> {
+        // These modes offer no payload runs; a declined run would fall back to its carriers.
+        let mut single = |item: FeedItem<'_>, omitted, epochs, work: &mut WorkBudget| {
+            let FeedItem::Carrier(carrier) = item else {
+                return Ok(FeedContinuation::Emit);
+            };
+            consume(carrier, omitted, epochs, work)
+        };
+        if self.0.feed_validated_carriers {
+            self.0
+                .poll_feed_inner::<true, false>(input, work, cancel, &mut single)
+        } else {
+            self.0
+                .poll_feed_inner::<false, false>(input, work, cancel, &mut single)
+        }
+    }
+
+    /// Like [`Self::poll_feed_carriers`], with shared-window runs of complete TS188 carriers
+    /// on progressive feeds. Accept a run with
+    /// [`FeedPayloadRun::append_ready`](crate::stream::FeedPayloadRun::append_ready). The
+    /// callback’s [`FeedContinuation`] applies to ordinary carriers. Invalid input and
+    /// cancellation use the same errors as the ordinary feed, and callback errors propagate.
+    pub fn poll_feed_with_payload_runs(
+        &mut self,
+        input: &mut InputCursor,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+        consume: &mut impl FnMut(
+            FeedItem<'_>,
+            u64,
+            SourceEpochs,
+            &mut WorkBudget,
+        ) -> Result<FeedContinuation>,
+    ) -> Result<Step<TraceEvent>> {
+        if self.0.feed_validated_carriers {
+            self.0
+                .poll_feed_inner::<true, true>(input, work, cancel, consume)
+        } else {
+            self.0
+                .poll_feed_inner::<false, false>(input, work, cancel, consume)
+        }
+    }
+}
 
 /// Disposition of a validated PES body carrier offered directly to a feed.
 #[derive(Debug)]

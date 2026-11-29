@@ -190,41 +190,9 @@ impl TransportStream {
         )
     }
 
-    /// Read one independent segment, sharing complete carriers with the
-    /// input window and validating source PES without retaining it. Feed
-    /// callers still receive transport packets, program tables and faults. Limits and
-    /// program selection follow [`Self::new_single_program_segment`].
-    pub fn new_single_program_feed(
-        budget: Budget,
-        limits: ParseLimits,
-        descriptor_namespace: DescriptorNamespace,
-    ) -> Result<Self> {
-        let mut stream = Self::new_single_program_segment(budget, limits, descriptor_namespace)?;
-        stream.framer.share_input();
-        stream.feed_omissions = Some(0);
-        Ok(stream)
-    }
-
-    /// Read a sequential TS188 input for a progressive feed: continuation carriers of a PES
-    /// are offered to the feed once their continuity is checked
-    /// ([`Self::poll_feed_carriers`]); PAT, PMT, continuity breaks, clock transitions and
-    /// faults are published as events. Limits and program selection follow
-    /// [`Self::new_single_program_segment`].
-    pub fn new_single_program_progressive_feed(
-        budget: Budget,
-        limits: ParseLimits,
-        descriptor_namespace: DescriptorNamespace,
-    ) -> Result<Self> {
-        let mut stream = Self::new_single_program_segment(budget, limits, descriptor_namespace)?;
-        stream.framer.compact_progressive_input();
-        stream.feed_omissions = Some(0);
-        stream.feed_validated_carriers = true;
-        Ok(stream)
-    }
-
     /// Count source events suppressed since the last call, for consumers
     /// that track positions in the full source trace.
-    pub fn take_feed_omissions(&mut self) -> u64 {
+    pub(crate) fn take_feed_omissions(&mut self) -> u64 {
         // Typing the delivery tag added 3.77% to PSI fault reads even with the constructors inlined.
         self.feed_omissions.as_mut().map_or(0, std::mem::take)
     }
