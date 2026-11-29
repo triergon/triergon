@@ -2,8 +2,7 @@
 
 use std::path::Path;
 
-use crate::files;
-use crate::fixtures::{Row, Rows};
+use crate::fixtures::{Input, Rows};
 use crate::json::Value;
 
 const DIRECTORY: &str = "harness/features/core-budgets/inputs";
@@ -32,16 +31,11 @@ fn rows(root: &Path) -> Result<Rows, String> {
         ("full-width-work", "work"),
     ] {
         let file = format!("{id}.case");
-        rows.push(
-            Row {
-                id,
-                profile,
-                sha256: &files::sha256(&directory.join(&file))?,
-                file: &file,
-                rights: "authored-synthetic",
-                required: None,
-            },
-            std::iter::empty::<String>(),
+        rows.case(
+            &Input::committed(&directory, &file)?,
+            id,
+            profile,
+            std::iter::empty::<&str>(),
         );
     }
     Ok(rows)

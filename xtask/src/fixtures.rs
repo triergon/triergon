@@ -46,6 +46,7 @@ impl Input {
 pub struct Writer {
     dir: PathBuf,
     prefix: String,
+    check: bool,
 }
 
 impl Writer {
@@ -53,7 +54,13 @@ impl Writer {
         Self {
             dir,
             prefix: prefix.into(),
+            check: false,
         }
+    }
+
+    pub fn checking(mut self) -> Self {
+        self.check = true;
+        self
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
@@ -67,7 +74,14 @@ impl Writer {
             format!("{}/{name}", self.prefix)
         };
         let path = self.path(name);
-        let sha256 = crate::files::write_if_changed(&path, data)?;
+        let sha256 = if self.check {
+            if crate::files::read(&path)?.as_slice() != data {
+                return Err(format!("{file}: fixture differs from its recipe"));
+            }
+            crate::sha256::hex(data)
+        } else {
+            crate::files::write_if_changed(&path, data)?
+        };
         Ok(Input::authored(file, sha256))
     }
 }

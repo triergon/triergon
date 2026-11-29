@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::corpus::Paths;
-use crate::fixtures::{Row, Rows};
+use crate::fixtures::{Rows, Writer};
 use crate::json::{self, Value};
 use crate::pyrandom::PyRandom;
 use crate::sha256;
@@ -19,7 +19,7 @@ pub(crate) fn directory(feature: &str) -> Option<String> {
 }
 
 pub(super) struct Cases {
-    root: std::path::PathBuf,
+    writer: Writer,
     directory: String,
     rows: Rows,
 }
@@ -31,26 +31,15 @@ impl Cases {
         let root = root.join(&directory);
         fs::create_dir_all(&root).map_err(|error| error.to_string())?;
         Ok(Self {
-            root,
+            writer: Writer::new(root, ""),
             directory,
             rows: Rows::default(),
         })
     }
 
     pub(super) fn add(&mut self, id: &str, profile: &str, data: &[u8], args: &[&str]) -> R<()> {
-        let file = format!("{id}.case");
-        let sha = crate::files::write_if_changed(&self.root.join(&file), data)?;
-        self.rows.push(
-            Row {
-                id,
-                profile,
-                file: &file,
-                sha256: &sha,
-                rights: "authored-synthetic",
-                required: None,
-            },
-            args.iter().copied(),
-        );
+        let input = self.writer.write(&format!("{id}.case"), data)?;
+        self.rows.case(&input, id, profile, args.iter().copied());
         Ok(())
     }
 

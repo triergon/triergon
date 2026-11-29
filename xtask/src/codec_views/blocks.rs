@@ -3,9 +3,9 @@
 use std::fs;
 use std::path::Path;
 
-use crate::fixtures::{Row, Rows};
+use crate::fixtures::{Row, Rows, Writer};
 use crate::json::{self, Value};
-use crate::{pyrandom::PyRandom, sha256};
+use crate::pyrandom::PyRandom;
 
 pub(super) struct Cases<'a> {
     root: &'a Path,
@@ -54,18 +54,17 @@ impl<'a> Cases<'a> {
             "time-rescale" => "inputs",
             _ => "authored",
         };
-        let file = format!("harness/features/{}/{directory}/{name}", self.id);
-        let path = self.root.join(&file);
-        let hash = if write {
-            let directory = path.parent().ok_or("fixture needs a parent")?;
-            fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-            crate::files::write_if_changed(&path, data)?
-        } else if fs::read(&path).as_deref().ok() == Some(data) {
-            sha256::hex(data)
+        let prefix = format!("harness/features/{}/{directory}", self.id);
+        let path = self.root.join(&prefix);
+        let writer = Writer::new(path.clone(), prefix);
+        let writer = if write {
+            fs::create_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            writer
         } else {
-            return Err(format!("{file}: fixture differs from its recipe"));
+            writer.checking()
         };
-        Ok((file, hash))
+        let input = writer.write(name, data)?;
+        Ok((input.file, input.sha256))
     }
 
     pub(super) fn finish(self, write: bool) -> Result<(), String> {
