@@ -377,7 +377,7 @@ impl TsEngine {
             namespace,
             stream,
         )?;
-        Ok(crate::pes_feed::ProgressiveFeed(Self {
+        Ok(crate::pes_feed::Feed(Self {
             delivery: Delivery::Progressive,
             ..engine
         }))
@@ -665,8 +665,8 @@ impl TsEngine {
     }
 
     // One function on purpose: the measured per-carrier loop, compiled once for a
-    // player and for each feed delivery mode. The feed projections fold the
-    // delivery mode checks at compile time. Its rare parts are the cold functions
+    // player (`EngineStep`) and once per feed mode (`InPlace`, in which
+    // `T::PROGRESSIVE` folds the mode tests). Its rare parts are the cold functions
     // around it.
     pub(crate) fn poll<T: TsStepProjection>(
         &mut self,

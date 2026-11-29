@@ -1,5 +1,6 @@
 //! Sequential TS188 feed for AVC and ADTS AAC.
 
+use crate::transport::{Transport, TransportStep};
 use crate::{
     aac::{HlsAac, HlsAacFrame, MAXIMUM_ADTS_BYTES},
     avc::{AvcTsAccessUnit, AvcTsLimits, AvcTsReader},
@@ -9,7 +10,7 @@ use crate::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::source::{Source, SourceOwner, SourceReply};
-use triergon_core::{Error, InputCursor, InputRequest, Result, Time, WorkBudget};
+use triergon_core::{Error, InputCursor, Result, Time, WorkBudget};
 use triergon_mpegts::compat::pes::{FeedPacket, PesInput, SpentLists};
 use triergon_mpegts::psi::{PatTable, ProgramMap, stream_type};
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
@@ -18,7 +19,7 @@ use triergon_mpegts::{AssemblyStep, ParseLimits};
 use triergon_playback::compat::pes::AdmittedCarriage;
 use triergon_playback::{
     TrackKey,
-    pes_feed::{FeedSignal, FeedStep, ProgressiveFeed},
+    pes_feed::{FeedStep, ProgressiveFeed},
 };
 
 /// Bounds of a [`TsProgressiveReader`].
@@ -111,140 +112,6 @@ enum NextAudioTime {
     Exact(Time),
 }
 
-#[derive(Debug)]
-enum TransportStep {
-    Event,
-    NeedInput,
-    Yield,
-    End,
-}
-
-#[derive(Debug)]
-struct Transport<S: Source> {
-    engine: ProgressiveFeed,
-    request: Option<InputRequest>,
-    pending: Option<FeedStep>,
-    source: SourceOwner<S>,
-}
-
-// Prefer an end on the TS188 grid without changing cursor identity or its
-// hard window limit. Arbitrarily short replies still use the normal carry path.
-#[inline]
-fn carrier_aligned_request(mut request: InputRequest) -> InputRequest {
-    let stride = triergon_mpegts::PacketFormat::Ts188.bytes();
-    // Both remainders are below one carrier, including on 32-bit targets.
-    let residual = ((request.offset % stride as u64) as usize + request.maximum % stride) % stride;
-    if request.maximum > residual {
-        request.maximum -= residual;
-    }
-    request
-}
-
-impl<S: Source> Transport<S> {
-    fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
-        let request = self
-            .request
-            .as_ref()
-            .ok_or(Error::Invalid("unsolicited completion"))?;
-        if let SourceReply::Data(window) = reply
-            && window.bytes().len() > request.maximum
-        {
-            // Recover the original cursor bound only on the oversize path.
-            // Preserve its Limit-before-token-check ordering for all replies.
-            let hard_maximum = self.engine.input().request().maximum;
-            let maximum = if window.bytes().len() > hard_maximum {
-                Some(hard_maximum)
-            } else if window.source == request.source
-                && window.token == request.token
-                && window.offset == request.offset
-                && window.bytes().belongs_to(self.engine.input().budget())
-            {
-                Some(request.maximum)
-            } else {
-                None
-            };
-            if let Some(maximum) = maximum {
-                return Err(Error::Limit {
-                    requested: window.bytes().len(),
-                    maximum,
-                });
-            }
-        }
-        let accepted = self.engine.provide(reply)?;
-        if accepted {
-            self.request = None;
-        }
-        Ok(accepted)
-    }
-
-    // Out of line, the reader's loop keeps its state in registers: 0.4 to 0.5% fewer
-    // instructions per progressive stream than with this loop inlined into it.
-    #[inline(never)]
-    fn poll(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-        maximum_payload_bytes: usize,
-    ) -> Result<TransportStep> {
-        while work.remaining() != 0 {
-            if self.pending.is_some() {
-                work.try_charge(1);
-                return Ok(TransportStep::Event);
-            }
-            if let Some(request) = &self.request {
-                let reply = self.source.poll(request, work, cancel)?;
-                if !self.provide(&reply)? {
-                    return Ok(if work.remaining() == 0 {
-                        TransportStep::Yield
-                    } else {
-                        TransportStep::NeedInput
-                    });
-                }
-                continue;
-            }
-            let before = work.remaining();
-            let signal = self.engine.poll(work, cancel, &mut self.pending);
-            self.engine.take_suppressed_events();
-            match signal? {
-                FeedSignal::Event => {
-                    let bytes = self
-                        .pending
-                        .as_ref()
-                        .and_then(FeedStep::payload_bytes)
-                        .unwrap_or(0);
-                    if bytes > maximum_payload_bytes {
-                        self.pending = None;
-                        return Err(Error::Limit {
-                            requested: bytes,
-                            maximum: maximum_payload_bytes,
-                        });
-                    }
-                    if work.try_charge(1) {
-                        return Ok(TransportStep::Event);
-                    }
-                }
-                FeedSignal::NeedInput(request) => {
-                    self.request = Some(carrier_aligned_request(request));
-                    if work.remaining() == 0 {
-                        return Ok(TransportStep::NeedInput);
-                    }
-                }
-                FeedSignal::Yield if work.remaining() < before => {}
-                FeedSignal::Yield => return Ok(TransportStep::Yield),
-                FeedSignal::End => return Ok(TransportStep::End),
-            }
-        }
-        Ok(TransportStep::Yield)
-    }
-}
-
-impl<S: Source> Drop for Transport<S> {
-    fn drop(&mut self) {
-        // Quiesce the transport before dropping its retained windows.
-        self.source.abort();
-    }
-}
-
 /// One sequential stream with a stable PAT/PMT and clock, one unambiguous
 /// AVC track and one unambiguous ADTS AAC track. AVC must start with a
 /// delimited IDR and pictures need PTS. One leading SEI NAL in the first
@@ -262,7 +129,7 @@ impl<S: Source> Drop for Transport<S> {
 #[derive(Debug)]
 pub struct TsProgressiveReader<S: Source> {
     // Carrying the transport in a reading phase with a separate turn raises gated progressive counts by 0.369%.
-    transport: Option<Transport<S>>,
+    transport: Option<Transport<S, true>>,
     limits: TsProgressiveLimits,
     phase: Phase,
     pat: Option<PatBinding>,
@@ -283,12 +150,10 @@ impl<S: Source> TsProgressiveReader<S> {
             return Err(Error::Invalid("progressive TS requires a sequential body"));
         }
         Ok(Self {
-            transport: Some(Transport {
-                engine: ProgressiveFeed::new(input, limits.transport)?,
-                request: None,
-                pending: None,
+            transport: Some(Transport::progressive(
+                ProgressiveFeed::new(input, limits.transport)?,
                 source,
-            }),
+            )),
             limits,
             phase: Phase::Read,
             pat: None,
@@ -774,7 +639,9 @@ fn select_track(map: &ProgramMap, kind: u8) -> Result<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transport::carrier_aligned_request;
     use std::collections::VecDeque;
+    use triergon_core::InputRequest;
     use triergon_core::{Budget, Bytes, SourceCapabilities, SourceId};
 
     #[test]
@@ -797,16 +664,15 @@ mod tests {
             pid: 257,
         };
         let error = Error::Unsupported("test carriage");
-        let mut transport = Transport {
-            engine: ProgressiveFeed::new(input, ParseLimits::default()).unwrap(),
-            request: None,
-            pending: Some(FeedStep::Refusal {
-                track,
-                error,
-                source_event_ordinal: 109,
-            }),
-            source: SourceOwner::new(source),
-        };
+        let mut transport = Transport::progressive(
+            ProgressiveFeed::new(input, ParseLimits::default()).unwrap(),
+            SourceOwner::new(source),
+        );
+        transport.pending = Some(FeedStep::Refusal {
+            track,
+            error,
+            source_event_ordinal: 109,
+        });
         let cancel = AtomicBool::new(false);
         let mut work = WorkBudget::new(0);
         assert!(matches!(
@@ -891,7 +757,7 @@ mod tests {
             fn abort(&mut self) {}
             fn close(&mut self) {}
         }
-        fn request(transport: &mut Transport<Waiting>, cancel: &AtomicBool) -> InputRequest {
+        fn request(transport: &mut Transport<Waiting, true>, cancel: &AtomicBool) -> InputRequest {
             for _ in 0..128 {
                 match transport
                     .poll(&mut WorkBudget::new(65536), cancel, 64 * 1024)
@@ -918,12 +784,10 @@ mod tests {
                 4096,
             )
             .unwrap();
-            Transport {
-                engine: ProgressiveFeed::new(input, ParseLimits::default()).unwrap(),
-                request: None,
-                pending: None,
-                source: SourceOwner::new(Waiting(seen.clone())),
-            }
+            Transport::progressive(
+                ProgressiveFeed::new(input, ParseLimits::default()).unwrap(),
+                SourceOwner::new(Waiting(seen.clone())),
+            )
         };
         let cancel = AtomicBool::new(false);
         let mut old = open();

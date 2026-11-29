@@ -162,7 +162,8 @@ Matroska feeds, packet bridges and subtitle receivers over these outputs are in
 `pes_feed::SegmentFeed` reads an independent TS188 segment over an input
 cursor. Its event slot receives owned PES payloads and source events.
 `pes_feed::ProgressiveFeed` can retain a compact payload over carrier runs.
-Both feeds return `FeedSignal` and publish an event in the caller's empty slot.
+Both are forms of `pes_feed::Feed`. They return `FeedSignal` and publish an
+event in the caller's empty slot.
 
 ## Behaviour and limits
 

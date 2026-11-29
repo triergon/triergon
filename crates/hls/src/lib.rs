@@ -22,6 +22,7 @@ mod pes_fixture;
 mod pmt;
 pub mod progressive;
 pub mod segment;
+mod transport;
 
 // Identity of the elementary bytes assembled from PES payloads.
 const ELEMENTARY_SOURCE: triergon_core::SourceId = triergon_core::SourceId(0);

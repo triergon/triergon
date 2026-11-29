@@ -1,5 +1,6 @@
 //! Complete, bounded playback feed for one independent TS188 media segment.
 
+use crate::transport::{Transport, TransportStep, check_extent, validate_reply};
 use crate::{
     aac::{HlsAac, HlsAacFrame},
     avc::{AvcRaster, AvcTsAccessUnit, AvcTsLimits, AvcTsReader},
@@ -9,7 +10,7 @@ use crate::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::source::{Source, SourceOwner, SourceReply};
-use triergon_core::{Budget, BudgetVec, Error, InputCursor, InputRequest, Result, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Error, InputCursor, Result, WorkBudget};
 use triergon_mpegts::psi::{ElementaryStream, ProgramMap, stream_type};
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
 use triergon_mpegts::{
@@ -19,7 +20,7 @@ use triergon_mpegts::{
 use triergon_playback::compat::pes::AdmittedCarriage;
 use triergon_playback::{
     TrackKey,
-    pes_feed::{FeedSignal, FeedStep, SegmentFeed, SegmentProfile},
+    pes_feed::{FeedStep, SegmentFeed, SegmentProfile},
 };
 
 mod lanes;
@@ -319,7 +320,7 @@ impl TrackSelection {
 
 struct SegmentReader<S: Source, V: LaneAssembler, A: LaneAssembler> {
     pool: Budget,
-    transport: Option<SegmentTransport<S>>,
+    transport: Option<Transport<S, false>>,
     limits: HlsSegmentLimits,
     selection: TrackSelection,
     // Grouping the PMT tracks and assemblers under one optional value raises gated segment counts by 0.414%.
@@ -468,7 +469,7 @@ where
             },
         )?;
         Ok(Self {
-            transport: Some(SegmentTransport::new(
+            transport: Some(Transport::segment(
                 source,
                 feed,
                 limits.maximum_source_bytes,
@@ -578,7 +579,8 @@ where
         match self.phase {
             Phase::Read => {
                 let transport = self.transport.as_mut().ok_or(Error::Closed)?;
-                let progress = match transport.poll(work, cancel) {
+                let progress = match transport.poll(work, cancel, self.limits.maximum_source_bytes)
+                {
                     Ok(progress) => progress,
                     Err(error) => {
                         if !matches!(error, Error::Backpressure(_)) {
@@ -588,22 +590,22 @@ where
                     }
                 };
                 match progress {
-                    SegmentPoll::Yield => {}
-                    SegmentPoll::Event => {
+                    TransportStep::Yield => {}
+                    TransportStep::Event => {
                         let event = transport
-                            .event
+                            .pending
                             .take()
                             .ok_or(Error::Invalid("HLS feed event"))?;
                         self.on_event(event)?;
                     }
-                    SegmentPoll::NeedInput => {
+                    TransportStep::NeedInput => {
                         let request = transport
                             .request
                             .clone()
                             .ok_or(Error::Invalid("HLS source request"))?;
                         return Ok(HlsSegmentProgress::NeedInput(request));
                     }
-                    SegmentPoll::End => {
+                    TransportStep::End => {
                         self.transport = None;
                         let video = self
                             .video_assembler
@@ -674,7 +676,7 @@ where
     /// back the lists of the one a reader has just consumed.
     fn reuse_pes_lists(&mut self, pid: Option<u16>, lists: SpentLists) {
         if let (Some(transport), Some(pid)) = (self.transport.as_mut(), pid) {
-            transport.feed.reuse_pes_lists(pid, lists);
+            transport.engine.reuse_pes_lists(pid, lists);
         }
     }
 
@@ -1012,161 +1014,6 @@ fn access_unit_count_limit() -> Error {
     Error::Policy("HLS access unit count")
 }
 
-#[derive(Clone, Copy, Debug)]
-enum SegmentPoll {
-    Event,
-    NeedInput,
-    Yield,
-    End,
-}
-
-struct SegmentTransport<S: Source> {
-    feed: SegmentFeed,
-    source: SourceOwner<S>,
-    request: Option<InputRequest>,
-    event: Option<FeedStep>,
-    events: u64,
-    maximum_bytes: usize,
-    maximum_events: u64,
-}
-
-impl<S: Source> SegmentTransport<S> {
-    fn new(source: SourceOwner<S>, feed: SegmentFeed, maximum_bytes: usize) -> Self {
-        Self {
-            feed,
-            source,
-            request: None,
-            event: None,
-            events: 0,
-            maximum_bytes,
-            maximum_events: 10_000_000,
-        }
-    }
-
-    fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
-        let request = self
-            .request
-            .as_ref()
-            .ok_or(Error::Invalid("unsolicited completion"))?;
-        if let SourceReply::Data(window) = reply
-            && window.bytes().len() > request.maximum
-        {
-            return Err(Error::Limit {
-                requested: window.bytes().len(),
-                maximum: request.maximum,
-            });
-        }
-        let accepted = self.feed.provide(reply)?;
-        if accepted {
-            self.request = None;
-        }
-        Ok(accepted)
-    }
-
-    #[inline(never)]
-    fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<SegmentPoll> {
-        while work.remaining() != 0 {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            if self.event.is_some() {
-                work.try_charge(1);
-                self.count_events(1)?;
-                return Ok(SegmentPoll::Event);
-            }
-            let before = work.remaining();
-            if let Some(request) = &self.request {
-                let reply = self.source.poll(request, work, cancel)?;
-                validate_reply(&reply, self.maximum_bytes)?;
-                let accepted = self.provide(&reply)?;
-                if work.remaining() == 0 {
-                    return Ok(SegmentPoll::Yield);
-                }
-                if !accepted {
-                    return Ok(SegmentPoll::NeedInput);
-                }
-                if work.remaining() == before {
-                    return Ok(SegmentPoll::Yield);
-                }
-                continue;
-            }
-            let step = self.feed.poll(work, cancel, &mut self.event);
-            let skipped = self.feed.take_suppressed_events();
-            self.count_events(skipped)?;
-            match step? {
-                FeedSignal::Event => {
-                    let bytes = self
-                        .event
-                        .as_ref()
-                        .and_then(FeedStep::payload_bytes)
-                        .unwrap_or(0);
-                    if bytes > self.maximum_bytes {
-                        return Err(Error::Limit {
-                            requested: bytes,
-                            maximum: self.maximum_bytes,
-                        });
-                    }
-                    if work.try_charge(1) {
-                        self.count_events(1)?;
-                        return Ok(SegmentPoll::Event);
-                    }
-                    return Ok(SegmentPoll::Yield);
-                }
-                FeedSignal::NeedInput(mut request) => {
-                    limit_request(&mut request, self.maximum_bytes)?;
-                    self.request = Some(request);
-                    if work.remaining() == 0 {
-                        return Ok(SegmentPoll::NeedInput);
-                    }
-                }
-                FeedSignal::Yield if work.remaining() < before => {}
-                FeedSignal::Yield => return Ok(SegmentPoll::Yield),
-                FeedSignal::End => return Ok(SegmentPoll::End),
-            }
-        }
-        Ok(SegmentPoll::Yield)
-    }
-
-    #[inline]
-    fn count_events(&mut self, count: u64) -> Result<()> {
-        self.events = self.events.checked_add(count).ok_or(Error::Overflow)?;
-        if self.events > self.maximum_events {
-            return Err(Error::Limit {
-                requested: usize::try_from(self.maximum_events + 1).map_err(|_| Error::Overflow)?,
-                maximum: usize::try_from(self.maximum_events).map_err(|_| Error::Overflow)?,
-            });
-        }
-        Ok(())
-    }
-}
-
-fn limit_request(request: &mut InputRequest, maximum: usize) -> Result<()> {
-    check_extent(request.offset, 0, maximum)?;
-    // At the bound, one byte distinguishes definitive EOF from excess input.
-    request.maximum = request
-        .maximum
-        .min((maximum - request.offset as usize).max(1));
-    Ok(())
-}
-
-fn validate_reply(reply: &SourceReply, maximum: usize) -> Result<()> {
-    if let SourceReply::Data(window) = reply {
-        check_extent(window.offset, window.bytes().len(), maximum)?;
-    }
-    Ok(())
-}
-
-fn check_extent(offset: u64, count: usize, maximum: usize) -> Result<()> {
-    let end = offset.checked_add(count as u64).ok_or(Error::Overflow)?;
-    if end > maximum as u64 {
-        return Err(Error::Limit {
-            requested: usize::try_from(end).unwrap_or(usize::MAX),
-            maximum,
-        });
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1247,15 +1094,19 @@ mod tests {
         let feed =
             SegmentFeed::new(cursor, ParseLimits::default(), SegmentProfile::AvcAac).unwrap();
         let source = SourceOwner::new(ByteSource::new(source, bytes, 4096).unwrap());
-        let mut transport = SegmentTransport::new(source, feed, fixture.len());
+        let mut transport = Transport::segment(source, feed, fixture.len());
         transport.maximum_events = 1;
         assert!(matches!(
-            transport.poll(&mut WorkBudget::new(4096), &AtomicBool::new(false)),
+            transport.poll(
+                &mut WorkBudget::new(4096),
+                &AtomicBool::new(false),
+                fixture.len()
+            ),
             Err(Error::Limit {
                 requested: 2,
                 maximum: 1
             })
         ));
-        assert!(transport.event.is_none());
+        assert!(transport.pending.is_none());
     }
 }

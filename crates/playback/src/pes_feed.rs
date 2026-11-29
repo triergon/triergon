@@ -16,52 +16,22 @@ use crate::engine::ts::feed::InPlace;
 pub use crate::engine::ts::feed::{FeedSignal, FeedStep};
 pub use triergon_mpegts::compat::pes::{FeedPacket, PesFacts, PesInput, SpentLists};
 
-/// The progressive PES feed of a single-program TS188 source: the PES of the tracks
-/// found in its PMT, those of a registered carriage (AVC, HEVC, AAC) as compact
-/// payloads, for a reader that polls it itself rather than through a
-/// [`Player`](crate::Player).
-#[derive(Debug)]
-pub struct ProgressiveFeed(pub(crate) TsEngine);
+/// The progressive PES feed of a single-program TS188 source.
+pub type ProgressiveFeed = Feed<true>;
 
-impl ProgressiveFeed {
+/// PES of an independent TS188 segment, with owned payload spans.
+pub type SegmentFeed = Feed<false>;
+
+/// Completed PES and table, clock and fault events of a single-program TS188
+/// source. Progressive feeds can retain registered carriages as compact
+/// payloads. Segment feeds stage each PES before projecting its clock.
+#[derive(Debug)]
+pub struct Feed<const PROGRESSIVE: bool>(pub(crate) TsEngine);
+
+impl Feed<true> {
     /// A feed of the source `input` reads.
     pub fn new(input: InputCursor, limits: ParseLimits) -> Result<Self> {
         TsEngine::progressive(input, limits)
-    }
-
-    /// The input cursor the feed reads.
-    #[inline]
-    pub fn input(&self) -> &InputCursor {
-        &self.0.input
-    }
-
-    /// Hands a source reply to the input; true when it was accepted.
-    #[inline]
-    pub fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
-        self.0.provide(reply)
-    }
-
-    /// Advances within the caller's work budget. An event is written directly
-    /// to the empty output slot. `Invalid` reports an occupied slot.
-    pub fn poll(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-        event: &mut Option<FeedStep>,
-    ) -> Result<FeedSignal> {
-        poll::<true>(&mut self.0, work, cancel, event)
-    }
-
-    /// Source events the feed consumed without delivering since the last call.
-    #[inline]
-    pub fn take_suppressed_events(&mut self) -> u64 {
-        self.0.take_suppressed_events()
-    }
-
-    /// Hands a consumed PES's lists back to the observer of `pid` for its next PES.
-    #[inline]
-    pub fn reuse_pes_lists(&mut self, pid: u16, lists: SpentLists) {
-        self.0.reuse_pes_lists(pid, lists);
     }
 }
 
@@ -74,12 +44,7 @@ pub enum SegmentProfile {
     Media,
 }
 
-/// PES of one independent TS188 segment, with owned payload spans and the
-/// in-band PAT and PMT. Polling stages a completed PES before projecting its clock.
-#[derive(Debug)]
-pub struct SegmentFeed(TsEngine);
-
-impl SegmentFeed {
+impl Feed<false> {
     /// Opens the segment at the supplied input cursor.
     pub fn new(input: InputCursor, limits: ParseLimits, profile: SegmentProfile) -> Result<Self> {
         TsEngine::segment(
@@ -94,8 +59,17 @@ impl SegmentFeed {
         )
         .map(Self)
     }
+}
+
+impl<const PROGRESSIVE: bool> Feed<PROGRESSIVE> {
+    /// The input cursor the feed reads.
+    #[inline]
+    pub fn input(&self) -> &InputCursor {
+        &self.0.input
+    }
 
     /// Applies the source reply and reports whether the cursor accepted it.
+    #[inline]
     pub fn provide(&mut self, reply: &SourceReply) -> Result<bool> {
         self.0.provide(reply)
     }
@@ -108,7 +82,14 @@ impl SegmentFeed {
         cancel: &AtomicBool,
         event: &mut Option<FeedStep>,
     ) -> Result<FeedSignal> {
-        poll::<false>(&mut self.0, work, cancel, event)
+        if event.is_some() {
+            return Err(triergon_core::Error::Invalid(
+                "HLS feed event slot occupied",
+            ));
+        }
+        self.0
+            .poll::<InPlace<PROGRESSIVE>>(work, cancel, event)
+            .map(|step| step.0)
     }
 
     /// Source events consumed without delivery since this counter was last taken.
@@ -120,21 +101,4 @@ impl SegmentFeed {
     pub fn reuse_pes_lists(&mut self, pid: u16, lists: SpentLists) {
         self.0.reuse_pes_lists(pid, lists);
     }
-}
-
-#[inline]
-fn poll<const PROGRESSIVE: bool>(
-    engine: &mut TsEngine,
-    work: &mut WorkBudget,
-    cancel: &AtomicBool,
-    event: &mut Option<FeedStep>,
-) -> Result<FeedSignal> {
-    if event.is_some() {
-        return Err(triergon_core::Error::Invalid(
-            "HLS feed event slot occupied",
-        ));
-    }
-    engine
-        .poll::<InPlace<PROGRESSIVE>>(work, cancel, event)
-        .map(|step| step.0)
 }
