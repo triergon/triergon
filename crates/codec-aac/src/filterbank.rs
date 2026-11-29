@@ -20,13 +20,12 @@ pub(crate) fn sine_window(n2: usize) -> Vec<f32> {
 }
 
 #[derive(Debug)]
-pub(crate) struct Windows {
+struct Windows {
     /// [shape][n], rising halves
-    pub long: [Vec<f32>; 2],
-    pub short: [Vec<f32>; 2],
+    long: [Vec<f32>; 2],
+    short: [Vec<f32>; 2],
     /// Effective 1024-sample window of the first half of a long block, [shape of the
     /// previous frame]: ONLY_LONG / LONG_START, and LONG_STOP (zeros, short rise, ones).
-    rise_long: [Vec<f32>; 2],
     rise_stop: [Vec<f32>; 2],
     /// Same for the second half (time order), [current shape]: ONLY_LONG / LONG_STOP, and
     /// LONG_START (ones, short fall, zeros).
@@ -35,7 +34,7 @@ pub(crate) struct Windows {
 }
 
 impl Windows {
-    pub(crate) fn new() -> Windows {
+    fn new() -> Windows {
         let long = [sine_window(1024), kbd_window(1024, 4.0)];
         let short = [sine_window(128), kbd_window(128, 6.0)];
         let stop = |ws: &[f32]| {
@@ -51,25 +50,12 @@ impl Windows {
                 })
                 .collect()
         };
-        let start = |ws: &[f32]| {
-            (0..1024)
-                .map(|n| {
-                    if n < 448 {
-                        1.0
-                    } else if n < 576 {
-                        ws[575 - n]
-                    } else {
-                        0.0
-                    }
-                })
-                .collect()
-        };
-        let fall = |wl: &[f32]| wl.iter().rev().copied().collect();
+        let fall = |samples: &[f32]| samples.iter().rev().copied().collect();
+        let rise_stop: [Vec<f32>; 2] = [stop(&short[0]), stop(&short[1])];
         Windows {
-            rise_long: long.clone(),
-            rise_stop: [stop(&short[0]), stop(&short[1])],
+            fall_start: [fall(&rise_stop[0]), fall(&rise_stop[1])],
+            rise_stop,
             fall_long: [fall(&long[0]), fall(&long[1])],
-            fall_start: [start(&short[0]), start(&short[1])],
             long,
             short,
         }
@@ -78,7 +64,7 @@ impl Windows {
 
 #[derive(Debug)]
 pub(crate) struct Filterbank {
-    pub win: Windows,
+    win: Windows,
     imdct_long: Mdct,
     imdct_short: Mdct,
     mdct_long: Mdct,
@@ -117,7 +103,7 @@ impl Filterbank {
             let rise = if seq == WindowSequence::LongStop {
                 &w.rise_stop
             } else {
-                &w.rise_long
+                &w.long
             }[prev_shape as usize]
                 .as_slice();
             let fall = if seq == WindowSequence::LongStart {
