@@ -130,8 +130,9 @@ that parse configurations or assemble decoder input. Comparison projections requ
 
 ## Behaviour and limits
 
-A refused HEVC picture store returns the picture and leaves the waiting pictures'
-latency counts intact for a retry.
+Each stored picture has a unique identifier within its buffer. A refused HEVC picture
+store returns the picture and leaves the waiting pictures' latency counts intact for
+a retry.
 
 FLAC, Opus and Vorbis canonical configuration writers keep the previous output if
 the pool refuses the replacement. The FLAC writer also keeps the previous output

@@ -535,7 +535,7 @@ fn avc_second_field_joins_its_own_first_field() {
     }));
     assert_eq!(output, [vec![1, 3], vec![2]]);
     // A second field for no stored first field is given back.
-    let missing = PictureId(99);
+    let missing = PictureId(NonZeroU64::new(99).unwrap());
     assert_eq!(
         dpb.avc_store_second_field(
             missing,
@@ -641,6 +641,33 @@ fn pictures_stored_in_room_reserved_take_no_more_memory() {
     }
     assert_eq!(pool.used(), used);
     assert_eq!(dpb.payloads().count(), 2);
+}
+
+#[test]
+fn a_stored_picture_keeps_its_identity_across_the_32_bit_boundary() {
+    let mut dpb = DecodedPictures::new(&pool());
+    let new = NewPicture {
+        poc: 0,
+        output: false,
+        marking: Marking::ShortTerm,
+        field: None,
+        hold: false,
+    };
+    let first = dpb.store(new, 1).unwrap();
+    dpb.next_id = std::num::NonZeroU32::MAX.into();
+    let before_wrap = dpb.store(new, 2).unwrap();
+    let after_wrap = dpb.store(new, 3).unwrap();
+
+    assert_ne!(first, after_wrap);
+    assert_eq!(dpb.take(after_wrap), Some(3));
+    assert_eq!(dpb.take(first), Some(1));
+    assert_eq!(dpb.take(before_wrap), Some(2));
+
+    dpb.next_id = NonZeroU64::MAX;
+    assert_eq!(dpb.try_reserve(1), Err(Error::Overflow));
+    let refused = dpb.store(new, 4).unwrap_err();
+    assert_eq!((refused.error, refused.picture), (Error::Overflow, 4));
+    assert!(dpb.is_empty());
 }
 
 #[test]
