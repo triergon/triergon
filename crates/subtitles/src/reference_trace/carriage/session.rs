@@ -311,20 +311,13 @@ fn sample(pool: &Budget, input: &Input, clock: CallerClock) -> Result<Parts> {
         .map_err(|error| error.error)?;
     Ok(Parts {
         format: None,
-        stream: Some(Stream {
-            index: 0,
-            codec_type: 3,
+        stream: Some(Stream::new(
+            pool,
             codec_id,
             codec_name,
-            codec_tag: 0,
             time_base,
-            start_raw: i64::MIN,
-            duration_raw: i64::MIN,
-            disposition: 0,
-            extradata: input.codec_private.clone(),
-            coded_side_data: BudgetVec::new(pool),
-            metadata: BudgetVec::new(pool),
-        }),
+            input.codec_private.clone(),
+        )),
         packets,
         progress: BudgetVec::new(pool),
         error_code: None,

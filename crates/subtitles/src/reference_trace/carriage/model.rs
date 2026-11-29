@@ -1,6 +1,6 @@
 use crate::compat::document::Syntax;
 use crate::text::Input;
-use triergon_core::{BudgetVec, Bytes, SourceId};
+use triergon_core::{Budget, BudgetVec, Bytes, SourceId};
 
 /// The clock a caller gives a sample's packet, as FFmpeg's packet fields hold
 /// it: an unreduced time base and raw ticks. It must state the same times as
@@ -102,6 +102,31 @@ pub struct Stream {
     pub coded_side_data: BudgetVec<SideData>,
     /// Stream metadata; always empty.
     pub metadata: BudgetVec<Metadata>,
+}
+
+impl Stream {
+    pub(super) fn new(
+        pool: &Budget,
+        codec_id: i32,
+        codec_name: &'static str,
+        time_base: [i32; 2],
+        extradata: Option<Bytes>,
+    ) -> Self {
+        Self {
+            index: 0,
+            codec_type: 3,
+            codec_id,
+            codec_name,
+            codec_tag: 0,
+            time_base,
+            start_raw: i64::MIN,
+            duration_raw: i64::MIN,
+            disposition: 0,
+            extradata,
+            coded_side_data: BudgetVec::new(pool),
+            metadata: BudgetVec::new(pool),
+        }
+    }
 }
 
 /// One packet FFmpeg reads for an input.
