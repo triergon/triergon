@@ -44,39 +44,32 @@ fn fixture(kind: u8) -> Vec<u8> {
         },
     );
     let simple = |ticks: u8, data: u8| element(0xa3, &[0x81, 0, ticks, 0x80, data]);
-    let cluster = if kind == 2 {
-        element(
-            CLUSTER,
+    let cluster = |ticks, blocks: &[Vec<u8>]| {
+        let mut children = element(0xe7, &[ticks]);
+        children.extend(blocks.iter().flatten().copied());
+        element(CLUSTER, &children)
+    };
+    let clusters = match kind {
+        2 => cluster(
+            0,
             &[
-                element(0xe7, &[0]),
                 element(0xa3, &[0x81, 0, 0, 0x82, 1, 1, b'a', b'b']),
                 element(
                     0xa0,
                     &[element(0xa1, &[0x81, 0, 40, 0, b'c']), uint(0x9b, 40)].concat(),
                 ),
-            ]
-            .concat(),
-        )
-    } else if kind == 3 {
-        [
-            element(
-                CLUSTER,
-                &[
-                    element(0xe7, &[0]),
-                    simple(0, b'a'),
-                    element(0xa3, &[0x83, 0, 0, 0x80, b's']),
-                ]
-                .concat(),
+            ],
+        ),
+        3 => [
+            cluster(
+                0,
+                &[simple(0, b'a'), element(0xa3, &[0x83, 0, 0, 0x80, b's'])],
             ),
-            element(CLUSTER, &[element(0xe7, &[40]), simple(0, b'b')].concat()),
-            element(CLUSTER, &[element(0xe7, &[80]), simple(0, b'c')].concat()),
+            cluster(40, &[simple(0, b'b')]),
+            cluster(80, &[simple(0, b'c')]),
         ]
-        .concat()
-    } else {
-        element(
-            CLUSTER,
-            &[element(0xe7, &[0]), simple(0, b'a'), simple(40, b'b')].concat(),
-        )
+        .concat(),
+        _ => cluster(0, &[simple(0, b'a'), simple(40, b'b')]),
     };
     let tags = element(
         crate::metadata::TAGS,
@@ -104,14 +97,14 @@ fn fixture(kind: u8) -> Vec<u8> {
         )
     };
     let placeholder = head(0);
-    let head = head((prefix.len() + placeholder.len() + cluster.len()) as u64);
+    let head = head((prefix.len() + placeholder.len() + clusters.len()) as u64);
     assert_eq!(head.len(), placeholder.len());
     let tail = if kind == 1 {
         [tracks, tags].concat()
     } else {
         tags
     };
-    mkv(&[prefix, head, cluster, tail].concat())
+    mkv(&[prefix, head, clusters, tail].concat())
 }
 fn make(kind: u8) -> (Budget, usize, Bytes, Reader) {
     let pool = Budget::new(256 * 1024).unwrap();
@@ -131,15 +124,7 @@ fn supply(reader: &mut Reader, request: InputRequest, bytes: &Bytes) {
     } else {
         let end = at + request.maximum.min(17).min(bytes.len() - at);
         reader
-            .provide(
-                &InputWindow::new(
-                    request.source,
-                    request.token,
-                    request.offset,
-                    bytes.slice(at..end).unwrap(),
-                )
-                .unwrap(),
-            )
+            .provide(&test_kit::window(request, bytes.slice(at..end).unwrap()))
             .unwrap();
     }
 }
@@ -305,63 +290,46 @@ fn demux_slot_reentrant_seek_and_recovery_traces() {
         }
     }
 }
-// Test-only adapter from step_demux_projected to the slot-filling call shape.
-trait WideBaselineSlot {
-    fn step_demux_projected_into<D: PacketProjection>(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-        stop: Option<u64>,
-        scan_prefix: bool,
-        ready: &mut Option<D::Event>,
-    ) -> ReaderStep<()>;
-}
-impl WideBaselineSlot for Reader {
-    fn step_demux_projected_into<D: PacketProjection>(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-        stop: Option<u64>,
-        scan_prefix: bool,
-        ready: &mut Option<D::Event>,
-    ) -> ReaderStep<()> {
-        match self
+fn step_slot(
+    reader: &mut Reader,
+    source_order: bool,
+    work: &mut WorkBudget,
+    cancel: &AtomicBool,
+    ready: &mut Option<Event>,
+) -> ReaderStep<()> {
+    let step = if source_order {
+        reader
             .stream
-            .step_demux_projected::<D>(work, cancel, stop, scan_prefix)?
-        {
-            Step::Ready(event) => {
-                *ready = Some(event);
-                Ok(Step::Ready(()))
-            }
-            Step::NeedInput(request) => Ok(Step::NeedInput(request)),
-            Step::Yield => Ok(Step::Yield),
-            Step::Backpressure(pressure) => Ok(Step::Backpressure(pressure)),
-            Step::End(location) => Ok(Step::End(location)),
+            .step_demux_projected::<TypedProjection>(work, cancel, None, false)?
+    } else {
+        reader.step(work, cancel)?
+    };
+    match step {
+        Step::Ready(event) => {
+            *ready = Some(event);
+            Ok(Step::Ready(()))
         }
+        Step::NeedInput(request) => Ok(Step::NeedInput(request)),
+        Step::Yield => Ok(Step::Yield),
+        Step::Backpressure(pressure) => Ok(Step::Backpressure(pressure)),
+        Step::End(location) => Ok(Step::End(location)),
     }
 }
 #[test]
 fn demux_slot_pending_transport_cancel_and_eof_owners_are_empty() {
-    for baseline in [true, false] {
+    for source_order in [true, false] {
         let (pool, base, bytes, mut reader) = make(0);
         let call = |reader: &mut Reader, work: &mut WorkBudget, cancel: &AtomicBool| {
             let mut ready = None;
-            let progress = if baseline {
-                WideBaselineSlot::step_demux_projected_into::<TypedProjection>(
-                    reader, work, cancel, None, false, &mut ready,
-                )
-            } else {
-                reader.step_demux_projected_into::<TypedProjection>(
-                    work, cancel, None, false, &mut ready,
-                )
-            };
+            let progress = step_slot(reader, source_order, work, cancel, &mut ready);
             assert!(ready.is_none(), "pending/error may not publish an owner");
             progress
         };
         let mut zero = WorkBudget::new(0);
         let first = call(&mut reader, &mut zero, &AtomicBool::new(false)).unwrap();
+        let maximum = if source_order { 1 } else { bytes.len() };
         assert!(
-            matches!(first,Step::NeedInput(request) if request.offset==0 && request.maximum==1)
+            matches!(first, Step::NeedInput(request) if request.offset == 0 && request.maximum == maximum)
         );
         assert_eq!(zero.spent(), 0);
         let stale = reader.request();
@@ -424,31 +392,20 @@ fn demux_slot_blocking_packet_and_receipt_boundaries_remain_complete() {
 
 #[test]
 fn demux_slot_real_full_pool_rejection_publishes_no_owner() {
-    for baseline in [true, false] {
+    for source_order in [true, false] {
         let (pool, base, bytes, mut reader) = make(0);
         let blocker = pool.reserve(pool.available()).unwrap();
         let mut blocked = false;
         for _ in 0..10000 {
             let mut ready = None;
             let mut work = WorkBudget::new(1);
-            let status = if baseline {
-                WideBaselineSlot::step_demux_projected_into::<TypedProjection>(
-                    &mut reader,
-                    &mut work,
-                    &AtomicBool::new(false),
-                    None,
-                    false,
-                    &mut ready,
-                )
-            } else {
-                reader.step_demux_projected_into::<TypedProjection>(
-                    &mut work,
-                    &AtomicBool::new(false),
-                    None,
-                    false,
-                    &mut ready,
-                )
-            };
+            let status = step_slot(
+                &mut reader,
+                source_order,
+                &mut work,
+                &AtomicBool::new(false),
+                &mut ready,
+            );
             match status {
                 Ok(Step::Ready(())) => {
                     assert!(ready.take().is_some());
