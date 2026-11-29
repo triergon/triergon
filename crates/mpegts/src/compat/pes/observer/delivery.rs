@@ -178,7 +178,7 @@ impl CompactDemuxObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<CompactDemuxPacket>> {
-        self.state.poll_payload_bound(work, cancel, input, true)
+        self.state.poll_payload_bound(work, cancel, input)
     }
 }
 
@@ -194,7 +194,7 @@ impl FeedObserver {
     ) -> Result<AssemblyStep<FeedPacket>> {
         if self.state.groups_payload_runs() {
             self.state
-                .poll_payload_bound(work, cancel, input, true)
+                .poll_payload_bound(work, cancel, input)
                 .map(|step| step.map(FeedPacket::Compact))
         } else {
             self.state

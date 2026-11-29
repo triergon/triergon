@@ -440,27 +440,25 @@ impl PayloadFeed {
 }
 
 #[test]
-fn mixed_payload_polling_rejects_before_work_or_state_changes() {
+fn feed_payload_modes_yield_without_work_or_state_changes() {
     let wire = [carrier(14, true), carrier(15, false), carrier(0, false)].concat();
     let cancel = AtomicBool::new(false);
     for compact in [false, true] {
         let mut feed = PayloadFeed::with_compact_payloads(&wire, compact);
         let before = format!("{:?}", feed.observer);
         let used = feed.input.budget().used();
-        let mut work = WorkBudget::new(1000);
+        let mut work = WorkBudget::new(0);
         for bound in [false, true] {
             let input = bound.then_some(&feed.input);
-            let error = feed
-                .observer
-                .state
-                .poll_payload_bound(&mut work, &cancel, input, !compact)
-                .unwrap_err();
-            assert_eq!(error, Error::Invalid("PES payload polling representation"));
-            assert_eq!(work.remaining(), 1000);
+            assert!(matches!(
+                feed.observer.poll(input, &mut work, &cancel).unwrap(),
+                AssemblyStep::Yield
+            ));
+            assert_eq!(work.spent(), 0);
             assert_eq!(feed.input.budget().used(), used);
             assert_eq!(format!("{:?}", feed.observer), before);
         }
-        assert!(feed.try_run(&mut work, &cancel).unwrap());
+        assert!(feed.try_run(&mut WorkBudget::new(1000), &cancel).unwrap());
         if compact {
             assert_eq!(feed.finish_compact().spans.len(), 3);
         } else {

@@ -675,7 +675,7 @@ impl DemuxObserver {
         cancel: &AtomicBool,
         input: Option<&triergon_core::InputCursor>,
     ) -> Result<AssemblyStep<DemuxPacket>> {
-        let output = self.poll_payload_bound(work, cancel, input, false)?;
+        let output = self.poll_payload_bound(work, cancel, input)?;
         Ok(match output {
             AssemblyStep::Output(packet) => AssemblyStep::Output(packet.into_owned()?),
             AssemblyStep::NeedPayload => AssemblyStep::NeedPayload,
@@ -718,17 +718,12 @@ impl DemuxObserver {
         Ok(())
     }
 
-    pub(crate) fn poll_payload_bound(
+    fn poll_payload_bound(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
         input: Option<&triergon_core::InputCursor>,
-        compact: bool,
     ) -> Result<AssemblyStep<CompactDemuxPacket>> {
-        // Transparent delivery types add 1,151,005 instructions to 44.1 kHz continuous reads.
-        if compact != (self.payload_format == PayloadFormat::Compact) {
-            return Err(Error::Invalid("PES payload polling representation"));
-        }
         self.validate_input(input)?;
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
@@ -958,7 +953,6 @@ mod tests {
                             &mut WorkBudget::new(0),
                             &AtomicBool::new(true),
                             None,
-                            compact,
                         ),
                         Err(Error::Cancelled)
                     ));
@@ -976,7 +970,6 @@ mod tests {
                                 &mut WorkBudget::new(0),
                                 &AtomicBool::new(false),
                                 None,
-                                compact,
                             )
                             .unwrap(),
                         AssemblyStep::Yield
@@ -988,7 +981,6 @@ mod tests {
                                 &mut WorkBudget::new(quantum),
                                 &AtomicBool::new(false),
                                 None,
-                                compact,
                             )
                             .unwrap()
                         {
