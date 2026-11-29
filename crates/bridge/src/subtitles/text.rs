@@ -485,9 +485,8 @@ impl TextBridge {
         Ok(())
     }
     /// Extracts within `work`. A packet whose bytes break the format or exceed a limit
-    /// is [`TextStep::Refused`]; running out of memory or being cancelled keeps it
-    /// pending, and a feature the bridge does not read ([`Error::Unsupported`]) ends
-    /// the track.
+    /// is [`TextStep::Refused`]. Memory pressure or cancellation keeps it pending.
+    /// A feature the bridge cannot read returns [`Error::Unsupported`].
     pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<TextStep> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
