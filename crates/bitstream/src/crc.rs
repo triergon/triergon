@@ -26,30 +26,31 @@ const fn msb_table(width: u32, polynomial: u32) -> [u32; 256] {
     table
 }
 
-/// Slicing-by-4 tables: entry `k` of a table holds the contribution of a byte followed by
-/// `k` zero bytes.
-const fn a52_tables() -> [[u16; 256]; 4] {
-    let wide = msb_table(16, 0x8005);
-    let mut tables = [[0; 256]; 4];
-    let mut byte = 0;
-    while byte < 256 {
-        tables[0][byte] = wide[byte] as u16;
-        byte += 1;
-    }
-    let mut k = 1;
-    while k < 4 {
+// Entry k is the contribution of a byte followed by k zero bytes.
+macro_rules! sliced_msb_tables {
+    ($register:ty, $width:expr, $polynomial:expr, $slices:expr) => {{
+        let plain = msb_table($width, $polynomial);
+        let mut tables = [[0; 256]; $slices];
         let mut byte = 0;
         while byte < 256 {
-            let previous = tables[k - 1][byte];
-            tables[k][byte] = (previous << 8) ^ tables[0][(previous >> 8) as usize];
+            tables[0][byte] = plain[byte] as $register;
             byte += 1;
         }
-        k += 1;
-    }
-    tables
+        let mut k = 1;
+        while k < $slices {
+            let mut byte = 0;
+            while byte < 256 {
+                let previous = tables[k - 1][byte];
+                tables[k][byte] = (previous << 8) ^ tables[0][(previous >> ($width - 8)) as usize];
+                byte += 1;
+            }
+            k += 1;
+        }
+        tables
+    }};
 }
 
-static A52: [[u16; 256]; 4] = a52_tables();
+static A52: [[u16; 256]; 4] = sliced_msb_tables!(u16, 16, 0x8005, 4);
 
 static CRC8: [u8; 256] = {
     let wide = msb_table(8, 0x07);
@@ -160,23 +161,7 @@ pub fn crc16_ccitt(mut crc: u16, bytes: &[u8]) -> u16 {
     crc
 }
 
-/// Slicing-by-8 tables: entry `k` holds the contribution of a byte followed by `k` zero
-/// bytes; entry 0 is the plain byte table.
-static MPEG: [[u32; 256]; 8] = {
-    let mut tables = [[0; 256]; 8];
-    tables[0] = msb_table(32, 0x04c1_1db7);
-    let mut k = 1;
-    while k < 8 {
-        let mut byte = 0;
-        while byte < 256 {
-            let previous = tables[k - 1][byte];
-            tables[k][byte] = (previous << 8) ^ tables[0][(previous >> 24) as usize];
-            byte += 1;
-        }
-        k += 1;
-    }
-    tables
-};
+static MPEG: [[u32; 256]; 8] = sliced_msb_tables!(u32, 32, 0x04c1_1db7, 8);
 
 /// The MPEG-2 section checksum (ITU-T H.222.0 Annex A): MSB first, register preset to all
 /// ones, no final inversion. A section with its CRC leaves a zero remainder.
