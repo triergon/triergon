@@ -107,7 +107,9 @@ ends before it starts lasts until the next, and one whose start, duration and te
 the cue before it is dropped. `Reader::new` reads out-of-range time fields as FFmpeg on
 32-bit ARMv7 does, on every platform;
 `Reader::with_timestamp_field_width(TimestampFieldWidth::Bits64)` reads them as on
-AArch64 Linux. A UTF-16 SubRip document is converted as FFmpeg converts it. A document in
+AArch64 Linux. A UTF-16 SubRip document is converted as FFmpeg converts it.
+After a pool refusal during conversion, release storage and poll again.
+A document in
 another charset is FFmpeg's `sub_charenc` case: each cue's text converts on its own with
 `charset::CharsetJob` and the receiver repertoire, so a cue the charset refuses has no
 text and the others keep theirs. If the pool refuses a WebVTT cue entry, release

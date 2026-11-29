@@ -83,32 +83,55 @@ impl Decoder {
                     0x10000 + ((u32::from(high) - 0xd800) << 10) + (u32::from(unit) - 0xdc00)
                 }
                 (Some(_), _) | (None, 0xdc00..=0xdfff) => {
-                    self.push('\0')?;
+                    if let Err(error) = self.push('\0') {
+                        return Err(self.restore(source, error));
+                    }
+                    self.at = source.len();
                     break;
                 }
                 (None, _) => u32::from(unit),
             };
             let scalar = char::from_u32(scalar).ok_or(Error::Invalid("UTF-16 scalar"))?;
-            self.push(scalar)?;
+            if let Err(error) = self.push(scalar) {
+                return Err(self.restore(source, error));
+            }
         }
         let empty = BudgetVec::new(self.output.budget());
-        let output = std::mem::replace(&mut self.output, empty);
-        output.freeze().map(Some).map_err(|error| error.error)
+        match std::mem::replace(&mut self.output, empty).freeze() {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(refused) => {
+                self.output = refused.value;
+                Err(refused.error)
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn restore(&mut self, source: &[u8], error: Error) -> Error {
+        self.at -= 2;
+        let prior = [source[self.at - 2], source[self.at - 1]];
+        let unit = if self.little_endian {
+            u16::from_le_bytes(prior)
+        } else {
+            u16::from_be_bytes(prior)
+        };
+        self.high = (0xd800..=0xdbff).contains(&unit).then_some(unit);
+        error
     }
 
     fn push(&mut self, scalar: char) -> Result<()> {
         let mut buffer = [0; 4];
         let mut encoded = scalar.encode_utf8(&mut buffer).as_bytes();
         let line_break = matches!(scalar, '\r' | '\n');
-        if std::mem::take(&mut self.peeked) {
-            // An LF completes the line end the CR or LF before it started.
-            if scalar != '\n' {
-                encoded = &encoded[..1];
-                self.peeked = line_break;
-            }
+        let peeked = if self.peeked && scalar == '\n' {
+            false
         } else {
-            self.peeked = line_break;
-        }
+            if self.peeked {
+                encoded = &encoded[..1];
+            }
+            line_break
+        };
         let length = self.output.len() + encoded.len();
         if length > self.maximum {
             return Err(Error::Limit {
@@ -118,12 +141,21 @@ impl Decoder {
         }
         #[cfg(feature = "reference-trace")]
         if scalar == '\n' {
+            self.output.try_reserve(encoded.len())?;
             self.line_ends
                 .try_push((length, self.at))
                 .map_err(|error| error.error)?;
         }
-        self.output.try_reserve(encoded.len())?;
-        self.output.try_extend_from_slice(encoded)
+        if let [byte] = encoded {
+            self.output
+                .try_push(*byte)
+                .map_err(|refused| refused.error)?;
+        } else {
+            self.output.try_reserve(encoded.len())?;
+            self.output.try_extend_from_slice(encoded)?;
+        }
+        self.peeked = peeked;
+        Ok(())
     }
 
     /// [`Reader::line_ends`](super::Reader::line_ends), once converted.

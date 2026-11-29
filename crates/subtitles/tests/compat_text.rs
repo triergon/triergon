@@ -319,6 +319,48 @@ fn reader_limits_cancellation_and_zero_work() {
 }
 
 #[test]
+fn utf16_subrip_retries_conversion_work_after_pool_refusal() {
+    let text = "11:00:01,000 --> 11:00:02,000\nSub";
+    for converted in [0, text.len() - 1] {
+        let pool = Budget::new(1 << 20).unwrap();
+        let raw: Vec<u8> = [0xff, 0xfe]
+            .into_iter()
+            .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let raw = Bytes::copy_from_slice(&pool, &raw).unwrap();
+        let mut reader = document::Reader::new(
+            &pool,
+            raw,
+            document::Syntax::SubRip,
+            document::Limits::default(),
+        )
+        .unwrap();
+        let cancel = AtomicBool::new(false);
+        assert!(matches!(
+            reader.poll(&mut WorkBudget::new(converted as u64), &cancel),
+            Ok(document::Status::Yield)
+        ));
+        let hold = pool.reserve(pool.available()).unwrap();
+        assert!(matches!(
+            reader.poll(&mut WorkBudget::new(1), &cancel),
+            Err(Error::Backpressure { .. })
+        ));
+        drop(hold);
+        let mut work = WorkBudget::new(256);
+        let document::Status::Ready(cue) = reader.poll(&mut work, &cancel).unwrap() else {
+            panic!("missing cue after conversion retry at {converted}");
+        };
+        assert_eq!(cue.start_ms, 39_601_000, "conversion retry at {converted}");
+        assert_eq!(cue.duration_ms, 1000);
+        assert_eq!(cue.text.as_ref(), b"Sub");
+        assert!(matches!(
+            reader.poll(&mut work, &cancel),
+            Ok(document::Status::End)
+        ));
+    }
+}
+
+#[test]
 fn webvtt_retries_a_cue_when_its_entry_cannot_be_allocated() {
     let pool = Budget::new(1 << 20).unwrap();
     let source = b"WEBVTT\n\n00:01.000 --> 00:02.000\nA\n\n00:02.000 --> 00:03.000\nB";
