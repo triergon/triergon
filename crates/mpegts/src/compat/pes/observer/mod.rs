@@ -280,25 +280,20 @@ impl DemuxPacket {
 /// ([`CompactPayload`]); it reports the same header, spans and carrier facts.
 pub type CompactDemuxPacket = DemuxPacket<CompactPayload>;
 
-impl CompactDemuxPacket {
-    fn into_owned(self) -> Result<DemuxPacket> {
-        Ok(DemuxPacket {
-            program: self.program,
-            pid: self.pid,
-            source_origin: self.source_origin,
-            source_epochs: self.source_epochs,
-            position: self.position,
-            flags: self.flags,
-            duration90_raw: self.duration90_raw,
-            stream_id: self.stream_id,
-            boundary: self.boundary,
-            payload_kind: self.payload_kind,
-            source_header: self.source_header,
-            header_source_ranges: self.header_source_ranges,
-            time_header_applies: self.time_header_applies,
-            payload_len: self.payload_len,
-            spans: self.spans.into_owned_spans()?,
-        })
+trait PublishedPayload {
+    fn from_spans(spans: BudgetVec<DemuxSpan>, logical: usize, grouped: bool) -> Self;
+}
+
+impl PublishedPayload for BudgetVec<DemuxSpan> {
+    fn from_spans(spans: BudgetVec<DemuxSpan>, logical: usize, grouped: bool) -> Self {
+        debug_assert!(!grouped && spans.len() == logical);
+        spans
+    }
+}
+
+impl PublishedPayload for CompactPayload {
+    fn from_spans(spans: BudgetVec<DemuxSpan>, logical: usize, grouped: bool) -> Self {
+        Self::new(spans, logical, grouped)
     }
 }
 
@@ -678,13 +673,7 @@ impl DemuxObserver {
         cancel: &AtomicBool,
         input: Option<&triergon_core::InputCursor>,
     ) -> Result<AssemblyStep<DemuxPacket>> {
-        let output = self.poll_payload_bound(work, cancel, input)?;
-        Ok(match output {
-            AssemblyStep::Output(packet) => AssemblyStep::Output(packet.into_owned()?),
-            AssemblyStep::NeedPayload => AssemblyStep::NeedPayload,
-            AssemblyStep::Yield => AssemblyStep::Yield,
-            AssemblyStep::Finished => AssemblyStep::Finished,
-        })
+        self.poll_payload_bound(work, cancel, input)
     }
 
     /// Hands back the span list of a packet this observer emitted once its
@@ -721,12 +710,12 @@ impl DemuxObserver {
         Ok(())
     }
 
-    fn poll_payload_bound(
+    fn poll_payload_bound<P: PublishedPayload>(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
         input: Option<&triergon_core::InputCursor>,
-    ) -> Result<AssemblyStep<CompactDemuxPacket>> {
+    ) -> Result<AssemblyStep<DemuxPacket<P>>> {
         self.validate_input(input)?;
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
@@ -741,11 +730,11 @@ impl DemuxObserver {
         result
     }
 
-    fn poll_inner(
+    fn poll_inner<P: PublishedPayload>(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<CompactDemuxPacket>> {
+    ) -> Result<AssemblyStep<DemuxPacket<P>>> {
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
@@ -952,7 +941,7 @@ mod tests {
                     let original = packet.source.clone();
                     observer.push(packet, context).unwrap();
                     assert!(matches!(
-                        observer.poll_payload_bound(
+                        observer.poll_payload_bound::<CompactPayload>(
                             &mut WorkBudget::new(0),
                             &AtomicBool::new(true),
                             None,
@@ -969,7 +958,7 @@ mod tests {
                     );
                     assert!(matches!(
                         observer
-                            .poll_payload_bound(
+                            .poll_payload_bound::<CompactPayload>(
                                 &mut WorkBudget::new(0),
                                 &AtomicBool::new(false),
                                 None,
@@ -980,7 +969,7 @@ mod tests {
                     let mut output = None;
                     for _ in 0..4096 {
                         match observer
-                            .poll_payload_bound(
+                            .poll_payload_bound::<CompactPayload>(
                                 &mut WorkBudget::new(quantum),
                                 &AtomicBool::new(false),
                                 None,

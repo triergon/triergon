@@ -159,14 +159,6 @@ impl CompactPayload {
             grouped: self.grouped,
         }
     }
-    pub(super) fn into_owned_spans(self) -> triergon_core::Result<BudgetVec<DemuxSpan>> {
-        if self.grouped || self.records.len() != self.logical {
-            return Err(triergon_core::Error::Invalid(
-                "PES payload polling representation",
-            ));
-        }
-        Ok(self.records)
-    }
 }
 
 /// The spans of a [`CompactPayload`] in order, each with its source and carrier ranges and

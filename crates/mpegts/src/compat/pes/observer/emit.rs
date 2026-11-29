@@ -1,7 +1,7 @@
 //! Storage growth, packet scheduling and emission.
 use super::{
-    Arena, CompactDemuxPacket, CompactPayload, DemuxBoundary, DemuxObserver, DemuxPayloadKind,
-    DemuxSpan, Emission, Growth, PES_CORRUPT,
+    Arena, DemuxBoundary, DemuxObserver, DemuxPacket, DemuxPayloadKind, DemuxSpan, Emission,
+    Growth, PES_CORRUPT, PublishedPayload,
 };
 use crate::pes::HEADER_MAX;
 use crate::{AssemblyStep, SourceRange};
@@ -192,12 +192,12 @@ impl DemuxObserver {
         Ok(())
     }
 
-    pub(super) fn poll_emit(
+    pub(super) fn poll_emit<P: PublishedPayload>(
         &mut self,
         emission: Emission,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<CompactDemuxPacket>> {
+    ) -> Result<AssemblyStep<DemuxPacket<P>>> {
         while self.output_header.len() < self.header_ranges.len() {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
@@ -226,7 +226,7 @@ impl DemuxObserver {
         }
         .ok_or(Error::Internal("PES emission is missing its source header"))?;
         let span_count = self.span_count();
-        let packet = CompactDemuxPacket {
+        let packet = DemuxPacket {
             program: self.scope.program,
             pid: self.scope.pid,
             source_origin: origin,
@@ -241,7 +241,7 @@ impl DemuxObserver {
             header_source_ranges: self.output_header.take(),
             time_header_applies: self.time_header_applies,
             payload_len: self.payload_len(),
-            spans: CompactPayload::new(self.spans.take(), span_count, self.groups_payload_runs()),
+            spans: P::from_spans(self.spans.take(), span_count, self.groups_payload_runs()),
         };
         self.reset_payload_extent();
         self.corrupt = false;
