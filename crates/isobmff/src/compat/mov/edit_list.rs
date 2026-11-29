@@ -96,6 +96,7 @@ pub struct EditCursor<'a> {
     phase: Phase,
     scan: SampleCursor<'a>,
     duration_scan: DecodeDeltas<'a>,
+    skipped_delta_pending: bool,
     staging: Option<EditOccurrence>,
     after_emit: Phase,
     next_edit: u32,
@@ -186,6 +187,7 @@ impl<'a> EditCursor<'a> {
             phase: Phase::Advance,
             scan: table.cursor(),
             duration_scan: DecodeDeltas::new(table),
+            skipped_delta_pending: false,
             staging: None,
             after_emit: Phase::Emit,
             next_edit: 0,
@@ -398,8 +400,8 @@ impl<'a> EditCursor<'a> {
     /// them. The next occurrence the cursor makes ready is then `ordinal`'s.
     ///
     /// Charges two work units per sample from the edit's first emitted sample,
-    /// one per sample before it, and returns `false` when fewer than two are
-    /// left; a later call continues. Fails, and keeps failing, where the cursor
+    /// one per sample before it. Returns `false` when the grant is exhausted;
+    /// a later call continues. Fails, and keeps failing, where the cursor
     /// is not so prepared, where `ordinal` precedes the edit's first emitted
     /// sample, where a skipped sample is a sync sample that reaches the edit's
     /// end, where the track has composition offsets or a dependency table, where
@@ -427,12 +429,13 @@ impl<'a> EditCursor<'a> {
         let ticks = self
             .active_ticks
             .ok_or(Error::Invalid("edit skip needs tick clocks"))?;
+        if self.skipped_delta_pending && !self.poll_skipped_delta(work)? {
+            return Ok(false);
+        }
         while self.scan.ordinal() + 1 < ordinal {
-            // A sample's scan and its decode delta; or, before the first, its scan.
-            if work.remaining() < 2 {
+            if !work.try_charge(1) {
                 return Ok(false);
             }
-            work.take(1);
             let sample = self.scan.skip()?;
             self.count_read()?;
             if sample.ordinal < self.first {
@@ -453,11 +456,23 @@ impl<'a> EditCursor<'a> {
                 return Err(Error::Invalid("edit skip target past its edit"));
             }
             self.count_occurrence()?;
-            if let Next::Item(_) = self.duration_scan.poll(work)? {
-                self.count_read()?;
+            if !self.poll_skipped_delta(work)? {
+                return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    fn poll_skipped_delta(&mut self, work: &mut WorkBudget) -> Result<bool> {
+        self.skipped_delta_pending = match self.duration_scan.poll(work)? {
+            Next::Yield => true,
+            Next::Item(_) => {
+                self.count_read()?;
+                false
+            }
+            Next::End => false,
+        };
+        Ok(!self.skipped_delta_pending)
     }
 
     fn poll_inner<const PREPARE: bool>(&mut self, work: &mut WorkBudget) -> Result<CursorStatus> {

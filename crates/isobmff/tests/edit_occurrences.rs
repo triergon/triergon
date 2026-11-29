@@ -246,6 +246,52 @@ fn ready_occurrence_waits_for_the_caller_without_advancing_or_spending_work() {
 }
 
 #[test]
+fn a_plain_edited_seek_advances_with_one_unit_grants() {
+    use triergon_isobmff::{
+        BuildStatus,
+        compat::mov::seek::{SeekJob, SeekLimits},
+    };
+
+    let file = PROBES[1].input;
+    let (table, edits, media_base, movie_base) = source(file);
+    let pool = Budget::new(65536).unwrap();
+    let extent = common::roots(&pool, file)
+        .unwrap()
+        .iter()
+        .find(|root| root.header().kind == *b"mdat")
+        .unwrap()
+        .header()
+        .payload_range()
+        .unwrap();
+    let track = DemuxTrack {
+        track_id: 1,
+        table: &table,
+        fragments: &[],
+        media_base,
+        edits: Some((&edits, movie_base)),
+    };
+    let mut seek = SeekJob::new_complete_source(
+        &pool,
+        track,
+        std::slice::from_ref(&extent),
+        3000,
+        SeekLimits::default(),
+    )
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    assert!(
+        (0..512).any(|_| {
+            seek.poll(&mut WorkBudget::new(1), &cancel).unwrap() == BuildStatus::Ready
+        }),
+        "one-unit edited seek did not finish"
+    );
+    let plan = seek.finish().unwrap();
+    let selected = &plan.landing().selected;
+    assert_eq!((selected.ordinal, selected.timestamp), (3, 3000));
+    assert_eq!(selected.occurrence.source.ordinal, 4);
+}
+
+#[test]
 fn rewinding_checked_edits_reuses_the_reserved_cursor() {
     let probe = &PROBES[1];
     let (table, edits, media_base, movie_base) = source(probe.input);

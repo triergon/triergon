@@ -363,6 +363,7 @@ metadata. `DemuxMovie::into_source` releases those plans and returns the movie.
   media range before publishing a plan.
   `SeekLanding::scanned_entries` reports the index entries accounted for by the
   seek. The global seek applies its entry limit across the selected tracks.
+  A plain edited seek advances with one work unit per poll.
   For an unedited regular track admitted by `SeekJob`, the sample-size,
   sample-to-chunk and chunk-offset tables establish the selected sample's byte
   range independently of damage in other chunks (ISO/IEC 14496-12:2015
