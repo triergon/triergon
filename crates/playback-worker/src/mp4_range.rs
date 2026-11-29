@@ -16,7 +16,10 @@ use triergon_isobmff::{
             EncodedEditContext as EditContext, EncodedEditJob as EditJob,
             EncodedEditLimits as EditLimits, EncodedEditPlan,
         },
-        encoded::{EncodedSelection as DescriptionSelection, EncodedStreamJob as ConfigurationJob},
+        encoded::{
+            EncodedSelection as DescriptionSelection, EncodedStream,
+            EncodedStreamJob as ConfigurationJob,
+        },
         seek::SeekLimits,
     },
     config::{AacConfigurationJob, ConfigurationLimits, ObjectTypeScan},
@@ -74,6 +77,28 @@ impl Work<()> {
     }
 }
 
+fn read_configuration(
+    track: &MovieTrack,
+    input: &mut InputCursor,
+    major_brand: Option<[u8; 4]>,
+    description: u32,
+    grant: u64,
+    cancel: &AtomicBool,
+) -> Result<EncodedStream> {
+    let mut config = ConfigurationJob::new_range_playback(
+        track.header(),
+        track.table(),
+        input,
+        DescriptionSelection {
+            major_brand,
+            description,
+            limits: ConfigurationLimits::default(),
+        },
+    )?;
+    while config.poll(input, &mut WorkBudget::new(grant), cancel)? != CursorStatus::Ready {}
+    Ok(config.take(input, cancel)?)
+}
+
 pub(crate) fn prepare_edit(
     movie: &Movie,
     track: &MovieTrack,
@@ -89,18 +114,14 @@ pub(crate) fn prepare_edit(
         return Err("encoded edit requires one sample description".into());
     };
     let header = track.header();
-    let mut config = ConfigurationJob::new_range_playback(
-        header,
-        table,
+    let configs = [read_configuration(
+        track,
         input,
-        DescriptionSelection {
-            major_brand: movie.major_brand(),
-            description: description.index,
-            limits: ConfigurationLimits::default(),
-        },
-    )?;
-    while config.poll(input, &mut WorkBudget::new(grant), cancel)? != CursorStatus::Ready {}
-    let configs = [config.take(input, cancel)?];
+        movie.major_brand(),
+        description.index,
+        grant,
+        cancel,
+    )?];
     let mut job = EditJob::new_range_playback(
         EditContext {
             table,
@@ -242,18 +263,14 @@ fn prepare_tracks(
             }
             None
         } else if edits.is_some() || codec.is_some() {
-            let mut config = ConfigurationJob::new_range_playback(
-                header,
-                table,
+            let config = read_configuration(
+                track,
                 input,
-                DescriptionSelection {
-                    major_brand,
-                    description: descriptions[0].index,
-                    limits: ConfigurationLimits::default(),
-                },
+                major_brand,
+                descriptions[0].index,
+                WORK,
+                cancel,
             )?;
-            while config.poll(input, &mut work(), cancel)? != CursorStatus::Ready {}
-            let config = config.take(input, cancel)?;
             if let Some(codec) = codec {
                 let tag = config.source_description().format;
                 let stream = config.demux();
