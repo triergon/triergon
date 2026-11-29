@@ -4,10 +4,10 @@
 
 use super::Pause;
 use super::syllabic::{
-    self, ANY, DottedCircle, Expr, Machine, for_each_syllable, indic_category as category,
-    indic_position as position, indic_set_position as set_position, syllable_type,
+    self, ANY, Expr, Machine, Syllable, SyllableStep as Step, indic_category as category,
+    indic_position as position, indic_set_position as set_position,
 };
-use crate::buffer::{Buffer, Info, ShaperProps};
+use crate::buffer::{Buffer, Info};
 use crate::metrics::Scaled;
 use crate::plan::{Builder, FeatureFlags};
 use crate::unicode::{IndicCategory as Cat, IndicPosition as Pos};
@@ -19,15 +19,6 @@ use triergon_core::Result;
 const BASIC_FEATURES: [&[u8; 4]; 4] = [b"rphf", b"pref", b"blwf", b"pstf"];
 /// The presentation features, applied together after syllables are done.
 const OTHER_FEATURES: [&[u8; 4]; 4] = [b"pres", b"abvs", b"blws", b"psts"];
-
-/// The steps this shaper takes between lookup stages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Step {
-    /// Finds the syllables.
-    SetupSyllables,
-    /// Puts each syllable in visual order.
-    Reorder,
-}
 
 pub(super) fn collect_features(b: &mut Builder<'_>) {
     let per_syllable = FeatureFlags {
@@ -55,14 +46,6 @@ pub(super) fn collect_features(b: &mut Builder<'_>) {
     for tag in OTHER_FEATURES {
         b.add_feature(tag, manual_zwj, 1);
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-enum Syllable {
-    Consonant,
-    Broken,
-    NonMyanmar,
 }
 
 /// The syllable grammar of the OpenType Myanmar specification, as HarfBuzz
@@ -151,10 +134,10 @@ static MACHINE: Machine = Machine::new(&[
     (grammar::CONSONANT, Syllable::Consonant as u8),
     (
         Expr::Alt(&[grammar::JOINER, grammar::SMPST]),
-        Syllable::NonMyanmar as u8,
+        Syllable::Other as u8,
     ),
     (grammar::BROKEN, Syllable::Broken as u8),
-    (ANY, Syllable::NonMyanmar as u8),
+    (ANY, Syllable::Other as u8),
 ]);
 
 fn is_consonant(info: &Info) -> bool {
@@ -168,21 +151,7 @@ fn is_consonant(info: &Info) -> bool {
 pub(super) fn pause(step: Step, buffer: &mut Buffer, font: &Scaled<'_>) -> Result<bool> {
     match step {
         Step::SetupSyllables => syllabic::find_syllables(&MACHINE, buffer, |_, _| false)?,
-        Step::Reorder => {
-            let circle = DottedCircle {
-                broken: Syllable::Broken as u8,
-                shaper: ShaperProps::Indic(Cat::DottedCircle, Pos::Start),
-                after: None,
-            };
-            syllabic::insert_dotted_circles(buffer, font, circle)?;
-            for_each_syllable(buffer, |buffer, range| {
-                let kind = syllable_type(&buffer.infos()[range.start]);
-                if kind == Syllable::NonMyanmar as u8 {
-                    return Ok(());
-                }
-                reorder_syllable(buffer, range)
-            })?;
-        }
+        Step::Reorder => syllabic::reorder_syllables(buffer, font, reorder_syllable)?,
     }
     Ok(false)
 }
@@ -263,7 +232,7 @@ mod tests {
     use super::*;
 
     fn kinds(text: &[Cat]) -> Vec<(usize, Syllable)> {
-        let types = [Syllable::Consonant, Syllable::Broken, Syllable::NonMyanmar];
+        let types = [Syllable::Consonant, Syllable::Broken, Syllable::Other];
         super::super::testing::syllables(&MACHINE, text, |category| category as u8, &types)
     }
 
@@ -274,7 +243,7 @@ mod tests {
         assert_eq!(kinds(&[Ra, As, H, C, MR, VPre]), [(6, Syllable::Consonant)]);
         assert_eq!(
             kinds(&[Zwj, VPre]),
-            [(1, Syllable::NonMyanmar), (1, Syllable::Broken)]
+            [(1, Syllable::Other), (1, Syllable::Broken)]
         );
         assert_eq!(kinds(&[C, VPst, SM]), [(3, Syllable::Consonant)]);
     }

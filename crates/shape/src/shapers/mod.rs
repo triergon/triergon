@@ -50,8 +50,8 @@ pub(crate) enum Pause {
     Arabic(arabic::Step),
     Indic(indic::Step),
     Universal(universal::Step),
-    Khmer(khmer::Step),
-    Myanmar(myanmar::Step),
+    Khmer(syllabic::SyllableStep),
+    Myanmar(syllabic::SyllableStep),
 }
 
 /// When mark advances are zeroed, by their GDEF class.

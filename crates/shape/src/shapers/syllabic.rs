@@ -366,6 +366,42 @@ fn next_syllable(buffer: &Buffer, start: usize) -> Option<Range<usize>> {
     Some(start..end)
 }
 
+/// The Khmer and Myanmar pauses between lookup stages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SyllableStep {
+    SetupSyllables,
+    Reorder,
+}
+
+/// Syllable kinds common to the Khmer and Myanmar grammars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum Syllable {
+    Consonant,
+    Broken,
+    Other,
+}
+
+/// Inserts missing bases and reorders the recognised syllables.
+pub(super) fn reorder_syllables(
+    buffer: &mut Buffer,
+    font: &Scaled<'_>,
+    mut reorder: impl FnMut(&mut Buffer, Range<usize>) -> Result<()>,
+) -> Result<()> {
+    let circle = DottedCircle {
+        broken: Syllable::Broken as u8,
+        shaper: ShaperProps::Indic(Cat::DottedCircle, Pos::Start),
+        after: None,
+    };
+    insert_dotted_circles(buffer, font, circle)?;
+    for_each_syllable(buffer, |buffer, range| {
+        if syllable_type(&buffer.infos()[range.start]) != Syllable::Other as u8 {
+            reorder(buffer, range)?;
+        }
+        Ok(())
+    })
+}
+
 /// How a dotted circle is classified when it is inserted into a broken
 /// syllable.
 #[derive(Clone, Copy, Debug)]
