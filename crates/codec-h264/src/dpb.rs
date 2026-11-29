@@ -257,45 +257,22 @@ fn fields_from_frames(
     kind: Marking,
     out: &mut Vec<RefPic>,
 ) {
-    let has = |i: usize, par: Field| -> bool {
-        dpb[i].store().has_field(par) && dpb[i].mark(par.structure()) == kind
+    let fields = |parity: Field| {
+        frames.iter().copied().filter_map(move |i| {
+            let frame = &dpb[i];
+            (frame.store().has_field(parity) && frame.mark(parity.structure()) == kind)
+                .then(|| field_ref(dpb, i, parity))
+        })
     };
-    let mut same: Vec<usize> = frames
-        .iter()
-        .copied()
-        .filter(|&i| has(i, cur_par))
-        .collect();
-    let mut opp: Vec<usize> = frames
-        .iter()
-        .copied()
-        .filter(|&i| has(i, cur_par.opposite()))
-        .collect();
-    same.reverse();
-    opp.reverse();
-    let mut take_same = true;
-    loop {
-        if take_same {
-            if let Some(i) = same.pop() {
-                out.push(field_ref(dpb, i, cur_par));
-            } else if let Some(i) = opp.pop() {
-                out.push(field_ref(dpb, i, cur_par.opposite()));
-                while let Some(i) = opp.pop() {
-                    out.push(field_ref(dpb, i, cur_par.opposite()));
-                }
-                break;
-            } else {
-                break;
-            }
-        } else if let Some(i) = opp.pop() {
-            out.push(field_ref(dpb, i, cur_par.opposite()));
-        } else {
-            while let Some(i) = same.pop() {
-                out.push(field_ref(dpb, i, cur_par));
-            }
-            break;
-        }
-        take_same = !take_same;
+    let mut same = fields(cur_par);
+    let mut opposite = fields(cur_par.opposite());
+    for reference in same.by_ref() {
+        out.push(reference);
+        let Some(other) = opposite.next() else { break };
+        out.push(other);
     }
+    out.extend(same);
+    out.extend(opposite);
 }
 
 /// Initial reference picture lists (8.2.4.2) from the stored pictures `dpb`, in storage
