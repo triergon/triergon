@@ -39,7 +39,8 @@ impl Clock {
 }
 
 /// Bounds on what one decoder holds and does. Exceeding one fails the
-/// decoder with `Error::Limit` until [`Decoder::reset`], except where
+/// decoder with `Error::Limit` for bytes or `Error::Policy` for counts and
+/// work until [`Decoder::reset`], except where
 /// a field says otherwise.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -86,13 +87,13 @@ impl Default for Limits {
 impl Limits {
     /// The ceilings of the format's identifier spaces.
     fn validate(self) -> Result<()> {
-        for (requested, maximum) in [
-            (self.max_objects, 64),
-            (self.max_palettes, 8),
-            (self.max_references, 255),
+        for (requested, maximum, policy) in [
+            (self.max_objects, 64, "PGS object cache count"),
+            (self.max_palettes, 8, "PGS palette cache count"),
+            (self.max_references, 255, "PGS composition object count"),
         ] {
             if requested > maximum {
-                return Err(Error::Limit { requested, maximum });
+                return Err(Error::Policy(policy));
             }
         }
         Ok(())
@@ -432,7 +433,7 @@ impl Decoder {
     ///
     /// # Errors
     ///
-    /// `Error::Limit` when `limits` allows more than 64 objects, 8 palettes
+    /// `Error::Policy` when `limits` allows more than 64 objects, 8 palettes
     /// or 255 composition objects.
     pub fn new(pool: &Budget, options: Options, limits: Limits) -> Result<Self> {
         limits.validate()?;
@@ -528,7 +529,7 @@ impl Decoder {
     ///
     /// `Error::Backpressure` when the pool refuses memory: the call can be
     /// repeated, and work already paid is not charged again. Any other error,
-    /// `Error::Cancelled` and the `Error::Limit` of [`Limits`]
+    /// `Error::Cancelled`, `Error::Limit` and `Error::Policy` of [`Limits`]
     /// included, fails the decoder: every call returns it until
     /// [`reset`](Self::reset).
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
@@ -878,13 +879,11 @@ impl Core {
         }
         let area = usize::from(found.width) * usize::from(found.height);
         let total = draw.pixels.checked_add(area).ok_or(Error::Overflow)?;
-        for (requested, maximum) in [
-            (area, self.limits.max_object_pixels),
-            (total, self.limits.max_display_pixels),
-        ] {
-            if requested > maximum {
-                return Err(Error::Limit { requested, maximum });
-            }
+        if area > self.limits.max_object_pixels {
+            return Err(Error::Policy("PGS object pixel count"));
+        }
+        if total > self.limits.max_display_pixels {
+            return Err(Error::Policy("PGS display pixel count"));
         }
         draw.raster = Some(Raster { reference, object });
         Ok(true)

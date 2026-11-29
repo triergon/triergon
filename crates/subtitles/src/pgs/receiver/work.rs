@@ -27,10 +27,7 @@ impl Work<'_> {
         }
         let available = self.maximum.saturating_sub(*self.spent);
         if available == 0 {
-            return Err(Error::Limit {
-                requested: self.spent.checked_add(1).ok_or(Error::Overflow)?,
-                maximum: self.maximum,
-            });
+            return Err(Error::Policy("PGS cumulative work"));
         }
         let amount = needed
             .min(available)

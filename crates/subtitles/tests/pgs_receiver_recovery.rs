@@ -328,19 +328,31 @@ fn cancellation_before_during_and_after_ready_releases_private_graph_and_is_stic
 }
 #[test]
 fn exceeded_limits_are_errors_not_refusals() {
-    for limits in [
-        Limits {
-            max_object_pixels: 1,
-            ..Limits::default()
-        },
-        Limits {
-            max_encoded: 1,
-            ..Limits::default()
-        },
-        Limits {
-            max_work: 1,
-            ..Limits::default()
-        },
+    for (limits, expected) in [
+        (
+            Limits {
+                max_object_pixels: 1,
+                ..Limits::default()
+            },
+            Error::Policy("PGS object pixel count"),
+        ),
+        (
+            Limits {
+                max_encoded: 1,
+                ..Limits::default()
+            },
+            Error::Limit {
+                requested: 4,
+                maximum: 1,
+            },
+        ),
+        (
+            Limits {
+                max_work: 1,
+                ..Limits::default()
+            },
+            Error::Policy("PGS cumulative work"),
+        ),
     ] {
         let b = Budget::new(4 * 1024 * 1024).unwrap();
         let c = AtomicBool::new(false);
@@ -355,7 +367,7 @@ fn exceeded_limits_are_errors_not_refusals() {
                 other => panic!("resource error disappeared {other:?}"),
             }
         };
-        assert!(matches!(error, Error::Limit { .. }));
+        assert_eq!(error, expected);
         assert_eq!(d.poll(&mut WorkBudget::new(1), &c), Err(error));
         assert_eq!(b.used(), Budget::control_storage_bytes());
     }
@@ -535,23 +547,35 @@ fn combined_work_and_outputs_are_invariant_across_quanta_for_valid_and_recovered
 }
 #[test]
 fn limits_still_apply_after_a_packet_without_a_display() {
-    for limits in [
-        Limits {
-            max_object_pixels: 1,
-            ..Limits::default()
-        },
-        Limits {
-            max_references: 0,
-            ..Limits::default()
-        },
-        Limits {
-            max_display_pixels: 1,
-            ..Limits::default()
-        },
-        Limits {
-            max_fragments: 1,
-            ..Limits::default()
-        },
+    for (limits, expected) in [
+        (
+            Limits {
+                max_object_pixels: 1,
+                ..Limits::default()
+            },
+            Error::Policy("PGS object pixel count"),
+        ),
+        (
+            Limits {
+                max_references: 0,
+                ..Limits::default()
+            },
+            Error::Policy("PGS composition object count"),
+        ),
+        (
+            Limits {
+                max_display_pixels: 1,
+                ..Limits::default()
+            },
+            Error::Policy("PGS display pixel count"),
+        ),
+        (
+            Limits {
+                max_fragments: 1,
+                ..Limits::default()
+            },
+            Error::Policy("PGS object fragment count"),
+        ),
     ] {
         let b = Budget::new(4 * 1024 * 1024).unwrap();
         let c = AtomicBool::new(false);
@@ -577,7 +601,7 @@ fn limits_still_apply_after_a_packet_without_a_display() {
                 other => panic!("receiver bound bypassed after strict refusal {other:?}"),
             }
         };
-        assert!(matches!(error, Error::Limit { .. }));
+        assert_eq!(error, expected);
         assert_eq!(b.used(), Budget::control_storage_bytes());
     }
 }

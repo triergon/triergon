@@ -68,7 +68,8 @@ FFmpeg reports it, and `colours`, the colour of every pixel value. With
 palette is computed when the region is first presented and kept until a new epoch. The
 PGS receiver takes ownership with `push(packet, &clock, &cancel)`. A refusal
 returns the original bytes in `Refused<Bytes>`. After admission, call `poll`
-until `Ready`, then `take_output`.
+until `Ready`, then `take_output`. Exceeded PGS count and cumulative work
+bounds give `Error::Policy`. Exceeded byte bounds give `Error::Limit`.
 
 | Module | Entry points |
 | --- | --- |

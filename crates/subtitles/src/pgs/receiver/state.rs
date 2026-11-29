@@ -137,10 +137,7 @@ fn held(requested: usize, limits: &Limits) -> Result<()> {
 /// The count after one more fragment of an object.
 fn next_fragment(fragments: usize, limits: &Limits) -> Result<usize> {
     if fragments >= limits.max_fragments {
-        return Err(Error::Limit {
-            requested: fragments + 1,
-            maximum: limits.max_fragments,
-        });
+        return Err(Error::Policy("PGS object fragment count"));
     }
     Ok(fragments + 1)
 }
@@ -340,10 +337,7 @@ impl Receiver {
         }
         let count = usize::from(byte(raw, at + 10));
         if count > limits.max_references {
-            return Err(Error::Limit {
-                requested: count,
-                maximum: limits.max_references,
-            });
+            return Err(Error::Policy("PGS composition object count"));
         }
         self.canvas = [width, height];
         self.palette_id = byte(raw, at + 9);
