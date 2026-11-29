@@ -884,7 +884,7 @@ impl<'b> Hints<'b> {
     }
 
     const fn count(&self) -> usize {
-        self.horizontal + self.vertical
+        self.horizontal.saturating_add(self.vertical)
     }
 
     /// Whether the stems are fixed: stem operators are ignored once a hint
@@ -918,26 +918,28 @@ impl<'b> Hints<'b> {
     /// Declares the stems of an operator's operands, past an odd first one,
     /// as running sums.
     pub(super) fn add_stems(&mut self, horizontal: bool, operands: &[Number]) {
+        let count = operands.len() / 2;
+        if !horizontal {
+            self.vertical = self.vertical.saturating_add(count);
+            return;
+        }
+        let first = self.horizontal;
+        self.horizontal = first.saturating_add(count);
+        let Some(stems) = self.hinted.as_mut().and_then(|h| h.stems.get_mut(first..)) else {
+            return;
+        };
         let mut position = CharCoord::ZERO;
-        for pair in operands[operands.len() % 2..].chunks_exact(2) {
+        for (stem, pair) in stems
+            .iter_mut()
+            .zip(operands[operands.len() % 2..].chunks_exact(2))
+        {
             let min = position.shifted(pair[0].0);
             position = min.shifted(pair[1].0);
-            if !horizontal {
-                self.vertical += 1;
-                continue;
-            }
-            if let Some(stem) = self
-                .hinted
-                .as_mut()
-                .and_then(|h| h.stems.get_mut(self.horizontal))
-            {
-                *stem = Stem {
-                    min,
-                    max: position,
-                    ..Stem::default()
-                };
-            }
-            self.horizontal += 1;
+            *stem = Stem {
+                min,
+                max: position,
+                ..Stem::default()
+            };
         }
     }
 
