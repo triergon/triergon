@@ -223,6 +223,30 @@ fn a_repeated_ebml_header_child_keeps_its_first_occurrence() {
 }
 
 #[test]
+fn document_type_ends_at_the_first_nul() {
+    let bytes = fixture(cluster(0, block(0, true)), false);
+    let plain = element(0x1a45dfa3, &element(0x4282, b"matroska"));
+    let open = |doctype: &[u8]| {
+        let header = element(0x1a45dfa3, &element(0x4282, doctype));
+        collect(
+            &[header.as_slice(), &bytes[plain.len()..]].concat(),
+            Limits::default(),
+        )
+    };
+    for value in [b"matroska\0\xff".as_slice(), b"webm\0\xff"] {
+        let packets = open(value).unwrap();
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].data.as_ref(), [1, 2, 3]);
+    }
+    for value in [b"webmx\0".as_slice(), b"\0matroska", b"matroskA\0"] {
+        assert!(matches!(
+            open(value),
+            Err(Error::Unsupported("document type"))
+        ));
+    }
+}
+
+#[test]
 fn header_restore_handles_each_lace_and_rejects_duplicate_encoding_orders() {
     let encode = |order: u64, header: &[u8]| {
         element(

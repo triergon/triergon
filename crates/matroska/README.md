@@ -177,7 +177,8 @@ fits once the caller drops retained packets is `Step::Backpressure` from `Reader
 size; `SharedBounded` lets payloads alias their parent input allocation and reports that
 parent's full capacity as retained.
 
-**Opening.** Sequential input requires metadata before the first Cluster. Seekable
+**Opening.** The EBML DocType ends at its first zero byte (RFC 8794 §13).
+Sequential input requires metadata before the first Cluster. Seekable
 input follows bounded SeekHead chains to load late Tracks, Cues, chapters, tags
 and attachments; it never scans media to build an index.
 Both blocking openers accept a complete Segment with Tracks and no Clusters.

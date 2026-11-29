@@ -18,6 +18,20 @@ pub(super) enum DocType {
     WebM,
 }
 
+impl DocType {
+    fn from_element(bytes: &[u8]) -> Option<Self> {
+        // Inspect at most the supported name and its terminator (RFC 8794 §13).
+        let matches = |name: &[u8]| matches!(bytes.strip_prefix(name), Some([] | [0, ..]));
+        if matches(b"matroska") {
+            Some(Self::Matroska)
+        } else if matches(b"webm") {
+            Some(Self::WebM)
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct EbmlJob {
     source: SharedBytes,
@@ -70,11 +84,7 @@ impl EbmlJob {
                     let bytes = &self.source[child.payload];
                     match child.id {
                         DOC_TYPE if once(seen, 0) => {
-                            self.doctype = match bytes {
-                                b"matroska" => Some(DocType::Matroska),
-                                b"webm" => Some(DocType::WebM),
-                                _ => None,
-                            };
+                            self.doctype = DocType::from_element(bytes);
                         }
                         DOC_TYPE_READ_VERSION if once(seen, 1) && ebml::uint(bytes)? > 4 => {
                             return Err(Error::Unsupported("DocTypeReadVersion"));
