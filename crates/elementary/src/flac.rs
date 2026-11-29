@@ -183,11 +183,13 @@ impl Flac {
     }
 
     /// A fixed-block stream numbers its frames by the size of its first block.
-    fn frame_samples(&self, header: &FlacFrameHeader) -> u64 {
-        u64::from(
+    fn frame_clock(&self, header: &FlacFrameHeader) -> FlacClock {
+        FlacClock(if self.numbers_samples(header) {
+            1
+        } else {
             self.first
-                .map_or(header.block_size, |first| first.block_size),
-        )
+                .map_or(header.block_size, |first| first.block_size)
+        })
     }
 
     fn successor_number(&self, header: &FlacFrameHeader) -> u64 {
@@ -264,11 +266,9 @@ impl Syntax for Flac {
     }
 
     fn first_sample(&self, header: &FlacFrameHeader) -> Option<u64> {
-        if self.numbers_samples(header) {
-            Some(header.number)
-        } else {
-            header.number.checked_mul(self.frame_samples(header))
-        }
+        header
+            .number
+            .checked_mul(u64::from(self.frame_clock(header).0))
     }
 
     fn prelude(&mut self, view: &[u8], at_end: bool) -> Result<Prelude> {
@@ -413,11 +413,7 @@ impl Syntax for Flac {
         let Some(first) = &self.first else {
             return Plan::Scan(context.audio_start);
         };
-        let clock = FlacClock(if self.numbers_samples(first) {
-            1
-        } else {
-            first.block_size
-        });
+        let clock = self.frame_clock(first);
         let points = self.seek_points();
         let offset = |point: &FlacSeekPoint| {
             context
