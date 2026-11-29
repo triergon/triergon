@@ -216,7 +216,7 @@ pub(crate) fn header_int(s: &[u8]) -> i32 {
 
 /// A header boolean: `yes` in any case, or a positive integer.
 pub(crate) fn header_bool(s: &[u8]) -> bool {
-    let s = &s[s.iter().position(|&c| !is_blank(c)).unwrap_or(s.len())..];
+    let s = crate::scan::trim_start(s);
     starts_with_ignore_case(s, b"yes") || crate::c_long::strtol(s).0 > 0
 }
 

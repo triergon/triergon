@@ -574,14 +574,9 @@ fn movement<'a>(args: &Args<'a>) -> Option<Tag<'a>> {
 
 /// `\fn`, leading blanks dropped; `0` is no name.
 fn font_name<'a>(args: &Args<'a>) -> Tag<'a> {
-    Tag::FontName((args.len() > 0 && args.bytes(0) != b"0").then(|| {
-        let family = args.bytes(0);
-        let start = family
-            .iter()
-            .position(|&c| !is_blank(c))
-            .unwrap_or(family.len());
-        &family[start..]
-    }))
+    Tag::FontName(
+        (args.len() > 0 && args.bytes(0) != b"0").then(|| crate::scan::trim_start(args.bytes(0))),
+    )
 }
 
 /// `\an` with 1 to 9.
