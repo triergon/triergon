@@ -195,7 +195,11 @@ struct AudioFrameFields {
 #[derive(Debug)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct Substream {
+    #[cfg(feature = "reference-trace")]
     phsflginu_pos: Option<usize>,
+    // Preserve the following state offsets in 64-bit builds without tracing.
+    #[cfg(all(not(feature = "reference-trace"), target_pointer_width = "64"))]
+    _trace_padding: [usize; 2],
     pub downmix: DownmixCodes,
     pub features: FrameFeatures,
     dba: [Dba; NCH],
@@ -334,7 +338,10 @@ impl Substream {
             cplinu: false,
             chincpl: [false; 5],
             phsflginu: false,
+            #[cfg(feature = "reference-trace")]
             phsflginu_pos: None,
+            #[cfg(all(not(feature = "reference-trace"), target_pointer_width = "64"))]
+            _trace_padding: [0; 2],
             cplbegf: 0,
             cplendf: 0,
             cplbndstrc: [false; 18],

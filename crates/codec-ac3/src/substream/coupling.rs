@@ -88,7 +88,10 @@ impl Substream {
             t.blocks.push(BlockTrace {
                 blk,
                 cplstre: new_cpl_strategy,
+                #[cfg(feature = "reference-trace")]
                 phsflginu_bit: self.phsflginu_pos,
+                #[cfg(not(feature = "reference-trace"))]
+                phsflginu_bit: None,
                 phsflg_bit: br.position(),
                 ncplbnd: self.coupling.bands,
                 cplcoe_any: cplcoe0[0] || cplcoe0[1],
@@ -214,16 +217,12 @@ impl Substream {
         for ch in self.nfchans..5 {
             self.chincpl[ch] = false;
         }
-        self.phsflginu_pos = if self.audio_coding_mode == AudioCodingMode::Stereo {
-            Some(br.position())
-        } else {
-            None
-        };
-        self.phsflginu = if self.audio_coding_mode == AudioCodingMode::Stereo {
-            br.bit()
-        } else {
-            false
-        };
+        let stereo = self.audio_coding_mode == AudioCodingMode::Stereo;
+        #[cfg(feature = "reference-trace")]
+        {
+            self.phsflginu_pos = stereo.then(|| br.position());
+        }
+        self.phsflginu = stereo && br.bit();
         self.cplbegf = br.read(4) as i32;
         if eac3 && self.spxinu {
             let s = self.spectral.begin_code as i32;
