@@ -6,7 +6,8 @@ use triergon_bitstream::cabac::{FullRegister, InvalidOffset, init_state};
 
 type Engine<'a> = triergon_bitstream::cabac::Engine<'a, FullRegister>;
 
-pub(crate) const NUM_CTX: usize = 1024;
+/// Context states held, a power of two above the highest ctxIdx used (459).
+pub(crate) const NUM_CTX: usize = 512;
 
 pub(crate) struct Cabac<'a> {
     e: Engine<'a>,
@@ -103,11 +104,11 @@ impl<'a> Cabac<'a> {
     }
 
     fn init_contexts(&mut self, slice_qp: i32, init_idx: usize) {
-        for i in 0..NUM_CTX {
-            let (m, n) = CABAC_INIT_MN[i][init_idx];
-            self.ctx[i] = init_state(m as i32, n as i32, slice_qp);
+        for (state, row) in self.ctx.iter_mut().zip(&CABAC_INIT_MN) {
+            let (m, n) = row[init_idx];
+            *state = init_state(m.into(), n.into(), slice_qp);
         }
-        // ctxIdx 276 is handled by decode_terminate.
+        // ctxIdx 276 is decoded by `terminate`, without a context state.
     }
 
     /// Re-initialise the engine at a byte position (after I_PCM samples).

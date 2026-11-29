@@ -112,7 +112,8 @@ The `decode_h264` example writes raw yuv420p and one JSON line per picture.
 ## Conformance
 
 Rec. ITU-T H.264 (V15, 08/2024). Tables are transcribed from the text with the table
-number in a comment; Table 9-26 prints ctxIdx 641 where 541 is meant.
+number in a comment. The CABAC initialisation values stop at ctxIdx 459; the contexts
+above it code 4:4:4 streams only, which the decoder refuses.
 
 The decoder is compared with FFmpeg's on the conformance streams of
 [harness/codecs](../../harness/codecs/STATUS.md); the
