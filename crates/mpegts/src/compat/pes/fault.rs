@@ -435,17 +435,19 @@ impl TransportFaultRecovery {
                 .map(|step| step.map(RecoveredPes::Accepted));
         };
         Ok(match job.poll(&self.inner, work, cancel)? {
-            AssemblyStep::Output(()) => {
+            AssemblyStep::Output(publication) => {
                 let job = self
                     .pending
                     .take()
-                    .ok_or(Error::Invalid("transport fault input missing"))?;
-                AssemblyStep::Output(RecoveredPes::Faulted(job.finish_source(&mut self.inner)?))
+                    .ok_or(Error::Internal("transport fault input missing"))?;
+                AssemblyStep::Output(RecoveredPes::Faulted(
+                    job.finish(publication, &mut self.inner),
+                ))
             }
             AssemblyStep::Yield => AssemblyStep::Yield,
             AssemblyStep::NeedPayload => AssemblyStep::NeedPayload,
             AssemblyStep::Finished => {
-                return Err(Error::Invalid("transport fault ended before output"));
+                return Err(Error::Internal("transport fault ended before output"));
             }
         })
     }
@@ -497,8 +499,15 @@ enum FaultPhase {
     RecordHeaderRange = 6,
     ReservePayloadSpan = 7,
     RecordPayloadSpan = 8,
-    RecordHeader = 9,
+    RecordHeader(u8) = 9,
     Complete = 10,
+}
+
+pub(crate) struct FaultPublication {
+    source_fault: TraceFault,
+    diagnostic_context: SourceContext,
+    header: PesFaultHeader,
+    payload_len: u8,
 }
 
 /// One damaged carrier being checked and cut into a packet, phase by phase. The
@@ -513,7 +522,6 @@ pub(crate) struct TransportFaultJob {
     phase: FaultPhase,
     pts: Option<u64>,
     header_len: usize,
-    header: Option<PesFaultHeader>,
     position: i64,
     header_ranges: BudgetVec<SourceRange>,
     spans: BudgetVec<DemuxSpan>,
@@ -620,7 +628,6 @@ impl TransportFaultJob {
             phase: FaultPhase::CheckEnvelope,
             pts: None,
             header_len: 0,
-            header: None,
             position,
             header_ranges,
             spans,
@@ -700,7 +707,6 @@ impl TransportFaultJob {
             phase: FaultPhase::CheckEnvelope,
             pts: None,
             header_len: 0,
-            header: None,
             position,
             header_ranges,
             spans,
@@ -784,7 +790,7 @@ impl TransportFaultJob {
         inner: &DemuxObserver,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<()>> {
+    ) -> Result<AssemblyStep<FaultPublication>> {
         self.poll_qualified::<false>(inner, work, cancel)
     }
 
@@ -793,19 +799,41 @@ impl TransportFaultJob {
         inner: &DemuxObserver,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<()>> {
+    ) -> Result<AssemblyStep<FaultPublication>> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        if work.remaining() == 0 {
+            return Ok(AssemblyStep::Yield);
+        }
+        let Some((source_fault, diagnostic_context)) = self.diagnostic.take() else {
+            return Ok(AssemblyStep::NeedPayload);
+        };
+        let checked = self.poll_confirmed::<OPCR_VIEW>(inner, work, cancel);
+        if let Ok(Some((header, payload_len))) = checked {
+            return Ok(AssemblyStep::Output(FaultPublication {
+                source_fault,
+                diagnostic_context,
+                header,
+                payload_len,
+            }));
+        }
+        self.diagnostic = Some((source_fault, diagnostic_context));
+        checked.map(|_| AssemblyStep::Yield)
+    }
+
+    fn poll_confirmed<const OPCR_VIEW: bool>(
+        &mut self,
+        inner: &DemuxObserver,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<(PesFaultHeader, u8)>> {
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if work.remaining() == 0 {
-                return Ok(AssemblyStep::Yield);
-            }
-            if self.diagnostic.is_none() {
-                return Ok(AssemblyStep::NeedPayload);
-            }
             if !work.try_charge(1) {
-                return Ok(AssemblyStep::Yield);
+                return Ok(None);
             }
             let raw = self.carrier.backing_bytes().as_ref();
             let body = raw
@@ -958,6 +986,7 @@ impl TransportFaultJob {
                             "rejected carrier has an empty PES payload",
                         ));
                     }
+                    let payload_len = body.len() - self.header_len;
                     self.spans
                         .try_push(DemuxSpan {
                             bytes: self
@@ -968,7 +997,7 @@ impl TransportFaultJob {
                                 entity: inner.scope().entity,
                                 offset: self.carrier.source_offset()
                                     + (self.start + self.header_len) as u64,
-                                bytes: body.len() - self.header_len,
+                                bytes: payload_len,
                             },
                             transport: SourceRange {
                                 entity: inner.scope().entity,
@@ -978,10 +1007,10 @@ impl TransportFaultJob {
                             context: self.input,
                         })
                         .map_err(|failure| failure.error)?;
-                    FaultPhase::RecordHeader
+                    FaultPhase::RecordHeader(payload_len as u8)
                 }
-                FaultPhase::RecordHeader => {
-                    self.header = Some(PesFaultHeader {
+                FaultPhase::RecordHeader(payload_len) => {
+                    let header = PesFaultHeader {
                         bytes: self
                             .carrier
                             .backing_bytes()
@@ -991,31 +1020,28 @@ impl TransportFaultJob {
                             .pts
                             .map(|_| self.kind != PesFaultKind::TimestampMarkers),
                         time_flags: body[7] >> 6,
-                    });
+                    };
                     if OPCR_VIEW {
                         self.position = inner.media_position(self.carrier.source_offset())?;
                     }
                     self.phase = FaultPhase::Complete;
-                    return Ok(AssemblyStep::Output(()));
+                    return Ok(Some((header, payload_len)));
                 }
                 FaultPhase::Complete => return Err(Error::Internal("transport fault phase")),
             };
         }
     }
-    fn finish_source(self, inner: &mut DemuxObserver) -> Result<PesFaultPacket> {
-        let header = self
-            .header
-            .ok_or(Error::Internal("transport fault header unfinished"))?;
-        let (source_fault, diagnostic_context) = self
-            .diagnostic
-            .ok_or(Error::Internal("selected source diagnostic missing"))?;
-        let payload_len = self
-            .spans
-            .as_slice()
-            .first()
-            .ok_or(Error::Internal("transport fault payload unfinished"))?
-            .as_ref()
-            .len();
+    pub(crate) fn finish(
+        self,
+        publication: FaultPublication,
+        inner: &mut DemuxObserver,
+    ) -> PesFaultPacket {
+        let FaultPublication {
+            source_fault,
+            diagnostic_context,
+            header,
+            payload_len,
+        } = publication;
         let scope = inner.scope();
         let offset = self.carrier.source_offset();
         inner.note_recovered(
@@ -1023,7 +1049,7 @@ impl TransportFaultJob {
             offset,
             diagnostic_context.source_event_ordinal,
         );
-        Ok(PesFaultPacket {
+        PesFaultPacket {
             program: scope.program,
             pid: scope.pid,
             source_origin: SourceLocation {
@@ -1043,10 +1069,10 @@ impl TransportFaultJob {
             input_context: self.input,
             diagnostic_context,
             encoded_header: header,
-            payload_len,
+            payload_len: usize::from(payload_len),
             header_source_ranges: self.header_ranges,
             spans: self.spans,
-        })
+        }
     }
 }
 
@@ -1080,7 +1106,6 @@ impl TransportFaultJob {
             phase: FaultPhase::CheckPrefix,
             pts: None,
             header_len: 0,
-            header: None,
             position: 0,
             header_ranges: BudgetVec::new(budget),
             spans: BudgetVec::new(budget),
@@ -1092,7 +1117,7 @@ impl TransportFaultJob {
         inner: &DemuxObserver,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<AssemblyStep<()>> {
+    ) -> Result<AssemblyStep<FaultPublication>> {
         self.poll_qualified::<true>(inner, work, cancel)
     }
 
@@ -1128,9 +1153,5 @@ impl TransportFaultJob {
             PesFaultCarrier::Rejected(rejection) => Some(rejection),
             PesFaultCarrier::Transport(_) => None,
         }
-    }
-    /// The diagnosed packet of a job whose source diagnostic is confirmed.
-    pub(crate) fn finish_staged(self, inner: &mut DemuxObserver) -> Result<PesFaultPacket> {
-        self.finish_source(inner)
     }
 }

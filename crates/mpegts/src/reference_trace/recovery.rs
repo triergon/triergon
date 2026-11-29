@@ -400,8 +400,8 @@ impl RecoveryObserver {
             job.poll(&self.inner, work, cancel)
         };
         let step = match polled {
-            Ok(AssemblyStep::Output(())) => {
-                let packet = job.finish_staged(&mut self.inner)?;
+            Ok(AssemblyStep::Output(publication)) => {
+                let packet = job.finish(publication, &mut self.inner);
                 return Ok(AssemblyStep::Output(if opcr {
                     DemuxObservation::FromRejectedCarrier(packet)
                 } else {
