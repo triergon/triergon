@@ -310,7 +310,7 @@ impl Cff {
         if let Keying::Name {
             charset,
             glyphs_by_sid,
-            ..
+            encoding,
         } = &mut cff.keying
         {
             Self::read_charset(
@@ -322,13 +322,8 @@ impl Cff {
             )?;
             if !top.ros {
                 glyphs_by_sid.prepare(&charset.identifiers, work)?;
-                let encoding = cff.read_encoding(bytes, top.encoding)?;
-                if let Keying::Name {
-                    encoding: current, ..
-                } = &mut cff.keying
-                {
-                    *current = encoding;
-                }
+                *encoding =
+                    Self::read_encoding(&charset.identifiers, glyphs_by_sid, bytes, top.encoding)?;
             }
         }
         if top.ros || version == Version::Cff2 {
@@ -820,11 +815,12 @@ impl Cff {
     /// with supplements) or the Standard or Expert encoding through the
     /// charset; `None` when no code has a glyph, where FreeType lists no
     /// Adobe charmap.
-    fn read_encoding(&self, table: &[u8], offset: usize) -> Result<Option<Encoding>> {
-        let Some(charset) = self.charset() else {
-            return Ok(None);
-        };
-        let sids = charset.identifiers.as_slice();
+    fn read_encoding(
+        sids: &[u16],
+        glyphs_by_sid: &SidIndex,
+        table: &[u8],
+        offset: usize,
+    ) -> Result<Option<Encoding>> {
         let count = sids.len();
         let mut glyphs = [0_u16; 256];
         let narrow = |glyph: usize| u16::try_from(glyph).map_err(|_| Error::Overflow);
@@ -886,7 +882,7 @@ impl Cff {
                     for _ in 0..r.u8()? {
                         let code = usize::from(r.u8()?);
                         let sid = r.u16()?;
-                        if let Some(glyph) = self.glyph_for_sid(sid)? {
+                        if let Some(glyph) = glyphs_by_sid.glyph(sids, sid)? {
                             glyphs[code] = narrow(glyph as usize)?;
                         }
                     }
