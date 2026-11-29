@@ -1,7 +1,7 @@
 //! Matroska audio startup and forward clocks through the playback engine: open a
 //! preloaded seekable input read in 4 KiB windows, discover the streams, bind every
 //! selected AAC-LC, AC-3 or E-AC-3 track to its feed, project the discovery prefix
-//! through `demux_audio_clock_probe` or `demux_audio_clock_probe`, continue with the
+//! through `demux_audio_clock_probe`, continue with the
 //! forward clock through the end of file and fold every selected packet with its
 //! native PTS, DTS and duration in nanoseconds.
 //!
@@ -13,8 +13,8 @@ use crate::packet_fold::{Packet, Work, drive};
 use crate::runner::Result;
 use std::sync::atomic::AtomicBool;
 use triergon_bridge::matroska::{
-    MatroskaClock, MatroskaClockPrefix, MatroskaCompactDiscovery, MatroskaDiscoveryLimits,
-    MatroskaDiscoveryStep, MatroskaFeedSetup, MatroskaPacketTiming, MatroskaTrackFeed,
+    MatroskaCompactDiscovery, MatroskaDiscoveryLimits, MatroskaDiscoveryStep, MatroskaFeedSetup,
+    MatroskaPacketTiming, MatroskaTrackFeed,
 };
 use triergon_core::container::{CodecId, MediaKind, TrackInfo};
 use triergon_core::{Budget, Bytes, SourceCapabilities, SourceId, WorkBudget};
@@ -67,19 +67,9 @@ impl Select {
     }
 }
 
-enum Feed {
-    Aac(MatroskaTrackFeed),
-    Dolby(MatroskaTrackFeed),
-}
-
-enum Prefix<'a> {
-    Aac(MatroskaClockPrefix<'a, MatroskaTrackFeed>),
-    Dolby(MatroskaClockPrefix<'a, MatroskaTrackFeed>),
-}
-
-enum Clock<'a> {
-    Aac(MatroskaClock<'a, MatroskaTrackFeed>),
-    Dolby(MatroskaClock<'a, MatroskaTrackFeed>),
+struct Feed {
+    track: MatroskaTrackFeed,
+    family: Family,
 }
 
 fn output_packet(output: &Output) -> Option<&MatroskaPacket> {
@@ -122,25 +112,21 @@ fn feeds(
     let cancel = AtomicBool::new(false);
     let mut feeds = Vec::with_capacity(tracks.len());
     for (track, descriptor) in tracks.iter().enumerate() {
-        feeds.push(
-            match select.family(
-                descriptor.kind(),
-                descriptor.codec(),
-                descriptor.legacy_aac_profile(),
-            ) {
-                None => None,
-                Some(Family::Aac) => {
-                    let mut setup =
-                        MatroskaFeedSetup::new(pool, id, configuration, track, AVC_AAC)?;
-                    Some(Feed::Aac(ready(|work| setup.step(work, &cancel))?))
-                }
-                Some(Family::Dolby) => {
-                    let mut setup =
-                        MatroskaFeedSetup::new(pool, id, configuration, track, AVC_AAC)?;
-                    Some(Feed::Dolby(ready(|work| setup.step(work, &cancel))?))
-                }
-            },
+        let family = select.family(
+            descriptor.kind(),
+            descriptor.codec(),
+            descriptor.legacy_aac_profile(),
         );
+        let feed = if let Some(family) = family {
+            let mut setup = MatroskaFeedSetup::new(pool, id, configuration, track, AVC_AAC)?;
+            Some(Feed {
+                track: ready(|work| setup.step(work, &cancel))?,
+                family,
+            })
+        } else {
+            None
+        };
+        feeds.push(feed);
     }
     if feeds.iter().all(Option::is_none) {
         return Err("no selected audio track".into());
@@ -194,34 +180,35 @@ fn operation(pool: &Budget, raw: &Bytes, select: Select, mut work: Work) -> Resu
     }
     let mut prefixes = Vec::with_capacity(feeds.len());
     for (track, (feed, &count)) in feeds.iter().zip(&counts).enumerate() {
-        prefixes.push(match feed {
-            None => None,
-            Some(Feed::Aac(feed)) => {
-                let mut probe = feed
-                    .demux_audio_clock_probe(pool, count)?
-                    .ok_or("AAC clock probe")?;
-                for (ordinal, event) in prefix.events().enumerate() {
-                    if source_packet(event).is_some_and(|p| p.packet.track == track) {
-                        let mut job = prefix
-                            .feed_packet(ordinal, feed)?
-                            .ok_or("AAC feed packet")?;
-                        probe.push(&ready(|work| job.step(work, &cancel))?)?;
-                    }
+        let Some(feed) = feed else {
+            prefixes.push(None);
+            continue;
+        };
+        let missing = match feed.family {
+            Family::Aac => "AAC clock probe",
+            Family::Dolby => "Dolby clock probe",
+        };
+        let mut probe = feed
+            .track
+            .demux_audio_clock_probe(pool, count)?
+            .ok_or(missing)?;
+        for (ordinal, event) in prefix.events().enumerate() {
+            let Some(packet) = source_packet(event).filter(|p| p.packet.track == track) else {
+                continue;
+            };
+            match feed.family {
+                Family::Aac => {
+                    let mut job = prefix
+                        .feed_packet(ordinal, &feed.track)?
+                        .ok_or("AAC feed packet")?;
+                    probe.push(&ready(|work| job.step(work, &cancel))?)?;
                 }
-                Some(Prefix::Aac(probe.finish()))
-            }
-            Some(Feed::Dolby(feed)) => {
-                let mut probe = feed
-                    .demux_audio_clock_probe(pool, count)?
-                    .ok_or("Dolby clock probe")?;
-                for packet in prefix.events().filter_map(source_packet) {
-                    if packet.packet.track == track {
-                        probe.push_source(packet)?;
-                    }
+                Family::Dolby => {
+                    probe.push_source(packet)?;
                 }
-                Some(Prefix::Dolby(probe.finish()))
             }
-        });
+        }
+        prefixes.push(Some(probe.finish()));
     }
 
     let mut ordinals = vec![0_usize; feeds.len()];
@@ -232,20 +219,16 @@ fn operation(pool: &Budget, raw: &Bytes, select: Select, mut work: Work) -> Resu
         };
         let ordinal = ordinals[track];
         ordinals[track] += 1;
-        let timing = match clock {
-            Prefix::Aac(clock) => clock.timing(ordinal)?,
-            Prefix::Dolby(clock) => clock.timing(ordinal)?,
-        };
-        fold(&mut work, packet, timing)?;
+        fold(&mut work, packet, clock.timing(ordinal)?)?;
     }
     drop(prefix);
-    let mut clocks: Vec<Option<Clock<'_>>> = prefixes
+    let mut clocks: Vec<_> = prefixes
         .into_iter()
-        .map(|prefix| {
-            prefix.map(|prefix| match prefix {
-                Prefix::Aac(prefix) => Clock::Aac(prefix.into_live()),
-                Prefix::Dolby(prefix) => Clock::Dolby(prefix.into_live()),
-            })
+        .zip(&feeds)
+        .map(|(prefix, feed)| {
+            prefix
+                .zip(feed.as_ref())
+                .map(|(prefix, feed)| (prefix.into_live(), feed))
         })
         .collect();
 
@@ -256,14 +239,13 @@ fn operation(pool: &Budget, raw: &Bytes, select: Select, mut work: Work) -> Resu
             && let Some(packet) = output_packet(&output)
         {
             let track = packet.packet.track;
-            if let Some(Some(clock)) = clocks.get_mut(track) {
-                let timing = match (clock, &feeds[track]) {
-                    (Clock::Aac(clock), Some(Feed::Aac(feed))) => {
-                        let mut job = feed.packet(&output)?.ok_or("AAC feed packet")?;
+            if let Some(Some((clock, feed))) = clocks.get_mut(track) {
+                let timing = match feed.family {
+                    Family::Aac => {
+                        let mut job = feed.track.packet(&output)?.ok_or("AAC feed packet")?;
                         clock.observe(&ready(|work| job.step(work, &cancel))?)?
                     }
-                    (Clock::Dolby(clock), _) => clock.observe_source(packet)?,
-                    _ => return Err("feed and clock disagree".into()),
+                    Family::Dolby => clock.observe_source(packet)?,
                 };
                 fold(&mut work, packet, timing)?;
             }
