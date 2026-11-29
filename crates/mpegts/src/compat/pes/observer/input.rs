@@ -285,7 +285,7 @@ impl DemuxObserver {
         self.scope.epochs = context.epochs;
         self.time_base = TimeBase::Held;
         let refusal = self
-            .carrier_error(packet, context)
+            .carrier_error(packet, context, false, false)
             .and_then(|error| self.cross_time_base(packet, context, error));
         if refusal.is_some() {
             self.scope.epochs = held;
@@ -294,11 +294,16 @@ impl DemuxObserver {
         refusal
     }
 
-    /// [`Self::input_error`]'s checks after the entity and epochs, for a carrier the
-    /// observer admits under a later clock epoch.
-    // Shared admission checks measured +0.126% on DVB E-AC-3 playback.
-    fn carrier_error(&self, packet: &TransportPacket, context: SourceContext) -> Option<Error> {
-        if packet.transport_error || packet.scrambling != 0 {
+    /// Carrier checks common to ordinary admission and a confirmed clock change.
+    #[inline]
+    fn carrier_error(
+        &self,
+        packet: &TransportPacket,
+        context: SourceContext,
+        selected_boundary: bool,
+        transport_fault: bool,
+    ) -> Option<Error> {
+        if !transport_fault && (packet.transport_error || packet.scrambling != 0) {
             Some(Error::Unsupported(
                 "PES carrier has a transport error or scrambling",
             ))
@@ -314,7 +319,8 @@ impl DemuxObserver {
                 "private audio PES crosses a damaged byte run or signalled discontinuity",
                 "DVB subtitle PES crosses a damaged byte run or signalled discontinuity",
             ))
-        } else if packet.discontinuity_indicator()
+        } else if !selected_boundary
+            && packet.discontinuity_indicator()
             && packet
                 .adaptation
                 .as_ref()
@@ -519,42 +525,9 @@ impl DemuxObserver {
             Some(Error::Invalid("TS continuity counter exceeds four bits"))
         } else if packet.source_id != Some(self.scope.entity) || context.epochs != self.scope.epochs
         {
-            Some(Error::Unsupported(
-                "PES carrier belongs to a different entity or source epoch",
-            ))
-        } else if !transport_fault && (packet.transport_error || packet.scrambling != 0) {
-            Some(Error::Unsupported(
-                "PES carrier has a transport error or scrambling",
-            ))
-        } else if self.finite_private() && packet.prefix.is_some() {
-            Some(self.finite_private_error(
-                "private audio PES requires TS188 carriers",
-                "DVB subtitle PES requires TS188 carriers",
-            ))
-        } else if self.finite_private()
-            && (context.byte_run_epoch.is_some() || packet.discontinuity_indicator())
-        {
-            Some(self.finite_private_error(
-                "private audio PES crosses a damaged byte run or signalled discontinuity",
-                "DVB subtitle PES crosses a damaged byte run or signalled discontinuity",
-            ))
-        } else if !selected_boundary
-            && packet.discontinuity_indicator()
-            && packet
-                .adaptation
-                .as_ref()
-                .is_some_and(|field| field.pcr.is_some())
-        {
-            Some(Error::Unsupported(
-                "PCR discontinuity requires an explicit PES clock boundary policy",
-            ))
-        } else if !self.follows_input(context, packet.source_offset) {
-            Some(Error::Invalid("PES source events are out of order"))
+            Some(OTHER_EPOCH)
         } else {
-            let Some(end) = packet.source_offset.checked_add(packet.source.len() as u64) else {
-                return Some(Error::Overflow);
-            };
-            Self::transport_bounds_to(packet, Some(end)).err()
+            self.carrier_error(packet, context, selected_boundary, transport_fault)
         }
     }
 
