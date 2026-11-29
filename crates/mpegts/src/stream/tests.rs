@@ -30,6 +30,10 @@ fn carrier(counter: u8, start: bool) -> [u8; TS188_BYTES] {
     ts
 }
 
+fn wrapped_run() -> Vec<u8> {
+    [carrier(14, true), carrier(15, false), carrier(0, false)].concat()
+}
+
 fn context(ordinal: u64, epochs: SourceEpochs) -> SourceContext {
     SourceContext {
         source_event_ordinal: ordinal,
@@ -464,9 +468,22 @@ fn mixed_payload_polling_rejects_before_work_or_state_changes() {
     }
 }
 
+fn same_span(
+    expected: &DemuxSpan,
+    bytes: &[u8],
+    source: crate::SourceRange,
+    transport: crate::SourceRange,
+    context: SourceContext,
+) {
+    assert_eq!(expected.as_ref(), bytes);
+    assert_eq!(expected.source, source);
+    assert_eq!(expected.transport, transport);
+    assert_eq!(expected.context, context);
+}
+
 #[test]
 fn compact_run_keeps_owned_records_work_and_charges_without_carrier_handles() {
-    let wire = [carrier(14, true), carrier(15, false), carrier(0, false)].concat();
+    let wire = wrapped_run();
     let mut owned = PayloadFeed::new(&wire);
     let mut compact = PayloadFeed::with_compact_payloads(&wire, true);
     let mut first = WorkBudget::new(2 * PAYLOAD_RUN_WORK + 1);
@@ -502,10 +519,13 @@ fn compact_run_keeps_owned_records_work_and_charges_without_carrier_handles() {
     assert_eq!(ordinary.spans.len(), packet.spans.len());
     assert_eq!(ordinary.spans.capacity(), packet.spans.capacity());
     for (expected, span) in ordinary.spans.as_slice().iter().zip(packet.spans.spans()) {
-        assert_eq!(expected.as_ref(), span.as_ref());
-        assert_eq!(expected.source, span.source);
-        assert_eq!(expected.transport, span.transport);
-        assert_eq!(expected.context, span.context);
+        same_span(
+            expected,
+            span.as_ref(),
+            span.source,
+            span.transport,
+            span.context,
+        );
     }
     let pool = compact.input.budget().clone();
     let source_charge = packet
@@ -680,7 +700,7 @@ fn invalid_psi_pointer_restores_payload_before_diagnostic_recovery() {
 
 #[test]
 fn payload_run_preserves_work_boundary_and_span_provenance() {
-    let wire = [carrier(14, true), carrier(15, false), carrier(0, false)].concat();
+    let wire = wrapped_run();
     let cancel = AtomicBool::new(false);
     let mut single = PayloadFeed::new(&wire);
     let mut work = WorkBudget::new(2 * PAYLOAD_RUN_WORK);
@@ -734,10 +754,13 @@ fn payload_run_preserves_work_boundary_and_span_provenance() {
     assert_eq!(run.spans.len(), 3);
     assert_eq!(run.spans.len(), ordinary.spans.len());
     for (span, expected) in run.spans.as_slice().iter().zip(ordinary.spans.as_slice()) {
-        assert_eq!(span.as_ref(), expected.as_ref());
-        assert_eq!(span.source, expected.source);
-        assert_eq!(span.transport, expected.transport);
-        assert_eq!(span.context, expected.context);
+        same_span(
+            expected,
+            span.as_ref(),
+            span.source,
+            span.transport,
+            span.context,
+        );
         assert!(
             span.backing_bytes()
                 .shares_storage_with(run.spans.as_slice()[0].backing_bytes())
@@ -786,6 +809,10 @@ fn compact_growth_matches_owned_admission_work_and_every_carrier() {
         let mut work = WorkBudget::new(TWO_AFTER_GROWTH + 1);
         assert!(!feed.try_run(&mut work, &cancel).unwrap());
         drop(pressure);
+        assert_eq!(work.spent(), 0);
+        assert_eq!(pool.used(), used);
+        assert_eq!(feed.input.position(), position);
+        assert_eq!(feed.stream.feed_omissions, Some(6));
         assert_eq!(
             feed.try_run(&mut work, &AtomicBool::new(true)),
             Err(Error::Cancelled)
@@ -805,10 +832,13 @@ fn compact_growth_matches_owned_admission_work_and_every_carrier() {
     assert_eq!(owned.spans.capacity(), compact.spans.capacity());
     assert_eq!(compact.spans.retained_handles(), 3);
     for (span, expected) in compact.spans.spans().zip(owned.spans.as_slice()) {
-        assert_eq!(span.as_ref(), expected.as_ref());
-        assert_eq!(span.source, expected.source);
-        assert_eq!(span.transport, expected.transport);
-        assert_eq!(span.context, expected.context);
+        same_span(
+            expected,
+            span.as_ref(),
+            span.source,
+            span.transport,
+            span.context,
+        );
     }
 }
 
@@ -852,42 +882,14 @@ fn payload_run_pays_for_full_arena_growth_and_keeps_span_provenance() {
     assert_eq!(batched.spans.len(), 6);
     assert_eq!(batched.spans.capacity(), serial.spans.capacity());
     for (span, expected) in batched.spans.as_slice().iter().zip(serial.spans.as_slice()) {
-        assert_eq!(span.as_ref(), expected.as_ref());
-        assert_eq!(span.source, expected.source);
-        assert_eq!(span.transport, expected.transport);
-        assert_eq!(span.context, expected.context);
+        same_span(
+            expected,
+            span.as_ref(),
+            span.source,
+            span.transport,
+            span.context,
+        );
     }
-}
-
-#[test]
-fn payload_run_growth_leaves_input_intact_when_work_or_memory_is_tight() {
-    let mut feed = full_payload_arena();
-    let position = feed.input.position();
-    let pool = feed.input.budget().clone();
-    let before = pool.used();
-    let cancel = AtomicBool::new(false);
-    let mut tight = WorkBudget::new(TWO_AFTER_GROWTH);
-    assert!(!feed.try_run(&mut tight, &cancel).unwrap());
-    assert_eq!(tight.spent(), 0);
-
-    let mut work = WorkBudget::new(TWO_AFTER_GROWTH + 1);
-    let hold = pool.reserve(pool.available()).unwrap();
-    assert!(!feed.try_run(&mut work, &cancel).unwrap());
-    drop(hold);
-    assert_eq!(work.spent(), 0);
-    assert_eq!(pool.used(), before);
-    assert_eq!(feed.input.position(), position);
-    assert_eq!(feed.stream.feed_omissions, Some(6));
-
-    assert_eq!(
-        feed.try_run(&mut work, &AtomicBool::new(true)),
-        Err(Error::Cancelled)
-    );
-    assert_eq!(pool.used(), before);
-    assert_eq!(work.spent(), 0);
-    assert_eq!(feed.input.position(), position);
-    assert!(feed.try_run(&mut work, &cancel).unwrap());
-    assert_eq!(work.remaining(), 1);
 }
 
 #[test]
@@ -946,7 +948,7 @@ fn payload_run_keeps_the_literal_duplicate_snapshot() {
 
 #[test]
 fn payload_run_storage_remains_charged_until_the_retained_packet_drops() {
-    let wire = [carrier(14, true), carrier(15, false), carrier(0, false)].concat();
+    let wire = wrapped_run();
     let mut feed = PayloadFeed::new(&wire);
     let pool = feed.input.budget().clone();
     let mut work = WorkBudget::new(2 * PAYLOAD_RUN_WORK + 1);
