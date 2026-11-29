@@ -4,7 +4,7 @@ use super::{ClockChoice, Player, SeekIntent, Selection, TrackKey};
 use crate::{
     Engine, Result, Source,
     engine::{Mp4RangeLanding, Mp4SyncLanding},
-    mp4::catalogue::{CatalogueCommit, Mp4Catalogue, RangeSeek, RetiredCatalogue},
+    mp4::catalogue::{CatalogueChange, CatalogueCommit, Mp4Catalogue, RangeSeek, RetiredCatalogue},
     mp4::plan::{PlanView, PreparedMp4, SourceRow},
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -141,9 +141,14 @@ impl<S: Source> Player<S> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<RetiredCatalogue>> {
-        self.prepare_progressive_commit(next, command.seek(), work, cancel)?
-            .map(CatalogueCommit::commit)
-            .transpose()
+        self.prepare_catalogue_change(
+            next,
+            CatalogueChange::ProgressiveSeek(command.seek()),
+            work,
+            cancel,
+        )?
+        .map(CatalogueCommit::commit)
+        .transpose()
     }
 
     fn check_sync_seek_clock(&self) -> Result<()> {

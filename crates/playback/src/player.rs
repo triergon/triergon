@@ -1,3 +1,7 @@
+//! Bounded source, selection, seek and delivery for one player.
+use crate::mp4::catalogue::{
+    CatalogueChange, CatalogueCommit, Mp4Catalogue, RangeSeek, RetiredCatalogue,
+};
 use crate::{Engine, EngineStep, Event, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::source::{Source, SourceOwner, SourceReply};
@@ -303,12 +307,12 @@ pub enum Progress {
     Ended,
     /// The player stopped.
     Stopped,
-    /// The pool is full of output the caller still holds: release some, then
-    /// advance again.
+    /// The current output needs more free pool or queue bytes. Release stored
+    /// outputs or pop queued outputs, then advance again.
     Backpressure {
         /// Bytes the step needed.
         requested: usize,
-        /// Bytes the pool had free.
+        /// Free bytes under the bound that stopped this step.
         available: usize,
     },
     /// A TS entity ended: continue with the next entity or finish the logical source.
@@ -738,68 +742,26 @@ impl<S: Source> Player<S> {
         self.request = None;
         Ok(true)
     }
-    /// Prepare an explicit fresh MP4 catalogue without polling either source.
-    /// Refusals (including cancellation of this attempt) preserve the old source,
-    /// every cursor/output and the candidate. The distinct SourceId is supplied
-    /// by the caller's stable-entity contract, never inferred from metadata.
+    /// Prepares an explicit fresh MP4 catalogue without polling either source.
+    /// The candidate must have a distinct caller-assigned source ID. Failure
+    /// or cancellation leaves both catalogues and queued outputs in place.
     pub fn prepare_mp4_catalogue<'a>(
         &'a mut self,
-        next: &'a mut Option<crate::mp4::catalogue::Mp4Catalogue<S>>,
+        next: &'a mut Option<Mp4Catalogue<S>>,
         selection: Selection,
         work: &mut WorkBudget,
         cancel: &'a AtomicBool,
-    ) -> Result<Option<crate::mp4::catalogue::CatalogueCommit<'a, S>>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        if !matches!(self.state, State::Running | State::Paused | State::Ended) {
-            return Err(Error::Closed);
-        }
-        if work.remaining() == 0 {
-            return Ok(None);
-        }
-        let old = self.engine.as_ref().ok_or(Error::Closed)?;
-        if !matches!(old, Engine::Mp4(_)) || self.source.is_none() {
-            return Err(Error::Invalid("catalogue replacement needs active MP4"));
-        }
-        let candidate = next.as_ref().ok_or(Error::Invalid("replacement missing"))?;
-        candidate.engine.validate_binding()?;
-        if !candidate.engine.pool().same_pool(&self.pool) {
-            return Err(Error::ForeignPool);
-        }
-        if candidate.engine.source() == old.source() {
-            return Err(Error::SourceMismatch);
-        }
-        let epoch = self.epoch.checked_add(1).ok_or(Error::Overflow)?;
-        if !work.try_charge(1) {
-            return Ok(None);
-        }
-        selection.validate(&candidate.engine)?;
-        let queue = self.prepare_retired_queue()?;
-        Ok(Some(crate::mp4::catalogue::CatalogueCommit {
-            player: self,
-            next,
-            selection,
-            epoch,
-            queue,
-            cancel,
-            seek: None,
-        }))
+    ) -> Result<Option<CatalogueCommit<'a, S>>> {
+        self.prepare_catalogue_change(next, CatalogueChange::Replace(selection), work, cancel)
     }
 
     fn prepare_retired_queue(&self) -> Result<BudgetVec<Option<Output>>> {
-        // Reserve only actual queued envelopes before moving any owners.
         let mut queue = BudgetVec::new(&self.pool);
-        queue.try_reserve_exact(self.count)?;
-        for _ in 0..self.count {
-            queue.try_push(None).map_err(|e| e.error)?;
-        }
+        Self::allocate_slots(&mut queue, self.count)?;
         Ok(queue)
     }
-    fn progressive_seek_candidate<'a>(
-        &self,
-        next: &'a crate::mp4::catalogue::Mp4Catalogue<S>,
-    ) -> Result<&'a Engine> {
+
+    fn progressive_seek_candidate<'a>(&self, next: &'a Mp4Catalogue<S>) -> Result<&'a Engine> {
         let (Some(Engine::Mp4(old)), engine @ Engine::Mp4(candidate)) =
             (self.engine.as_ref(), &next.engine)
         else {
@@ -831,7 +793,7 @@ impl<S: Source> Player<S> {
     /// Apply a range seek planned for this player's current generation.
     fn apply_range_seek(
         &mut self,
-        seek: crate::mp4::catalogue::RangeSeek<'_>,
+        seek: RangeSeek<'_>,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
@@ -865,13 +827,13 @@ impl<S: Source> Player<S> {
         .map(|intent| intent.is_some())
     }
 
-    pub(crate) fn prepare_progressive_commit<'a>(
+    pub(crate) fn prepare_catalogue_change<'a>(
         &'a mut self,
-        next: &'a mut Option<crate::mp4::catalogue::Mp4Catalogue<S>>,
-        seek: crate::mp4::catalogue::RangeSeek<'a>,
+        next: &'a mut Option<Mp4Catalogue<S>>,
+        change: CatalogueChange<'a>,
         work: &mut WorkBudget,
         cancel: &'a AtomicBool,
-    ) -> Result<Option<crate::mp4::catalogue::CatalogueCommit<'a, S>>> {
+    ) -> Result<Option<CatalogueCommit<'a, S>>> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
@@ -881,42 +843,68 @@ impl<S: Source> Player<S> {
         if work.remaining() == 0 {
             return Ok(None);
         }
-        if !self.pool.same_pool(seek.pool) {
-            return Err(Error::ForeignPool);
-        }
-        let generation = seek.active_generation.ok_or(Error::Invalid(
-            "seek command does not promote a progressive catalogue",
-        ))?;
-        if self.generation != generation {
-            return Err(Error::StaleGeneration {
-                expected: self.generation,
-                received: generation,
-            });
-        }
-        if self.clock != seek.intent.clock {
-            return Err(Error::Invalid("progressive seek clock changed"));
-        }
-        let candidate = next.as_ref().ok_or(Error::Invalid("replacement missing"))?;
-        let engine = self.progressive_seek_candidate(candidate)?;
-        if engine.generation() != seek.candidate_generation {
-            return Err(Error::StaleGeneration {
-                expected: engine.generation(),
-                received: seek.candidate_generation,
-            });
-        }
+        let (engine, selection, seek) = match change {
+            CatalogueChange::Replace(selection) => {
+                let old = self.engine.as_ref().ok_or(Error::Closed)?;
+                if !matches!(old, Engine::Mp4(_)) || self.source.is_none() {
+                    return Err(Error::Invalid("catalogue replacement needs active MP4"));
+                }
+                let engine = &next
+                    .as_ref()
+                    .ok_or(Error::Invalid("replacement missing"))?
+                    .engine;
+                engine.validate_binding()?;
+                if !engine.pool().same_pool(&self.pool) {
+                    return Err(Error::ForeignPool);
+                }
+                if engine.source() == old.source() {
+                    return Err(Error::SourceMismatch);
+                }
+                (engine, selection, None)
+            }
+            CatalogueChange::ProgressiveSeek(seek) => {
+                if !self.pool.same_pool(seek.pool) {
+                    return Err(Error::ForeignPool);
+                }
+                let generation = seek.active_generation.ok_or(Error::Invalid(
+                    "seek command does not promote a progressive catalogue",
+                ))?;
+                if self.generation != generation {
+                    return Err(Error::StaleGeneration {
+                        expected: self.generation,
+                        received: generation,
+                    });
+                }
+                if self.clock != seek.intent.clock {
+                    return Err(Error::Invalid("progressive seek clock changed"));
+                }
+                let candidate = next.as_ref().ok_or(Error::Invalid("replacement missing"))?;
+                let engine = self.progressive_seek_candidate(candidate)?;
+                if engine.generation() != seek.candidate_generation {
+                    return Err(Error::StaleGeneration {
+                        expected: engine.generation(),
+                        received: seek.candidate_generation,
+                    });
+                }
+                (engine, seek.selection, Some((seek.intent, seek.landing)))
+            }
+        };
         let epoch = self.epoch.checked_add(1).ok_or(Error::Overflow)?;
         if !work.try_charge(1) {
             return Ok(None);
         }
+        if seek.is_none() {
+            selection.validate(engine)?;
+        }
         let queue = self.prepare_retired_queue()?;
-        Ok(Some(crate::mp4::catalogue::CatalogueCommit {
+        Ok(Some(CatalogueCommit {
             player: self,
             next,
-            selection: seek.selection,
+            selection,
             epoch,
             queue,
             cancel,
-            seek: Some((seek.intent, seek.landing)),
+            seek,
         }))
     }
 
@@ -924,28 +912,28 @@ impl<S: Source> Player<S> {
     /// `None` when `work` had no work left.
     pub fn replace_mp4_catalogue(
         &mut self,
-        next: &mut Option<crate::mp4::catalogue::Mp4Catalogue<S>>,
+        next: &mut Option<Mp4Catalogue<S>>,
         selection: Selection,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Option<crate::mp4::catalogue::RetiredCatalogue>> {
+    ) -> Result<Option<RetiredCatalogue>> {
         self.prepare_mp4_catalogue(next, selection, work, cancel)?
-            .map(crate::mp4::catalogue::CatalogueCommit::commit)
+            .map(CatalogueCommit::commit)
             .transpose()
     }
     pub(crate) fn commit_mp4_catalogue(
         &mut self,
-        next: crate::mp4::catalogue::Mp4Catalogue<S>,
+        next: Mp4Catalogue<S>,
         selection: Selection,
         epoch: u64,
         mut queue: BudgetVec<Option<Output>>,
-    ) -> crate::mp4::catalogue::RetiredCatalogue {
+    ) -> RetiredCatalogue {
         for (i, slot) in queue.as_mut_slice().iter_mut().enumerate() {
             *slot = self.queue.as_mut_slice()[(self.head + i) % self.policy.slots].take();
         }
         let pending = self.pending.take();
         let pending_source = pending.as_ref().map(|pending| pending.source);
-        let retired = crate::mp4::catalogue::RetiredCatalogue {
+        let retired = RetiredCatalogue {
             engine: self.engine.replace(next.engine),
             queue,
             head: 0,

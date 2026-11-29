@@ -161,6 +161,11 @@ pub(crate) struct RangeSeek<'a> {
     pub(crate) landing: Mp4RangeLanding<'a>,
 }
 
+pub(crate) enum CatalogueChange<'a> {
+    Replace(Selection),
+    ProgressiveSeek(RangeSeek<'a>),
+}
+
 /// Prepared reservations and exclusive borrows make commit allocation-free.
 /// Dropping this transaction leaves both player and candidate unchanged.
 #[derive(Debug)]

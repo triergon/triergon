@@ -4,6 +4,7 @@
 //! failed sink hands the same feed back.
 use crate::{
     Output, Player, Progress, Result, SeekIntent, Selection, TrackKey,
+    mp4::catalogue::CatalogueChange,
     mp4::{Mp4Catalogue, Mp4DemuxSeekCommand, Mp4SyncSeekCommand, RetiredCatalogue},
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -134,11 +135,6 @@ enum Run {
     /// The player ended; the sink still completes the feeds in flight.
     Ended,
     Stopped,
-}
-
-enum CatalogueChange<'a> {
-    Replace(Selection),
-    ProgressiveSeek(crate::mp4::catalogue::RangeSeek<'a>),
 }
 
 /// Moves a player's outputs into a sink, with a bounded number of feeds in flight.
@@ -334,16 +330,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
         if outstanding != 0 {
             return Ok(CatalogueStep::InFlight { count: outstanding });
         }
-        let player = &mut self.player;
-        let transaction = match change {
-            CatalogueChange::Replace(selection) => {
-                player.prepare_mp4_catalogue(next, selection, w, c)?
-            }
-            CatalogueChange::ProgressiveSeek(seek) => {
-                player.prepare_progressive_commit(next, seek, w, c)?
-            }
-        };
-        let Some(transaction) = transaction else {
+        let Some(transaction) = self.player.prepare_catalogue_change(next, change, w, c)? else {
             return Ok(CatalogueStep::Yield);
         };
         let sink = self.sink.as_mut().ok_or(Error::Closed)?;
@@ -351,6 +338,7 @@ impl<S: Source, T: Sink> Pump<S, T> {
             sink.abandon_catalogue();
             return Err(error);
         }
+        let intent = transaction.seek.map(|(intent, _)| intent);
         let (retired, boundary) = match transaction.commit_with_boundary() {
             Ok(result) => result,
             Err(error) => {
@@ -362,10 +350,6 @@ impl<S: Source, T: Sink> Pump<S, T> {
         if self.run == Run::Ended {
             self.run = Run::Running;
         }
-        let intent = match change {
-            CatalogueChange::Replace(_) => None,
-            CatalogueChange::ProgressiveSeek(seek) => Some(seek.intent),
-        };
         if let Some(intent) = intent
             && let Err(error) = sink.reset(&intent)
         {

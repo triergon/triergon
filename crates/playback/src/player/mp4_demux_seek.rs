@@ -6,7 +6,7 @@ use crate::{
     Engine, MAXIMUM_TRACKS, Result, Source,
     engine::Mp4RangeLanding,
     engine::mp4::demux_replay::DemuxReplay,
-    mp4::catalogue::{CatalogueCommit, Mp4Catalogue, RangeSeek, RetiredCatalogue},
+    mp4::catalogue::{CatalogueChange, CatalogueCommit, Mp4Catalogue, RangeSeek, RetiredCatalogue},
     mp4::open::{MetadataReadScope, Movie},
     mp4::plan::{PlanView, PreparedMp4, include_media_track},
 };
@@ -162,9 +162,14 @@ impl<S: Source> Player<S> {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<RetiredCatalogue>> {
-        self.prepare_progressive_commit(next, command.seek(), work, cancel)?
-            .map(CatalogueCommit::commit)
-            .transpose()
+        self.prepare_catalogue_change(
+            next,
+            CatalogueChange::ProgressiveSeek(command.seek()),
+            work,
+            cancel,
+        )?
+        .map(CatalogueCommit::commit)
+        .transpose()
     }
 
     fn check_demux_seek_clock(&self) -> Result<()> {
