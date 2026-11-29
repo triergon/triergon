@@ -511,6 +511,16 @@ struct RangeDuration {
     media_tracks_only: bool,
 }
 
+enum IndexMode<'a> {
+    Source,
+    Demux(Option<&'a [Option<EncodedEditPlan>]>),
+    Front(Option<&'a [Option<EncodedEditPlan>]>),
+    Range {
+        edits: Option<&'a [Option<EncodedEditPlan>]>,
+        duration: RangeDuration,
+    },
+}
+
 pub(crate) fn include_media_track(movie: &Movie, ordinal: usize) -> bool {
     iso::media_kind(&movie.tracks()[ordinal].header().handler) != MediaKind::Data
 }
@@ -528,19 +538,19 @@ impl<'a> Mp4IndexJob<'a> {
                 "front demux indexing requires metadata read before mdat",
             ));
         }
-        Self::new_inner(movie, PlanView::Demux, limits, true, None, None)
+        Self::assemble(movie, limits, IndexMode::Front(None))
     }
     /// Index `movie` for playback of its source samples, each track in decode order and
     /// the tracks merged by byte position.
     pub fn new(movie: &'a Movie, limits: PlanLimits) -> Result<Self> {
-        Self::new_inner(movie, PlanView::Source, limits, false, None, None)
+        Self::assemble(movie, limits, IndexMode::Source)
     }
 
     /// Index `movie` in the MOV demux packet view. A complete source opened without
     /// recovery first reads the encoded edits of its edited tracks, which then govern
     /// their packets and seeks as on [`Self::encoded_range`].
     pub(crate) fn demux(movie: &'a Movie, limits: PlanLimits) -> Result<Self> {
-        let mut job = Self::new_inner(movie, PlanView::Demux, limits, false, None, None)?;
+        let mut job = Self::assemble(movie, limits, IndexMode::Demux(None))?;
         if !movie.recovery()
             && movie.read_scope() == crate::mp4::open::MetadataReadScope::CompleteEntity
             && movie
@@ -577,7 +587,7 @@ impl<'a> Mp4IndexJob<'a> {
                 "forward encoded edits require regular front media",
             ));
         }
-        Self::new_inner(movie, PlanView::Demux, limits, true, Some(plans), None)
+        Self::assemble(movie, limits, IndexMode::Front(Some(plans)))
     }
 
     /// The demux view of a complete source with encoded edit plans, which also
@@ -595,7 +605,7 @@ impl<'a> Mp4IndexJob<'a> {
                 "encoded edits require metadata from a complete MP4 source opened without recovery",
             ));
         }
-        Self::new_inner(movie, PlanView::Demux, limits, false, Some(plans), None)
+        Self::assemble(movie, limits, IndexMode::Demux(Some(plans)))
     }
 
     pub(crate) fn for_range(
@@ -619,28 +629,33 @@ impl<'a> Mp4IndexJob<'a> {
             Err(Error::Overflow) => 0,
             Err(error) => return Err(error),
         };
-        Self::new_inner(
+        Self::assemble(
             movie,
-            PlanView::Demux,
             limits,
-            false,
-            plans,
-            Some(RangeDuration {
-                micros,
-                scan: micros == 0,
-                media_tracks_only,
-            }),
+            IndexMode::Range {
+                edits: plans,
+                duration: RangeDuration {
+                    micros,
+                    scan: micros == 0,
+                    media_tracks_only,
+                },
+            },
         )
     }
 
-    fn new_inner(
-        movie: &'a Movie,
-        view: PlanView,
-        limits: PlanLimits,
-        demux_front: bool,
-        encoded_edits: Option<&'a [Option<EncodedEditPlan>]>,
-        range_duration: Option<RangeDuration>,
-    ) -> Result<Self> {
+    fn assemble(movie: &'a Movie, limits: PlanLimits, mode: IndexMode<'a>) -> Result<Self> {
+        let view = if matches!(mode, IndexMode::Source) {
+            PlanView::Source
+        } else {
+            PlanView::Demux
+        };
+        let demux_front = matches!(mode, IndexMode::Front(_));
+        let encoded_edits = match &mode {
+            IndexMode::Demux(edits) | IndexMode::Front(edits) | IndexMode::Range { edits, .. } => {
+                *edits
+            }
+            IndexMode::Source => None,
+        };
         if movie.recovery() && view == PlanView::Source {
             return Err(Error::Invalid(
                 "MP4 opened with recovery requires a demux packet plan",
@@ -688,7 +703,7 @@ impl<'a> Mp4IndexJob<'a> {
             } else {
                 t.header().time_base()?
             };
-            if range_duration.is_none() {
+            if !matches!(mode, IndexMode::Range { .. }) {
                 push(
                     &mut sources,
                     SourceTrack::new(t.header().track_id, Some(t.table()), t.fragments())?,
@@ -723,10 +738,8 @@ impl<'a> Mp4IndexJob<'a> {
             }
             _ => None,
         };
-        let source = if range_duration.is_some() {
-            None
-        } else if let Some(bounds) = forward_regular {
-            Some(
+        let physical = || -> Result<PhysicalSampleCursor<'a>> {
+            if let Some(bounds) = forward_regular {
                 PhysicalSampleCursor::new_forward_regular_with_timing_policy(
                     b,
                     sources.as_slice(),
@@ -734,94 +747,78 @@ impl<'a> Mp4IndexJob<'a> {
                     bounds,
                     interleave_limits,
                     timing_policy,
-                )?,
-            )
-        } else if movie.terminal_mdat().is_some() {
-            // Metadata traversal preserves declared source coordinates. Each row
-            // is checked against the terminal declaration, then read physically.
-            Some(PhysicalSampleCursor::with_timing_policy(
-                b,
-                sources.as_slice(),
-                None,
-                interleave_limits,
-                timing_policy,
-            )?)
-        } else {
-            Some(PhysicalSampleCursor::with_timing_policy(
-                b,
-                sources.as_slice(),
-                Some(movie.media()),
-                interleave_limits,
-                timing_policy,
-            )?)
-        };
-        let demux = if view == PlanView::Demux {
-            let packet_limits = limits.packet_limits();
-            let media_tracks_only = range_duration
-                .as_ref()
-                .is_some_and(|range| range.media_tracks_only);
-            Some(if media_tracks_only {
-                PacketCursor::new_projected(
-                    b,
-                    demux_tracks.as_slice(),
-                    movie.media(),
-                    packet_limits,
-                    encoded_edits,
-                    |index| include_media_track(movie, index),
-                )?
-            } else if let Some(plans) = encoded_edits.filter(|_| demux_front) {
-                PacketCursor::new_front_with_encoded_edits(
-                    b,
-                    demux_tracks.as_slice(),
-                    movie.media(),
-                    packet_limits,
-                    plans,
-                )?
-            } else if let Some(plans) = encoded_edits {
-                PacketCursor::new_encoded_regular(
-                    b,
-                    demux_tracks.as_slice(),
-                    movie.media(),
-                    packet_limits,
-                    plans,
-                )?
-            } else if let Some(bounds) = forward_regular {
-                PacketCursor::new_front_regular(
-                    b,
-                    demux_tracks.as_slice(),
-                    movie.media(),
-                    bounds,
-                    packet_limits,
-                )?
-            } else if demux_front && !movie.trex().is_empty() {
-                PacketCursor::new_front_fragmented(
-                    b,
-                    demux_tracks.as_slice(),
-                    movie.media(),
-                    movie.terminal_mdat(),
-                    movie.trex(),
-                    packet_limits,
-                )?
-            } else if demux_front {
-                PacketCursor::new_front_source(
-                    b,
-                    demux_tracks.as_slice(),
-                    movie.media(),
-                    movie.terminal_mdat(),
-                    packet_limits,
-                )?
-            } else if movie.read_scope() == crate::mp4::open::MetadataReadScope::CompleteEntity {
-                PacketCursor::new_complete_source(
-                    b,
-                    demux_tracks.as_slice(),
-                    movie.media(),
-                    packet_limits,
-                )?
+                )
             } else {
-                PacketCursor::new(b, demux_tracks.as_slice(), movie.media(), packet_limits)?
-            })
-        } else {
-            None
+                // A terminal declaration is checked as its rows are merged.
+                PhysicalSampleCursor::with_timing_policy(
+                    b,
+                    sources.as_slice(),
+                    movie.terminal_mdat().is_none().then_some(movie.media()),
+                    interleave_limits,
+                    timing_policy,
+                )
+            }
+        };
+        let tracks = demux_tracks.as_slice();
+        let media = movie.media();
+        let packet_limits = limits.packet_limits();
+        let complete = |plans: Option<&'a [Option<EncodedEditPlan>]>| {
+            if let Some(plans) = plans {
+                PacketCursor::new_encoded_regular(b, tracks, media, packet_limits, plans)
+            } else if movie.read_scope() == crate::mp4::open::MetadataReadScope::CompleteEntity {
+                PacketCursor::new_complete_source(b, tracks, media, packet_limits)
+            } else {
+                PacketCursor::new(b, tracks, media, packet_limits)
+            }
+        };
+        let cursors = match mode {
+            IndexMode::Source => Cursors::Source(physical()?),
+            IndexMode::Demux(edits) => Cursors::Demux {
+                source: physical()?,
+                packets: complete(edits)?,
+            },
+            IndexMode::Range { edits, duration } => {
+                let packets = if duration.media_tracks_only {
+                    PacketCursor::new_projected(b, tracks, media, packet_limits, edits, |index| {
+                        include_media_track(movie, index)
+                    })?
+                } else {
+                    complete(edits)?
+                };
+                Cursors::Range { packets, duration }
+            }
+            IndexMode::Front(edits) => {
+                let source = physical()?;
+                let packets = if let Some(plans) = edits {
+                    PacketCursor::new_front_with_encoded_edits(
+                        b,
+                        tracks,
+                        media,
+                        packet_limits,
+                        plans,
+                    )?
+                } else if let Some(bounds) = forward_regular {
+                    PacketCursor::new_front_regular(b, tracks, media, bounds, packet_limits)?
+                } else if !movie.trex().is_empty() {
+                    PacketCursor::new_front_fragmented(
+                        b,
+                        tracks,
+                        media,
+                        movie.terminal_mdat(),
+                        movie.trex(),
+                        packet_limits,
+                    )?
+                } else {
+                    PacketCursor::new_front_source(
+                        b,
+                        tracks,
+                        media,
+                        movie.terminal_mdat(),
+                        packet_limits,
+                    )?
+                };
+                Cursors::Demux { source, packets }
+            }
         };
         let encoded_edits = encoded_edits
             .map(|plans| retain_edits(b, plans))
@@ -863,12 +860,7 @@ impl<'a> Mp4IndexJob<'a> {
                 movie_base: movie.header().time_base()?,
                 pool: b.clone(),
             },
-            cursors: match (source, demux, range_duration) {
-                (Some(source), None, None) => Cursors::Source(source),
-                (Some(source), Some(packets), None) => Cursors::Demux { source, packets },
-                (None, Some(packets), Some(duration)) => Cursors::Range { packets, duration },
-                _ => return Err(Error::Internal("MP4 index cursor choice")),
-            },
+            cursors,
             limits,
             phase: IndexPhase::Tracks,
             track: 0,
