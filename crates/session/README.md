@@ -32,7 +32,7 @@ fn play(
     let mut audio = AudioSession::new(QueueLimits::AUDIO);
     audio.load(audio_decoder);
 
-    video.feed(access_unit, Some(pts_ns))?;     // Err(Backpressure): keep and retry
+    video.feed(access_unit, Some(pts_ns))?;     // On Error::Backpressure, keep the unit and retry.
     if video.step(Some(clock_ns)) {
         if let Some(picture) = video.latest() { /* sequence, generation, pts, rgba */ }
     }
@@ -73,9 +73,10 @@ storing the PCM and use `downmix` for stream-supplied mix levels.
 | `hevc-simd` | off | The HEVC decoder's nightly-only `std::simd` kernels; identical output |
 | `aac-simd` | off | The [AAC decoder's](../codec-aac/README.md#features) nightly-only `std::simd` SBR QMF banks |
 
-For ADTS packets carrying an explicit container priming edit, use
-`compat::aac::adts_decoder(PrimingPolicy::Container)` and apply the edit to
-the decoded PCM. The default AAC decoder uses the encoder signature.
+The default ADTS decoder leaves priming discard to the caller. Apply any
+container priming edit to its decoded PCM. To follow a recognised encoder
+delay signature, choose
+`compat::aac::adts_decoder(PrimingPolicy::EncoderSignature)`.
 
 Use `TrackDecoder::aac_access_units_in` to decode raw AAC-LC from a checked
 AudioSpecificConfig with a fixed layout or a Program Configuration Element.
