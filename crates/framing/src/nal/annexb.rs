@@ -31,9 +31,7 @@ impl AnnexBOutput {
 /// which is valid whether or not the NAL unit starts an access unit.
 #[derive(Debug)]
 pub struct AnnexBWriter {
-    facts: NalFacts,
     total: usize,
-    copied: usize,
     reserved: bool,
     state: State,
 }
@@ -67,9 +65,7 @@ impl AnnexBWriter {
             });
         }
         Ok(Self {
-            facts: input.facts(),
             total,
-            copied: 0,
             reserved: false,
             state: State::Writing {
                 input,
@@ -119,14 +115,15 @@ impl AnnexBWriter {
             output.try_reserve_exact(self.total)?;
             self.reserved = true;
         }
-        while self.copied < self.total {
+        while output.len() < self.total {
+            let copied = output.len();
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            let available = if self.copied < 4 {
-                4 - self.copied
+            let available = if copied < 4 {
+                4 - copied
             } else {
-                (self.total - self.copied).min(4096)
+                (self.total - copied).min(4096)
             };
             let count =
                 usize::try_from(work.take(u64::try_from(available).map_err(|_| Error::Overflow)?))
@@ -134,22 +131,22 @@ impl AnnexBWriter {
             if count == 0 {
                 return Ok(BuildStep::Yield);
             }
-            if self.copied < 4 {
-                output.try_extend_from_slice(&START_CODE[self.copied..self.copied + count])?;
+            if copied < 4 {
+                output.extend_reserved(&START_CODE[copied..copied + count])?;
             } else {
-                let start = self.copied - 4;
-                output.try_extend_from_slice(&input.bytes()[start..start + count])?;
+                let start = copied - 4;
+                output.extend_reserved(&input.bytes()[start..start + count])?;
             }
-            self.copied += count;
         }
         if !work.try_charge(1) {
             return Ok(BuildStep::Yield);
         }
+        let source_facts = input.facts();
         let bytes = crate::freeze_whole(output)?;
         self.state = State::Complete;
         Ok(BuildStep::Ready(AnnexBOutput {
             bytes,
-            source_facts: self.facts,
+            source_facts,
         }))
     }
 }
