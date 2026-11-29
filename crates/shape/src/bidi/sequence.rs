@@ -292,15 +292,6 @@ fn strong_ahead(
     Ok(false)
 }
 
-/// `vector` at `len` elements, filled with `value` only where it grows.
-fn sized<T: Copy>(vector: &mut BudgetVec<T>, len: usize, value: T) -> Result<()> {
-    if vector.len() < len {
-        vector.try_resize(len, value)?;
-    }
-    vector.truncate(len);
-    Ok(())
-}
-
 fn sequence_positions(order: &[u32], sequence: Sequence) -> &[u32] {
     &order[sequence.start as usize..(sequence.start + sequence.len) as usize]
 }
@@ -308,10 +299,7 @@ fn sequence_positions(order: &[u32], sequence: Sequence) -> &[u32] {
 fn load(into: &mut BudgetVec<BidiClass>, types: &[BidiClass], positions: &[u32]) -> Result<()> {
     into.clear();
     into.try_reserve(positions.len())?;
-    for &at in positions {
-        into.try_push(types[at as usize]).map_err(|e| e.error)?;
-    }
-    Ok(())
+    into.try_extend_with(positions.len(), |at| types[positions[at] as usize])
 }
 
 fn store(from: &[BidiClass], types: &mut [BidiClass], positions: &[u32]) {
@@ -332,7 +320,9 @@ fn sequences(
     charge(work, 2 * types.len())?;
     let sequences = &mut storage.sequences;
     sequences.clear();
-    sized(&mut storage.sequence_of, types.len(), SequenceId::NONE)?;
+    storage
+        .sequence_of
+        .try_resize(types.len(), SequenceId::NONE)?;
     let direction = BidiClass::of_level;
     // The open sequence of each depth, and one past the deepest open depth.
     let mut open = [SequenceId::NONE; MAX_ISOLATE_DEPTH as usize + 1];
@@ -410,7 +400,7 @@ fn sequences(
         start += s.len;
         s.len = 0;
     }
-    sized(&mut storage.order, start as usize, 0)?;
+    storage.order.try_resize(start as usize, 0)?;
     for (at, &s) in storage.sequence_of.iter().enumerate() {
         if s == SequenceId::NONE {
             continue;
