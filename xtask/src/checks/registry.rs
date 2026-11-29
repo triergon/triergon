@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use crate::files;
 use crate::harness::registry::{self, Form};
 use crate::json::Value;
+use crate::json::string_field as text;
 
 /// Every `compat::` path the `compat` text of a registry entry names, in any
 /// harness data file, that no workspace crate's `compat` module defines: one
@@ -185,10 +186,6 @@ fn defines_item(line: &str, name: &str) -> bool {
 
 /// The codec manifests' pins of both sides, by manifest path and lane.
 const CODEC_PINS: &str = "harness/codecs/open-pins.json";
-
-fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
-}
 
 fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     value.get(key).and_then(Value::as_array).unwrap_or_default()
@@ -520,9 +517,7 @@ fn documented_error(root: &Path, documented: &str, states: Option<&str>) -> Opti
         return (!normalise(&section).contains(&phrase))
             .then(|| format!("documented: {file}#{anchor} does not state {phrase:?}"));
     }
-    let (Some((package, _)), Some(item)) =
-        (documented.split_once("::"), documented.rsplit("::").next())
-    else {
+    let Some((package, path)) = documented.split_once("::") else {
         return Some(format!(
             "documented: {documented} is neither crates/NAME/README.md#section nor a public item"
         ));
@@ -530,21 +525,32 @@ fn documented_error(root: &Path, documented: &str, states: Option<&str>) -> Opti
     let Some(source) = crate_sources(root, package) else {
         return Some(format!("documented: no workspace crate is named {package}"));
     };
-    let defined = files::walk(&source, &|rel| rel.extension().is_some_and(|e| e == "rs"))
-        .iter()
-        .any(|file| {
-            read(file).lines().any(|line| {
-                // An enum variant has no visibility of its own.
-                let public_field = line.trim_start().strip_prefix("pub ").is_some_and(|rest| {
+    let mut missing: BTreeSet<&str> = path.split("::").collect();
+    for file in files::walk(&source, &|rel| rel.extension().is_some_and(|e| e == "rs")) {
+        for line in read(&file).lines().map(str::trim_start) {
+            if ["//", "/*", "*"]
+                .into_iter()
+                .any(|prefix| line.starts_with(prefix))
+            {
+                continue;
+            }
+            missing.retain(|name| {
+                let public_field = line.strip_prefix("pub ").is_some_and(|rest| {
                     rest.split_once(':')
-                        .is_some_and(|(field, _)| field.trim() == item)
+                        .is_some_and(|(field, _)| field.trim() == *name)
                 });
-                public_field
-                    || (defines_item(line, item)
-                        && (line.contains("pub") || line.trim_start().starts_with(item)))
-            })
-        });
-    (!defined).then(|| format!("documented: {package} defines no public item {item}"))
+                !public_field
+                    && !(defines_item(line, name)
+                        && (line.contains("pub") || line.starts_with(*name)))
+            });
+            if missing.is_empty() {
+                return None;
+            }
+        }
+    }
+    path.split("::")
+        .find(|name| missing.contains(name))
+        .map(|name| format!("documented: {package} defines no public item {name} in {documented}"))
 }
 
 fn normalise(text: &str) -> String {
@@ -766,7 +772,7 @@ mod tests {
         .unwrap();
         fs::write(
             demo.join("src/lib.rs"),
-            "pub fn probe() {}\nfn hidden() {}\npub enum Probed {\n    Need(usize),\n}\n",
+            "pub fn probe() {}\nfn hidden() {}\npub enum Probed {\n    Need(usize),\n}\n// pub fn mentioned() {}\n",
         )
         .unwrap();
         for (documented, holds) in [
@@ -776,6 +782,9 @@ mod tests {
             ("docs/quality.md#gates", false),
             ("triergon_demo::probe", true),
             ("triergon_demo::Probed::Need", true),
+            ("triergon_demo::Unknown::Need", false),
+            ("triergon_demo::unknown::probe", false),
+            ("triergon_demo::mentioned", false),
             ("triergon_demo::hidden", false),
             ("triergon_other::probe", false),
             ("the README says so", false),

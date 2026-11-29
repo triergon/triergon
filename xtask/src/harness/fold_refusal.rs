@@ -4,6 +4,7 @@
 //! names; what the reference makes of the input is no part of it.
 
 use crate::json::Value;
+use crate::json::string_field as text;
 
 use super::registry::{Case, Named};
 use super::{comparison, diff, worker};
@@ -21,7 +22,16 @@ pub(crate) const DIAGNOSTICS: &str = "refusal_diagnostics";
 /// Keep classed errors from a views trace and its diagnostic stream. A record that
 /// only marks failure or empty output provides no error diagnostic.
 pub(crate) fn diagnostics(stdout: &str, stderr: &str) -> Option<Value> {
-    let errors: Vec<_> = stdout
+    let diagnostic = |detail: &str| {
+        Some(Value::object([
+            (
+                "class",
+                Value::str(super::registry::rendered_class(detail)?),
+            ),
+            ("detail", Value::str(detail)),
+        ]))
+    };
+    let mut errors: Vec<_> = stdout
         .lines()
         .filter_map(|line| {
             ["8 ", "# text packet refused: ", "# "]
@@ -37,14 +47,21 @@ pub(crate) fn diagnostics(stdout: &str, stderr: &str) -> Option<Value> {
                 .lines()
                 .map(|line| line.strip_prefix("catalogue projection: ").unwrap_or(line)),
         )
-        .filter_map(|detail| {
-            let class = super::registry::rendered_class(detail)?;
-            Some(Value::object([
-                ("class", Value::str(class)),
-                ("detail", Value::str(detail)),
-            ]))
-        })
+        .filter_map(diagnostic)
         .collect();
+    if errors.is_empty() {
+        errors.extend(
+            stdout
+                .lines()
+                .filter_map(|line| line.strip_prefix("# DVB PES discarded: "))
+                .chain(
+                    stderr
+                        .lines()
+                        .filter_map(|line| line.strip_prefix("framing: ")),
+                )
+                .filter_map(diagnostic),
+        );
+    }
     (!errors.is_empty()).then_some(Value::Array(errors))
 }
 
@@ -70,10 +87,6 @@ pub(super) fn matches(fold: &Value, candidate: &Value, pin: &Value) -> bool {
         fields.push((DIAGNOSTICS.to_owned(), diagnostics.clone()));
     }
     diff::equal(&observed, pin)
-}
-
-fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str)
 }
 
 /// Whether the candidate named `named`: as the `unsupported` value of its result
@@ -163,6 +176,17 @@ mod tests {
     fn a_fold_with_diagnostics_pins_the_error_class_and_detail() {
         let fold = parse(r#"{"packets":1,"bytes":0,"digest":8}"#).unwrap();
         assert_eq!(diagnostics("8\n", ""), None);
+        assert_eq!(
+            diagnostics("8\n", "framing: truncated input"),
+            Some(parse(r#"[{"class":"truncated","detail":"truncated input"}]"#).unwrap()),
+        );
+        assert_eq!(
+            diagnostics(
+                "# DVB PES discarded: invalid data: unbounded non-video PES\n",
+                ""
+            ),
+            diagnostics("8 invalid data: unbounded non-video PES\n", ""),
+        );
         let candidate =
             |stdout, stderr| Value::object([(DIAGNOSTICS, diagnostics(stdout, stderr).unwrap())]);
         let invalid = candidate("8 Invalid(\"sample extent\")\n", "");
