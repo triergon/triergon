@@ -183,6 +183,74 @@ impl Build {
         Ok(work.try_charge(1))
     }
 
+    fn probe_picture(
+        &mut self,
+        pieces: &[Piece],
+        (range, anchor_offset): (&Range<u64>, u64),
+        (has_vcl, random_access): (bool, bool),
+        scan_policy: Option<SourceTimePolicy>,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<SeekProbe>> {
+        // Track the same source extent and anchor as a delivered packet without
+        // retaining PES owners or computing decode times for discarded pictures.
+        while let Some(piece) = pieces.get(self.origin) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            if !work.try_charge(1) {
+                return Ok(None);
+            }
+            if piece.range.start < range.end
+                && range.start < piece.range.end
+                && self.picture_origin.is_none()
+            {
+                let pes = piece.source.pes();
+                self.picture_origin = Some((pes.epochs, pes.byte_run_epoch, pes.elementary_offset));
+            }
+            if piece.range.start <= anchor_offset && piece.serial > self.last_anchor {
+                self.picture_anchor = Some(self.origin);
+                self.last_anchor = piece.serial;
+            }
+            self.origin += 1;
+        }
+        if !self.finish_piece_walk(pieces, range.end, work, cancel)? {
+            return Ok(None);
+        }
+        let (epochs, byte_run, pes_offset) = self
+            .picture_origin
+            .ok_or(Error::Internal("MPEG-TS AU has no source extent"))?;
+        let anchor = self.picture_anchor.map(|index| &pieces[index]);
+        let (ticks, time) = if let Some(time_policy) = scan_policy
+            && has_vcl
+            && let Some(anchor) = anchor
+            && !anchor.clock.quarantined
+        {
+            let pts = anchor.source.pes().header.pts_raw33;
+            if time_policy == SourceTimePolicy::RelativeEpochZero && !random_access {
+                // The validated raw PTS is sufficient for detecting a wrap.
+                (pts.map(i128::from), None)
+            } else if random_access {
+                let stamp = source_timestamp(pts, anchor.clock.key, time_policy)?;
+                (stamp.ticks90, stamp.exact())
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+        Ok(Some(SeekProbe {
+            offset: range.start,
+            epochs,
+            byte_run,
+            pes_offset,
+            ticks,
+            time,
+            random_access,
+            has_vcl,
+        }))
+    }
+
     pub(super) fn copy(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
         if self.bytes.is_some() {
             return Ok(true);
@@ -264,82 +332,6 @@ impl Lane {
         build
     }
 
-    fn probe_picture(
-        &mut self,
-        range: Range<u64>,
-        anchor_offset: u64,
-        (has_vcl, random_access): (bool, bool),
-        scan: bool,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<LaneStep> {
-        let Some(build) = self.build.as_mut() else {
-            return Err(Error::Internal(
-                "MPEG-TS access unit published without a build",
-            ));
-        };
-        let pieces = self.pieces.as_slice();
-        // Track the same source extent and anchor as a delivered packet without
-        // retaining PES owners or computing decode times for discarded pictures.
-        while let Some(piece) = pieces.get(build.origin) {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            if !work.try_charge(1) {
-                return Ok(LaneStep::Yield);
-            }
-            if piece.range.start < range.end
-                && range.start < piece.range.end
-                && build.picture_origin.is_none()
-            {
-                let pes = piece.source.pes();
-                build.picture_origin =
-                    Some((pes.epochs, pes.byte_run_epoch, pes.elementary_offset));
-            }
-            if piece.range.start <= anchor_offset && piece.serial > build.last_anchor {
-                build.picture_anchor = Some(build.origin);
-                build.last_anchor = piece.serial;
-            }
-            build.origin += 1;
-        }
-        if !build.finish_piece_walk(pieces, range.end, work, cancel)? {
-            return Ok(LaneStep::Yield);
-        }
-        let (epochs, byte_run, pes_offset) = build
-            .picture_origin
-            .ok_or(Error::Internal("MPEG-TS AU has no source extent"))?;
-        let anchor = build.picture_anchor.map(|index| &pieces[index]);
-        let (ticks, time) = if scan
-            && has_vcl
-            && let Some(anchor) = anchor
-            && !anchor.clock.quarantined
-        {
-            let pts = anchor.source.pes().header.pts_raw33;
-            if self.limits.time_policy == SourceTimePolicy::RelativeEpochZero && !random_access {
-                // The validated raw PTS is sufficient for detecting a wrap.
-                (pts.map(i128::from), None)
-            } else if random_access {
-                let stamp = source_timestamp(pts, anchor.clock.key, self.limits.time_policy)?;
-                (stamp.ticks90, stamp.exact())
-            } else {
-                (None, None)
-            }
-        } else {
-            (None, None)
-        };
-        self.finish_build(range.end);
-        Ok(LaneStep::PictureProbe(SeekProbe {
-            offset: range.start,
-            epochs,
-            byte_run,
-            pes_offset,
-            ticks,
-            time,
-            random_access,
-            has_vcl,
-        }))
-    }
-
     pub(super) fn publish(
         &mut self,
         picture_delivery: PictureDelivery,
@@ -369,14 +361,20 @@ impl Lane {
         };
         if probing && let BuildUnit::Packet(AccessUnit::Video(unit), _) = &build.unit {
             let flags = (unit.has_vcl, unit.random_access);
-            return self.probe_picture(
-                range,
-                anchor_offset,
+            let Some(probe) = build.probe_picture(
+                self.pieces.as_slice(),
+                (&range, anchor_offset),
                 flags,
-                matches!(picture_delivery, PictureDelivery::Scan),
+                matches!(picture_delivery, PictureDelivery::Scan)
+                    .then_some(self.limits.time_policy),
                 work,
                 cancel,
-            );
+            )?
+            else {
+                return Ok(LaneStep::Yield);
+            };
+            self.finish_build(range.end);
+            return Ok(LaneStep::PictureProbe(probe));
         }
         if !build.copy(work, cancel)? {
             return Ok(LaneStep::Yield);
