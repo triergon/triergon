@@ -69,7 +69,9 @@ its trailing bits, the SPS through its timing fields, and the base PPS through
 its extension flags. The demux packet clock also accepts matching in-band
 sets before a picture's first slice.
 
-**Matroska clocks.** The Dolby clock probe retains at most 4,096 timing rows and
+**Matroska clocks.** Discovery accepts up to 64 tracks and the video clock
+inspects up to 128 NAL units per picture. Exceeding either count returns
+`Error::Policy`. The Dolby clock probe retains at most 4,096 timing rows and
 inspects up to 32 syncframes to infer a missing duration. Demux clock errors
 identify a wrong packet codec, a mismatched feed, or a video sample that cannot
 extend the decode clock.

@@ -4,7 +4,7 @@ mod video;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Error, InputRequest, Result, WorkBudget};
-use triergon_matroska::{Configuration, Event as MkvEvent, TypedPacket as Packet};
+use triergon_matroska::{Configuration, Event as MkvEvent, Track, TypedPacket as Packet};
 use triergon_playback::{
     Engine, Event, Output, Player, PlayerPolicy, Progress, Selection, Source, SourceOwner,
     SourceReply, State, matroska::ReplayOutput,
@@ -133,25 +133,21 @@ struct Readiness {
 impl Readiness {
     fn new(configuration: &Configuration, probe_subtitles: bool) -> Result<Self> {
         let tracks = configuration.tracks();
-        // Using policy errors for the three discovery and clock count bounds raises gated Matroska counts by 0.113%.
-        if tracks.len() > 64 {
-            return Err(Error::Limit {
-                requested: tracks.len(),
-                maximum: 64,
-            });
+        if tracks.len() > u64::BITS as usize {
+            return Err(Error::Policy("Matroska discovery track count"));
         }
         let mut waiting = 0;
         let mut pgs = 0;
         for (index, track) in tracks.iter().enumerate() {
             let bit = 1_u64 << index;
             match (track.kind, track.codec.as_str()) {
-                (17, _) if !probe_subtitles => {}
-                (17, "S_HDMV/PGS") => {
+                (Track::SUBTITLE, _) if !probe_subtitles => {}
+                (Track::SUBTITLE, "S_HDMV/PGS") => {
                     pgs |= bit;
                     waiting |= bit;
                 }
                 (
-                    17,
+                    Track::SUBTITLE,
                     "S_VOBSUB" | "S_DVBSUB" | "S_TEXT/UTF8" | "S_TEXT/ASS" | "S_TEXT/SSA"
                     | "S_TEXT/WEBVTT",
                 ) => {}

@@ -11,7 +11,7 @@ use crate::subtitles::{
 pub use probe::{MatroskaBitmapClockProbe, MatroskaBitmapLiveClock};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Error, Result, SourceLocation, TimeBase, WorkBudget};
-use triergon_matroska::{Event as MkvEvent, TypedPacket as Packet};
+use triergon_matroska::{Event as MkvEvent, Track, TypedPacket as Packet};
 use triergon_playback::{Delivery, Event, Output, TrackKey};
 use triergon_subtitles::PacketClock;
 use triergon_subtitles::compat::dvb::{Decoder, Options, Status};
@@ -153,9 +153,9 @@ impl MatroskaBitmapTrack {
             .find(|(_, descriptor)| descriptor.number == track && descriptor.enabled)
             .ok_or(Error::Invalid("Matroska bitmap track number"))?;
         let codec = match (descriptor.kind, descriptor.codec.as_str()) {
-            (17, "S_HDMV/PGS") => Codec::Pgs,
-            (17, "S_VOBSUB") => Codec::VobSub,
-            (17, "S_DVBSUB") => {
+            (Track::SUBTITLE, "S_HDMV/PGS") => Codec::Pgs,
+            (Track::SUBTITLE, "S_VOBSUB") => Codec::VobSub,
+            (Track::SUBTITLE, "S_DVBSUB") => {
                 let raw = configuration
                     .initialization_bytes(index)
                     .ok_or(Error::Invalid(

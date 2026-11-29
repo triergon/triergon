@@ -114,14 +114,11 @@ impl DecodeClock {
         nals: impl Iterator<Item = &'a [u8]>,
         mut repeated_parameter_set: impl FnMut(&[u8]) -> Result<bool>,
     ) -> Result<()> {
+        const MAXIMUM_NALS: usize = 128;
         let mut picture = false;
         for (index, nal) in nals.enumerate() {
-            // Using policy errors for the three discovery and clock count bounds raises gated Matroska counts by 0.113%.
-            if index == 128 {
-                return Err(Error::Limit {
-                    requested: index + 1,
-                    maximum: 128,
-                });
+            if index == MAXIMUM_NALS {
+                return Err(Error::Policy("Matroska video clock NAL count"));
             }
             if !picture && repeated_parameter_set(nal)? {
                 continue;
