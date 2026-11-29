@@ -2,7 +2,7 @@
 
 use crate::picture::{Coding, FrameStore};
 use crate::ps::Crop;
-use triergon_pixel::{FrameRef, Picture, PictureInfo, SampleAspectRatio};
+use triergon_pixel::{FrameRef, Picture, PictureInfo};
 
 /// Share the cropped samples of a frame that exists in the decoded picture buffer.
 pub(crate) fn output_picture(poc: i32, fs: &FrameStore) -> Option<Picture> {
@@ -22,7 +22,7 @@ pub(crate) fn output_picture(poc: i32, fs: &FrameStore) -> Option<Picture> {
         PictureInfo {
             bit_depth: 8,
             pts: fs.pts,
-            sar: SampleAspectRatio::new(fs.info.sar.0, fs.info.sar.1),
+            sar: fs.info.sar,
             colour: fs.info.colour,
             field_coded: fs.coding == Coding::Fields,
         },

@@ -15,7 +15,7 @@ fn inval(what: &'static str) -> DecodeError {
 /// The VUI fields the decoder uses (Annex E.1.1).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Vui {
-    pub(crate) sar: (u32, u32),
+    pub(crate) sar: Option<SampleAspectRatio>,
     pub(crate) video_full_range: bool,
     pub(crate) video_signal_type_present: bool,
     pub(crate) colour_description_present: bool,
@@ -282,14 +282,12 @@ fn hrd(r: &mut BitReader<'_>) -> R<()> {
 fn parse_vui(r: &mut BitReader<'_>) -> R<Vui> {
     let mut v = Vui::inferred();
     if r.bit() {
-        let idc = r.read(8);
-        if idc == 255 {
-            let w = r.read(16);
-            let h = r.read(16);
-            v.sar = (w, h);
-        } else if let Some(sar) = SampleAspectRatio::from_avc_hevc_idc(idc as u8) {
-            v.sar = (sar.width.get(), sar.height.get());
-        }
+        let idc = r.read(8) as u8;
+        v.sar = if idc == 255 {
+            SampleAspectRatio::new(r.read(16), r.read(16))
+        } else {
+            SampleAspectRatio::from_avc_hevc_idc(idc)
+        };
     }
     if r.bit() {
         r.bit(); // overscan_appropriate_flag
