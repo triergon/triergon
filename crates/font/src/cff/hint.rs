@@ -232,9 +232,8 @@ impl Mask {
     /// Reads the mask bytes after a `hintmask` or `cntrmask`.
     fn read(&mut self, r: &mut Reader<'_>, count: usize) -> Result<()> {
         self.set_count(count)?;
-        for byte in &mut self.bits[..count.div_ceil(8)] {
-            *byte = r.u8()?;
-        }
+        let bytes = r.take(count.div_ceil(8))?;
+        self.bits[..bytes.len()].copy_from_slice(bytes);
         Ok(())
     }
 
@@ -357,8 +356,7 @@ struct Zone {
 #[derive(Clone, Debug)]
 pub(super) struct Blues {
     scale: HintScale,
-    zones: [Zone; MAX_ZONES],
-    count: usize,
+    zones: FixedList<Zone, MAX_ZONES>,
     suppress_overshoot: bool,
     shift: Fixed,
     fuzz: Fixed,
@@ -372,8 +370,7 @@ impl Blues {
     pub(super) fn new(dict: &HintDict, scale: HintScale) -> Self {
         let mut blues = Self {
             scale,
-            zones: [Zone::default(); MAX_ZONES],
-            count: 0,
+            zones: FixedList::new(Zone::default()),
             suppress_overshoot: false,
             shift: int_to_fixed(dict.blue_shift),
             fuzz: int_to_fixed(dict.blue_fuzz),
@@ -418,19 +415,18 @@ impl Blues {
                 continue;
             }
             max_height = max_height.max(height);
-            blues.zones[blues.count] = Zone {
+            blues.zones.push(Zone {
                 bottom,
                 top,
                 flat: if is_bottom { top } else { bottom },
                 device_flat: DeviceY::ZERO,
                 is_bottom,
-            };
-            blues.count += 1;
+            });
         }
         // A family edge within a pixel replaces a zone's flat edge.
         let units_per_pixel = HintScale::ratio(ONE, scale.0).0;
         let family = &dict.family_blues;
-        for zone in &mut blues.zones[..blues.count] {
+        for zone in blues.zones.as_mut_slice() {
             let flat = zone.flat;
             let mut closest = Fixed::MAX;
             let mut consider = |edge: Fixed, zone: &mut Zone| {
@@ -477,7 +473,7 @@ impl Blues {
                 as Fixed;
             boost = boost.min(0x7fff);
         }
-        for zone in &mut blues.zones[..blues.count] {
+        for zone in blues.zones.as_mut_slice() {
             let device = scale.apply_wide(zone.flat);
             let boosted = if zone.is_bottom {
                 device - i64::from(boost)
@@ -495,7 +491,7 @@ impl Blues {
     /// the nearest pixel, and both its edges lock.
     fn capture(&self, stem: &mut StemEdges) -> bool {
         let fuzz = self.fuzz;
-        for zone in &self.zones[..self.count] {
+        for zone in self.zones.as_slice() {
             let Some(edge) = stem.as_slice().iter().find(|edge| {
                 zone.is_bottom == edge.is_bottom()
                     && zone.bottom.wrapping_sub(fuzz) <= edge.cs
@@ -573,7 +569,7 @@ impl HintMap {
     ) -> Result<()> {
         charge(work, self.count + 1)?;
         let (mut first, mut second, pair) = match stem {
-            StemEdges::Bottom(edge) | StemEdges::Top(edge) => (edge, edge, false),
+            StemEdges::Ghost(edge) => (edge, edge, false),
             StemEdges::Pair([bottom, top]) => (bottom, top, true),
         };
         if pair && second.cs < first.cs {
@@ -690,22 +686,21 @@ type Stems = [Stem; MAX_HINTS];
 
 /// The bottom and top edges of horizontal stem `i`.
 enum StemEdges {
-    Bottom(Edge),
-    Top(Edge),
+    Ghost(Edge),
     Pair([Edge; 2]),
 }
 
 impl StemEdges {
     fn as_slice(&self) -> &[Edge] {
         match self {
-            Self::Bottom(edge) | Self::Top(edge) => std::slice::from_ref(edge),
+            Self::Ghost(edge) => std::slice::from_ref(edge),
             Self::Pair(edges) => edges,
         }
     }
 
     fn as_mut_slice(&mut self) -> &mut [Edge] {
         match self {
-            Self::Bottom(edge) | Self::Top(edge) => std::slice::from_mut(edge),
+            Self::Ghost(edge) => std::slice::from_mut(edge),
             Self::Pair(edges) => edges,
         }
     }
@@ -717,8 +712,8 @@ impl StemEdges {
         };
         let width = stem.max.wrapping_sub(stem.min);
         match width {
-            -0x15_0000 => Self::Bottom(edge(stem.max, EdgeFlags::GHOST_BOTTOM)),
-            -0x14_0000 => Self::Top(edge(stem.min, EdgeFlags::GHOST_TOP)),
+            -0x15_0000 => Self::Ghost(edge(stem.max, EdgeFlags::GHOST_BOTTOM)),
+            -0x14_0000 => Self::Ghost(edge(stem.min, EdgeFlags::GHOST_TOP)),
             width => {
                 let (bottom, top) = if width < 0 {
                     (stem.max, stem.min)
@@ -742,7 +737,6 @@ struct Hinted<'b> {
     stems: Stems,
     /// The edges blue zones capture from all stems, which place the others.
     initial: HintMap,
-    initial_built: bool,
     /// The map of the current mask.
     current: HintMap,
     /// The map at the current subpath's first point.
@@ -783,8 +777,8 @@ impl Hinted<'_> {
         map.count = 0;
         let scale = blues.scale;
         if let Some([bottom, top]) = blues.em_box {
-            map.insert(StemEdges::Bottom(bottom), initial, scale, work)?;
-            map.insert(StemEdges::Top(top), initial, scale, work)?;
+            map.insert(StemEdges::Ghost(bottom), initial, scale, work)?;
+            map.insert(StemEdges::Ghost(top), initial, scale, work)?;
         }
         // The mask covers the horizontal stems, so there are at most 96.
         let mut pending = *mask;
@@ -805,7 +799,7 @@ impl Hinted<'_> {
         } else if map.count == 0 || map.edges[0].cs > 0 || map.edges[map.count - 1].cs < 0 {
             // Locks the baseline of glyphs without hints there.
             let zero = Edge::synthetic(EdgeFlags::GHOST_BOTTOM, 0, DeviceY::ZERO, scale);
-            map.insert(StemEdges::Bottom(zero), initial, scale, work)?;
+            map.insert(StemEdges::Ghost(zero), initial, scale, work)?;
         }
         map.adjust(work)?;
         if initial.is_some() {
@@ -831,14 +825,13 @@ impl Hinted<'_> {
         origin: Fixed,
         work: &mut WorkBudget,
     ) -> Result<()> {
-        if self.initial_built {
+        // The initial map always gets an edge, including the synthetic baseline.
+        if self.initial.count != 0 {
             return Ok(());
         }
         let mut all = Mask::default();
         all.set_all(count)?;
-        self.place(Map::Initial, horizontal, &all, origin, work)?;
-        self.initial_built = true;
-        Ok(())
+        self.place(Map::Initial, horizontal, &all, origin, work)
     }
 }
 
@@ -869,7 +862,6 @@ impl<'b> Hints<'b> {
                 blues,
                 stems: [Stem::default(); MAX_HINTS],
                 initial: HintMap::new(),
-                initial_built: false,
                 current: HintMap::new(),
                 first: HintMap::new(),
                 counters: HintMap::new(),
