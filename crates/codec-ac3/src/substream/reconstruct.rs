@@ -5,7 +5,7 @@ use super::{BlockSink, CPL, LFE, NCH, NoiseMode, Substream};
 use crate::header::AudioCodingMode;
 use crate::imdct::Imdct;
 use crate::noise::Rng;
-use crate::tables::{REMAT_BANDS, spx_atten, spx_band_start};
+use crate::tables::{REMAT_BANDS, SPX_ATTENUATION, spx_band_start};
 
 impl Substream {
     pub(super) fn reconstruct(&mut self, rng: &mut Rng, noise: NoiseMode) {
@@ -152,7 +152,7 @@ impl Substream {
         // Band border notch filter.
         if self.chinspxatten[ch] {
             let code = self.spxattencod[ch] as usize;
-            let att = [spx_atten(code, 0), spx_atten(code, 1), spx_atten(code, 2)];
+            let att = SPX_ATTENUATION[code];
             let notch = |tc: &mut [f32; 256], border: usize| {
                 tc[border - 2] *= att[0];
                 tc[border - 1] *= att[1];
