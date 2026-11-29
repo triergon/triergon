@@ -18,7 +18,7 @@ use super::CacheLimits;
 use super::cache::{Cache, CacheKey, Found, Kept, sizes};
 use super::outlines::{KeptOutline, Outlines};
 use super::placement::{GlyphDrawing, PlacedRun, Placer, Runs};
-use crate::{Karaoke, Rgba, charge};
+use crate::{Colours, Karaoke, charge};
 
 /// The work of a lookup: of a bitmap, and of a composite per glyph of its
 /// key; a hash and a comparison of a few words. A miss charges the drawing
@@ -39,7 +39,7 @@ pub(super) struct Composited {
 #[derive(Debug)]
 pub(super) struct Combined {
     /// The colours, faded.
-    pub(super) colours: [Rgba; 4],
+    pub(super) colours: Colours,
     pub(super) effect: Option<Karaoke>,
     /// The karaoke timing the run is drawn with
     /// ([`PlacedRun::effect_timing`]): for `\kf` the frame column the fill

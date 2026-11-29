@@ -17,7 +17,7 @@ use super::shaping::{Shaped, ShapedGlyph, Shaping};
 use super::text::{Char, Evaluated, Text};
 use super::wrap::{Lines, Wrapping};
 use crate::{
-    EventState, HAlign, Justify, Karaoke, KaraokeGlyph, KaraokeMark, Limits, Margins, Rgba,
+    Colours, EventState, HAlign, Justify, Karaoke, KaraokeGlyph, KaraokeMark, Limits, Margins,
     Syllables,
 };
 
@@ -70,9 +70,9 @@ impl Timing {
     }
 
     /// `colours`, the primary and secondary traded when they trade places.
-    pub(super) fn colours(&self, mut colours: [Rgba; 4]) -> [Rgba; 4] {
+    pub(super) fn colours(&self, mut colours: Colours) -> Colours {
         if self.swap_colours {
-            colours.swap(0, 1);
+            std::mem::swap(&mut colours.primary, &mut colours.secondary);
         }
         colours
     }

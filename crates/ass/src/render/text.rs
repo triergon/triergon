@@ -12,7 +12,7 @@ use triergon_shape::compat::libass::rotates;
 use super::fonts::{FontId, Library};
 use super::geometry::Scales;
 use crate::{
-    Bold, BorderStyle, Context, EventState, Glyph, GlyphState, Italic, KaraokeMark, Rgba, Style,
+    Bold, BorderStyle, Colours, Context, EventState, Glyph, GlyphState, Italic, KaraokeMark, Style,
     Symbol,
 };
 
@@ -59,7 +59,7 @@ pub(super) struct Drawing {
 /// units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct GlyphStyle {
-    pub(super) colours: [Rgba; 4],
+    pub(super) colours: Colours,
     /// The size the outline is loaded and its run shaped at: [`DRAWN_SIZE`]
     /// for text whose size is not 0, where FreeType loads it unscaled; the
     /// frame size of a drawing.
@@ -91,14 +91,8 @@ impl GlyphStyle {
         scales: &Scales,
         par: f64,
     ) -> Self {
-        let colours = state.colours;
         let mut style = Self {
-            colours: [
-                colours.primary,
-                colours.secondary,
-                colours.outline,
-                colours.back,
-            ],
+            colours: state.colours,
             // VSFilter scales fonts by the play resolution's height in both
             // directions.
             size: (state.font_size * scales.screen[1]).abs(),

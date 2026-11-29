@@ -323,24 +323,24 @@ pub(super) fn text_images(
                 continue;
             };
             let (kind, first, second, split) = match which {
-                Part::Shadow => (ImageKind::Shadow, run.colours[3], Rgba(0), WHOLE),
+                Part::Shadow => (ImageKind::Shadow, run.colours.back, Rgba(0), WHOLE),
                 Part::Border => {
                     if run.effect == Some(Karaoke::Outline) && run.effect_timing <= 0 {
                         continue;
                     }
-                    (ImageKind::Border, run.colours[2], Rgba(0), WHOLE)
+                    (ImageKind::Border, run.colours.outline, Rgba(0), WHOLE)
                 }
                 Part::Fill => match run.effect {
                     Some(Karaoke::Fill) => (
                         ImageKind::Fill,
-                        run.colours[0],
-                        run.colours[1],
+                        run.colours.primary,
+                        run.colours.secondary,
                         run.effect_timing,
                     ),
                     Some(Karaoke::Switch | Karaoke::Outline) if run.effect_timing <= 0 => {
-                        (ImageKind::Fill, run.colours[1], Rgba(0), WHOLE)
+                        (ImageKind::Fill, run.colours.secondary, Rgba(0), WHOLE)
                     }
-                    _ => (ImageKind::Fill, run.colours[0], Rgba(0), WHOLE),
+                    _ => (ImageKind::Fill, run.colours.primary, Rgba(0), WHOLE),
                 },
             };
             for part in clipping

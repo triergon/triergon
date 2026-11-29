@@ -20,8 +20,8 @@ use super::outlines::KeptOutline;
 use super::shaping::Shaped;
 use super::text::{Char, GlyphStyle, Text};
 use crate::{
-    EventState, HAlign, Karaoke, Margins, Placement as EventPlacement, Rgba, ScrollDirection,
-    VAlign,
+    BorderStyle, Colours, EventState, HAlign, Karaoke, Margins, Placement as EventPlacement, Rgba,
+    ScrollDirection, VAlign,
 };
 
 /// A glyph placed in a run: glyph `glyph` of [`Layout::glyphs`], of
@@ -37,7 +37,7 @@ pub(super) struct PlacedGlyph {
 #[derive(Debug)]
 pub(super) struct PlacedRun {
     /// The colours, faded.
-    pub(super) colours: [Rgba; 4],
+    pub(super) colours: Colours,
     pub(super) effect: Option<Karaoke>,
     /// For a syllable, its boundary from the first glyph's pen, pre-aspect
     /// 26.6.
@@ -108,9 +108,15 @@ impl Runs {
                 let style = text.style(c);
                 let colours = laid.karaoke.colours(style.colours);
                 let start = self.glyphs.len();
+                let fade = |colour| apply_fade(colour, c.fade);
                 self.runs
                     .try_push(PlacedRun {
-                        colours: colours.map(|colour| apply_fade(colour, c.fade)),
+                        colours: Colours {
+                            primary: fade(colours.primary),
+                            secondary: fade(colours.secondary),
+                            outline: fade(colours.outline),
+                            back: fade(colours.back),
+                        },
                         effect: laid.karaoke.effect,
                         effect_timing: laid.karaoke.timing,
                         effects: effects(style, &colours, c.fade, laid.karaoke.effect),
@@ -286,10 +292,9 @@ pub(super) fn apply_fade(colour: Rgba, fade: i32) -> Rgba {
 /// The effects a glyph is drawn with, as its state sets them (libass's
 /// filter flags, which it takes per glyph): its border and opaque box, and,
 /// for the glyph that starts a run, the run's composite.
-fn effects(style: &GlyphStyle, colours: &[Rgba; 4], fade: i32, effect: Option<Karaoke>) -> Effects {
+fn effects(style: &GlyphStyle, colours: &Colours, fade: i32, effect: Option<Karaoke>) -> Effects {
     let stroked = style.border[0] != 0.0 || style.border[1] != 0.0;
-    let alpha = |c: Rgba| c.0 & 0xff;
-    let border = if style.border_style.0 == 3 {
+    let border = if style.border_style == BorderStyle::OPAQUE_BOX {
         Border::OpaqueBox {
             size: style.border,
             shown: stroked,
@@ -297,7 +302,7 @@ fn effects(style: &GlyphStyle, colours: &[Rgba; 4], fade: i32, effect: Option<Ka
     } else if stroked {
         Border::Outline {
             size: style.border,
-            keeps_fill: alpha(colours[0]) == 0 && alpha(colours[1]) == 0 && fade == 0,
+            keeps_fill: colours.primary.a() == 0 && colours.secondary.a() == 0 && fade == 0,
         }
     } else {
         Border::None
@@ -307,7 +312,7 @@ fn effects(style: &GlyphStyle, colours: &[Rgba; 4], fade: i32, effect: Option<Ka
         shadow: Shadow {
             offset: style.shadow,
             keeps_fill: matches!(effect, Some(Karaoke::Fill | Karaoke::Outline))
-                || alpha(colours[0]) != 0xff,
+                || colours.primary.a() != 0xff,
         },
         blur: style.blur,
         be: u32::from(style.be),
