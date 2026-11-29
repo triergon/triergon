@@ -737,6 +737,22 @@ mod tests {
         }
     }
 
+    fn outline(budget: &Budget, points: impl IntoIterator<Item = Point>) -> Result<Outline, Error> {
+        let mut outline = Outline::new(budget);
+        outline.begin(usize::MAX);
+        for point in points {
+            outline.push_point(point, PointKind::On)?;
+        }
+        outline.end_contour()?;
+        Ok(outline)
+    }
+
+    const NO_PHANTOMS: Phantoms = Phantoms {
+        current: [Point::new(0, 0); 4],
+        original: [Point::new(0, 0); 4],
+        units: [Point::new(0, 0); 4],
+    };
+
     /// Runs `program` at 16 pixels per em (font units halved) on a square
     /// glyph whose points are in font units, and returns its points.
     fn hint(fpgm: &[u8], prep: &[u8], program: &[u8], work: u64) -> Result<Vec<Point>, Error> {
@@ -764,23 +780,13 @@ mod tests {
         )
         .map_err(|(e, _)| e)?;
         let units = [(100, 3), (100, 703), (501, 703), (501, 3)].map(|(x, y)| Point::new(x, y));
-        let mut outline = Outline::new(&budget);
-        outline.begin(usize::MAX);
-        for u in units {
-            outline.push_point(Point::new(u.x / 2, u.y / 2), PointKind::On)?;
-        }
-        outline.end_contour()?;
-        let phantoms = [Point::default(); 4];
+        let mut outline = outline(&budget, units.map(|u| Point::new(u.x / 2, u.y / 2)))?;
         let points = GlyphPoints {
             outline: &mut outline,
             base: 0,
             ends: &[4],
             units: Some(&units),
-            phantoms: Phantoms {
-                current: phantoms,
-                original: phantoms,
-                units: phantoms,
-            },
+            phantoms: NO_PHANTOMS,
         };
         hinter.hint(programs, program, points, &mut WorkBudget::new(work))?;
         Ok(outline.points().iter().map(|p| p.point).collect())
@@ -1007,24 +1013,14 @@ mod tests {
             10_000,
             &mut WorkBudget::new(10_000),
             |state, _| {
-                let points = [(0, 0), (0, 0)].map(|(x, y)| Point::new(x, y));
-                let mut outline = Outline::new(&Budget::new(1 << 20)?);
-                outline.begin(usize::MAX);
-                for p in points {
-                    outline.push_point(p, PointKind::On)?;
-                }
-                outline.end_contour()?;
-                let phantoms = [Point::default(); 4];
+                let points = [Point::default(); 2];
+                let mut outline = outline(&Budget::new(1 << 20)?, points)?;
                 let glyph = GlyphPoints {
                     outline: &mut outline,
                     base: 0,
                     ends: &[2],
                     units: Some(&points),
-                    phantoms: Phantoms {
-                        current: phantoms,
-                        original: phantoms,
-                        units: phantoms,
-                    },
+                    phantoms: NO_PHANTOMS,
                 };
                 // SVTCA[0]; PUSHB 0 1; CALL; SCFS: function 1's value into
                 // point 0's y.
