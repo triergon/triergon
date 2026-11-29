@@ -245,9 +245,7 @@ impl VerticalFonts {
         };
         let id = u32::try_from(self.fonts.len()).map_err(|_| Error::Overflow)?;
         let name = (self.names.len(), family.len());
-        // The descriptions accumulate for the renderer's life.
         self.names.try_reserve(family.len())?;
-        self.names.try_extend_from_slice(family)?;
         let font = VerticalFont {
             name,
             weight,
@@ -255,6 +253,8 @@ impl VerticalFonts {
             id,
         };
         self.fonts.try_push(font).map_err(|e| e.error)?;
+        // The reserved name bytes can be filled once the description fits.
+        self.names.try_extend_from_slice(family)?;
         self.fonts.as_mut_slice()[at..].rotate_right(1);
         Ok(id)
     }
@@ -800,5 +800,21 @@ impl Bidi {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Budget, VerticalFonts};
+
+    #[test]
+    fn a_refused_font_description_leaves_no_name() {
+        let family = b"face";
+        let budget = Budget::new(Budget::control_storage_bytes() + family.len()).unwrap();
+        let mut fonts = VerticalFonts::new(&budget);
+        assert!(fonts.id(family, 400, 0).is_err());
+        assert!(fonts.names.capacity() >= family.len());
+        assert!(fonts.names.is_empty());
+        assert!(fonts.fonts.is_empty());
     }
 }
