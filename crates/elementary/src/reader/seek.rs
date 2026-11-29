@@ -176,12 +176,8 @@ impl<F: Format> Reader<F> {
             seeking.basis = SeekBasis::Exact;
             seeking.method = SeekMethod::Restart;
         }
-        let track = self.stream();
-        debug_assert!(track.is_some(), "a seek requires an open stream");
-        let Some(track) = track else {
-            return Err(Error::Closed);
-        };
-        let landing_time = Time::from_ticks(i128::from(landing), track.time_base())?;
+        debug_assert!(self.opened.is_some(), "a seek requires an open stream");
+        let landing_time = Time::from_ticks(i128::from(landing), self.packet_time_base)?;
         let discard_until = match seeking.policy {
             SeekPolicy::PlaybackPreroll => seeking.requested.max(landing_time),
             SeekPolicy::PreviousRandomAccess => landing_time,
