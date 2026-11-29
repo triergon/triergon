@@ -127,48 +127,52 @@ const LSF_LOW: [Quantizer; 15] = quantizers([
 ]);
 const LSF_TOP: [Quantizer; 3] = quantizers([3, 5, 9]);
 
-/// A bit allocation table: runs of subbands with their allocation field width and
-/// quantizers. The subbands it lists end at `sblimit`.
+/// A bit allocation table: runs of subbands with their field width and quantizers.
 #[derive(Debug)]
-struct AllocationTable(&'static [(usize, u32, Quantizers)]);
-
-// The reserved Layer I allocation 15 is read as a 16-bit quantizer.
-const LAYER_I: AllocationTable = AllocationTable(&[(32, 4, &{
-    let mut table = [Quantizer::linear(2); 15];
-    let mut i = 1;
-    while i < table.len() {
-        table[i] = Quantizer::linear(i as u32 + 2);
-        i += 1;
-    }
-    table
-})]);
-const fn wide(top: usize) -> [(usize, u32, Quantizers); 4] {
-    [
-        (3, 4, &WIDE_LOW),
-        (8, 4, &WIDE_MID),
-        (12, 3, &WIDE_HIGH),
-        (top, 2, &WIDE_TOP),
-    ]
+struct AllocationTable {
+    groups: &'static [(usize, u32, Quantizers)],
+    limit: usize,
 }
 
-const fn narrow(top: usize) -> [(usize, u32, Quantizers); 2] {
-    [(2, 4, &NARROW_LOW), (top, 3, &NARROW_HIGH)]
-}
+const LAYER_I: AllocationTable = AllocationTable {
+    groups: &[(32, 4, &{
+        // Allocation 15 is reserved. Decode it as a 16-bit quantizer.
+        let mut table = [Quantizer::linear(2); 15];
+        let mut i = 1;
+        while i < table.len() {
+            table[i] = Quantizer::linear(i as u32 + 2);
+            i += 1;
+        }
+        table
+    })],
+    limit: 32,
+};
 
-// Selecting the subband limit at runtime adds 0.319575% instructions on 48 kHz Layer II.
-/// Table B.2a: 27 subbands.
-const B2A: AllocationTable = AllocationTable(&wide(4));
-/// Table B.2b: 30 subbands.
-const B2B: AllocationTable = AllocationTable(&wide(7));
-/// Table B.2c: 8 subbands.
-const B2C: AllocationTable = AllocationTable(&narrow(6));
-/// Table B.2d: 12 subbands.
-const B2D: AllocationTable = AllocationTable(&narrow(10));
+const WIDE: &[(usize, u32, Quantizers)] = &[
+    (3, 4, &WIDE_LOW),
+    (8, 4, &WIDE_MID),
+    (12, 3, &WIDE_HIGH),
+    (7, 2, &WIDE_TOP),
+];
+const NARROW: &[(usize, u32, Quantizers)] = &[(2, 4, &NARROW_LOW), (10, 3, &NARROW_HIGH)];
+
+/// Tables B.2a and B.2b share all their groups; so do B.2c and B.2d.
+const B2A: AllocationTable = AllocationTable::new(WIDE, 27);
+const B2B: AllocationTable = AllocationTable::new(WIDE, 30);
+const B2C: AllocationTable = AllocationTable::new(NARROW, 8);
+const B2D: AllocationTable = AllocationTable::new(NARROW, 12);
+
 /// ISO/IEC 13818-3 Table B.1: 30 subbands.
-const LSF: AllocationTable =
-    AllocationTable(&[(4, 4, &LSF_LOW), (7, 3, &NARROW_HIGH), (19, 2, &LSF_TOP)]);
+const LSF: AllocationTable = AllocationTable::new(
+    &[(4, 4, &LSF_LOW), (7, 3, &NARROW_HIGH), (19, 2, &LSF_TOP)],
+    30,
+);
 
 impl AllocationTable {
+    const fn new(groups: &'static [(usize, u32, Quantizers)], limit: usize) -> Self {
+        Self { groups, limit }
+    }
+
     /// The table of 2.4.3.3.1 (Annex B, Table B.2) for a frame: by sample rate and
     /// bit rate per channel, and the single table of the low sampling frequencies.
     fn for_frame(header: &MpegAudioHeader) -> &'static AllocationTable {
@@ -186,9 +190,10 @@ impl AllocationTable {
 
     /// Allocation field width and quantizers of each subband below `sblimit`.
     fn subbands(&self) -> impl Iterator<Item = (u32, Quantizers)> {
-        self.0
+        self.groups
             .iter()
             .flat_map(|&(count, bits, quantizers)| core::iter::repeat_n((bits, quantizers), count))
+            .take(self.limit)
     }
 }
 
@@ -214,7 +219,7 @@ pub(crate) fn decode<const SLOTS: usize>(
     } else {
         AllocationTable::for_frame(header)
     };
-    let sblimit = table.subbands().count();
+    let sblimit = table.limit;
     let bound = if header.channel_mode == MpegChannelMode::JointStereo {
         (4 * (usize::from(header.mode_extension) + 1)).min(sblimit)
     } else {
