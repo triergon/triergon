@@ -891,32 +891,23 @@ pub(crate) fn apply_ms(l: &mut ChannelData, r: &mut ChannelData, mask: &[bool]) 
 }
 
 /// Intensity stereo (ISO/IEC 14496-3 4.6.8.2.3).
-// The common band walk with indexed writes adds 0.202% instructions on LC stereo.
 pub(crate) fn apply_intensity(l: &ChannelData, r: &mut ChannelData, mask: &[bool]) {
-    let info = &r.info;
-    let mut win = 0;
-    for g in 0..info.num_window_groups {
-        let glen = info.window_group_len[g] as usize;
-        for sfb in 0..info.max_sfb {
-            let i = g * MAX_SFB + sfb;
-            let bt = r.band_type[i];
-            if bt != INTENSITY_HCB && bt != INTENSITY_HCB2 {
-                continue;
-            }
-            let mut c = if bt == INTENSITY_HCB { 1.0f32 } else { -1.0 };
-            if mask[i] {
-                c = -c;
-            }
-            let scale = c * pow2_quarter(-r.sf[i]);
-            let s = info.swb[sfb] as usize;
-            let e = info.swb[sfb + 1] as usize;
-            for w in win..win + glen {
-                for k in w * 128 + s..w * 128 + e {
-                    r.coef[k] = l.coef[k] * scale;
+    for group in r.info.groups() {
+        for band in group.bands() {
+            let i = band.index;
+            let sign = match r.band_type[i] {
+                INTENSITY_HCB => 1.0,
+                INTENSITY_HCB2 => -1.0,
+                _ => continue,
+            };
+            let sign = if mask[i] { -sign } else { sign };
+            let scale = sign * pow2_quarter(-r.sf[i]);
+            for range in band.coefficients() {
+                for (right, &left) in r.coef[range.clone()].iter_mut().zip(&l.coef[range]) {
+                    *right = left * scale;
                 }
             }
         }
-        win += glen;
     }
 }
 
