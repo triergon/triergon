@@ -797,7 +797,46 @@ impl State {
             value => value,
         }
     }
-    // Outlining the dynamic Huffman alphabet adds 0.89406% instructions on mixed blocks.
+    // Keeps dynamic-alphabet length decoding outside the literal and match loop.
+    #[inline(never)]
+    fn read_lengths(
+        &mut self,
+        bits: &mut Bits<'_>,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if self.at == self.literals + self.distances {
+            if self.lengths[256] == 0 {
+                return Err(Error::Invalid("missing end-of-block code"));
+            }
+            self.dynamic.get_or_insert_with(DynamicCodes::new).build = Build::new(false);
+            self.phase = Phase::BuildLiterals;
+            return Ok(());
+        }
+        let code = self
+            .dynamic
+            .get_or_insert_with(DynamicCodes::new)
+            .code_tree
+            .symbol(bits)?;
+        let (value, count) = match code {
+            0..=15 => (code as u8, 1),
+            16 if self.at != 0 => (self.lengths[self.at - 1], bits.take(2)? as usize + 3),
+            17 => (0, bits.take(3)? as usize + 3),
+            18 => (0, bits.take(7)? as usize + 11),
+            _ => return Err(Error::Invalid("code-length repeat without predecessor")),
+        };
+        if self.at + count > self.literals + self.distances {
+            return Err(Error::Invalid("code-length repeat overrun"));
+        }
+        self.phase = Phase::Repeat {
+            value,
+            remaining: count,
+        };
+        if Self::next_unit(work, cancel)? {
+            self.repeat_lengths(value, count, work)?;
+        }
+        Ok(())
+    }
     fn advance(
         &mut self,
         source: &[u8],
@@ -945,41 +984,7 @@ impl State {
                         self.phase = Phase::BuildCodes;
                     }
                 }
-                Phase::Lengths => {
-                    if self.at == self.literals + self.distances {
-                        if self.lengths[256] == 0 {
-                            return Err(Error::Invalid("missing end-of-block code"));
-                        }
-                        self.dynamic.get_or_insert_with(DynamicCodes::new).build =
-                            Build::new(false);
-                        self.phase = Phase::BuildLiterals;
-                        continue;
-                    }
-                    let code = self
-                        .dynamic
-                        .get_or_insert_with(DynamicCodes::new)
-                        .code_tree
-                        .symbol(bits)?;
-                    let (value, count) = match code {
-                        0..=15 => (code as u8, 1),
-                        16 if self.at != 0 => {
-                            (self.lengths[self.at - 1], bits.take(2)? as usize + 3)
-                        }
-                        17 => (0, bits.take(3)? as usize + 3),
-                        18 => (0, bits.take(7)? as usize + 11),
-                        _ => return Err(Error::Invalid("code-length repeat without predecessor")),
-                    };
-                    if self.at + count > self.literals + self.distances {
-                        return Err(Error::Invalid("code-length repeat overrun"));
-                    }
-                    self.phase = Phase::Repeat {
-                        value,
-                        remaining: count,
-                    };
-                    if Self::next_unit(work, cancel)? {
-                        self.repeat_lengths(value, count, work)?;
-                    }
-                }
+                Phase::Lengths => self.read_lengths(bits, work, cancel)?,
                 Phase::Repeat { value, remaining } => {
                     self.repeat_lengths(value, remaining, work)?;
                 }
