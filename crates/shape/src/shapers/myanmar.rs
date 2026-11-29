@@ -215,14 +215,7 @@ fn reorder_syllable(buffer: &mut Buffer, range: Range<usize>) -> Result<()> {
     if let (Some(first), Some(last)) = (first, last)
         && first < last
     {
-        buffer.reverse_range(first, last + 1);
-        let mut i = first;
-        for j in first..=last {
-            if category(&buffer.infos()[j]) == Cat::VPre {
-                buffer.reverse_range(i, j + 1);
-                i = j + 1;
-            }
-        }
+        syllabic::restore_prebase_order(buffer, first, last, |cat| cat == Cat::VPre);
     }
     Ok(())
 }

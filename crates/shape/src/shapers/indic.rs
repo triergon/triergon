@@ -678,16 +678,9 @@ fn sort_syllable(
         }
     }
     if let Some((first, last)) = left_matras.filter(|(first, last)| first < last) {
-        // Several left matras keep their logical order, each with the nuktas
-        // and the like after it.
-        buffer.reverse_range(first, last + 1);
-        let mut i = first;
-        for j in first..=last {
-            if matches!(category(&buffer.infos()[j]), Cat::M | Cat::MPst) {
-                buffer.reverse_range(i, j + 1);
-                i = j + 1;
-            }
-        }
+        syllabic::restore_prebase_order(buffer, first, last, |cat| {
+            matches!(cat, Cat::M | Cat::MPst)
+        });
     }
 
     if indic.old_spec {

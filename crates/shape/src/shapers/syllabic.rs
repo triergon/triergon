@@ -37,6 +37,23 @@ pub(super) fn indic_set_position(info: &mut Info, position: Pos) {
     info.shaper = ShaperProps::Indic(indic_category(info), position);
 }
 
+/// Restores pre-base vowel groups to logical order, keeping their marks.
+pub(super) fn restore_prebase_order(
+    buffer: &mut Buffer,
+    first: usize,
+    last: usize,
+    is_vowel: impl Fn(Cat) -> bool,
+) {
+    buffer.reverse_range(first, last + 1);
+    let mut start = first;
+    for i in first..=last {
+        if is_vowel(indic_category(&buffer.infos()[i])) {
+            buffer.reverse_range(start, i + 1);
+            start = i + 1;
+        }
+    }
+}
+
 /// A regular expression over the categories a shaper stores in
 /// [`Info::shaper`]`[0]`.
 #[derive(Clone, Copy, Debug)]
