@@ -10,7 +10,7 @@ use crate::subtitles::bitmap::{BitmapInput, BitmapScope, DvdBridgeConfig};
 use triergon_core::{Error, Result, WorkBudget};
 use triergon_isobmff::config::{ConfigurationLimits, ObjectTypeScan};
 use triergon_playback::{
-    Delivery, Event, Output, TrackKey,
+    Delivery, Event, Output,
     mp4::{Mp4Event, Mp4Packet},
 };
 use triergon_subtitles::{compat, pgs::Clock};
@@ -98,15 +98,14 @@ impl Mp4DvdTrack {
     /// The track's packet in `output` on its media clock, `None` for another
     /// track or an unselected one. The packet keeps its source facts.
     pub fn packet(&self, output: &Output, sequence: u64) -> Result<Option<BitmapInput<Mp4Packet>>> {
-        let track = u32::try_from(self.scope.track).map_err(|_| Error::Overflow)?;
-        if output.delivery() == Delivery::Unselected
-            || output.event().track() != Some(TrackKey::Mp4(track))
-        {
-            return Ok(None);
-        }
         let Event::Mp4(Mp4Event::Packet(packet)) = output.event() else {
             return Ok(None);
         };
+        if output.delivery() == Delivery::Unselected
+            || u64::from(packet.configuration.track.track_id) != self.scope.track
+        {
+            return Ok(None);
+        }
         if output.source_id() != self.scope.source {
             return Err(Error::SourceMismatch);
         }

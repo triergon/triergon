@@ -92,6 +92,9 @@ impl<'track, 'prefix> MatroskaBitmapClockProbe<'track, 'prefix> {
             .prefix
             .get(output_index)
             .ok_or(Error::Invalid("Matroska probe output index"))?;
+        let Some(packet) = self.track.selected_packet(output)? else {
+            return Ok(None);
+        };
         let Ok(index) = self
             .rows
             .as_slice()
@@ -99,10 +102,6 @@ impl<'track, 'prefix> MatroskaBitmapClockProbe<'track, 'prefix> {
         else {
             return Ok(None);
         };
-        let packet = self
-            .track
-            .selected_packet(output)?
-            .ok_or(Error::SourceMismatch)?;
         self.track
             .make_input(
                 packet,
