@@ -1,9 +1,7 @@
 //! Incremental PSI section assembly, including pointer fields, stuffing and CRCs.
 
 use super::fields::{PAT_TABLE_ID, PMT_TABLE_ID};
-use crate::{
-    AssemblyStep, ParseLimits, SourceRange, checked_pid, commit_range, limit, prepare_range,
-};
+use crate::{AssemblyStep, ParseLimits, SourceRange, checked_pid, limit, prepare_range};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Refused, Result, SourceId, WorkBudget};
 
@@ -370,9 +368,9 @@ impl SectionAssembler {
                 return Err(limit(length.saturating_add(1), self.limits.section_bytes));
             }
             builder.try_reserve_exact(target - length)?;
-            let merge = prepare_range(&mut self.ranges, extent, self.limits.source_spans)?;
+            let write = prepare_range(&mut self.ranges, extent, self.limits.source_spans)?;
             builder.try_extend_from_slice(run)?;
-            commit_range(&mut self.ranges, extent, merge)?;
+            write.commit()?;
             for &byte in run {
                 self.crc.update_byte(byte);
             }

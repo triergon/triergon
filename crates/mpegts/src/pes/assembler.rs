@@ -1,7 +1,6 @@
 //! Bounded assembly of PES packets from transport payloads.
 use crate::{
-    AssemblyStep, ParseLimits, SourceEpochs, SourceRange, checked_pid, commit_range, limit,
-    prepare_range,
+    AssemblyStep, ParseLimits, SourceEpochs, SourceRange, checked_pid, limit, prepare_range,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
@@ -548,7 +547,7 @@ impl PesAssembler {
                 .ok_or(Error::Overflow)?,
             bytes: used,
         };
-        let merge = match prepare_range(&mut self.header_ranges, extent, self.limits.source_spans) {
+        let write = match prepare_range(&mut self.header_ranges, extent, self.limits.source_spans) {
             Err(error @ Error::Backpressure { .. }) => {
                 self.record_blocked_header_growth()?;
                 return Err(error);
@@ -558,7 +557,7 @@ impl PesAssembler {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        commit_range(&mut self.header_ranges, extent, merge)?;
+        write.commit()?;
         self.span_growth = SpanGrowth::Credit(0);
         work.take(used as u64 + 3);
         self.raw_header.used = used;
@@ -873,7 +872,7 @@ impl PesAssembler {
                         .ok_or(Error::Overflow)?,
                     bytes: count,
                 };
-                let merge = match prepare_range(
+                let write = match prepare_range(
                     &mut self.header_ranges,
                     extent,
                     self.limits.source_spans,
@@ -888,7 +887,7 @@ impl PesAssembler {
                     self.span_growth = SpanGrowth::Credit(0);
                 }
                 work.take(count as u64 - prepaid);
-                commit_range(&mut self.header_ranges, extent, merge)?;
+                write.commit()?;
                 let bytes = &pending.bytes()?.as_ref()[pending.position..pending.position + count];
                 self.raw_header.append(bytes);
                 self.seen += count;

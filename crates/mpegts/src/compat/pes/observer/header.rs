@@ -4,7 +4,7 @@ use super::{Arena, DemuxObserver, Follow};
 use crate::pes::{
     HEADER_MAX, HeaderStage, HeaderTarget, PacketPrefix, parse_header, parse_timed_header,
 };
-use crate::{SourceRange, commit_range, limit, prepare_range};
+use crate::{SourceRange, limit, prepare_range};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, WorkBudget};
 
@@ -219,11 +219,11 @@ impl DemuxObserver {
             bytes: count,
             ..extent
         };
-        let merge = prepare_range(&mut self.header_ranges, extent, self.limits.source_spans)?;
+        let write = prepare_range(&mut self.header_ranges, extent, self.limits.source_spans)?;
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        commit_range(&mut self.header_ranges, extent, merge)?;
+        write.commit()?;
         self.raw_header.append(bytes);
         work.take(count as u64 - 1);
         self.pending

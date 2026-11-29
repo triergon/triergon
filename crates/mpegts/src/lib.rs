@@ -175,49 +175,42 @@ pub(crate) fn limit(requested: usize, maximum: usize) -> Error {
     Error::Limit { requested, maximum }
 }
 
+pub(crate) enum RangeWrite<'a> {
+    Extend(&'a mut SourceRange, usize),
+    Append(&'a mut BudgetVec<SourceRange>, SourceRange),
+}
+
+impl RangeWrite<'_> {
+    pub(crate) fn commit(self) -> Result<()> {
+        match self {
+            Self::Extend(last, total) => {
+                last.bytes = total;
+                Ok(())
+            }
+            Self::Append(ranges, range) => ranges.try_push(range).map_err(|error| error.error),
+        }
+    }
+}
+
 /// Reserve before either byte or extent state is committed. Adjacent physical
 /// regions coalesce independently of the caller's work-yield schedule.
 pub(crate) fn prepare_range(
     ranges: &mut BudgetVec<SourceRange>,
     range: SourceRange,
     maximum: usize,
-) -> Result<bool> {
+) -> Result<RangeWrite<'_>> {
     range.end()?;
-    let merge = ranges
-        .as_slice()
-        .last()
-        .is_some_and(|last| last.entity == range.entity && last.end().ok() == Some(range.offset));
-    if merge {
-        ranges
-            .as_slice()
-            .last()
-            .ok_or(Error::Internal("missing source extent"))?
-            .bytes
-            .checked_add(range.bytes)
-            .ok_or(Error::Overflow)?;
+    if let Some(last) = ranges.as_slice().last()
+        && last.entity == range.entity
+        && last.end().ok() == Some(range.offset)
+    {
+        let total = last.bytes.checked_add(range.bytes).ok_or(Error::Overflow)?;
+        let index = ranges.len() - 1;
+        return Ok(RangeWrite::Extend(&mut ranges.as_mut_slice()[index], total));
     }
-    if !merge {
-        if ranges.len() == maximum {
-            return Err(Error::Policy("MPEG-TS source span count"));
-        }
-        ranges.try_reserve_exact(1)?;
+    if ranges.len() == maximum {
+        return Err(Error::Policy("MPEG-TS source span count"));
     }
-    Ok(merge)
-}
-
-pub(crate) fn commit_range(
-    ranges: &mut BudgetVec<SourceRange>,
-    range: SourceRange,
-    merge: bool,
-) -> Result<()> {
-    if merge {
-        let last = ranges
-            .as_mut_slice()
-            .last_mut()
-            .ok_or(Error::Internal("missing source extent"))?;
-        last.bytes = last.bytes.checked_add(range.bytes).ok_or(Error::Overflow)?;
-        Ok(())
-    } else {
-        ranges.try_push(range).map_err(|error| error.error)
-    }
+    ranges.try_reserve_exact(1)?;
+    Ok(RangeWrite::Append(ranges, range))
 }
