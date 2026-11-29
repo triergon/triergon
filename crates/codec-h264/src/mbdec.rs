@@ -12,8 +12,8 @@ use crate::picture::{RefIdentity, RefIndex};
 use crate::slice::SliceType;
 use crate::slicedec::SliceDecoder;
 use crate::tables::{
-    B_MB_TYPES, B_SUB_TYPES, BLK_TO_RASTER, CBP_400, CBP_420, FIELD4, FIELD8, FIELD8_I, IDENT4,
-    PartPrediction, QPC_TABLE, SubShape, ZIGZAG4, ZIGZAG8, ZIGZAG8_I,
+    B_MB_TYPES, B_SUB_TYPES, BLK_TO_RASTER, CBP_400, CBP_420, FIELD4, FIELD8_I, IDENT4,
+    PartPrediction, QPC_TABLE, SubShape, ZIGZAG4, ZIGZAG8_I,
 };
 use triergon_bitstream::BitReader;
 
@@ -905,23 +905,16 @@ impl SliceDecoder<'_> {
         let kind = self.mb.kind;
         let cbp = self.mb.cbp;
         let field = self.field_mb();
-        let scan4: &[u8; 16] = if field { &FIELD4 } else { &ZIGZAG4 };
-        let scan8: &[u8; 64] = if field { &FIELD8 } else { &ZIGZAG8 };
         let intra = kind.is_intra();
-        let mut levels = [0i32; 64];
         if kind == Kind::I16x16 {
-            levels[..16].fill(0);
             let inc = self.cbf_inc_mb(CBF_LUMA_DC, true);
             let n = if c.decision(off::CBF + CBF_CAT_OFF[0] + inc) == 1 {
                 self.mb.cbf.insert(CBF_LUMA_DC);
-                c.residual(0, field, 16, &mut levels)
+                c.residual(0, field, &mut self.mb.dc[..16])
             } else {
                 0
             };
             if n > 0 {
-                for k in 0..16 {
-                    self.mb.dc[scan4[k] as usize] = levels[k];
-                }
                 self.mb.blk |= BLOCK_LUMA_DC;
             }
         }
@@ -930,12 +923,8 @@ impl SliceDecoder<'_> {
                 continue;
             }
             if self.mb.t8x8 {
-                levels.fill(0);
-                let n = c.residual(5, field, 64, &mut levels);
                 let base = b8 * 64;
-                for k in 0..64 {
-                    self.mb.coef[base + scan8[k] as usize] = levels[k];
-                }
+                let n = c.residual(5, field, &mut self.mb.coef[base..base + 64]);
                 if n > 0 {
                     self.mb.b8 |= 1 << b8;
                 }
@@ -952,46 +941,33 @@ impl SliceDecoder<'_> {
                 let r = BLK_TO_RASTER[b8 * 4 + i4] as usize;
                 let bx = (r % 4) as i32;
                 let by = (r / 4) as i32;
-                levels[..16].fill(0);
-                let max = if kind == Kind::I16x16 { 15 } else { 16 };
+                let base = r * 16;
                 let cat = if kind == Kind::I16x16 { 1 } else { 2 };
                 let inc = self.cbf_inc_luma(bx, by, self.mb.cbf.0, intra);
                 let n = if c.decision(off::CBF + CBF_CAT_OFF[cat] + inc) == 1 {
                     self.mb.cbf.insert(1 << r);
-                    c.residual(cat, field, max, &mut levels)
+                    c.residual(cat, field, &mut self.mb.coef[base..base + 16])
                 } else {
                     0
                 };
                 self.mb.total[r] = n as u8;
-                if n == 0 {
-                    continue;
+                if n > 0 {
+                    self.mb.blk |= 1 << r;
                 }
-                let base = r * 16;
-                if kind == Kind::I16x16 {
-                    for k in 0..15 {
-                        self.mb.coef[base + scan4[k + 1] as usize] = levels[k];
-                    }
-                } else {
-                    for k in 0..16 {
-                        self.mb.coef[base + scan4[k] as usize] = levels[k];
-                    }
-                }
-                self.mb.blk |= 1 << r;
             }
         }
         if self.s.chroma && cbp >> 4 != 0 {
             for comp in 0..2usize {
-                levels[..4].fill(0);
+                let dc = 16 + comp * 4;
                 let bit = if comp == 0 { CBF_CB_DC } else { CBF_CR_DC };
                 let inc = self.cbf_inc_mb(bit, intra);
                 let n = if c.decision(off::CBF + CBF_CAT_OFF[3] + inc) == 1 {
                     self.mb.cbf.insert(bit);
-                    c.residual(3, field, 4, &mut levels)
+                    c.residual(3, field, &mut self.mb.dc[dc..dc + 4])
                 } else {
                     0
                 };
                 if n > 0 {
-                    self.mb.dc[16 + comp * 4..20 + comp * 4].copy_from_slice(&levels[..4]);
                     self.mb.blk |= BLOCK_CB_DC << comp;
                 }
             }
@@ -1001,19 +977,13 @@ impl SliceDecoder<'_> {
                         let bx = (k & 1) as i32;
                         let by = (k >> 1) as i32;
                         let base = 256 + comp * 64 + k * 16;
-                        levels[..16].fill(0);
                         let inc = self.cbf_inc_chroma_ac(comp, bx, by, self.mb.cbf.0, intra);
                         let n = if c.decision(off::CBF + CBF_CAT_OFF[4] + inc) == 1 {
                             self.mb.cbf.insert(1 << (16 + comp * 4 + k));
-                            c.residual(4, field, 15, &mut levels)
+                            c.residual(4, field, &mut self.mb.coef[base..base + 16])
                         } else {
                             0
                         };
-                        if n > 0 {
-                            for j in 0..15 {
-                                self.mb.coef[base + scan4[j + 1] as usize] = levels[j];
-                            }
-                        }
                         self.mb.total[16 + comp * 4 + k] = n as u8;
                         if n > 0 {
                             self.mb.blk |= 1 << (16 + comp * 4 + k);
@@ -1074,11 +1044,16 @@ impl SliceDecoder<'_> {
         }
         if self.s.chroma && cbp >> 4 != 0 {
             for comp in 0..2usize {
-                let mut levels = [0i32; 4];
-                let n = cavlc::residual_block(&mut self.br, self.vlc, -1, &mut levels, &IDENT4)
-                    .ok_or(inval("ChromaDCLevel"))?;
+                let dc = 16 + comp * 4;
+                let n = cavlc::residual_block(
+                    &mut self.br,
+                    self.vlc,
+                    -1,
+                    &mut self.mb.dc[dc..dc + 4],
+                    &IDENT4,
+                )
+                .ok_or(inval("ChromaDCLevel"))?;
                 if n > 0 {
-                    self.mb.dc[16 + comp * 4..20 + comp * 4].copy_from_slice(&levels);
                     self.mb.blk |= BLOCK_CB_DC << comp;
                 }
             }

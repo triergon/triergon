@@ -1,5 +1,6 @@
 //! CABAC context layout and binarizations (clause 9.3) over the shared arithmetic engine.
 
+use crate::tables::{FIELD4, FIELD8, IDENT4, ZIGZAG4, ZIGZAG8};
 use crate::tables_cabac_init::CABAC_INIT_MN;
 use triergon_bitstream::cabac::{FullRegister, InvalidOffset, init_state};
 
@@ -339,28 +340,28 @@ impl<'a> Cabac<'a> {
     }
 
     /// Decode the significance map and levels of one block (clause 9.3.2.7 / 9.3.3.1.3).
-    /// `cat` is ctxBlockCat (0..=5), writes levels by scan position into `out[0..max]`.
-    /// Returns the number of non-zero coefficients.
+    /// `cat` is ctxBlockCat (0..=5). Nonzero coefficients go to raster positions
+    /// in the zeroed output block. Returns the number of coefficients written.
     #[inline(never)]
-    pub(crate) fn residual(&mut self, cat: usize, field: bool, max: usize, out: &mut [i32]) -> u32 {
+    pub(crate) fn residual(&mut self, cat: usize, field: bool, out: &mut [i32]) -> u32 {
         // A local engine keeps the arithmetic state in registers through the coefficient loop.
         let mut eng = self.e;
         let ctx = &mut self.ctx;
         let e = &mut eng;
-        // Specialise the block decoder per category / scan so offsets and maxima are constants.
+        // Keep the category, field flag and scan extent constant in each branch.
         let n = match (cat, field) {
-            (0, false) => residual_inner(e, ctx, 0, false, 16, out),
-            (1, false) => residual_inner(e, ctx, 1, false, 15, out),
-            (2, false) => residual_inner(e, ctx, 2, false, 16, out),
-            (3, false) => residual_inner(e, ctx, 3, false, 4, out),
-            (4, false) => residual_inner(e, ctx, 4, false, 15, out),
-            (5, false) => residual_inner(e, ctx, 5, false, 64, out),
-            (0, true) => residual_inner(e, ctx, 0, true, 16, out),
-            (1, true) => residual_inner(e, ctx, 1, true, 15, out),
-            (2, true) => residual_inner(e, ctx, 2, true, 16, out),
-            (3, true) => residual_inner(e, ctx, 3, true, 4, out),
-            (4, true) => residual_inner(e, ctx, 4, true, 15, out),
-            _ => residual_inner(e, ctx, cat, field, max, out),
+            (0, false) => residual_inner(e, ctx, 0, false, &ZIGZAG4, out),
+            (1, false) => residual_inner(e, ctx, 1, false, &ZIGZAG4[1..], out),
+            (2, false) => residual_inner(e, ctx, 2, false, &ZIGZAG4, out),
+            (3, false) => residual_inner(e, ctx, 3, false, &IDENT4, out),
+            (4, false) => residual_inner(e, ctx, 4, false, &ZIGZAG4[1..], out),
+            (5, false) => residual_inner(e, ctx, 5, false, &ZIGZAG8, out),
+            (0, true) => residual_inner(e, ctx, 0, true, &FIELD4, out),
+            (1, true) => residual_inner(e, ctx, 1, true, &FIELD4[1..], out),
+            (2, true) => residual_inner(e, ctx, 2, true, &FIELD4, out),
+            (3, true) => residual_inner(e, ctx, 3, true, &IDENT4, out),
+            (4, true) => residual_inner(e, ctx, 4, true, &FIELD4[1..], out),
+            _ => residual_inner(e, ctx, 5, true, &FIELD8, out),
         };
         self.e = eng;
         n
@@ -373,12 +374,12 @@ fn residual_inner(
     ctx: &mut [u8; NUM_CTX],
     cat: usize,
     field: bool,
-    max: usize,
+    scan: &[u8],
     out: &mut [i32],
 ) -> u32 {
     let mut sig_pos = [0u8; 64];
     let mut n = 0usize;
-    let last = max - 1;
+    let last = scan.len() - 1;
     if cat == 5 {
         let (so, lo) = if field {
             (off::SIG8_FIELD, off::LAST8_FIELD)
@@ -478,7 +479,7 @@ fn residual_inner(
             gt1 += 1;
         }
         let v = if e.bypass() == 1 { -abs } else { abs };
-        out[(sig_pos[k] & 63) as usize] = v;
+        out[usize::from(scan[usize::from(sig_pos[k])])] = v;
     }
     n as u32
 }
