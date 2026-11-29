@@ -411,6 +411,8 @@ source spans 4096, programs 64, streams 64, descriptors 256.
 The PAT collector retains at most two current versions at once. A third
 reaches the concurrent PAT version policy. Configured count bounds return
 `Error::Policy`. Byte bounds return `Error::Limit`, with the requested and maximum byte counts.
+A section length beyond H.222.0's own bound (1021 bytes for PAT and PMT, 4093 for other
+sections) is `Error::Invalid`; `section_bytes` set below that bound returns `Limit`.
 
 `ReaderConfig` adds: audio syncframe 8192 bytes, DTS-HD PES 65,535 bytes, video NAL
 4 MiB and access unit 8 MiB (1024 NALs), 4096 PES per access unit, a

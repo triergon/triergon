@@ -381,6 +381,8 @@ impl SectionAssembler {
                     || (data[0] == PMT_TABLE_ID && count < 13)
                     || (matches!(data[0], PAT_TABLE_ID | PMT_TABLE_ID) && total > 1024)
                     || (data[1] & 128 != 0 && count < 9)
+                    // H.222.0 §2.4.4.10 and §2.4.4.11: at most 4093 bytes follow the length.
+                    || count > 4093
                 {
                     return Err(Error::Invalid("PSI section length"));
                 }
@@ -410,5 +412,21 @@ mod tests {
         assert_eq!(refused.error, Error::Invalid(POINTER_FIELD));
         let payload = Bytes::copy_from_slice(&pool, &[2, 0xff, 0xff, 0xff]).unwrap();
         assert!(psi.push(payload, true, SourceId(1), 0).is_ok());
+    }
+
+    #[test]
+    fn a_private_section_longer_than_the_standard_allows_is_invalid() {
+        let pool = Budget::new(16 * 1024).unwrap();
+        for (high, low, expected) in [
+            (0x3f, 0xfd, None),
+            (0x3f, 0xfe, Some(Error::Invalid("PSI section length"))),
+            (0x3f, 0xff, Some(Error::Invalid("PSI section length"))),
+        ] {
+            let mut psi = assembler(&pool);
+            let payload = Bytes::copy_from_slice(&pool, &[0, 0x40, high, low, 0]).unwrap();
+            psi.push(payload, true, SourceId(1), 0).unwrap();
+            let result = psi.poll(&mut WorkBudget::new(64), &AtomicBool::new(false));
+            assert_eq!(result.err(), expected);
+        }
     }
 }
