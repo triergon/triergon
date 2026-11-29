@@ -76,13 +76,12 @@ impl DemuxObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        if self.growth.is_none() {
-            self.growth = Some(Growth::plan(arena, len, maximum, item_bytes)?);
-        }
-        let growth = self
-            .growth
-            .as_mut()
-            .ok_or(Error::Internal("pending PES buffer growth missing"))?;
+        let growth = if let Some(growth) = &mut self.growth {
+            growth
+        } else {
+            self.growth
+                .insert(Growth::plan(arena, len, maximum, item_bytes)?)
+        };
         if growth.arena != arena {
             return Err(Error::Internal("invalid PES buffer growth stage"));
         }
