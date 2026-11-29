@@ -499,17 +499,16 @@ impl BoxCursor {
                 return Ok(Poll::Yield);
             }
             let read = !DESCRIPTION || modifier.kind == *b"disp";
-            match if read {
+            let reader = if read {
                 Reader::new(bytes, modifier, self.at)?
             } else {
                 None
-            } {
-                Some(reader) => self.open.insert(reader),
-                None => {
-                    self.at += 1;
-                    return Ok(Poll::Ready(None));
-                }
-            }
+            };
+            let Some(reader) = reader else {
+                self.at += 1;
+                return Ok(Poll::Ready(None));
+            };
+            self.open.insert(reader)
         };
         Ok(match reader.poll(bytes, work, cancel)? {
             Poll::Yield => Poll::Yield,
