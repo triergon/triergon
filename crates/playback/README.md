@@ -118,7 +118,8 @@ its tables first: `Player::prepare_mp4_sync_seek` (source clock) or
 return `Error::Invalid` if the player uses the other clock. Use the seek
 command's `receipt` to inspect a range or demux landing. Apply the returned
 command with `Player::apply_mp4_sync_seek` or `Player::apply_mp4_demux_seek`,
-respectively. `mp4::Mp4RangePlayer` plays and seeks a complete file by byte ranges.
+respectively, while the player still uses the command's clock.
+`mp4::Mp4RangePlayer` plays and seeks a complete file by byte ranges.
 A seek starts a new generation: outputs from before it fail `may_deliver`, and
 packets before the target arrive as `Delivery::DecodeOnly`.
 After a Matroska seek, packet delivery for the seek's video track starts at the

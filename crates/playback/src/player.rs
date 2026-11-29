@@ -811,10 +811,11 @@ impl<S: Source> Player<S> {
                 received: seek.candidate_generation,
             });
         }
-        if matches!(seek.landing, crate::engine::Mp4RangeLanding::Demux(_))
-            && self.clock != ClockChoice::Demux
-        {
-            return Err(Error::Invalid("demux seek clock changed"));
+        if self.clock != seek.intent.clock {
+            return Err(Error::Invalid(match seek.intent.clock {
+                ClockChoice::Source => "source seek clock changed",
+                ClockChoice::Demux => "demux seek clock changed",
+            }));
         }
         self.apply_seek(
             seek.intent.track,

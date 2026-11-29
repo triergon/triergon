@@ -159,6 +159,7 @@ impl<S: Source> Player<S> {
     }
 
     /// Applies `command`; `false` when `work` ran out before the seek started.
+    /// Fails with `Invalid` when the player has switched clock view.
     pub fn apply_mp4_sync_seek(
         &mut self,
         command: &Mp4SyncSeekCommand,

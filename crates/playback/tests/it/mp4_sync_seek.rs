@@ -95,6 +95,36 @@ fn indexed_seek_request(source_time: Time) -> Mp4SyncSeekRequest {
 }
 
 #[test]
+fn indexed_mp4_seek_refuses_a_command_after_the_clock_changes() {
+    let raw = include_bytes!("../fixtures/mp4/r-description-change.mov");
+    let (mut player, _) = mp4(raw, View::Source, 7, 1).unwrap();
+    let request = indexed_seek_request(Time::new(7, 2).unwrap());
+    let mut job = player
+        .prepare_mp4_sync_seek(request, Selection::All)
+        .unwrap();
+    bounded("MP4 seek plan", || {
+        job.poll(&mut WorkBudget::new(1), &off())
+    })
+    .unwrap();
+    let command = job.finish().unwrap();
+    player.set_clock_view(ClockChoice::Demux).unwrap();
+    let mut work = WorkBudget::new(1);
+    assert!(matches!(
+        player.apply_mp4_sync_seek(&command, &mut work, &off()),
+        Err(C::Invalid("source seek clock changed"))
+    ));
+    assert_eq!(work.remaining(), 1);
+    assert!(player.seek_intent().is_none());
+
+    player.set_clock_view(ClockChoice::Source).unwrap();
+    assert!(
+        player
+            .apply_mp4_sync_seek(&command, &mut work, &off())
+            .unwrap()
+    );
+}
+
+#[test]
 fn indexed_mp4_seek_budget_covers_preroll_and_stops_at_the_target() {
     let raw = include_bytes!("../fixtures/mp4/r-description-change.mov");
     let target = Time::new(7, 2).unwrap();
