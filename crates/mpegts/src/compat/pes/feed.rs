@@ -76,8 +76,8 @@ pub struct SpentLists {
     pub header: Option<BudgetVec<SourceRange>>,
 }
 
-impl PesInput for DemuxPacket {
-    fn facts(&self) -> PesFacts<'_> {
+impl<P> DemuxPacket<P> {
+    fn feed_facts<'a>(&'a self, empty: bool, payload_budget: &'a Budget) -> PesFacts<'a> {
         PesFacts {
             program: self.program,
             pid: self.pid,
@@ -89,10 +89,16 @@ impl PesInput for DemuxPacket {
             source_header: &self.source_header,
             time_header_applies: self.time_header_applies,
             payload_len: self.payload_len,
-            empty: self.spans.is_empty(),
-            payload_budget: self.spans.budget(),
+            empty,
+            payload_budget,
             header_budget: self.header_source_ranges.budget(),
         }
+    }
+}
+
+impl PesInput for DemuxPacket {
+    fn facts(&self) -> PesFacts<'_> {
+        self.feed_facts(self.spans.is_empty(), self.spans.budget())
     }
     fn into_parts(self) -> (CompactPayload, BudgetVec<SourceRange>) {
         (
@@ -104,21 +110,7 @@ impl PesInput for DemuxPacket {
 
 impl PesInput for CompactDemuxPacket {
     fn facts(&self) -> PesFacts<'_> {
-        PesFacts {
-            program: self.program,
-            pid: self.pid,
-            source_origin: self.source_origin,
-            source_epochs: self.source_epochs,
-            flags: self.flags,
-            stream_id: self.stream_id,
-            payload_kind: self.payload_kind,
-            source_header: &self.source_header,
-            time_header_applies: self.time_header_applies,
-            payload_len: self.payload_len,
-            empty: self.spans.is_empty(),
-            payload_budget: self.spans.budget(),
-            header_budget: self.header_source_ranges.budget(),
-        }
+        self.feed_facts(self.spans.is_empty(), self.spans.budget())
     }
     fn into_parts(self) -> (CompactPayload, BudgetVec<SourceRange>) {
         (self.spans, self.header_source_ranges)
