@@ -761,7 +761,7 @@ impl Catalogue {
     fn commit_rejected_pmt(
         &mut self,
         s: &mut CompatibilityState,
-        input: &SectionInput,
+        input: SectionInput,
         diagnostic: &TraceFault,
         context: SourceContext,
         policy: PsiCompatibility,
@@ -801,7 +801,7 @@ impl Catalogue {
                 "PSI compatibility actual Strict rejection mismatch",
             ));
         }
-        let parsed = decode_rejected_pmt(input, policy, &self.budget, self.limits, cancel)?;
+        let parsed = decode_rejected_pmt(&input, policy, &self.budget, self.limits, cancel)?;
         if parsed.header.extension != self.program
             || self
                 .programs
@@ -813,36 +813,14 @@ impl Catalogue {
                 "PSI compatibility rejected PMT has no actual PAT route",
             ));
         }
-        let kept = SectionInput::capture(
-            &input.section,
-            input.context,
-            s.history.as_slice(),
-            false,
-            &self.budget,
-            cancel,
-        )?;
         let index = self.retain(
             std::slice::from_ref(input.section.bytes()),
             input.section.source_ranges(),
         )?;
-        for decoded in parsed.streams.as_slice() {
+        for mut stream in parsed.streams {
             cancelled(cancel)?;
-            let mut language = BudgetVec::new(&self.budget);
-            language.try_extend_from_slice(decoded.language.as_slice())?;
-            self.publish_stream(
-                Stream {
-                    pid: decoded.pid,
-                    stream_type: decoded.stream_type,
-                    codec_tag: decoded.codec_tag,
-                    codec: decoded.codec,
-                    language,
-                    hearing_impaired: decoded.hearing_impaired,
-                    visual_impaired: decoded.visual_impaired,
-                    dvb_initialization: None,
-                    evidence: index,
-                },
-                "PSI compatibility stream limit",
-            )?;
+            stream.evidence = index;
+            self.publish_stream(stream, "PSI compatibility stream limit")?;
         }
         let selected_program = self.program;
         self.programs
@@ -859,15 +837,16 @@ impl Catalogue {
         // This resolves only the optional demux catalogue. The actual Strict
         // error stays in source_status and the caller's unchanged source trace.
         self.pending_pmt = None;
+        let pid = input.section.pid();
         self.store_compat_evidence(
             s,
-            kept,
+            input,
             policy,
             PsiCompatibilitySourceStatus::RejectedPmt {
                 kind: diagnostic.kind,
                 error: diagnostic.error,
                 location: diagnostic.location,
-                pid: input.section.pid(),
+                pid,
                 source_event_ordinal: context.source_event_ordinal,
                 epochs: context.epochs,
             },
@@ -1136,12 +1115,7 @@ impl Catalogue {
                     .pending_source
                     .take()
                     .ok_or(Error::Invalid("PSI compatibility source pending lost"))?;
-                if let Err(e) =
-                    self.commit_rejected_pmt(s, &pending, fault, context, policy, cancel)
-                {
-                    s.pending_source = Some(pending);
-                    return Err(e);
-                }
+                self.commit_rejected_pmt(s, pending, fault, context, policy, cancel)?;
             }
             TraceEvent::ProgramMap { map, .. } => {
                 if let Some(pending) = s.pending_source.as_ref()
