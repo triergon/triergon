@@ -101,16 +101,6 @@ fn packet_queue_start_ns(clock: pgs::Clock) -> i64 {
                 .unwrap_or(i64::MIN)
         })
 }
-fn owner<M>(
-    pool: &Budget,
-    scope: BitmapScope,
-    input: BitmapInput<M>,
-) -> std::result::Result<BitmapOwner<M>, BitmapRejection<M>> {
-    if let Err(error) = check(pool, scope, &input) {
-        return Err(BitmapRejection { input, error });
-    }
-    allocate_owner(pool, input)
-}
 fn allocate_owner<M>(
     pool: &Budget,
     input: BitmapInput<M>,
@@ -144,15 +134,15 @@ pub struct PgsBridge<M> {
     pool: Budget,
     scope: BitmapScope,
     decoder: compat::pgs::Decoder,
-    pending: Option<PgsPacket<M>>,
+    pending: Option<BitmapPacket<M>>,
     end: PgsEnd,
     maximum_packet: usize,
 }
 
 #[derive(Debug)]
-struct PgsPacket<M> {
-    owner: BitmapOwner<M>,
-    pushed: bool,
+enum BitmapPacket<M> {
+    Input(BitmapOwner<M>),
+    Decoder(BitmapOwner<M>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -271,10 +261,10 @@ impl<M> PgsBridge<M> {
                 },
             });
         }
-        self.pending = Some(PgsPacket {
-            owner: owner(&self.pool, self.scope, input)?,
-            pushed: false,
-        });
+        if let Err(error) = check(&self.pool, self.scope, &input) {
+            return Err(BitmapRejection { input, error });
+        }
+        self.pending = Some(BitmapPacket::Input(allocate_owner(&self.pool, input)?));
         Ok(())
     }
     /// Marks the end of the track's packets.
@@ -318,16 +308,21 @@ impl<M> PgsBridge<M> {
         if work.remaining() == 0 {
             return Ok(PgsStep::Yield);
         }
-        if let Some(packet) = &mut self.pending {
-            if !packet.pushed {
+        match self.pending.take() {
+            Some(BitmapPacket::Input(packet)) => {
                 work.try_charge(1);
-                let input = packet.owner.input();
-                self.decoder.push(input.raw.clone(), &input.clock, cancel)?;
-                packet.pushed = true;
+                let input = packet.input();
+                let result = self.decoder.push(input.raw.clone(), &input.clock, cancel);
+                self.pending = Some(if result.is_ok() {
+                    BitmapPacket::Decoder(packet)
+                } else {
+                    BitmapPacket::Input(packet)
+                });
+                result?;
                 return Ok(PgsStep::Yield);
             }
-        } else {
-            match self.end {
+            packet @ Some(BitmapPacket::Decoder(_)) => self.pending = packet,
+            None => match self.end {
                 PgsEnd::Open => return Ok(PgsStep::NeedPacket),
                 PgsEnd::Ending => {
                     work.try_charge(1);
@@ -335,7 +330,7 @@ impl<M> PgsBridge<M> {
                     self.end = PgsEnd::Draining;
                 }
                 PgsEnd::Draining => {}
-            }
+            },
         }
         match self.decoder.poll(work, cancel)? {
             compat::pgs::Status::Yield => Ok(PgsStep::Yield),
@@ -344,15 +339,15 @@ impl<M> PgsBridge<M> {
                 self.pending = None;
                 Ok(PgsStep::NeedPacket)
             }
-            compat::pgs::Status::Ready => Ok(PgsStep::Output(PgsOutput {
-                packet: self
-                    .pending
-                    .as_ref()
-                    .ok_or(Error::Internal("PGS packet owner"))?
-                    .owner
-                    .clone(),
-                decoded: self.decoder.take_output(cancel)?,
-            })),
+            compat::pgs::Status::Ready => {
+                let Some(BitmapPacket::Decoder(packet)) = &self.pending else {
+                    return Err(Error::Internal("PGS packet owner"));
+                };
+                Ok(PgsStep::Output(PgsOutput {
+                    packet: packet.clone(),
+                    decoded: self.decoder.take_output(cancel)?,
+                }))
+            }
         }
     }
 }
@@ -452,7 +447,7 @@ pub struct DvdPresentation<'a> {
 pub struct DvdQueuePicture<'a> {
     /// The start on the packet clock in nanoseconds: the PTS, else the DTS, else zero.
     pub start_ns: i64,
-    /// The configuration's canvas, when each side lies within 160 to 8,192.
+    /// The configuration's canvas, within the queue's canvas limits.
     pub canvas: Option<[u32; 2]>,
     /// The decoded subpicture.
     pub picture: &'a DvdPicture,
@@ -523,15 +518,9 @@ pub struct DvdReceiver<M> {
     scope: BitmapScope,
     decoder: compat::dvd::Decoder,
     canvas: Option<[u32; 2]>,
-    packet: Option<DvdPacket<M>>,
+    packet: Option<BitmapPacket<M>>,
     last_sequence: Option<u64>,
     finished: bool,
-}
-
-#[derive(Debug)]
-struct DvdPacket<M> {
-    owner: BitmapOwner<M>,
-    resume: bool,
 }
 
 impl<M> DvdReceiver<M> {
@@ -571,10 +560,7 @@ impl<M> DvdReceiver<M> {
                 error: Error::Invalid("DVD receiver packet sequence"),
             });
         }
-        self.packet = Some(DvdPacket {
-            owner: owner(&self.pool, self.scope, input)?,
-            resume: false,
-        });
+        self.packet = Some(BitmapPacket::Input(allocate_owner(&self.pool, input)?));
         self.last_sequence = Some(sequence);
         Ok(())
     }
@@ -621,47 +607,48 @@ impl<M> DvdReceiver<M> {
             self.finished = true;
             return Err(Error::Cancelled);
         }
-        let Some(mut packet) = self.packet.take() else {
+        let Some(packet) = self.packet.take() else {
             return Ok(if self.finished {
                 DvdReceiverStep::Finished
             } else {
                 DvdReceiverStep::NeedPacket
             });
         };
-        let status = if packet.resume {
-            self.decoder.resume(work)
-        } else {
-            self.decoder.decode(&packet.owner.input().raw, work)
+        let (packet, status) = match packet {
+            BitmapPacket::Input(packet) => {
+                let status = self.decoder.decode(&packet.input().raw, work);
+                (packet, status)
+            }
+            BitmapPacket::Decoder(packet) => (packet, self.decoder.resume(work)),
         };
-        packet.resume = matches!(status, Ok(compat::dvd::Status::Yield));
         let picture = match status {
             Ok(compat::dvd::Status::Yield) => {
-                self.packet = Some(packet);
+                self.packet = Some(BitmapPacket::Decoder(packet));
                 return Ok(DvdReceiverStep::Yield);
             }
             Ok(compat::dvd::Status::Nothing) => None,
             Ok(compat::dvd::Status::Ready(subtitle)) => match DvdPicture::copy(
                 &self.pool,
-                match packet_milliseconds(packet.owner.input()) {
+                match packet_milliseconds(packet.input()) {
                     Some(ms) => subtitle.ending_with_packet(ms),
                     None => subtitle,
                 },
             ) {
                 Ok(picture) => Some(picture),
                 Err(error) => {
-                    self.packet = Some(packet);
+                    self.packet = Some(BitmapPacket::Input(packet));
                     self.decoder.rewind()?;
                     return Err(error);
                 }
             },
             Err(error @ Error::Backpressure { .. }) => {
-                self.packet = Some(packet);
+                self.packet = Some(BitmapPacket::Input(packet));
                 return Err(error);
             }
             Err(error) => return Err(error),
         };
         Ok(DvdReceiverStep::Output(DvdOutput {
-            packet: packet.owner,
+            packet,
             picture,
             canvas: self.canvas,
         }))
@@ -718,9 +705,8 @@ mod arc_layout_regression {
         let pool = Budget::new(1 << 20).unwrap();
         let raw = Bytes::copy_from_slice(&pool, b"source owner layout proof").unwrap();
         let input = fixture(&pool, raw.clone());
-        let scope = input.scope;
         let before = pool.used();
-        let Ok(value) = owner(&pool, scope, input) else {
+        let Ok(value) = allocate_owner(&pool, input) else {
             panic!("sufficient policy refused valid aligned metadata")
         };
         let required = size_of::<ArcStorageWitness<Data<AlignedMetadata>>>();
@@ -750,7 +736,7 @@ mod arc_layout_regression {
         let required = size_of::<ArcStorageWitness<Data<AlignedMetadata>>>();
         let held = pool.reserve(pool.available() - (required - 1)).unwrap();
         let before = pool.used();
-        match owner(&pool, scope, input) {
+        match allocate_owner(&pool, input) {
             Ok(_) => {
                 panic!(
                     "aligned Arc allocation must refuse when required storage exceeds available policy by one byte"
