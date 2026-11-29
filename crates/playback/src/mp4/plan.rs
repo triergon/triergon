@@ -1114,12 +1114,6 @@ impl<'a> Mp4IndexJob<'a> {
             if let Some(terminal) = p.terminal_mdat {
                 terminal.require_sample(&row.sample)?;
             }
-            if p.source_rows.len() as u64 >= self.limits.samples {
-                return Err(Error::Limit {
-                    requested: p.source_rows.len() + 1,
-                    maximum: self.limits.samples as usize,
-                });
-            }
             match p.source_rows.try_push(row) {
                 Ok(()) => {}
                 Err(e) => {
@@ -1239,12 +1233,6 @@ impl<'a> Mp4IndexJob<'a> {
                         return Err(Error::Unsupported(reason));
                     }
                 }
-            }
-            if p.demux_rows.len() as u64 >= self.limits.occurrences {
-                return Err(Error::Limit {
-                    requested: p.demux_rows.len() + 1,
-                    maximum: self.limits.occurrences as usize,
-                });
             }
             let duration = if row.source.range.is_empty() {
                 None
