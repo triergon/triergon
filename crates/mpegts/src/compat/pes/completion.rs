@@ -186,22 +186,13 @@ impl PacketCompletion {
         }
         Ok(())
     }
-    fn carrier(
-        &mut self,
+    fn inspect_control_carrier(
+        &self,
         packet: &TransportPacket,
         source: SourceId,
-        context: SourceContext,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<()> {
-        if self.physical_end.is_some() {
-            return Err(Error::Invalid(
-                "packet completion transport after physical End",
-            ));
-        }
-        if self.carriers.len() >= self.limits.source_spans {
-            return Err(Error::Policy("packet completion physical-carrier limit"));
-        }
+    ) -> Result<TransportPacket> {
         let mut inspector = TransportInspector::new(
             packet.source.clone(),
             self.format,
@@ -247,6 +238,26 @@ impl PacketCompletion {
                 "packet completion unreadable physical payload",
             ));
         }
+        Ok(actual)
+    }
+
+    fn carrier(
+        &mut self,
+        packet: &TransportPacket,
+        source: SourceId,
+        context: SourceContext,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if self.physical_end.is_some() {
+            return Err(Error::Invalid(
+                "packet completion transport after physical End",
+            ));
+        }
+        if self.carriers.len() >= self.limits.source_spans {
+            return Err(Error::Policy("packet completion physical-carrier limit"));
+        }
+        let actual = self.inspect_control_carrier(packet, source, work, cancel)?;
         if actual.source_offset != self.next_offset {
             self.block_empty(Error::Unsupported(
                 "packet completion physical coverage gap/order",
