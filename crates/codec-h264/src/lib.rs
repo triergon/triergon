@@ -832,7 +832,7 @@ impl Decoder {
             return Ok(());
         }
         if !sps.gaps_in_frame_num_allowed {
-            // Frame loss: FFmpeg-like concealment is not attempted; proceed without inference.
+            // A gap the SPS does not allow is a frame loss; no frames are inferred for it.
             return Ok(());
         }
         self.close_pending_field();
@@ -1035,7 +1035,7 @@ impl Decoder {
         let Some(mut a) = self.active.take() else {
             return;
         };
-        // Conceal undecoded macroblocks minimalistically (keep prediction-free content).
+        // Filter the rows not yet filtered; undecoded macroblocks keep their samples.
         deblock::finish(&mut a.pic);
         let structure = a.sh.structure;
         let is_ref = a.sh.nal.nal_ref_idc != 0;

@@ -362,25 +362,7 @@ impl<'a> SliceDecoder<'a> {
         let cur = self.cur;
         let nb = &self.nb;
         if !self.pic.mbaff {
-            let addr = if yn < 0 {
-                if xn < 0 {
-                    nb.d
-                } else if xn < maxw {
-                    nb.b
-                } else {
-                    nb.c
-                }
-            } else if yn < maxh {
-                if xn < 0 {
-                    nb.a
-                } else if xn < maxw {
-                    Some(cur)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }?;
+            let addr = self.nb_mb_simple(xn, yn, maxw, maxh)?;
             return Some((addr, (xn + maxw) & (maxw - 1), (yn + maxh) & (maxh - 1)));
         }
         if yn >= maxh {
