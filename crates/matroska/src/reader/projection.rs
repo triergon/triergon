@@ -46,7 +46,9 @@ pub(super) trait PacketProjection {
         configuration: &Configuration,
         limits: Limits,
         pool: &Budget,
-    ) -> Result<SimplePacketJob>;
+    ) -> Result<SimplePacketJob> {
+        SimplePacketJob::new(source, cluster_ticks, scale, configuration, limits, pool)
+    }
     fn take_simple(job: &mut SimplePacketJob, configuration: &Configuration)
     -> Result<Self::Event>;
 }
@@ -58,16 +60,6 @@ impl PacketProjection for TypedProjection {
     }
     fn event(event: Event) -> Result<Self::Event> {
         Ok(event)
-    }
-    fn simple(
-        source: SharedBytes,
-        cluster_ticks: u64,
-        scale: NonZeroU64,
-        configuration: &Configuration,
-        limits: Limits,
-        pool: &Budget,
-    ) -> Result<SimplePacketJob> {
-        SimplePacketJob::new(source, cluster_ticks, scale, configuration, limits, pool)
     }
     fn take_simple(
         job: &mut SimplePacketJob,
@@ -96,16 +88,6 @@ impl PacketProjection for LegacyProjection {
             // blocking boundary, after that commit, with the same owners.
             Event::Packet(packet) => FrameEvent::FullPacket(packet),
         })
-    }
-    fn simple(
-        source: SharedBytes,
-        cluster_ticks: u64,
-        scale: NonZeroU64,
-        configuration: &Configuration,
-        limits: Limits,
-        pool: &Budget,
-    ) -> Result<SimplePacketJob> {
-        SimplePacketJob::new(source, cluster_ticks, scale, configuration, limits, pool)
     }
     // Keep frame publication out of the demux loop.
     #[inline(never)]
