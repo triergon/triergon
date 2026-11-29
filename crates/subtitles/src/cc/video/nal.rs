@@ -269,23 +269,23 @@ impl Iterator for Unescaped<'_> {
 
     fn next(&mut self) -> Option<u8> {
         let (&first, rest) = self.rest.split_first()?;
-        let (byte, rest) = if first == 3 && self.zeroes == 2 {
+        if first == 3 && self.zeroes == 2 {
             let (&next, rest) = rest.split_first()?;
             if next > 3 {
                 self.rest = &[];
                 return None;
             }
-            (next, rest)
-        } else {
-            (first, rest)
-        };
+            self.rest = rest;
+            self.zeroes = u8::from(next == 0);
+            return Some(next);
+        }
         self.rest = rest;
-        self.zeroes = if byte == 0 {
+        self.zeroes = if first == 0 {
             (self.zeroes + 1).min(2)
         } else {
             0
         };
-        Some(byte)
+        Some(first)
     }
 }
 
@@ -338,6 +338,24 @@ mod tests {
         );
         assert_eq!(payload(Codec::Hevc, &[0x4e, 0x01, 4]), [4]);
         assert_eq!(nal_type(Codec::Avc, &[0x65, 0]), Some(avc::IDR));
+    }
+
+    #[test]
+    fn an_escaped_zero_starts_a_new_zero_run_in_the_sei_payload() {
+        let payload = [4, 5, 0, 0, 3, 0, 3, 1, 0x80];
+        let mut buffer = [0; 16];
+        let mut messages = 0;
+        sei_messages(
+            &payload,
+            &mut buffer,
+            |_| true,
+            |message| {
+                messages += 1;
+                assert_eq!(message.payload_type, 4);
+                assert_eq!(message.payload, [0, 0, 0, 3, 1]);
+            },
+        );
+        assert_eq!(messages, 1);
     }
 
     #[test]

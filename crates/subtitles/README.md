@@ -203,6 +203,9 @@ fields have fixed 32-bit bounds across targets.
 
 ### Closed captions and teletext
 
+The caption extractor removes emulation prevention bytes before reading SEI
+messages from an AVC or HEVC access unit.
+
 | Format | Decoded | Output |
 | --- | --- | --- |
 | CEA-608/708 in video | `cc_data` from ATSC A/53 (`GA94`) and DVD caption user data in MPEG-2 pictures, SCTE 20, Dish Network user data, and A/53 SEI in H.264 and HEVC; CEA-608 control codes, PACs, mid-row codes, special and extended characters, XDS; CEA-708 data passed through untouched, as in FFmpeg | Receiver: the caption data of each frame in FFmpeg's output order and times (`CaptionExtractor`; at most 6000 bytes per MPEG-2 frame; H.264 and HEVC pictures through `triergon_framing::picture_output`; without container durations or VUI timing, the frame duration FFmpeg estimates from the first packets' times; the parameter sets of an MP4 or Matroska track's `avcC` or `hvcC` record are taken first with `CaptionExtractor::configure`), decoded to the ASS events of its `cc_dec` decoder with `real_time` and `data_field`; SCC files read as its `scc` demuxer does. CEA-708 is not decoded to text |
