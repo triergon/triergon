@@ -43,6 +43,19 @@ fn scenarios_match_ffmpeg_fingerprints() {
 }
 
 #[test]
+fn a_nonfinite_sample_fails_the_fingerprint() {
+    let fingerprints = harness::parse_fingerprints(include_str!("data/synthetic.fp"));
+    let expected = fingerprints.iter().find(|fp| fp.name == "basic").unwrap();
+    let bytes = scenario("basic");
+    let mut actual = harness::decode_reference(&harness::split(&bytes));
+    harness::check(expected, &actual).unwrap();
+
+    let (sample, _) = expected.spots[0][0];
+    actual.planes[0][sample] = f32::NAN;
+    assert!(harness::check(expected, &actual).is_err());
+}
+
+#[test]
 fn the_reference_policy_selects_synthesis_and_history_rules() {
     for (name, changes) in [
         ("basic", false),
