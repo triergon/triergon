@@ -12,7 +12,7 @@ mod fit;
 pub(super) use fit::apply;
 
 use super::Face;
-use super::hints::{Dimension, HintScale, HintScales, Width};
+use super::hints::{BluePosition, Dimension, HintScale, HintScales, PixelDelta};
 use super::latin::{self, Stems};
 use super::style::{BlueFlags, MAX_BLUES, MAX_CLUSTERS, blue_positions, clusters};
 use super::tables::STYLES;
@@ -40,8 +40,8 @@ impl BlueProperties {
 /// The overshoot of a CJK zone is inside it: below a top zone's reference.
 #[derive(Clone, Copy, Debug, Default)]
 struct Blue {
-    reference: Width,
-    shoot: Width,
+    reference: BluePosition,
+    shoot: BluePosition,
     flags: BlueFlags,
 }
 
@@ -59,8 +59,8 @@ impl Axis {
         scale: HintScale::ZERO,
         stems: Stems::EMPTY,
         blues: FixedList::new(Blue {
-            reference: Width::ZERO,
-            shoot: Width::ZERO,
+            reference: BluePosition::new(0),
+            shoot: BluePosition::new(0),
             flags: BlueFlags::EMPTY,
         }),
     };
@@ -155,14 +155,8 @@ impl Metrics {
             };
             let axis = &mut self.axis[dim.index()];
             axis.blues.push(Blue {
-                reference: Width {
-                    org: reference,
-                    ..Width::default()
-                },
-                shoot: Width {
-                    org: shoot,
-                    ..Width::default()
-                },
+                reference: BluePosition::new(reference),
+                shoot: BluePosition::new(shoot),
                 flags: if top {
                     BlueFlags::TOP
                 } else {
@@ -196,13 +190,13 @@ impl Metrics {
         for zone in axis.blues.as_mut_slice() {
             zone.flags.remove(BlueFlags::ACTIVE);
             if zone.reference.scale_blue(&mut zone.shoot, scale).is_some() {
-                let delta1 = wrap(scale.units(zone.reference.fit) - zone.shoot.org);
+                let delta1 = wrap(scale.units(zone.reference.fit.bits()) - zone.shoot.org);
                 let mut delta2 = scale.pixels(abs(delta1));
                 delta2 = if delta2 < 32 { 0 } else { pix_round(delta2) };
                 if delta1 < 0 {
                     delta2 = wrap(-delta2);
                 }
-                zone.shoot.fit = wrap(zone.reference.fit - delta2);
+                zone.shoot.fit = zone.reference.fit.shifted(PixelDelta::from_bits(-delta2));
                 zone.flags.insert(BlueFlags::ACTIVE);
             }
         }
@@ -280,10 +274,7 @@ mod tests {
         let mut axis = Axis::EMPTY;
         // A top zone with its overshoot 10 units inside its reference at
         // 830 units, and a bottom zone 40 units tall.
-        let width = |org| super::Width {
-            org,
-            ..super::Width::ZERO
-        };
+        let width = super::BluePosition::new;
         axis.blues.push(Blue {
             reference: width(830),
             shoot: width(820),
@@ -305,18 +296,27 @@ mod tests {
         // 830 units are 664 26.6 units: the reference rounds to 640. That
         // is 800 units at this scale, 20 under the overshoot, 16 26.6
         // units: under half a pixel, so the overshoot joins it.
-        assert_eq!(zones[0].reference.cur, 664);
-        assert_eq!((zones[0].reference.fit, zones[0].shoot.fit), (640, 640));
+        assert_eq!(zones[0].reference.cur.bits(), 664);
+        assert_eq!(
+            (zones[0].reference.fit.bits(), zones[0].shoot.fit.bits()),
+            (640, 640)
+        );
         assert!(zones[0].flags.intersects(BlueFlags::ACTIVE));
         // The bottom zone is 32 26.6 units tall, -31.99 rounding away from
         // zero: active. Its reference, at -64, is 40 units under the
         // overshoot, 32 26.6 units, which round to a pixel above it.
-        assert_eq!((zones[1].reference.fit, zones[1].shoot.fit), (-64, 0));
+        assert_eq!(
+            (zones[1].reference.fit.bits(), zones[1].shoot.fit.bits()),
+            (-64, 0)
+        );
         // At 1.6 26.6 units per font unit the bottom zone is a pixel tall
         // and inactive, keeping its scaled positions.
         let scaled = metrics.scaled(HintScales::new(0x1_9999, 0x1_9999));
         let zones = scaled.axis[Dimension::Vertical.index()].blues.as_slice();
         assert!(!zones[1].flags.intersects(BlueFlags::ACTIVE));
-        assert_eq!((zones[1].reference.fit, zones[1].shoot.fit), (-128, -64));
+        assert_eq!(
+            (zones[1].reference.fit.bits(), zones[1].shoot.fit.bits()),
+            (-128, -64)
+        );
     }
 }

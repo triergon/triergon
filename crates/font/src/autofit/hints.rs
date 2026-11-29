@@ -140,29 +140,31 @@ pub(super) fn direction_of(dx: i64, dy: i64) -> Direction {
     }
 }
 
-/// A width: in font units, scaled, and fitted.
+/// A blue-zone position in font units and its scaled and fitted positions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Width {
+pub(super) struct BluePosition {
     pub(super) org: i64,
-    pub(super) cur: i64,
-    pub(super) fit: i64,
+    pub(super) cur: PixelPosition,
+    pub(super) fit: PixelPosition,
 }
 
-impl Width {
-    pub(super) const ZERO: Self = Self {
-        org: 0,
-        cur: 0,
-        fit: 0,
-    };
+impl BluePosition {
+    pub(super) const fn new(org: i64) -> Self {
+        Self {
+            org,
+            cur: PixelPosition::ZERO,
+            fit: PixelPosition::ZERO,
+        }
+    }
 
     /// Scales a blue zone and rounds its reference when its overshoot fits.
     pub(super) fn scale_blue(&mut self, shoot: &mut Self, scale: HintScale) -> Option<i64> {
-        self.cur = scale.pixels(self.org);
-        shoot.cur = scale.pixels(shoot.org);
+        self.cur = scale.position(self.org);
+        shoot.cur = scale.position(shoot.org);
         shoot.fit = shoot.cur;
         let distance = scale.pixels(self.org - shoot.org);
         let overshoot = (-48..=48).contains(&distance).then_some(distance);
-        self.fit = overshoot.map_or(self.cur, |_| pix_round(self.cur));
+        self.fit = overshoot.map_or(self.cur, |_| self.cur.rounded());
         overshoot
     }
 }
@@ -469,6 +471,35 @@ impl Segment {
     };
 }
 
+/// A signed 26.6 position, with wraparound at 32 bits.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct PixelPosition(i32);
+
+impl PixelPosition {
+    pub(super) const ZERO: Self = Self(0);
+
+    pub(super) const fn from_bits(bits: i64) -> Self {
+        Self(bits as i32)
+    }
+
+    pub(super) const fn bits(self) -> i64 {
+        self.0 as i64
+    }
+
+    pub(super) const fn shifted(self, delta: PixelDelta) -> Self {
+        Self(self.0.wrapping_add(delta.0))
+    }
+
+    pub(super) const fn distance_from(self, other: Self) -> PixelDelta {
+        PixelDelta(self.0.wrapping_sub(other.0))
+    }
+
+    pub(super) const fn rounded(self) -> Self {
+        Self::from_bits(pix_round(self.bits()))
+    }
+}
+
 /// A signed 26.6 displacement with two's-complement wrapping.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug)]
@@ -516,6 +547,10 @@ impl HintScale {
 
     pub(super) const fn pixels(self, units: i64) -> i64 {
         mul_fix(units, self.bits())
+    }
+
+    pub(super) const fn position(self, units: i64) -> PixelPosition {
+        PixelPosition::from_bits(self.pixels(units))
     }
 
     pub(super) fn adjusted(self, fitted: i64, original: i64) -> Self {

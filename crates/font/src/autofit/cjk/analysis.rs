@@ -252,7 +252,7 @@ pub(super) fn compute_blue_edges(
             let dist = scale.pixels(abs(fpos - compare.org));
             if dist < best_dist {
                 best_dist = dist;
-                best = Some(compare.fit);
+                best = Some(compare.fit.bits());
             }
         }
         if best.is_some() {

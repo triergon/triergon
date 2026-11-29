@@ -114,8 +114,12 @@ pub(super) fn prepare(
             // A heuristic height an accent stays under: 2/3 of the small
             // letters' zone, else half the capitals', else 0.4 em.
             accent_height_limit = match (small, capital) {
-                ((Some(top), Some(bottom)), _) => wrap(2 * (top.shoot.cur - bottom.shoot.cur)) / 3,
-                (_, (Some(top), Some(bottom))) => wrap(top.shoot.cur - bottom.shoot.cur) / 2,
+                ((Some(top), Some(bottom)), _) => {
+                    wrap(2 * top.shoot.cur.distance_from(bottom.shoot.cur).bits()) / 3
+                }
+                (_, (Some(top), Some(bottom))) => {
+                    top.shoot.cur.distance_from(bottom.shoot.cur).bits() / 2
+                }
                 _ => metrics
                     .scales()
                     .y
@@ -140,16 +144,16 @@ pub(super) fn prepare(
         };
         // Above or below the base by more than about 14% of its height
         // and a quarter pixel, edges take no blue zone.
-        let height = wrap(top.shoot.cur - bottom.shoot.cur);
+        let height = top.shoot.cur.distance_from(bottom.shoot.cur).bits();
         let axis = &mut hints.axis[Dimension::Vertical.index()];
         if has(ignore_top) {
-            let limit = wrap(top.shoot.cur + height / 7 + 16);
+            let limit = wrap(top.shoot.cur.bits() + height / 7 + 16);
             for e in axis.edges.iter_mut().filter(|e| e.pos > limit) {
                 e.flags.insert(EdgeFlags::NO_BLUE);
             }
         }
         if has(ignore_bottom) {
-            let limit = wrap(bottom.shoot.cur - height / 7 - 16);
+            let limit = wrap(bottom.shoot.cur.bits() - height / 7 - 16);
             for e in axis.edges.iter_mut().filter(|e| e.pos < limit) {
                 e.flags.insert(EdgeFlags::NO_BLUE);
             }

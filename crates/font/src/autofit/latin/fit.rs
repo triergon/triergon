@@ -141,8 +141,8 @@ fn stem_width(
             dist = 56;
         }
         if !axis.stems.widths.is_empty() {
-            if abs(dist - axis.standard_scaled) < 40 {
-                dist = axis.standard_scaled.max(48);
+            if abs(dist - axis.standard_scaled.bits()) < 40 {
+                dist = axis.standard_scaled.bits().max(48);
             } else if dist < 3 * 64 {
                 let fraction = dist & 63;
                 let kept = if fraction < 10 {
@@ -473,7 +473,7 @@ mod tests {
         let mut axis = Axis::EMPTY;
         if let Some(cur) = standard {
             axis.stems.widths.push(0);
-            axis.standard_scaled = cur;
+            axis.standard_scaled = PixelDelta::from_bits(cur);
         }
         axis.extra_light = extra_light;
         axis

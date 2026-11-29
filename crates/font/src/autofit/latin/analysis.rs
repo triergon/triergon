@@ -621,7 +621,7 @@ pub(super) fn compute_blue_edges(
             let dist = scale.pixels(abs(fpos - zone.reference.org));
             if dist < best_dist {
                 best_dist = dist;
-                best = Some((zone.reference.fit, neutral));
+                best = Some((zone.reference.fit.bits(), neutral));
             }
             // The overshoot, for a round edge beyond the reference.
             if edge.flags.contains(EdgeFlags::ROUND) && dist != 0 && !neutral {
@@ -630,7 +630,7 @@ pub(super) fn compute_blue_edges(
                     let dist = scale.pixels(abs(fpos - zone.shoot.org));
                     if dist < best_dist {
                         best_dist = dist;
-                        best = Some((zone.shoot.fit, neutral));
+                        best = Some((zone.shoot.fit.bits(), neutral));
                     }
                 }
             }

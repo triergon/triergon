@@ -18,7 +18,10 @@ pub(super) use analysis::{add_to_edge, compute_segments, edge_properties, start_
 pub(super) use fit::{Glyph, Scope, apply};
 
 use super::Face;
-use super::hints::{Dimension, GlyphHints, HintScale, HintScales, Width, sort_and_quantize_widths};
+use super::hints::{
+    BluePosition, Dimension, GlyphHints, HintScale, HintScales, PixelDelta,
+    sort_and_quantize_widths,
+};
 use super::style::{BlueFlags, MAX_BLUES, MAX_CLUSTERS, blue_positions, clusters};
 use super::tables::{SCRIPTS, STYLES};
 use crate::fixed::wrap32::{self, abs, wrap};
@@ -149,8 +152,8 @@ pub(super) fn digits_have_same_width(face: &Face<'_>) -> bool {
 /// the characters it was measured on.
 #[derive(Clone, Copy, Debug, Default)]
 struct Blue {
-    reference: Width,
-    shoot: Width,
+    reference: BluePosition,
+    shoot: BluePosition,
     ascender: i64,
     descender: i64,
     flags: BlueFlags,
@@ -163,7 +166,7 @@ struct Axis {
     scale: HintScale,
     stems: Stems,
     /// The standard stem width at the current scale.
-    standard_scaled: i64,
+    standard_scaled: PixelDelta,
     /// Whether the standard width is under 5/8 pixel at the size.
     extra_light: bool,
     blues: FixedList<Blue, MAX_BLUES>,
@@ -173,11 +176,11 @@ impl Axis {
     const EMPTY: Self = Self {
         scale: HintScale::ZERO,
         stems: Stems::EMPTY,
-        standard_scaled: 0,
+        standard_scaled: PixelDelta::ZERO,
         extra_light: false,
         blues: FixedList::new(Blue {
-            reference: Width::ZERO,
-            shoot: Width::ZERO,
+            reference: BluePosition::new(0),
+            shoot: BluePosition::new(0),
             ascender: 0,
             descender: 0,
             flags: BlueFlags::EMPTY,
@@ -297,14 +300,8 @@ impl Metrics {
                 }
             }
             axis.blues.push(Blue {
-                reference: Width {
-                    org: reference,
-                    ..Width::default()
-                },
-                shoot: Width {
-                    org: shoot,
-                    ..Width::default()
-                },
+                reference: BluePosition::new(reference),
+                shoot: BluePosition::new(shoot),
                 ascender,
                 descender,
                 flags,
@@ -359,7 +356,7 @@ impl Metrics {
     /// Scales one dimension. The vertical scale is first adjusted so that
     /// the x height blue zone's overshoot lands on a pixel, rounding up
     /// from 40/64, unless that moves any extent by two pixels or more.
-    /// Widths and blue zones are scaled; a zone under 3/4 pixel tall is
+    /// BluePositions and blue zones are scaled; a zone under 3/4 pixel tall is
     /// active, with its reference rounded and its overshoot at 0, 1/2 or 1
     /// pixel from it. A sub-top zone overlapping another active zone is
     /// inactive.
@@ -391,8 +388,8 @@ impl Metrics {
         }
         let axis = &mut self.axis[dim.index()];
         axis.scale = scale;
-        axis.standard_scaled = scale.pixels(axis.stems.standard);
-        axis.extra_light = axis.standard_scaled < 32 + 8;
+        axis.standard_scaled = PixelDelta::from_bits(scale.pixels(axis.stems.standard));
+        axis.extra_light = axis.standard_scaled.bits() < 32 + 8;
         if dim == Dimension::Horizontal {
             return;
         }
@@ -407,7 +404,7 @@ impl Metrics {
                     64
                 };
                 let step = if distance < 0 { -step } else { step };
-                zone.shoot.fit = wrap(zone.reference.fit - step);
+                zone.shoot.fit = zone.reference.fit.shifted(PixelDelta::from_bits(-step));
                 zone.flags.insert(BlueFlags::ACTIVE);
             }
         }
