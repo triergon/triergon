@@ -244,10 +244,7 @@ fn mix_into(matrix: &StereoMatrix, planes: &[Vec<f32>], samples: usize, out: &mu
                 continue;
             }
             // Indexing plane blocks with as_chunks adds 1,205,760 instructions on E-AC-3 7.1.
-            #[expect(
-                clippy::expect_used,
-                reason = "a slice of exactly LANES elements"
-            )]
+            #[expect(clippy::expect_used, reason = "a slice of exactly LANES elements")]
             let block: &[f32; LANES] = plane[start..start + LANES].try_into().expect("block");
             for (l, &v) in left.iter_mut().zip(block) {
                 *l += v * gl;
