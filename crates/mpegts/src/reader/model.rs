@@ -675,7 +675,7 @@ impl MpegVideoPicture {
 
 /// Original framed bytes and syntax facts, before decoder-feed conversion.
 /// Framer offsets use a private concatenated elementary view (`SourceId(0)`);
-/// physical transport provenance is retained by [`Packet::sources`].
+/// physical transport provenance is retained by [`FramedSource::sources`].
 #[derive(Debug)]
 pub enum AccessUnit {
     /// An AVC or HEVC access unit as framed from Annex B.
