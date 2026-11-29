@@ -670,8 +670,6 @@ fn coded_speakers(f: &SyncframeRef) -> Result<[Option<Speaker>; NCH], DecodeErro
 /// A speaker written by a later substream replaces the earlier one.
 fn program_layout(au: &[u8], frames: &mut [SyncframeRef]) -> Result<ProgramLayout, DecodeError> {
     let too_many = DecodeError::Invalid("more than 16 channels");
-    let mut speakers = [Speaker::FrontCenter; MAX_CHANNELS];
-    let mut nsp = 0usize;
     let mut mask = 0u64;
     let mut coded = [[None; NCH]; MAX_PROGRAM_FRAMES];
     for (i, f) in frames.iter_mut().enumerate() {
@@ -687,17 +685,20 @@ fn program_layout(au: &[u8], frames: &mut [SyncframeRef]) -> Result<ProgramLayou
             f.prefix = Some(peek_eac3_prefix(frame, &f.header));
         }
         coded[i] = coded_speakers(f)?;
-        for sp in coded[i].iter().flatten() {
-            if mask & sp.mask() == 0 {
-                mask |= sp.mask();
-                *speakers.get_mut(nsp).ok_or(too_many)? = *sp;
-                nsp += 1;
-            }
+        for speaker in coded[i].iter().flatten() {
+            mask |= speaker.mask();
+        }
+        if mask.count_ones() as usize > MAX_CHANNELS {
+            return Err(too_many);
         }
     }
-    // Native order; the speakers are unique by construction.
-    speakers[..nsp].sort_unstable();
-    let layout = ChannelLayout::new(speakers[..nsp].iter().copied()).ok_or(too_many)?;
+    let mut remaining = mask;
+    let layout = ChannelLayout::new(core::iter::from_fn(move || {
+        let bit = remaining.trailing_zeros();
+        remaining &= remaining.wrapping_sub(1);
+        Speaker::from_bit(bit as u8)
+    }))
+    .ok_or(too_many)?;
     let mut maps: [PlaneMap; MAX_PROGRAM_FRAMES] = [[None; NCH]; MAX_PROGRAM_FRAMES];
     let mut later = 0;
     for (map, coded) in maps.iter_mut().zip(&coded).take(frames.len()).rev() {
