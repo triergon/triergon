@@ -399,19 +399,29 @@ mod source_tests {
     }
     #[cfg(feature = "reference-trace")]
     #[test]
-    fn numerical_boundaries_do_not_panic_or_lose_source_values() {
+    fn bounded_rational_checks_each_finite_exponent() {
+        let half = 0.5 / i32::MAX as f64;
+        let max = i32::MAX as f64;
         for bits in (0..2047_u64).map(|exponent| (exponent << 52) | 0x1234_5678_9abc) {
             let x = f64::from_bits(bits);
-            let _ = bounded_rational(x);
+            let result = bounded_rational(x);
+            if x < half {
+                assert_eq!(result, Ok([0, 1]));
+            } else if x <= max {
+                let [p, q] = result.unwrap();
+                assert!((1..=i64::from(i32::MAX)).contains(&p));
+                assert!((1..=i64::from(i32::MAX)).contains(&q));
+            } else {
+                assert_eq!(result, Err(Error::Overflow));
+            }
         }
-        for bits in [
-            1,
-            (1_u64 << 52) - 1,
-            1_u64 << 52,
-            0x3fefffffffffffff,
-            (i32::MAX as f64).to_bits(),
-        ] {
-            let _ = bounded_rational(f64::from_bits(bits));
+        for bits in [1, (1_u64 << 52) - 1, 1_u64 << 52] {
+            assert_eq!(bounded_rational(f64::from_bits(bits)), Ok([0, 1]));
         }
+        assert_eq!(
+            bounded_rational(f64::from_bits(0x3fefffffffffffff)),
+            Ok([1, 1])
+        );
+        assert_eq!(bounded_rational(max), Ok([i64::from(i32::MAX), 1]));
     }
 }

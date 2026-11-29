@@ -109,9 +109,9 @@ fn async_cue_validation_requests_ranges_checks_all_laces_and_repositions_before_
 }
 
 #[test]
-fn async_cue_validation_cannot_turn_bad_last_crc_or_wrong_source_position_into_landing() {
+fn cue_validation_rejects_a_bad_zlib_checksum_or_wrong_block_position() {
     use crate::seek::Cue;
-    for bad_crc in [false, true] {
+    for bad_checksum in [false, true] {
         let pool = Budget::new(128 * 1024).unwrap();
         let configuration = seed_configuration(&pool, &zlib_encoding(1));
         let timestamp = uint(0xe7, 2);
@@ -119,7 +119,7 @@ fn async_cue_validation_cannot_turn_bad_last_crc_or_wrong_source_position_into_l
             &pool,
             &element(
                 0x1f43b675,
-                &[timestamp.clone(), element(0xa3, &abc_laces(bad_crc))].concat(),
+                &[timestamp.clone(), element(0xa3, &abc_laces(bad_checksum))].concat(),
             ),
         );
         let cue = Cue {
@@ -143,7 +143,7 @@ fn async_cue_validation_cannot_turn_bad_last_crc_or_wrong_source_position_into_l
             &pool,
         )
         .unwrap();
-        let expected = if bad_crc {
+        let expected = if bad_checksum {
             "Adler-32 mismatch"
         } else {
             "cue position disagrees with referenced block"

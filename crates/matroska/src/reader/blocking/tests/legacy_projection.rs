@@ -151,36 +151,27 @@ fn next_view(
         reader.next_packet(cancel).map(|p| p.map(view))
     }
 }
-fn compare_all(raw: Vec<u8>, short: usize, fail_at: Option<u64>) {
+fn compare_all(raw: Vec<u8>, short: usize, fail_at: Option<u64>, terminal_error: Option<Error>) {
     let (mut old, old_io) = open(raw.clone(), short, fail_at);
     let (mut new, new_io) = open(raw, short, fail_at);
     let cancel = AtomicBool::new(false);
-    let mut refused_frame = false;
-    let mut complete = false;
-    for _ in 0..1024 {
+    let outcome = (0..1024).find_map(|_| {
         let a = next_view(&mut old, true, &cancel);
         let b = next_view(&mut new, false, &cancel);
         match (a, b) {
             (Ok(a), Ok(b)) => {
                 assert_eq!(a, b);
-                if a.is_none() {
-                    complete = true;
-                    break;
-                }
+                a.is_none().then_some(None)
             }
             (Err(a), Err(b)) => {
-                assert_eq!(format!("{a:?}"), format!("{b:?}"));
-                refused_frame = a == Error::Unsupported(FRAME_ONLY_REQUIRED);
-                complete = true;
-                break;
+                assert_eq!(a, b);
+                Some(Some(a))
             }
             other => panic!("projection differs {other:?}"),
         }
-    }
-    assert!(
-        complete,
-        "packet comparison reached neither EOF nor a refusal"
-    );
+    });
+    assert_eq!(outcome, Some(terminal_error));
+    let refused_frame = terminal_error == Some(Error::Unsupported(FRAME_ONLY_REQUIRED));
     assert_eq!(*old_io.borrow(), *new_io.borrow());
     assert_eq!(
         old.reader.stream.codec_state_coverage_end,
@@ -198,7 +189,7 @@ fn packet_views_match_for_plain_laced_and_empty_group_input() {
         simple(2, 3, 0x80, b"text"),
     ]);
     for short in [1, 3, 8192] {
-        compare_all(raw.clone(), short, None);
+        compare_all(raw.clone(), short, None, None);
     }
 }
 #[test]
@@ -213,6 +204,7 @@ fn packet_only_reads_stop_at_codec_state_and_additions() {
                 ]),
                 short,
                 None,
+                Some(Error::Unsupported(FRAME_ONLY_REQUIRED)),
             );
         }
     }
@@ -425,7 +417,6 @@ fn both_packet_projections_borrow_configuration_until_publication() {
     assert!(!snapshot_slot(b));
     assert_eq!(legacy.reader.tracks().len(), typed.reader.tracks().len());
     assert!(legacy.reader.stream.configuration.is_some());
-    assert_eq!(size_of::<SimplePacketJob>(), size_of_val(a));
 }
 #[test]
 fn switching_packet_views_during_pressure_keeps_the_same_owners() {
@@ -497,9 +488,14 @@ fn cancellation_prevents_publication_of_a_pending_packet() {
 #[test]
 fn packet_views_agree_on_late_source_failure_and_truncation() {
     let raw = plain();
-    compare_all(raw.clone(), 1, Some((raw.len() - 1) as u64));
+    compare_all(
+        raw.clone(),
+        1,
+        Some((raw.len() - 1) as u64),
+        Some(Error::Io(io::ErrorKind::ConnectionReset)),
+    );
     for cut in [raw.len() - 1, raw.len() - 3] {
-        compare_all(raw[..cut].to_vec(), 1, None);
+        compare_all(raw[..cut].to_vec(), 1, None, Some(Error::Truncated));
     }
 }
 

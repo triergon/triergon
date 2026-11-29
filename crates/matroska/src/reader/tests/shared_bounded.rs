@@ -118,22 +118,6 @@ fn owned_exact_allocates_a_span_when_the_input_retains_hidden_capacity() {
 }
 
 #[test]
-fn shared_bounded_complete_block_borrows_the_actual_input_parent() {
-    let pool = Budget::new(4096).unwrap();
-    let mut reader = pending(&pool, PayloadOwnership::SharedBounded, true);
-    let root = parent(&pool, &BLOCK);
-    supply(&mut reader, &root, 7);
-    let (output, total) = leaf(&mut reader, 8192);
-    assert_eq!(total, 15);
-    assert_eq!(output.as_ref(), BLOCK);
-    assert!(
-        output.shares_storage_with(&SharedBytes::from_core(root.clone())),
-        "explicit SharedBounded must share the source parent"
-    );
-    assert_eq!(output.retained_capacity(), root.retained_capacity());
-}
-
-#[test]
 fn shared_bounded_last_alias_keeps_full_parent_charge_after_reader_drop() {
     let pool = Budget::new(4096).unwrap();
     let baseline = pool.used();
@@ -142,12 +126,10 @@ fn shared_bounded_last_alias_keeps_full_parent_charge_after_reader_drop() {
     let charge = root.retained_storage_bytes();
     let capacity = root.retained_capacity();
     supply(&mut reader, &root, 7);
-    let (output, _) = leaf(&mut reader, 8192);
-    assert_eq!(
-        output.retained_capacity(),
-        capacity,
-        "never report leafN for a larger shared parent"
-    );
+    let (output, total) = leaf(&mut reader, 8192);
+    assert_eq!(total, 15);
+    assert!(output.shares_storage_with(&SharedBytes::from_core(root.clone())));
+    assert_eq!(output.retained_capacity(), capacity);
     let alias = output.clone();
     drop((root, reader, output));
     assert_eq!(pool.used(), baseline + charge);
@@ -254,7 +236,7 @@ fn both_policies_keep_zero_work_and_literal_byte_work_under_one_seven_large_sche
 }
 
 #[test]
-fn policy_persists_across_logical_reset_without_retaining_old_payload() {
+fn reset_preserves_the_policy_and_keeps_held_payload_readable() {
     let pool = Budget::new(4096).unwrap();
     let baseline = pool.used();
     let mut reader = pending(&pool, PayloadOwnership::SharedBounded, true);
@@ -264,7 +246,9 @@ fn policy_persists_across_logical_reset_without_retaining_old_payload() {
     reader.stream.envelope.reset().unwrap();
     assert_eq!(reader.payload_ownership(), PayloadOwnership::SharedBounded);
     assert_eq!(output.as_ref(), BLOCK);
-    drop((reader, output, root));
+    drop((output, root));
+    assert_eq!(pool.used(), baseline);
+    drop(reader);
     assert_eq!(pool.used(), baseline);
 }
 
