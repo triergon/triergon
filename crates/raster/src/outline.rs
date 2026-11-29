@@ -562,27 +562,16 @@ impl<'a> Iterator for Contours<'a> {
     fn next(&mut self) -> Option<Contour<'a>> {
         let (points, segments) = (self.points, self.segments);
         let start = *points.first()?;
-        let count = segments
-            .iter()
-            .position(|segment| segment.closes_contour)
-            .map_or(segments.len(), |last| last + 1);
-        let (own, rest) = segments.split_at_checked(count)?;
-        let closes = own.last()?.closes_contour;
-        let owned = own.iter().map(|segment| segment.kind.points()).sum();
-        let after = points
-            .split_at_checked(owned)
-            .filter(|_| closes)
-            .map(|(_, after)| after);
-        *self = match after {
-            Some(after) => Self {
-                points: after,
-                segments: rest,
-            },
-            None => Self {
-                points: &[],
-                segments: &[],
-            },
-        };
+        let mut owned = 0;
+        let closing = segments.iter().position(|segment| {
+            owned += segment.kind.points();
+            segment.closes_contour
+        });
+        let (own, rest) = segments.split_at(closing.map_or(segments.len(), |last| last + 1));
+        own.first()?;
+        let after = closing.and_then(|_| points.get(owned..));
+        self.points = after.unwrap_or_default();
+        self.segments = if after.is_some() { rest } else { &[] };
         Some(Contour {
             start,
             curves: Curves::new(points, own),
