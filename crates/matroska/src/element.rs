@@ -543,25 +543,10 @@ impl ElementReader {
         cancel: &AtomicBool,
         admit: Admit,
     ) -> Result<ParseStep<D::Event>> {
-        // The generic inline failure wrapper adds up to 2.14670% media instructions.
         if self.failed {
             return Err(Error::Invalid("reader requires explicit reset after error"));
         }
-        let result = self.advance::<D>(work, cancel, admit);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance::<D>(work, cancel, admit))
     }
     /// Checks cancellation between bounded operations after this uninterrupted
     /// call has checked sticky input health. No caller may suspend, supply input,

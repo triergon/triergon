@@ -432,25 +432,10 @@ impl RestoreJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<SharedBytes>> {
-        // The generic inline failure wrapper adds up to 2.14670% media instructions.
         if self.failed {
             return Err(Error::Invalid("restore requires replacement after error"));
         }
-        let result = self.advance(work, cancel);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     fn advance(
         &mut self,

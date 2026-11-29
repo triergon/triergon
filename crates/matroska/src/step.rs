@@ -5,6 +5,29 @@ use crate::{Error, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Backpressure, InputRequest, Step};
 
+// Evaluate the job while it still owns its live state. Backpressure can be
+// retried; any other error closes the job.
+macro_rules! finish_job_step {
+    ($job:ident, $step:ident, $advance:expr) => {{
+        let result = $advance;
+        match result {
+            Err($crate::Error::Backpressure(triergon_core::Backpressure {
+                requested,
+                available,
+            })) => Ok($step::Backpressure {
+                requested,
+                available,
+            }),
+            Err(error) => {
+                $job.failed = true;
+                Err(error)
+            }
+            other => other,
+        }
+    }};
+}
+pub(crate) use finish_job_step;
+
 /// The outcome of one call to a resumable job: its next event, or why it stopped
 /// without one. After any variant but `Event` and `Finished` the same call can
 /// be repeated once the condition is resolved.

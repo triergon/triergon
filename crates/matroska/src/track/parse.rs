@@ -221,21 +221,7 @@ impl TrackJob {
                 "TrackEntry requires replacement after error",
             ));
         }
-        let result = self.advance(tracks, work, cancel);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(tracks, work, cancel))
     }
     // Extracting inline TrackEntry and media-field handlers costs up to 0.822% more instructions.
     fn advance(
@@ -728,21 +714,7 @@ impl TracksJob {
         if self.failed {
             return Err(Error::Invalid("Tracks requires replacement after error"));
         }
-        let result = self.advance(work, cancel);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     fn advance(
         &mut self,

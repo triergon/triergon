@@ -169,27 +169,16 @@ impl SimplePacketJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<SimpleProgress> {
-        // The generic inline failure wrapper adds up to 2.14670% media instructions.
         if self.failed {
             return Err(Error::Invalid(
                 "packet batch requires replacement after error",
             ));
         }
-        let result = self.advance(borrowed, prefix, work, cancel);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(SimpleProgress::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(
+            self,
+            SimpleProgress,
+            self.advance(borrowed, prefix, work, cancel)
+        )
     }
     fn advance(
         &mut self,

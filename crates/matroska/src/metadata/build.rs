@@ -437,21 +437,7 @@ impl DocumentJob {
                 "metadata job requires replacement after error",
             ));
         }
-        let result = self.advance(work, cancel);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     /// Runs the phases from a local copy of the phase, so that one node's
     /// transitions dispatch from a register, and stores it on every return.
@@ -1248,21 +1234,7 @@ impl CatalogueJob {
         if !catalogue.pool.same_pool(&self.pool) {
             return Err(Error::ForeignPool);
         }
-        let result = self.advance(catalogue, work, cancel);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(catalogue, work, cancel))
     }
     fn advance(
         &mut self,

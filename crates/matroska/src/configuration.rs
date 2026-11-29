@@ -472,20 +472,7 @@ impl StateChangeJob {
                 "state change requires replacement after error",
             ));
         }
-        match self.advance(work, cancel) {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     fn advance(
         &mut self,

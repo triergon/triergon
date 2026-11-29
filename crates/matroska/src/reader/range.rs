@@ -129,21 +129,7 @@ impl RangeLeafJob {
         if self.failed {
             return Err(Error::Closed);
         }
-        let result = self.advance(input, work, cancel);
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        crate::step::finish_job_step!(self, ParseStep, self.advance(input, work, cancel))
     }
     fn advance(
         &mut self,
