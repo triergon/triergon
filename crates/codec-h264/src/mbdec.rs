@@ -1061,17 +1061,8 @@ impl SliceDecoder<'_> {
         let scan4: &[u8; 16] = if field { &FIELD4 } else { &ZIGZAG4 };
         if kind == Kind::I16x16 {
             let nc = self.nc_luma(0, 0);
-            let n = cavlc::residual_block(
-                &mut self.br,
-                self.vlc,
-                nc,
-                &mut self.mb.dc[..16],
-                scan4,
-                0,
-                15,
-                16,
-            )
-            .ok_or(inval("Intra16x16DCLevel"))?;
+            let n = cavlc::residual_block(&mut self.br, self.vlc, nc, &mut self.mb.dc[..16], scan4)
+                .ok_or(inval("Intra16x16DCLevel"))?;
             if n > 0 {
                 self.mb.blk |= BLOCK_LUMA_DC;
             }
@@ -1085,48 +1076,18 @@ impl SliceDecoder<'_> {
                 let bx = (r % 4) as i32;
                 let by = (r / 4) as i32;
                 let nc = self.nc_luma(bx, by);
-                let n = if self.mb.t8x8 {
+                let (dst, scan): (&mut [i32], &[u8]) = if self.mb.t8x8 {
                     // CAVLC 8x8: interleaved 4x4 blocks (7.3.5.3.2).
-                    let map: &[u8; 16] = if field { &FIELD8_I[i4] } else { &ZIGZAG8_I[i4] };
+                    let map = if field { &FIELD8_I[i4] } else { &ZIGZAG8_I[i4] };
                     let base = b8 * 64;
-                    cavlc::residual_block(
-                        &mut self.br,
-                        self.vlc,
-                        nc,
-                        &mut self.mb.coef[base..base + 64],
-                        map,
-                        0,
-                        15,
-                        16,
-                    )
-                    .ok_or(inval("residual_block"))?
-                } else if kind == Kind::I16x16 {
-                    let base = r * 16;
-                    cavlc::residual_block(
-                        &mut self.br,
-                        self.vlc,
-                        nc,
-                        &mut self.mb.coef[base..base + 16],
-                        &scan4[1..],
-                        0,
-                        14,
-                        15,
-                    )
-                    .ok_or(inval("residual_block"))?
+                    (&mut self.mb.coef[base..base + 64], map)
                 } else {
                     let base = r * 16;
-                    cavlc::residual_block(
-                        &mut self.br,
-                        self.vlc,
-                        nc,
-                        &mut self.mb.coef[base..base + 16],
-                        scan4,
-                        0,
-                        15,
-                        16,
-                    )
-                    .ok_or(inval("residual_block"))?
+                    let first = usize::from(kind == Kind::I16x16);
+                    (&mut self.mb.coef[base..base + 16], &scan4[first..])
                 };
+                let n = cavlc::residual_block(&mut self.br, self.vlc, nc, dst, scan)
+                    .ok_or(inval("residual_block"))?;
                 self.mb.total[r] = n as u8;
                 if n == 0 {
                     continue;
@@ -1141,17 +1102,8 @@ impl SliceDecoder<'_> {
         if self.s.chroma && cbp >> 4 != 0 {
             for comp in 0..2usize {
                 let mut levels = [0i32; 4];
-                let n = cavlc::residual_block(
-                    &mut self.br,
-                    self.vlc,
-                    -1,
-                    &mut levels,
-                    &IDENT4,
-                    0,
-                    3,
-                    4,
-                )
-                .ok_or(inval("ChromaDCLevel"))?;
+                let n = cavlc::residual_block(&mut self.br, self.vlc, -1, &mut levels, &IDENT4)
+                    .ok_or(inval("ChromaDCLevel"))?;
                 if n > 0 {
                     self.mb.dc[16 + comp * 4..20 + comp * 4].copy_from_slice(&levels);
                     self.mb.blk |= BLOCK_CB_DC << comp;
@@ -1170,9 +1122,6 @@ impl SliceDecoder<'_> {
                             nc,
                             &mut self.mb.coef[base..base + 16],
                             &scan4[1..],
-                            0,
-                            14,
-                            15,
                         )
                         .ok_or(inval("ChromaACLevel"))?;
                         self.mb.total[16 + comp * 4 + k] = n as u8;

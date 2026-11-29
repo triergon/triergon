@@ -204,8 +204,8 @@ fn read_run_before(r: &mut BitReader<'_>, zeros_left: i32) -> i32 {
 }
 
 /// residual_block_cavlc (clause 7.3.5.3.2 / 9.2). `nc` is -1 for chroma DC (4:2:0).
-/// Writes coefficient level `k` (scan index start_idx + k) to `dst[map[start_idx + k]]` and
-/// returns TotalCoeff, or `None` on invalid data. `dst` must be zero on entry.
+/// Writes levels to the destinations listed in `map` in scan order and returns TotalCoeff,
+/// or `None` on invalid data. `dst` must be zero on entry.
 #[inline]
 pub(crate) fn residual_block(
     r: &mut BitReader<'_>,
@@ -213,13 +213,10 @@ pub(crate) fn residual_block(
     nc: i32,
     dst: &mut [i32],
     map: &[u8],
-    start_idx: usize,
-    end_idx: usize,
-    max_num_coeff: usize,
 ) -> Option<u32> {
     // Work on a register copy of the reader (no stores on the panic paths of the hot loops).
     let mut br = *r;
-    let res = residual_block_inner(&mut br, t, nc, dst, map, start_idx, end_idx, max_num_coeff);
+    let res = residual_block_inner(&mut br, t, nc, dst, map);
     *r = br;
     res
 }
@@ -231,9 +228,6 @@ fn residual_block_inner(
     nc: i32,
     dst: &mut [i32],
     map: &[u8],
-    start_idx: usize,
-    end_idx: usize,
-    max_num_coeff: usize,
 ) -> Option<u32> {
     let vt = match nc {
         -1 => 4,
@@ -263,7 +257,7 @@ fn residual_block_inner(
     if total == 0 {
         return Some(0);
     }
-    if total > max_num_coeff {
+    if total > map.len() {
         return None;
     }
     let mut level_val = [0i32; 16];
@@ -328,7 +322,7 @@ fn residual_block_inner(
         }
     }
     // total_zeros
-    let mut zeros_left: i32 = if total < end_idx - start_idx + 1 {
+    let mut zeros_left: i32 = if total < map.len() {
         let tz = if nc == -1 {
             t.total_zeros_dc[total - 1].read(r)?
         } else {
@@ -338,7 +332,7 @@ fn residual_block_inner(
     } else {
         0
     };
-    if zeros_left as usize + total > max_num_coeff {
+    if zeros_left as usize + total > map.len() {
         return None;
     }
     // runs and placement (clause 9.2.4), from highest frequency coefficient downward.
@@ -355,11 +349,7 @@ fn residual_block_inner(
         } else {
             zeros_left
         };
-        let pos = start_idx as i32 + coeff_num;
-        if pos < 0 || pos as usize >= map.len() {
-            return None;
-        }
-        let d = map[pos as usize] as usize;
+        let d = *map.get(coeff_num as usize)? as usize;
         if d >= dst.len() {
             return None;
         }
