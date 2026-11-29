@@ -268,7 +268,7 @@ const TIMESTAMP: &str = "HLS Dolby PES timestamp representative";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pes_fixture::{self, PesFixture};
+    use crate::pes_fixture::{self, Drained, PesFixture};
     use triergon_mpegts::compat::pes::DemuxPayloadKind;
     use triergon_mpegts::pes::stream_id;
     use triergon_mpegts::{
@@ -351,7 +351,7 @@ mod tests {
         frame
     }
 
-    fn drain(reader: &mut HlsDolby, frames: &mut Vec<HlsMediaAudioUnit>) -> AssemblyStep<()> {
+    fn drain(reader: &mut HlsDolby, frames: &mut Vec<HlsMediaAudioUnit>) -> Drained {
         pes_fixture::drain(frames, 128, |work, cancel| reader.poll(work, cancel)).unwrap()
     }
 
@@ -374,16 +374,13 @@ mod tests {
             let (mut packet, clock) = fixture.packet(bytes, pts, dts);
             assert!(fixture.reader.push(&mut packet, clock).unwrap());
             assert!(packet.is_none());
-            assert!(matches!(
+            assert_eq!(
                 drain(&mut fixture.reader, &mut frames),
-                AssemblyStep::NeedPayload
-            ));
+                Drained::NeedPayload
+            );
         }
         fixture.reader.finish();
-        assert!(matches!(
-            drain(&mut fixture.reader, &mut frames),
-            AssemblyStep::Finished
-        ));
+        assert_eq!(drain(&mut fixture.reader, &mut frames), Drained::Finished);
         assert_eq!(frames.len(), 3);
         assert_eq!(frames[0].bytes.as_ref(), first);
         assert_eq!(frames[1].bytes.as_ref(), second);
@@ -484,10 +481,10 @@ mod tests {
         let bytes = eac3(0, 0, 0);
         let (mut packet, clock) = fixture.packet(&bytes[..7], 90_000, None);
         assert!(fixture.reader.push(&mut packet, clock).unwrap());
-        assert!(matches!(
+        assert_eq!(
             drain(&mut fixture.reader, &mut Vec::new()),
-            AssemblyStep::NeedPayload
-        ));
+            Drained::NeedPayload
+        );
         let (mut packet, mut clock) = fixture.packet(&bytes[7..], 180_000, None);
         packet.as_mut().unwrap().payload_kind = DemuxPayloadKind::DeclaredIncomplete;
         assert!(matches!(

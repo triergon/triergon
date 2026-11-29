@@ -517,7 +517,7 @@ const TIMESTAMP: &str = "HLS AAC PES timestamp representative";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pes_fixture::{self, PesFixture};
+    use crate::pes_fixture::{self, Drained, PesFixture};
     use triergon_core::SourceId;
     use triergon_mpegts::compat::pes::DemuxPayloadKind;
     use triergon_mpegts::compat::pes::{CompactDemuxPacket, DemuxPacket};
@@ -619,10 +619,7 @@ mod tests {
             assert!(reader.push(&mut packet, &clock).unwrap());
             assert!(packet.is_none());
             let mut frames = Vec::new();
-            assert!(matches!(
-                drain(&mut reader, &mut frames),
-                AssemblyStep::NeedPayload
-            ));
+            assert_eq!(drain(&mut reader, &mut frames), Drained::NeedPayload);
             assert_eq!(frames.len(), 1);
             assert_eq!(frames[0].bytes.as_ref(), F48);
             assert_eq!(
@@ -674,7 +671,7 @@ mod tests {
         }
     }
 
-    fn drain(reader: &mut HlsAac, out: &mut Vec<HlsAacFrame>) -> AssemblyStep<()> {
+    fn drain(reader: &mut HlsAac, out: &mut Vec<HlsAacFrame>) -> Drained {
         pes_fixture::drain(out, 128, |work, cancel| reader.poll(work, cancel)).unwrap()
     }
 
@@ -1128,17 +1125,11 @@ mod tests {
         assert!(!reader.push(&mut second, &clock_b).unwrap());
         assert!(second.is_some());
         let mut out = Vec::new();
-        assert!(matches!(
-            drain(&mut reader, &mut out),
-            AssemblyStep::NeedPayload
-        ));
+        assert_eq!(drain(&mut reader, &mut out), Drained::NeedPayload);
         assert_eq!(out.len(), 1);
         assert!(reader.push(&mut second, &clock_b).unwrap());
         reader.finish();
-        assert!(matches!(
-            drain(&mut reader, &mut out),
-            AssemblyStep::Finished
-        ));
+        assert_eq!(drain(&mut reader, &mut out), Drained::Finished);
         drop(reader);
         assert_eq!(out.len(), 4);
         assert_eq!(out[0].bytes.as_ref(), F48);
@@ -1165,10 +1156,7 @@ mod tests {
         for (part, pts) in [(&F48[..8], 90_000), (&F48[8..], 180_000)] {
             let (mut packet, clock) = fixture.chunk(part, pts, None);
             assert!(reader.push(&mut packet, &clock).unwrap());
-            assert!(matches!(
-                drain(&mut reader, &mut out),
-                AssemblyStep::NeedPayload
-            ));
+            assert_eq!(drain(&mut reader, &mut out), Drained::NeedPayload);
         }
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].pts, Some(Time::new(1, 1).unwrap()));
@@ -1179,10 +1167,7 @@ mod tests {
         let absent = fixture.project(None, &mut WorkBudget::new(1), &AtomicBool::new(false));
         assert!(reader.push(&mut packet, &absent).unwrap());
         reader.finish();
-        assert!(matches!(
-            drain(&mut reader, &mut out),
-            AssemblyStep::Finished
-        ));
+        assert_eq!(drain(&mut reader, &mut out), Drained::Finished);
         assert_eq!(out.len(), 2);
         assert_eq!(out[1].bytes.as_ref(), F48);
         assert_eq!(out[1].pts, Some(Time::new(2, 1).unwrap()));
@@ -1296,10 +1281,7 @@ mod tests {
         assert_eq!(frame.pts, Some(Time::new(1, 1).unwrap()));
         assert!(frame.bytes.belongs_to(&fixture.pool));
         let mut out = Vec::new();
-        assert!(matches!(
-            drain(&mut reader, &mut out),
-            AssemblyStep::NeedPayload
-        ));
+        assert_eq!(drain(&mut reader, &mut out), Drained::NeedPayload);
         assert!(out.is_empty());
     }
 

@@ -490,7 +490,7 @@ fn picture_entry(unit: &RawAccessUnit, entry: Entry) -> Result<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pes_fixture::{self, PesFixture};
+    use crate::pes_fixture::{self, Drained, PesFixture};
     use triergon_mpegts::pes::stream_id;
     use triergon_mpegts::{
         ParseLimits, SourceEpochs,
@@ -552,7 +552,7 @@ mod tests {
         HlsHevc::new(&fixture.pool, CONFIG, AvcTsLimits::default()).unwrap()
     }
 
-    fn drain(reader: &mut HlsHevc, pictures: &mut Vec<HlsHevcPicture>) -> Result<AssemblyStep<()>> {
+    fn drain(reader: &mut HlsHevc, pictures: &mut Vec<HlsHevcPicture>) -> Result<Drained> {
         pes_fixture::drain(pictures, 8192, |work, cancel| reader.poll(work, cancel))
     }
 
@@ -581,21 +581,21 @@ mod tests {
         assert!(reader.push(&mut a, clock_a).unwrap());
         assert!(!reader.push(&mut b, clock_b).unwrap());
         assert!(b.is_some());
-        assert!(matches!(
+        assert_eq!(
             drain(&mut reader, &mut pictures).unwrap(),
-            AssemblyStep::NeedPayload
-        ));
+            Drained::NeedPayload
+        );
         assert!(reader.push(&mut b, clock_b).unwrap());
-        assert!(matches!(
+        assert_eq!(
             drain(&mut reader, &mut pictures).unwrap(),
-            AssemblyStep::NeedPayload
-        ));
+            Drained::NeedPayload
+        );
         assert!(reader.push(&mut c, clock_c).unwrap());
         reader.finish();
-        assert!(matches!(
+        assert_eq!(
             drain(&mut reader, &mut pictures).unwrap(),
-            AssemblyStep::Finished
-        ));
+            Drained::Finished
+        );
 
         assert_eq!(pictures.len(), 4);
         assert!(pictures[0].random_access);
@@ -696,10 +696,10 @@ mod tests {
 
         reader.finish();
         let mut pictures = Vec::new();
-        assert!(matches!(
+        assert_eq!(
             drain(&mut reader, &mut pictures).unwrap(),
-            AssemblyStep::Finished
-        ));
+            Drained::Finished
+        );
         let [picture] = pictures.as_slice() else {
             panic!("expected a single HEVC picture");
         };
