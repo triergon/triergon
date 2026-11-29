@@ -621,10 +621,8 @@ fn compact(input: InputCursor, read: &ReadBody<'_>, trace: bool) -> Result<Total
                 packet: FeedPacket::Compact(packet),
                 clock,
             } => {
-                let track = triergon_playback::TrackKey::Ts {
-                    program: packet.program,
-                    pid: packet.pid,
-                };
+                let track =
+                    triergon_playback::compat::pes::ProgramTrack::new(packet.program, packet.pid);
                 let mut packet = Some(packet);
                 if let Some((key, reader)) = avc.as_mut()
                     && *key == track

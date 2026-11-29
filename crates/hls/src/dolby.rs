@@ -17,7 +17,6 @@ use triergon_mpegts::{
     compat::pes::{DemuxBoundary, DemuxPacket, DemuxSpan, DemuxTimeView, PrivateAudioCarriage},
     transport::pid,
 };
-use triergon_playback::TrackKey;
 use triergon_playback::compat::pes::AdmittedCarriage;
 
 const MAXIMUM_SYNCFRAME_BYTES: usize = 4096;
@@ -68,8 +67,7 @@ impl HlsDolby {
                 ));
             }
         };
-        if !matches!(config.track, TrackKey::Ts { program, pid: selected } if program != 0 && selected < pid::NULL)
-        {
+        if config.track.program == 0 || config.track.pid >= pid::NULL {
             return Err(Error::Invalid("HLS Dolby track"));
         }
         let reader = Ac3FrameReader::new(
@@ -281,6 +279,7 @@ mod tests {
         compat::pes::{DemuxObserver, DemuxScope, PrivateAudioDescriptors},
         psi::stream_type,
     };
+    use triergon_playback::compat::pes::ProgramTrack;
 
     const SOURCE: SourceId = SourceId(5);
     const EPOCHS: SourceEpochs = SourceEpochs {
@@ -315,10 +314,7 @@ mod tests {
             let reader = HlsDolby::new(
                 &pool,
                 AdmittedCarriage {
-                    track: TrackKey::Ts {
-                        program: scope.program,
-                        pid: scope.pid,
-                    },
+                    track: ProgramTrack::new(scope.program, scope.pid),
                     configuration_epoch: EPOCHS.configuration,
                     carriage: Carriage::PrivateAudio(carriage),
                 },

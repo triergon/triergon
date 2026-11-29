@@ -17,11 +17,8 @@ use triergon_mpegts::psi::{PatTable, ProgramMap, stream_type};
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
 use triergon_mpegts::transport::ContinuityOutcome;
 use triergon_mpegts::{AssemblyStep, ParseLimits};
-use triergon_playback::compat::pes::AdmittedCarriage;
-use triergon_playback::{
-    TrackKey,
-    pes_feed::{FeedEvent, ProgressiveFeed},
-};
+use triergon_playback::compat::pes::{AdmittedCarriage, ProgramTrack};
+use triergon_playback::pes_feed::{FeedEvent, ProgressiveFeed};
 
 /// Bounds of a [`TsProgressiveReader`].
 #[derive(Clone, Copy, Debug, Default)]
@@ -115,21 +112,13 @@ struct Tracks {
 
 impl Tracks {
     /// Whether `track` is the AVC track.
-    fn is_video(&self, track: TrackKey) -> bool {
-        track
-            == (TrackKey::Ts {
-                program: self.program,
-                pid: self.video,
-            })
+    fn is_video(&self, track: ProgramTrack) -> bool {
+        track == (ProgramTrack::new(self.program, self.video))
     }
 
     /// Whether `track` is the AAC track.
-    fn is_audio(&self, track: TrackKey) -> bool {
-        track
-            == (TrackKey::Ts {
-                program: self.program,
-                pid: self.audio,
-            })
+    fn is_audio(&self, track: ProgramTrack) -> bool {
+        track == (ProgramTrack::new(self.program, self.audio))
     }
 }
 
@@ -443,10 +432,7 @@ impl<S: Source> TsProgressiveReader<S> {
             .as_ref()
             .ok_or(Error::Invalid("missing TS packet"))?
             .facts();
-        let track = TrackKey::Ts {
-            program: facts.program,
-            pid: facts.pid,
-        };
+        let track = ProgramTrack::new(facts.program, facts.pid);
         if lanes.tracks.is_video(track) {
             let video = lanes
                 .video
@@ -715,10 +701,7 @@ mod tests {
         let id = SourceId(73);
         let input = sequential(&pool, id, None, 4096);
         let source = ByteSource::new(id, Bytes::copy_from_slice(&pool, &[]).unwrap(), 188).unwrap();
-        let track = TrackKey::Ts {
-            program: 7,
-            pid: 257,
-        };
+        let track = ProgramTrack::new(7, 257);
         let error = Error::Unsupported("test carriage");
         let mut transport = Transport::new(
             ProgressiveFeed::new(input, ParseLimits::default()).unwrap(),

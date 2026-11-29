@@ -16,7 +16,6 @@ use triergon_mpegts::compat::pes::Carriage;
 use triergon_mpegts::compat::pes::{DemuxTimeView, PayloadCursor, RegisteredCarriage};
 use triergon_mpegts::compat::pes::{PesInput, SpentLists};
 use triergon_mpegts::transport::pid;
-use triergon_playback::TrackKey;
 use triergon_playback::compat::pes::AdmittedCarriage;
 
 pub use triergon_framing::avc::AvcRaster;
@@ -289,7 +288,8 @@ impl AvcTsReader {
         if config.carriage != Carriage::Registered(RegisteredCarriage::Avc) {
             return Err(Error::Unsupported("HLS AVC needs selected AVC carriage"));
         }
-        if !matches!(config.track, TrackKey::Ts { program, pid: selected } if program != 0 && (1..pid::NULL).contains(&selected))
+        if config.track.program == 0
+            || !(1..pid::NULL).contains(&config.track.pid)
             || limits.maximum_access_unit_bytes == 0
             || limits.maximum_parameter_set_bytes == 0
         {

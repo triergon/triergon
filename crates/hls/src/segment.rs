@@ -18,10 +18,7 @@ use triergon_mpegts::{
     compat::pes::{FeedPacket, PrivateAudioCarriage, PrivateAudioDescriptors, SpentLists},
 };
 use triergon_playback::compat::pes::AdmittedCarriage;
-use triergon_playback::{
-    TrackKey,
-    pes_feed::{FeedEvent, SegmentFeed, SegmentProfile},
-};
+use triergon_playback::pes_feed::{FeedEvent, SegmentFeed, SegmentProfile};
 
 mod lanes;
 use lanes::{AudioAssembler, SegmentAudio, VideoAssembler, VideoPicture};
@@ -103,14 +100,6 @@ impl ProgramTracks {
             Some(Lane::Audio)
         } else {
             None
-        }
-    }
-
-    /// The lane of `track`, if it is one of these.
-    fn lane_of(self, track: TrackKey) -> Option<Lane> {
-        match track {
-            TrackKey::Ts { program, pid } => self.lane(program, pid),
-            _ => None,
         }
     }
 }
@@ -726,7 +715,7 @@ impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
                 if self
                     .lanes
                     .as_ref()
-                    .is_some_and(|lanes| lanes.tracks.lane_of(track).is_some()) =>
+                    .is_some_and(|lanes| lanes.tracks.lane(track.program, track.pid).is_some()) =>
             {
                 return Err(error);
             }
@@ -807,7 +796,7 @@ impl<S: Source, V: VideoPicture, A: SegmentAudio> SegmentReader<S, V, A> {
         if config.configuration_epoch != lanes.tracks.configuration_epoch {
             return Err(Error::Invalid("HLS configuration epoch"));
         }
-        match lanes.tracks.lane_of(config.track) {
+        match lanes.tracks.lane(config.track.program, config.track.pid) {
             Some(Lane::Video) => {
                 lanes.video = Some(VideoAssembler::bind(&self.pool, config, self.limits)?);
             }

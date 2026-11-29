@@ -233,11 +233,11 @@ fn independent_ts_segments_discover_tracks_and_emit_configuration_before_packets
                     }
                     Event::PesCarriage(config) => {
                         assert_eq!(Some(config.configuration_epoch), map_epoch);
-                        let slot = if config.track == key(256) {
+                        let slot = if (config.track.program, config.track.pid) == (1, 256) {
                             assert_eq!(config.carriage, AVC.carriage);
                             0
                         } else {
-                            assert_eq!(config.track, key(257));
+                            assert_eq!((config.track.program, config.track.pid), (1, 257));
                             audio.push(config.carriage);
                             1
                         };
@@ -465,7 +465,7 @@ fn selected_audio_follows_pmt_and_matches_demux_carrier_order() {
                 }
                 Event::PesCarriage(config) => {
                     assert_eq!(item.delivery(), Delivery::Source);
-                    assert_eq!(config.track, key(257));
+                    assert_eq!((config.track.program, config.track.pid), (1, 257));
                     assert_eq!(map, Some((index - 1, config.configuration_epoch)));
                     audio = Some(config.configuration_epoch);
                     configurations.push(config.carriage);

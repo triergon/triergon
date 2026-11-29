@@ -5,7 +5,7 @@ pub mod startup;
 pub use triergon_mpegts::compat::pes::Carriage;
 
 use crate::engine::ts::{Delivery, TsEngine};
-use crate::{Engine, ProgramOptions, Result, TrackKey};
+use crate::{Engine, ProgramOptions, Result};
 use triergon_core::InputCursor;
 use triergon_mpegts::{
     PacketFormat, ParseLimits,
@@ -48,11 +48,70 @@ pub fn open_segment(
     TsEngine::segment(input, limits, policy, namespace, Delivery::Segment).map(Engine::Ts)
 }
 
+/// An elementary stream identified by its program number and PID.
+#[derive(Clone, Copy, Debug)]
+// A four-byte track puts replay-avc-aac-02 13,922 instructions above its shared limit.
+#[cfg_attr(target_pointer_width = "64", repr(C, align(8)))]
+pub struct ProgramTrack {
+    #[cfg(target_pointer_width = "64")]
+    _tag: ProgramTrackTag,
+    /// Program number as carried by the PAT.
+    pub program: u16,
+    /// Elementary stream PID.
+    pub pid: u16,
+    #[cfg(target_pointer_width = "64")]
+    _reserved: ProgramTrackReserved,
+}
+
+#[cfg(target_pointer_width = "64")]
+#[derive(Clone, Copy, Debug)]
+#[repr(u8)]
+enum ProgramTrackTag {
+    Transport = 2,
+}
+
+#[cfg(target_pointer_width = "64")]
+#[derive(Clone, Copy, Debug)]
+#[repr(align(8))]
+struct ProgramTrackReserved {
+    _byte: u8,
+}
+
+impl ProgramTrack {
+    /// Identifies the stream carried on `pid` of `program`.
+    pub const fn new(program: u16, pid: u16) -> Self {
+        Self {
+            #[cfg(target_pointer_width = "64")]
+            _tag: ProgramTrackTag::Transport,
+            program,
+            pid,
+            #[cfg(target_pointer_width = "64")]
+            _reserved: ProgramTrackReserved { _byte: 0 },
+        }
+    }
+}
+
+impl PartialEq for ProgramTrack {
+    fn eq(&self, other: &Self) -> bool {
+        self.program == other.program && self.pid == other.pid
+    }
+}
+
+impl Eq for ProgramTrack {}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(size_of::<ProgramTrack>() == 16);
+    assert!(align_of::<ProgramTrack>() == 8);
+    assert!(std::mem::offset_of!(ProgramTrack, program) == 2);
+    assert!(std::mem::offset_of!(ProgramTrack, pid) == 4);
+};
+
 /// Snapshot of a track's admitted carriage for one active source PMT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AdmittedCarriage {
     /// The program and PID of the admitted track.
-    pub track: TrackKey,
+    pub track: ProgramTrack,
     /// The PMT epoch the carriage was admitted in.
     pub configuration_epoch: u64,
     /// The resolved registered or private-audio carriage.

@@ -23,7 +23,6 @@ use triergon_mpegts::{
     compat::pes::{DemuxPacket, DemuxPayloadKind, DemuxSpan, DemuxTimeView, RegisteredCarriage},
     transport::pid,
 };
-use triergon_playback::TrackKey;
 use triergon_playback::compat::pes::AdmittedCarriage;
 use triergon_raw_video::RawVideoConfigTracker;
 
@@ -154,8 +153,7 @@ impl HlsHevc {
         if config.carriage != Carriage::Registered(RegisteredCarriage::Hevc) {
             return Err(Error::Unsupported("HLS HEVC needs selected HEVC carriage"));
         }
-        if !matches!(config.track, TrackKey::Ts { program, pid: selected } if program != 0 && (1..pid::NULL).contains(&selected))
-        {
+        if config.track.program == 0 || !(1..pid::NULL).contains(&config.track.pid) {
             return Err(Error::Invalid("HLS HEVC track"));
         }
         let defaults = RawAnnexBLimits::default();
@@ -490,6 +488,7 @@ mod tests {
     use crate::pes_fixture::{self, Drained, PesFixture};
     use triergon_mpegts::pes::stream_id;
     use triergon_mpegts::{SourceEpochs, compat::pes::DemuxScope, psi::stream_type};
+    use triergon_playback::compat::pes::ProgramTrack;
 
     static NO: AtomicBool = AtomicBool::new(false);
     const SOURCE: SourceId = SourceId(5);
@@ -498,10 +497,7 @@ mod tests {
         clock: 3,
     };
     const CONFIG: AdmittedCarriage = AdmittedCarriage {
-        track: TrackKey::Ts {
-            program: 1,
-            pid: 257,
-        },
+        track: ProgramTrack::new(1, 257),
         configuration_epoch: EPOCHS.configuration,
         carriage: Carriage::Registered(RegisteredCarriage::Hevc),
     };

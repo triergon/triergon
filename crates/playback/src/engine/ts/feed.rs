@@ -1,6 +1,6 @@
 //! Project the steps a TS engine reports to its consumer.
 
-use crate::compat::pes::AdmittedCarriage;
+use crate::compat::pes::{AdmittedCarriage, ProgramTrack};
 use crate::event::{EngineStep, Event, TsEvent};
 use crate::{Result, TrackKey};
 use triergon_core::{Error, InputRequest};
@@ -24,7 +24,7 @@ pub enum FeedEvent {
     /// A track stopped: its carriage or one of its packets was refused.
     Refusal {
         /// The program and PID of the refused track.
-        track: TrackKey,
+        track: ProgramTrack,
         /// Why it was refused.
         error: Error,
         /// Ordinal of the source event the refusal is attributed to.
@@ -106,7 +106,10 @@ impl TsStepProjection for EngineStep {
                 error,
                 source_event_ordinal,
             }) => Self::Event(Event::PesRefusal {
-                track,
+                track: TrackKey::Ts {
+                    program: track.program,
+                    pid: track.pid,
+                },
                 error,
                 source_event_ordinal,
             }),

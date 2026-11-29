@@ -4,7 +4,7 @@ use triergon_mpegts::{
     compat::pes::{DemuxPayloadKind, DemuxTimeView, PayloadCursor, PesFacts, PesInput, SpentLists},
     pes::stream_id,
 };
-use triergon_playback::{TrackKey, compat::pes::AdmittedCarriage};
+use triergon_playback::compat::pes::{AdmittedCarriage, ProgramTrack};
 
 /// Ticks per second of PES timestamps: the rate of [`triergon_core::TimeBase::HZ_90000`].
 pub(crate) const PES_CLOCK_HZ: u32 = 90_000;
@@ -49,11 +49,7 @@ pub(crate) fn admit(
         ),
     };
     let avc = matches!(rule, PesRule::Avc);
-    if config.track
-        != (TrackKey::Ts {
-            program: packet.program,
-            pid: packet.pid,
-        })
+    if config.track != (ProgramTrack::new(packet.program, packet.pid))
         || packet.source_epochs.configuration != config.configuration_epoch
         || !correct_stream
         || (!avc && packet.source_header.stream_id != packet.stream_id)

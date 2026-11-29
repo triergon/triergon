@@ -18,6 +18,7 @@ in-memory bytes. With a source that may return `Pending`, wait for the source
 before advancing again after `NeedInput`.
 
 The AVC and AAC access-unit readers use `triergon_mpegts::AssemblyStep`.
+A standalone assembler's admitted carriage names its program and PID.
 Supply another PES after `NeedPayload`, take the unit on `Output`, and poll
 until `Finished` after signalling the end of input.
 

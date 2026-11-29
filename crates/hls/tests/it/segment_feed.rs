@@ -20,9 +20,7 @@ use triergon_mpegts::{
     psi::DescriptorNamespace,
 };
 use triergon_playback::compat::pes;
-use triergon_playback::{
-    ClockChoice, Event, Player, PlayerPolicy, Progress, Selection, State, TrackKey,
-};
+use triergon_playback::{ClockChoice, Event, Player, PlayerPolicy, Progress, Selection, State};
 
 fn payload(out: &mut String, bytes: &[u8]) {
     for byte in bytes {
@@ -181,9 +179,7 @@ fn check_segment(raw: &[u8], expected: &str, service: u16, raster: AvcRaster) {
             while let Some(output) = player.pop() {
                 match output.into_event() {
                     Event::PesCarriage(config) => {
-                        assert!(
-                            matches!(config.track, TrackKey::Ts { program, .. } if program == service)
-                        );
+                        assert_eq!(config.track.program, service);
                         match config.carriage {
                             Carriage::Registered(RegisteredCarriage::Avc) => {
                                 assert!(video.is_none());

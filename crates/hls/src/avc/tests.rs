@@ -3,6 +3,7 @@ use crate::pes_fixture::{self, PesFixture};
 use triergon_mpegts::pes::stream_id;
 use triergon_mpegts::psi::stream_type;
 use triergon_mpegts::{AssemblyStep, SourceEpochs, compat::pes::DemuxScope};
+use triergon_playback::compat::pes::ProgramTrack;
 
 const DELIMITER: &[u8] = &[0, 0, 0, 1, 9, 0xf0];
 // RBSP prefixes from the authored bframes-multislice fixture.
@@ -16,10 +17,7 @@ const IDR: &[u8] = &[0, 0, 1, 0x65, 0x88, 0x84];
 fn fixture() -> (Budget, AvcTsReader) {
     let pool = Budget::new(64 * 1024).unwrap();
     let config = AdmittedCarriage {
-        track: TrackKey::Ts {
-            program: 31,
-            pid: 256,
-        },
+        track: ProgramTrack::new(31, 256),
         configuration_epoch: 1,
         carriage: Carriage::Registered(RegisteredCarriage::Avc),
     };

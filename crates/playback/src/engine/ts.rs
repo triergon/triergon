@@ -4,7 +4,9 @@
 pub(crate) mod feed;
 pub(crate) mod tracks;
 
-use crate::compat::pes::{AdmittedCarriage, Carriage, MAXIMUM_SELECTIONS, PidSelection};
+use crate::compat::pes::{
+    AdmittedCarriage, Carriage, MAXIMUM_SELECTIONS, PidSelection, ProgramTrack,
+};
 use crate::engine::TrackFact;
 use crate::engine::ts::feed::{FeedEvent, TsStep, TsStepProjection};
 use crate::engine::ts::tracks::{PesTrack, PesTracks, TrackUpdate};
@@ -619,10 +621,7 @@ impl TsEngine {
         Some(match update {
             TrackUpdate::Configuration(configuration) => FeedEvent::Configuration(configuration),
             TrackUpdate::Refusal(error) => FeedEvent::Refusal {
-                track: TrackKey::Ts {
-                    program: self.program.as_ref()?.id.get(),
-                    pid,
-                },
+                track: ProgramTrack::new(self.program.as_ref()?.id.get(), pid),
                 error,
                 source_event_ordinal: self.event_ordinal,
             },
@@ -883,10 +882,7 @@ impl TsEngine {
                         track.update = (self.delivery.discovers_tracks()
                             || track.selection.carriage == Carriage::AudioFromPmt)
                             .then_some(TrackUpdate::Configuration(AdmittedCarriage {
-                                track: TrackKey::Ts {
-                                    program,
-                                    pid: track.pid(),
-                                },
+                                track: ProgramTrack::new(program, track.pid()),
                                 configuration_epoch: *configuration_epoch,
                                 carriage,
                             }));
@@ -1129,7 +1125,7 @@ mod projection_tests {
         let InPlace(signal) = InPlace::<true>::project(
             &mut slot,
             TsStep::Output(FeedEvent::Refusal {
-                track,
+                track: ProgramTrack::new(7, 257),
                 error,
                 source_event_ordinal: 109,
             }),

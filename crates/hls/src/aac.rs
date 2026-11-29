@@ -15,7 +15,6 @@ use triergon_mpegts::{
     compat::pes::{DemuxTimeView, PayloadCursor, RegisteredCarriage},
     transport::pid,
 };
-use triergon_playback::TrackKey;
 use triergon_playback::compat::pes::AdmittedCarriage;
 
 const PREFIX_BYTES: usize = 7;
@@ -214,7 +213,8 @@ impl HlsAac {
         if config.carriage != Carriage::Registered(RegisteredCarriage::AacAdts) {
             return Err(Error::Unsupported("HLS AAC needs selected ADTS carriage"));
         }
-        if !matches!(config.track, TrackKey::Ts { program, pid: selected } if program != 0 && selected < pid::NULL)
+        if config.track.program == 0
+            || config.track.pid >= pid::NULL
             || !(PREFIX_BYTES + 1..=MAXIMUM_ADTS_BYTES).contains(&maximum_frame_bytes)
         {
             return Err(Error::Invalid("HLS AAC track or frame limit"));
@@ -522,11 +522,9 @@ mod tests {
     use triergon_mpegts::compat::pes::{CompactDemuxPacket, DemuxPacket};
     use triergon_mpegts::pes::stream_id;
     use triergon_mpegts::{SourceEpochs, compat::pes::DemuxScope, psi::stream_type};
+    use triergon_playback::compat::pes::ProgramTrack;
 
-    const TRACK: TrackKey = TrackKey::Ts {
-        program: 1,
-        pid: 257,
-    };
+    const TRACK: ProgramTrack = ProgramTrack::new(1, 257);
     const CONFIG: AdmittedCarriage = AdmittedCarriage {
         track: TRACK,
         configuration_epoch: 2,
