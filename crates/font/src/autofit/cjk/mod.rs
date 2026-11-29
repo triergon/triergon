@@ -195,14 +195,8 @@ impl Metrics {
         let axis = &mut self.axis[dim.index()];
         axis.scale = scale;
         for zone in axis.blues.as_mut_slice() {
-            zone.reference.cur = mul_fix(zone.reference.org, scale);
-            zone.reference.fit = zone.reference.cur;
-            zone.shoot.cur = mul_fix(zone.shoot.org, scale);
-            zone.shoot.fit = zone.shoot.cur;
             zone.flags.remove(BlueFlags::ACTIVE);
-            let distance = mul_fix(zone.reference.org - zone.shoot.org, scale);
-            if (-48..=48).contains(&distance) {
-                zone.reference.fit = pix_round(zone.reference.cur);
+            if zone.reference.scale_blue(&mut zone.shoot, scale).is_some() {
                 let delta1 = wrap(div_fix(zone.reference.fit, scale) - zone.shoot.org);
                 let mut delta2 = mul_fix(abs(delta1), scale);
                 delta2 = if delta2 < 32 { 0 } else { pix_round(delta2) };

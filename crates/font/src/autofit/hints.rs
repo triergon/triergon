@@ -10,7 +10,7 @@
 
 use crate::Orientation;
 use crate::fixed::Scale;
-use crate::fixed::wrap32::{abs, div_fix, mul_fix, to_i32, wrap};
+use crate::fixed::wrap32::{abs, div_fix, mul_fix, pix_round, to_i32, wrap};
 use crate::fixed_list::FixedList;
 use crate::outline::{Outline, PointKind};
 use crate::work::charge;
@@ -155,6 +155,17 @@ impl Width {
         cur: 0,
         fit: 0,
     };
+
+    /// Scales a blue zone and rounds its reference when its overshoot fits.
+    pub(super) fn scale_blue(&mut self, shoot: &mut Self, scale: i64) -> Option<i64> {
+        self.cur = mul_fix(self.org, scale);
+        shoot.cur = mul_fix(shoot.org, scale);
+        shoot.fit = shoot.cur;
+        let distance = mul_fix(self.org - shoot.org, scale);
+        let overshoot = (-48..=48).contains(&distance).then_some(distance);
+        self.fit = overshoot.map_or(self.cur, |_| pix_round(self.cur));
+        overshoot
+    }
 }
 
 /// Sorts the widths and replaces each cluster no wider than `threshold` by

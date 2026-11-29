@@ -22,7 +22,7 @@ use super::hints::{Dimension, GlyphHints, Width, sort_and_quantize_widths};
 use super::style::{BlueFlags, MAX_BLUES, MAX_CLUSTERS, blue_positions, clusters};
 use super::tables::{SCRIPTS, STYLES};
 use crate::fixed::Scale;
-use crate::fixed::wrap32::{self, abs, mul_div, mul_fix, pix_round, wrap};
+use crate::fixed::wrap32::{self, abs, mul_div, mul_fix, wrap};
 use crate::fixed_list::FixedList;
 use crate::outline::{Outline, OutlinePoint, PointKind};
 use triergon_core::{Result, WorkBudget};
@@ -398,13 +398,8 @@ impl Metrics {
             return;
         }
         for zone in axis.blues.as_mut_slice() {
-            zone.reference.cur = mul_fix(zone.reference.org, scale);
-            zone.reference.fit = zone.reference.cur;
-            zone.shoot.cur = mul_fix(zone.shoot.org, scale);
-            zone.shoot.fit = zone.shoot.cur;
             zone.flags.remove(BlueFlags::ACTIVE);
-            let distance = mul_fix(zone.reference.org - zone.shoot.org, scale);
-            if (-48..=48).contains(&distance) {
+            if let Some(distance) = zone.reference.scale_blue(&mut zone.shoot, scale) {
                 let step = if distance.abs() < 32 {
                     0
                 } else if distance.abs() < 48 {
@@ -413,7 +408,6 @@ impl Metrics {
                     64
                 };
                 let step = if distance < 0 { -step } else { step };
-                zone.reference.fit = pix_round(zone.reference.cur);
                 zone.shoot.fit = wrap(zone.reference.fit - step);
                 zone.flags.insert(BlueFlags::ACTIVE);
             }
