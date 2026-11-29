@@ -179,7 +179,7 @@ impl Seek {
     }
 }
 
-fn time(value: Time) -> String {
+pub(super) fn time(value: Time) -> String {
     format!("[{},{}]", value.numerator(), value.denominator())
 }
 

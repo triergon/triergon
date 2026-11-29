@@ -10,7 +10,7 @@ use triergon::{
 use triergon_harness_protocol::md5;
 use triergon_isobmff::{Reader, ReaderEvent, ReaderLimits, Track};
 
-use super::packets::{field, number, string, time_base};
+use super::packets::{field, number, string, time, time_base};
 
 /// The reader's memory pool: every input window and retained box.
 const POOL: usize = 1 << 30;
@@ -35,10 +35,6 @@ impl Seek {
             micros: micros.parse().map_err(|_| format!("seek time {micros}"))?,
         })
     }
-}
-
-fn time(value: Time) -> String {
-    format!("[{},{}]", value.numerator(), value.denominator())
 }
 
 fn packet_line(reader: &Reader, packet: &triergon_isobmff::Packet) -> String {
