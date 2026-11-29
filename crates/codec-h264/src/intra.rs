@@ -12,39 +12,20 @@ use crate::recon::{
 use crate::slicedec::SliceDecoder;
 use crate::tables::{BLK_TO_RASTER, RASTER_TO_BLK};
 
-/// Scale a 4x4 block of levels (8.5.12.1); coefficient 0 is replaced by the caller for DC blocks.
-/// The arithmetic wraps, as in the transform kernels of `recon`.
+/// Scale transform levels with the block's rounding offset (8.5.12.1, 8.5.13.1).
+/// The caller replaces coefficient zero when DC is transformed separately.
 #[inline(always)]
-fn dequant4(coef: &[i32; 16], ls: &[i32; 16], qp: i32) -> [i32; 16] {
-    let mut d = [0i32; 16];
+fn dequant<const N: usize, const BASE: i32>(coef: &[i32; N], ls: &[i32; N], qp: i32) -> [i32; N] {
+    let mut d = [0; N];
     let sh = qp / 6;
-    if sh >= 4 {
-        for i in 0..16 {
-            d[i] = coef[i].wrapping_mul(ls[i]) << (sh - 4);
+    if sh >= BASE {
+        for i in 0..N {
+            d[i] = coef[i].wrapping_mul(ls[i]) << (sh - BASE);
         }
     } else {
-        let add = 1 << (3 - sh);
-        let s = 4 - sh;
-        for i in 0..16 {
-            d[i] = coef[i].wrapping_mul(ls[i]).wrapping_add(add) >> s;
-        }
-    }
-    d
-}
-
-/// Scale an 8x8 block of levels (8.5.13.1), wrapping like `dequant4`.
-#[inline(always)]
-fn dequant8(coef: &[i32; 64], ls: &[i32; 64], qp: i32) -> [i32; 64] {
-    let mut d = [0i32; 64];
-    let sh = qp / 6;
-    if sh >= 6 {
-        for i in 0..64 {
-            d[i] = coef[i].wrapping_mul(ls[i]) << (sh - 6);
-        }
-    } else {
-        let add = 1 << (5 - sh);
-        let s = 6 - sh;
-        for i in 0..64 {
+        let add = 1 << (BASE - 1 - sh);
+        let s = BASE - sh;
+        for i in 0..N {
             d[i] = coef[i].wrapping_mul(ls[i]).wrapping_add(add) >> s;
         }
     }
@@ -388,7 +369,7 @@ impl SliceDecoder<'_> {
         let base = r * 16;
         let ls = &self.s.ls4[if inter { 3 } else { 0 }][(qp % 6) as usize];
         let coef: &mut [i32; 16] = array_mut(&mut self.mb.coef, base);
-        let d = dequant4(coef, ls, qp);
+        let d = dequant::<16, 4>(coef, ls, qp);
         let any_ac = coef[1..].iter().fold(0, |a, &c| a | c) != 0;
         coef.fill(0);
         let mut d = d;
@@ -408,7 +389,7 @@ impl SliceDecoder<'_> {
         let base = b8 * 64;
         let ls = &self.s.ls8[inter as usize][(qp % 6) as usize];
         let coef: &mut [i32; 64] = array_mut(&mut self.mb.coef, base);
-        let d = dequant8(coef, ls, qp);
+        let d = dequant::<64, 6>(coef, ls, qp);
         let any_ac = coef[1..].iter().fold(0, |a, &c| a | c) != 0;
         coef.fill(0);
         let g = self.geom;
@@ -459,7 +440,7 @@ impl SliceDecoder<'_> {
                 let mut any_ac = false;
                 if has_ac {
                     let coef: &mut [i32; 16] = array_mut(&mut self.mb.coef, base);
-                    d = dequant4(coef, &ls, qpc);
+                    d = dequant::<16, 4>(coef, &ls, qpc);
                     any_ac = coef[1..].iter().fold(0, |a, &c| a | c) != 0;
                     coef.fill(0);
                 }
@@ -523,8 +504,8 @@ mod tests {
             let c4: [i32; 16] = extreme_levels(seed);
             let c8: [i32; 64] = extreme_levels(seed);
             for qp in 0..=51 {
-                let d4 = dequant4(&c4, &[l; 16], qp);
-                let d8 = dequant8(&c8, &[l; 64], qp);
+                let d4 = dequant::<16, 4>(&c4, &[l; 16], qp);
+                let d8 = dequant::<64, 6>(&c8, &[l; 64], qp);
                 assert!(d4.iter().zip(c4).all(|(&d, c)| d == scaled(c, l, qp, 4)));
                 assert!(d8.iter().zip(c8).all(|(&d, c)| d == scaled(c, l, qp, 6)));
             }
