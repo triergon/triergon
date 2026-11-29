@@ -509,15 +509,7 @@ mod tests {
             Syllable::Broken,
             Syllable::NonCluster,
         ];
-        let mut out = Vec::new();
-        let mut start = 0;
-        while start < text.len() {
-            let (found, _) = MACHINE.longest(text[start..].iter().map(|&c| c as u8));
-            let (len, rule) = found.unwrap();
-            out.push((len, types[usize::from(rule)]));
-            start += len;
-        }
-        out
+        super::super::testing::syllables(&MACHINE, text, |category| category as u8, &types)
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! A font and buffer for testing shaper steps in isolation.
 
+use super::syllabic::Machine;
 use crate::buffer::Buffer;
 use crate::metrics::{Extents, Metrics, Scale, Scaled};
 use triergon_core::{Budget, Result};
@@ -63,4 +64,20 @@ pub(super) fn contents(buffer: &Buffer) -> Vec<(u32, u32)> {
         .iter()
         .map(|i| (i.glyph, i.cluster))
         .collect()
+}
+
+pub(super) fn syllables<C: Copy, S: Copy>(
+    machine: &Machine,
+    mut text: &[C],
+    code: impl Fn(C) -> u8,
+    kinds: &[S],
+) -> Vec<(usize, S)> {
+    let mut out = Vec::new();
+    while !text.is_empty() {
+        let (found, _) = machine.longest(text.iter().copied().map(&code));
+        let (len, kind) = found.expect("every category matches a rule");
+        out.push((len, kinds[usize::from(kind)]));
+        text = &text[len..];
+    }
+    out
 }
