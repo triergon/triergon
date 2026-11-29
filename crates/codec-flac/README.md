@@ -101,6 +101,9 @@ layout. Results are in [docs/status.md](../../docs/status.md).
 
 Where the output differs from FFmpeg's:
 
+- Channel masks accept the `0x` hexadecimal spelling in RFC 9639 section 8.6.2
+  and also accept decimal and octal values, an optional sign, and a numeric
+  prefix followed by other text.
 - FFmpeg drops the channel mask of a stream whose channel count changes within the
   frames its demuxer probes (it labels even the first frames with the default layout);
   this decoder keeps the mask for every frame with STREAMINFO's channel count.
