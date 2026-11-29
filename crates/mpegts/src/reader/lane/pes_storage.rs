@@ -1,9 +1,9 @@
 //! Shared lower bound for materializing a validated PES-backed unit.
-use super::{Piece, table_storage};
+use super::{Piece, SpanCursor, table_storage};
 use crate::pes::{BackingAudit, Pes};
 use crate::reader::model::{PacketData, Shared};
 use crate::reader::{PayloadSource, PesSource};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, WorkBudget};
 
 /// Freeze a completed copy, restoring its buffer if the shared owner cannot be allocated.
@@ -55,6 +55,104 @@ impl Storage {
         cancel: &AtomicBool,
     ) -> Result<bool> {
         self.0.step(pes.spans(), None, work, cancel)
+    }
+}
+
+/// Publish an already validated extent, borrowing a contiguous source or copying a split one.
+#[derive(Default)]
+pub(super) enum Output {
+    #[default]
+    Scanning,
+    Borrowing,
+    Auditing(Storage),
+    Copying(Copy),
+}
+
+pub(super) struct Copy {
+    buffer: BudgetVec<u8>,
+    cursor: SpanCursor,
+    position: usize,
+}
+
+impl Output {
+    pub(super) fn step<const PREFIX_BYTES: usize>(
+        &mut self,
+        pes: &Pes,
+        pieces: &BudgetVec<Piece>,
+        end: usize,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Bytes>> {
+        let first = pes.spans().first().ok_or(Error::Truncated)?;
+        let size = end - PREFIX_BYTES;
+        let contiguous = first.as_ref().len() >= end;
+        let pool = pieces.budget();
+        if matches!(self, Self::Scanning) {
+            *self = if PREFIX_BYTES == 0 && contiguous {
+                Self::Borrowing
+            } else {
+                Self::Auditing(Storage::new(pes, pieces, (!contiguous).then_some(size))?)
+            };
+        }
+        if let Self::Auditing(storage) = self {
+            if !storage.step(pes, work, cancel)? {
+                return Ok(None);
+            }
+            storage.check_limit(pool)?;
+            if contiguous {
+                *self = Self::Borrowing;
+            } else {
+                if !work.try_charge(1) {
+                    return Ok(None);
+                }
+                let mut buffer = BudgetVec::new(pool);
+                buffer.try_reserve_exact(size)?;
+                *self = Self::Copying(Copy {
+                    buffer,
+                    cursor: SpanCursor::default(),
+                    position: 0,
+                });
+            }
+        }
+        if matches!(self, Self::Borrowing) {
+            if PREFIX_BYTES == 0 {
+                return first.payload_bytes().map(Some);
+            }
+            if !work.try_charge(1) {
+                return Ok(None);
+            }
+            return first.payload_bytes()?.slice(PREFIX_BYTES..end).map(Some);
+        }
+        let Self::Copying(copy) = self else {
+            return Err(Error::Internal("PES extent copy phase"));
+        };
+        while copy.position < end {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            let span = pes
+                .spans()
+                .get(copy.cursor.span)
+                .ok_or(Error::Truncated)?
+                .as_ref();
+            let Some(part) = copy
+                .cursor
+                .take(span, (end - copy.position).min(4096), work)
+            else {
+                return Ok(None);
+            };
+            let skip = PREFIX_BYTES.saturating_sub(copy.position).min(part.len());
+            copy.buffer.try_extend_from_slice(&part[skip..])?;
+            copy.cursor.advance(part.len(), span.len());
+            copy.position += part.len();
+        }
+        if PREFIX_BYTES != 0 && cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        if !work.try_charge(1) {
+            return Ok(None);
+        }
+        freeze_copy(&mut copy.buffer).map(Some)
     }
 }
 

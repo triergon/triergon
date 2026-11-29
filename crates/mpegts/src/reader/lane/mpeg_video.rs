@@ -3,13 +3,13 @@
 //! H.262 §§6.2.1–6.2.4 and Table 6-1 define the start codes and header
 //! fields. H.222.0 Table 2-34 identifies stream types 1 and 2; PES alignment
 //! alone never proves a picture boundary. Slice payloads remain coded bytes.
-use super::{Piece, SpanCursor, pes_storage::Storage};
-use crate::pes::{Pes, stream_id};
+use super::{Piece, SpanCursor, pes_storage::Output};
+use crate::pes::stream_id;
 use crate::psi::stream_type;
 use crate::reader::{MpegPictureCoding, MpegVideoPicture};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_bitstream::bits_at;
-use triergon_core::{BudgetVec, Bytes, Error, Result, Time, WorkBudget};
+use triergon_core::{BudgetVec, Error, Result, Time, WorkBudget};
 
 // H.262 Table 6-1 start-code suffixes.
 const PICTURE_START: u8 = 0x00;
@@ -34,20 +34,12 @@ enum Phase {
 }
 
 #[derive(Default)]
-enum Output {
-    #[default]
-    Scanning,
-    Borrowing,
-    Auditing(Storage),
-    Copying(BudgetVec<u8>),
-}
-
-#[derive(Default)]
 pub(super) struct Reader {
     scan: usize,
     bytes: SpanCursor,
     prefix: u32,
     header: [u8; 12],
+    scanned: bool,
     output: Output,
     start: usize,
     phase: Phase,
@@ -89,7 +81,7 @@ impl Reader {
         }
         // Scan source spans directly. Only the fixed header prefix is retained;
         // coded slices are never staged in a PES-sized parsing buffer.
-        while matches!(self.output, Output::Scanning) && self.scan < pes.payload_len {
+        while !self.scanned && self.scan < pes.payload_len {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
@@ -121,7 +113,7 @@ impl Reader {
                 self.header[..3].copy_from_slice(&[0, 0, 1]);
             }
         }
-        if matches!(self.output, Output::Scanning) {
+        if !self.scanned {
             if !work.try_charge(1) {
                 return Ok(None);
             }
@@ -129,14 +121,12 @@ impl Reader {
             if self.slices == 0 || !matches!(self.phase, Phase::End) {
                 return Err(PROFILE);
             }
-            self.output = if pes.spans().len() == 1 {
-                Output::Borrowing
-            } else {
-                Output::Auditing(Storage::new(pes, pieces, Some(pes.payload_len))?)
-            };
-            self.bytes = SpanCursor::default();
+            self.scanned = true;
         }
-        let Some(bytes) = self.materialize(pes, pieces, work, cancel)? else {
+        let Some(bytes) = self
+            .output
+            .step::<0>(pes, pieces, pes.payload_len, work, cancel)?
+        else {
             return Ok(None);
         };
         let (numerator, denominator) = match self.rate {
@@ -175,62 +165,6 @@ impl Reader {
             length,
             stream_type,
         )
-    }
-
-    // The public packet owns contiguous AU bytes. Coalesce only after syntax
-    // validation, under the same pool and work budget as the retained PES.
-    // A single source span keeps its original allocation without copying.
-    fn materialize(
-        &mut self,
-        pes: &Pes,
-        pieces: &BudgetVec<Piece>,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Option<Bytes>> {
-        if matches!(self.output, Output::Borrowing) {
-            return Ok(Some(pes.spans()[0].payload_bytes()?));
-        }
-        if let Output::Auditing(storage) = &mut self.output {
-            if !storage.step(pes, work, cancel)? {
-                return Ok(None);
-            }
-            storage.check_limit(pieces.budget())?;
-            if !work.try_charge(1) {
-                return Ok(None);
-            }
-            let mut buffer = BudgetVec::new(pieces.budget());
-            buffer.try_reserve_exact(pes.payload_len)?;
-            self.output = Output::Copying(buffer);
-        }
-        let Output::Copying(buffer) = &mut self.output else {
-            return Err(Error::Internal("MPEG-TS video copy buffer"));
-        };
-        while let Some(span) = pes.spans().get(self.bytes.span) {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            let source = span.as_ref();
-            let start = self.bytes.offset;
-            let count = work.take((source.len() - start).min(4096) as u64) as usize;
-            if count == 0 {
-                return Ok(None);
-            }
-            buffer.try_extend_from_slice(&source[start..start + count])?;
-            self.bytes.advance(count, source.len());
-        }
-        if !work.try_charge(1) {
-            return Ok(None);
-        }
-        let Output::Copying(buffer) = std::mem::take(&mut self.output) else {
-            return Err(Error::Internal("MPEG-TS video copy buffer"));
-        };
-        match buffer.freeze() {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) => {
-                self.output = Output::Copying(error.value);
-                Err(error.error)
-            }
-        }
     }
 
     fn unit(&mut self, code: u8, data: &[u8], length: usize, stream_type: u8) -> Result<()> {

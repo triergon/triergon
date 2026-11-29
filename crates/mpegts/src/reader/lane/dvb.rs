@@ -1,12 +1,9 @@
 //! DVB subtitle PES envelopes (EN 300 743, §§6.2 and 7.2).
-use super::{
-    Piece, SpanCursor,
-    pes_storage::{Storage, freeze_copy},
-};
+use super::{Piece, SpanCursor, pes_storage::Output};
 use crate::pes::{Pes, stream_id};
 use crate::reader::{DvbSubtitleTailPolicy, DvbSubtitleUnit};
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{BudgetVec, Bytes, Error, Result, WorkBudget};
+use triergon_core::{BudgetVec, Error, Result, WorkBudget};
 
 const WRAPPER: [u8; 2] = [0x20, 0x00];
 const SEGMENT_SYNC: u8 = 0x0f;
@@ -54,7 +51,14 @@ impl Reader {
         if !envelope.scan(pes, self.policy, work, cancel)? {
             return Ok(None);
         }
-        let Some(bytes) = envelope.materialize(pes, pieces, work, cancel)? else {
+        let Some(bytes) = envelope.output.step::<{ WRAPPER.len() }>(
+            pes,
+            pieces,
+            envelope.complete_end,
+            work,
+            cancel,
+        )?
+        else {
             return Ok(None);
         };
         let unit = DvbSubtitleUnit {
@@ -121,8 +125,7 @@ struct Envelope {
     segments: usize,
     complete_end: usize,
     truncated: bool,
-    storage: Option<Storage>,
-    buffer: Option<BudgetVec<u8>>,
+    output: Output,
 }
 
 impl Envelope {
@@ -135,8 +138,7 @@ impl Envelope {
             segments: 0,
             complete_end: WRAPPER.len(),
             truncated: false,
-            storage: None,
-            buffer: None,
+            output: Output::default(),
         }
     }
 
@@ -221,67 +223,5 @@ impl Envelope {
                 Phase::Done => return Ok(true),
             }
         }
-    }
-
-    fn materialize(
-        &mut self,
-        pes: &Pes,
-        pieces: &BudgetVec<Piece>,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Option<Bytes>> {
-        let first = pes.spans().first().ok_or(Error::Truncated)?;
-        let contiguous = first.as_ref().len() >= self.complete_end;
-        let size = self.complete_end - WRAPPER.len();
-        let pool = pieces.budget();
-        let storage = if let Some(storage) = &mut self.storage {
-            storage
-        } else {
-            let storage = Storage::new(pes, pieces, (!contiguous).then_some(size))?;
-            self.cursor = Cursor::default();
-            self.storage.insert(storage)
-        };
-        if !storage.step(pes, work, cancel)? {
-            return Ok(None);
-        }
-        storage.check_limit(pool)?;
-        if contiguous {
-            if !work.try_charge(1) {
-                return Ok(None);
-            }
-            return Ok(Some(
-                first
-                    .payload_bytes()?
-                    .slice(WRAPPER.len()..self.complete_end)?,
-            ));
-        }
-        let buffer = if let Some(buffer) = &mut self.buffer {
-            buffer
-        } else {
-            if !work.try_charge(1) {
-                return Ok(None);
-            }
-            let mut buffer = BudgetVec::new(pool);
-            buffer.try_reserve_exact(size)?;
-            self.buffer.insert(buffer)
-        };
-        while self.cursor.position < self.complete_end {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            let start = self.cursor.position;
-            let Some(part) = self.cursor.take(pes, self.complete_end - start, work)? else {
-                return Ok(None);
-            };
-            let skip = WRAPPER.len().saturating_sub(start).min(part.len());
-            buffer.try_extend_from_slice(&part[skip..])?;
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        if !work.try_charge(1) {
-            return Ok(None);
-        }
-        freeze_copy(buffer).map(Some)
     }
 }
