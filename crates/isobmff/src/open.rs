@@ -551,11 +551,20 @@ struct TrackBuild {
 
 type TrackHeaderReader = fn(&BoxView, &BoxView, &BoxView) -> Result<TrackHeader>;
 
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep the track build inline without allocating for each track"
+)]
+enum TrackPosition {
+    Next,
+    Building(TrackBuild),
+}
+
 struct TrackIndexing<'a> {
     part: &'a mut Parts,
     tracks: &'a mut BudgetVec<MovieTrack>,
-    at: &'a mut usize,
-    build: &'a mut Option<TrackBuild>,
+    position: &'a mut TrackPosition,
     references: &'a mut BudgetVec<bool>,
     pool: &'a Budget,
     limits: Limits,
@@ -568,38 +577,41 @@ impl TrackIndexing<'_> {
     #[inline(always)]
     fn poll(self, w: &mut WorkBudget) -> Result<OpenStep> {
         let p = self.part;
-        let build = if let Some(build) = self.build {
-            build
-        } else {
-            if !w.try_charge(1) {
-                return Ok(OpenStep::Yield);
+        let build = loop {
+            match self.position {
+                TrackPosition::Building(build) => break build,
+                TrackPosition::Next => {
+                    if !w.try_charge(1) {
+                        return Ok(OpenStep::Yield);
+                    }
+                    let raw = required(p.stbl.clone(), "missing sample table")?;
+                    let mut builder = SampleTableBuilder::with_timing_policy(
+                        raw,
+                        self.pool.clone(),
+                        self.limits,
+                        self.timing_policy,
+                    )?;
+                    if self.recovery.is_some() {
+                        builder.allow_legacy_dependency_flags();
+                    }
+                    let dref = p
+                        .dref
+                        .as_ref()
+                        .ok_or(Error::Invalid("missing source data references"))?;
+                    if fields::u32_at(dref.payload(), 0)? != 0 {
+                        return Err(Error::Unsupported("data reference flags"));
+                    }
+                    let children = dref.children(8, self.limits)?;
+                    p.stbl = None;
+                    *self.position = TrackPosition::Building(TrackBuild {
+                        builder,
+                        phase: TrackBuildPhase::References {
+                            children,
+                            pending: None,
+                        },
+                    });
+                }
             }
-            let raw = required(p.stbl.clone(), "missing sample table")?;
-            let mut builder = SampleTableBuilder::with_timing_policy(
-                raw,
-                self.pool.clone(),
-                self.limits,
-                self.timing_policy,
-            )?;
-            if self.recovery.is_some() {
-                builder.allow_legacy_dependency_flags();
-            }
-            let dref = p
-                .dref
-                .as_ref()
-                .ok_or(Error::Invalid("missing source data references"))?;
-            if fields::u32_at(dref.payload(), 0)? != 0 {
-                return Err(Error::Unsupported("data reference flags"));
-            }
-            let children = dref.children(8, self.limits)?;
-            p.stbl = None;
-            self.build.insert(TrackBuild {
-                builder,
-                phase: TrackBuildPhase::References {
-                    children,
-                    pending: None,
-                },
-            })
         };
         if let TrackBuildPhase::References { children, pending } = &mut build.phase {
             if let Some(value) = *pending {
@@ -684,10 +696,10 @@ impl TrackIndexing<'_> {
             .transpose()?;
         self.tracks.try_reserve_exact(1)?;
         let next_ordinal = table.sample_count().checked_add(1).ok_or(Error::Overflow)?;
-        let build = self
-            .build
-            .take()
-            .ok_or(Error::Internal("track build missing"))?;
+        let TrackPosition::Building(build) = std::mem::replace(self.position, TrackPosition::Next)
+        else {
+            return Err(Error::Internal("track build missing"));
+        };
         push(
             self.tracks,
             MovieTrack {
@@ -702,7 +714,6 @@ impl TrackIndexing<'_> {
         )?;
         p.elst = None;
         self.references.clear();
-        *self.at += 1;
         Ok(OpenStep::Yield)
     }
 }
@@ -902,8 +913,7 @@ enum OpenStage {
     },
     Indexing {
         walk: Walk,
-        at: usize,
-        build: Option<TrackBuild>,
+        position: TrackPosition,
     },
     Fragments {
         metadata: MovieMetadata,
@@ -1154,21 +1164,19 @@ impl MovieOpen {
                     };
                     self.stage = OpenStage::Indexing {
                         walk,
-                        at: 0,
-                        build: None,
+                        position: TrackPosition::Next,
                     };
                     return Ok(OpenStep::Yield);
                 }
-                OpenStage::Indexing { walk, at, build } => {
+                OpenStage::Indexing { walk, position } => {
                     if !walk.frames.is_empty() {
                         walk.poll(w, c, data.limits)?;
                         return Ok(OpenStep::Yield);
                     }
-                    if let Some(part) = walk.parts.as_mut_slice().get_mut(*at) {
+                    if let Some(part) = walk.parts.as_mut_slice().get_mut(data.tracks.len()) {
                         return TrackIndexing {
                             part,
-                            at,
-                            build,
+                            position,
                             tracks: &mut data.tracks,
                             references: &mut data.references,
                             pool: &data.pool,
