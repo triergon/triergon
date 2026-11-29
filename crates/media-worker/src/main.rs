@@ -541,10 +541,10 @@ fn entry(args: &[String]) -> Outcome {
 /// `[VIEW-]trace FILE`, or with `short` (`[VIEW-]trace-short FILE CHUNK`) read
 /// through CHUNK-byte reads.
 #[inline(never)]
-fn traced(data: Vec<u8>, short: Option<&[String]>, view: View) -> Outcome {
-    let line = match short {
+fn traced(data: Vec<u8>, short_words: Option<&[String]>, view: View) -> Outcome {
+    let line = match short_words {
         None => trace(open_owned(data)?, true, view),
-        Some(words) => trace(open_shared(self::short(&data, words)?)?, true, view),
+        Some(words) => trace(open_shared(short(&data, words)?)?, true, view),
     }?;
     println!("{line}");
     Ok(())
@@ -587,11 +587,7 @@ fn bench(mut data: Vec<u8>, words: &[String], seek: bool, view: View) -> Outcome
         return Err("invalid iteration count".into());
     }
     let start = Timer::start(true);
-    let seek = if seek {
-        Some(seek_target(words, 1)?)
-    } else {
-        None
-    };
+    let seek = seek.then(|| seek_target(words, 1)).transpose()?;
     let (packets, bytes, digest) = run(&mut data, n, seek, view)?;
     let ns = start.elapsed().as_nanos();
     let line = BenchLine::with_schema(u64::from(n), ns, (packets, bytes, digest));
@@ -610,11 +606,7 @@ fn memory(mut data: Vec<u8>, words: &[String], seek: Option<bool>, view: View) -
     let result = match seek {
         None => (0, 0, 0),
         Some(seek) => {
-            let seek = if seek {
-                Some(seek_target(words, 0)?)
-            } else {
-                None
-            };
+            let seek = seek.then(|| seek_target(words, 0)).transpose()?;
             run(&mut data, 1, seek, view)?
         }
     };
