@@ -1172,18 +1172,8 @@ fn fixed_config_slots(cfg: u8, layout: FixedLayout) -> Vec<Slot> {
         BackCenter, BackLeft, BackRight, FrontCenter, FrontLeft, FrontLeftOfCenter, FrontRight,
         FrontRightOfCenter, LowFrequency, SideLeft, SideRight, TopFrontLeft, TopFrontRight,
     };
-    let sce = |s| Slot {
-        kind: ElementId::Sce,
-        tag: 0,
-        speakers: [Some(s), None],
-        planes: [None; 2],
-    };
-    let cpe = |a, b| Slot {
-        kind: ElementId::Cpe,
-        tag: 0,
-        speakers: [Some(a), Some(b)],
-        planes: [None; 2],
-    };
+    let mono = sce_slot(0, FrontCenter);
+    let stereo = cpe_slot(0, FrontLeft, FrontRight);
     let lfe = Slot {
         kind: ElementId::Lfe,
         tag: 0,
@@ -1191,61 +1181,42 @@ fn fixed_config_slots(cfg: u8, layout: FixedLayout) -> Vec<Slot> {
         planes: [None; 2],
     };
     let surround_pair = || match layout {
-        FixedLayout::Raw(RawLayout::ConventionalSurround) => cpe(BackLeft, BackRight),
-        _ => cpe(SideLeft, SideRight),
+        FixedLayout::Raw(RawLayout::ConventionalSurround) => cpe_slot(0, BackLeft, BackRight),
+        _ => cpe_slot(0, SideLeft, SideRight),
     };
     let mut v = match cfg {
-        1 => vec![sce(FrontCenter)],
-        2 => vec![cpe(FrontLeft, FrontRight)],
-        3 => vec![sce(FrontCenter), cpe(FrontLeft, FrontRight)],
-        4 => vec![
-            sce(FrontCenter),
-            cpe(FrontLeft, FrontRight),
-            sce(BackCenter),
-        ],
-        5 => vec![
-            sce(FrontCenter),
-            cpe(FrontLeft, FrontRight),
-            surround_pair(),
-        ],
-        6 => vec![
-            sce(FrontCenter),
-            cpe(FrontLeft, FrontRight),
-            surround_pair(),
-            lfe,
-        ],
+        1 => vec![mono],
+        2 => vec![stereo],
+        3 => vec![mono, stereo],
+        4 => vec![mono, stereo, sce_slot(0, BackCenter)],
+        5 => vec![mono, stereo, surround_pair()],
+        6 => vec![mono, stereo, surround_pair(), lfe],
         7 if matches!(
             layout,
             FixedLayout::Raw(RawLayout::Specification) | FixedLayout::Adts(Policy::Specification)
         ) =>
         {
             vec![
-                sce(FrontCenter),
-                cpe(FrontLeftOfCenter, FrontRightOfCenter),
-                cpe(FrontLeft, FrontRight),
-                cpe(SideLeft, SideRight),
+                mono,
+                cpe_slot(0, FrontLeftOfCenter, FrontRightOfCenter),
+                stereo,
+                cpe_slot(0, SideLeft, SideRight),
                 lfe,
             ]
         }
-        11 => vec![
-            sce(FrontCenter),
-            cpe(FrontLeft, FrontRight),
-            surround_pair(),
-            sce(BackCenter),
-            lfe,
-        ],
+        11 => vec![mono, stereo, surround_pair(), sce_slot(0, BackCenter), lfe],
         14 => vec![
-            sce(FrontCenter),
-            cpe(FrontLeft, FrontRight),
+            mono,
+            stereo,
             surround_pair(),
             lfe,
-            cpe(TopFrontLeft, TopFrontRight),
+            cpe_slot(0, TopFrontLeft, TopFrontRight),
         ],
         _ => vec![
-            sce(FrontCenter),
-            cpe(FrontLeft, FrontRight),
-            cpe(SideLeft, SideRight),
-            cpe(BackLeft, BackRight),
+            mono,
+            stereo,
+            cpe_slot(0, SideLeft, SideRight),
+            cpe_slot(0, BackLeft, BackRight),
             lfe,
         ],
     };
