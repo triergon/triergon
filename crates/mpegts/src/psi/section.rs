@@ -138,8 +138,8 @@ impl SectionAssembler {
     /// pointer field). Drain [`Self::poll`] before the next push.
     ///
     /// Refuses the payload, returned unchanged, with `Invalid` while a pushed payload is not
-    /// drained, after [`Self::end_of_source`], for bytes of another pool or a pointer field past
-    /// the payload, with `Overflow` when the payload's end offset does not fit in a `u64`, and
+    /// drained, after [`Self::end_of_source`], for bytes of another pool or a pointer field that
+    /// does not point into the payload, with `Overflow` when the payload's end offset does not fit in a `u64`, and
     /// with the sticky fault once assembly has failed.
     pub fn push(
         &mut self,
@@ -158,7 +158,8 @@ impl SectionAssembler {
             Some(Error::Invalid("foreign PSI byte pool"))
         } else if offset.checked_add(bytes.len() as u64).is_none() {
             Some(Error::Overflow)
-        } else if pusi && (bytes.is_empty() || usize::from(bytes.as_ref()[0]) + 1 > bytes.len()) {
+        } else if pusi && (bytes.is_empty() || usize::from(bytes.as_ref()[0]) + 1 >= bytes.len()) {
+            // H.222.0 §2.4.4.2: with the unit start set, a section begins in this payload.
             Some(Error::Invalid(POINTER_FIELD))
         } else {
             None
@@ -389,5 +390,25 @@ impl SectionAssembler {
                 self.target = Some(total);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assembler(pool: &Budget) -> SectionAssembler {
+        SectionAssembler::new(0x100, pool.clone(), ParseLimits::default()).unwrap()
+    }
+
+    #[test]
+    fn a_pointer_must_point_into_its_payload() {
+        let pool = Budget::new(16 * 1024).unwrap();
+        let mut psi = assembler(&pool);
+        let payload = Bytes::copy_from_slice(&pool, &[3, 0xff, 0xff, 0xff]).unwrap();
+        let refused = psi.push(payload, true, SourceId(1), 0).unwrap_err();
+        assert_eq!(refused.error, Error::Invalid(POINTER_FIELD));
+        let payload = Bytes::copy_from_slice(&pool, &[2, 0xff, 0xff, 0xff]).unwrap();
+        assert!(psi.push(payload, true, SourceId(1), 0).is_ok());
     }
 }
