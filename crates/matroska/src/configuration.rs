@@ -431,6 +431,7 @@ pub(crate) struct StateChangeJob {
     pool: Budget,
     track: usize,
     state: Option<CodecState>,
+    // An enum holding the arena or configuration adds 51 instructions on a subtitle workload.
     entries: Option<BudgetVec<Option<CodecState>>>,
     at: usize,
     reserved: bool,
