@@ -119,13 +119,19 @@ fn counts() -> Value {
     ])
 }
 
-fn document(root: &Path, name: &str, expected: &str) -> R<Value> {
-    let path = format!("{FEATURE}/{name}.json");
-    let (_, actual) = provenance::file_identity(root, Path::new(&path))?;
-    if actual != expected {
-        return Err(format!("{path}: contract or membership changed"));
+pub(crate) fn suite_document(root: &Path, feature: &str, name: &str, expected: &str) -> R<Value> {
+    let path = root.join(feature).join(format!("{name}.json"));
+    if path.exists() || name != "corpus" {
+        provenance::file_identity(root, &path)?;
     }
-    json::read(&root.join(path))
+    let (document, actual) = crate::harness::manifest::read(root, &path)?;
+    if actual != expected {
+        return Err(format!(
+            "{}: contract or membership changed",
+            path.display()
+        ));
+    }
+    Ok(document)
 }
 
 #[derive(Clone)]
@@ -395,9 +401,9 @@ struct Suite {
 
 impl Suite {
     fn load(root: &Path) -> R<Self> {
-        let contract = document(root, "contract", CONTRACT_SHA)?;
-        let corpus = document(root, "corpus", CORPUS_SHA)?;
-        let subset = document(root, "subset52", SUBSET_SHA)?;
+        let contract = suite_document(root, FEATURE, "contract", CONTRACT_SHA)?;
+        let corpus = suite_document(root, FEATURE, "corpus", CORPUS_SHA)?;
+        let subset = suite_document(root, FEATURE, "subset52", SUBSET_SHA)?;
         if contract.get("counts") != Some(&counts()) || corpus.get("counts") != Some(&counts()) {
             return Err("inconsistent corpus counts".into());
         }
@@ -580,7 +586,8 @@ pub fn source_inputs(root: &Path) -> R<Vec<String>> {
     ]
     .map(str::to_owned)
     .to_vec();
-    files.extend(["contract", "corpus", "subset52"].map(|name| format!("{FEATURE}/{name}.json")));
+    files.extend(["contract", "subset52"].map(|name| format!("{FEATURE}/{name}.json")));
+    files.extend(suite_sources(root, FEATURE)?);
     files.extend(
         suite
             .cases
@@ -590,6 +597,17 @@ pub fn source_inputs(root: &Path) -> R<Vec<String>> {
     files.sort();
     files.dedup();
     Ok(files)
+}
+
+pub(crate) fn suite_sources(root: &Path, feature: &str) -> R<Vec<String>> {
+    crate::harness::manifest::sources(root, &root.join(feature).join("corpus.json"))
+        .into_iter()
+        .map(|path| {
+            path.strip_prefix(root)
+                .map(|name| name.display().to_string())
+                .map_err(|error| error.to_string())
+        })
+        .collect()
 }
 
 /// Every suite input matches its pin; for `cargo xtask preflight`.
@@ -806,8 +824,37 @@ pub(crate) struct Options {
     pub(crate) early_stop: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SuiteKind {
+    OpenIndex,
+    Seek,
+}
+
+impl SuiteKind {
+    fn usage(self) -> &'static str {
+        match self {
+            Self::OpenIndex => USAGE,
+            Self::Seek => crate::isobmff_seek::USAGE,
+        }
+    }
+
+    fn report_name(self) -> &'static str {
+        match self {
+            Self::OpenIndex => "isobmff-open-index",
+            Self::Seek => "isobmff-seek",
+        }
+    }
+
+    fn command(self) -> &'static str {
+        match self {
+            Self::OpenIndex => "isobmff-bench",
+            Self::Seek => "isobmff-seek",
+        }
+    }
+}
+
 impl Options {
-    fn parse(root: &Path, args: &[String]) -> R<Self> {
+    pub(crate) fn parse(root: &Path, args: &[String], suite: SuiteKind) -> R<Self> {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|e| e.to_string())?
@@ -818,7 +865,8 @@ impl Options {
             subset: false,
             require_acceptance: false,
             output: root.join(format!(
-                "target/isobmff-open-index/{stamp}-{}",
+                "target/{}/{stamp}-{}",
+                suite.report_name(),
                 std::process::id()
             )),
             pairs: timing::GATE_PAIRS,
@@ -829,11 +877,22 @@ impl Options {
             early_stop: true,
         };
         let mut args = args.iter();
+        let count = |value: Option<&String>, what: &str| -> R<usize> {
+            let label = match (suite, what) {
+                (SuiteKind::Seek, _) => format!("--{what}"),
+                (_, "memory-pairs") => "memory pairs".to_owned(),
+                _ => what.to_owned(),
+            };
+            value
+                .ok_or_else(|| format!("--{what} needs a count"))?
+                .parse()
+                .map_err(|error| format!("{label}: {error}"))
+        };
         while let Some(argument) = args.next() {
             match argument.as_str() {
                 "--benchmark" => options.benchmark = true,
                 "--memory" => options.memory = true,
-                "--subset52" => options.subset = true,
+                "--subset52" if suite == SuiteKind::OpenIndex => options.subset = true,
                 "--require-acceptance" => options.require_acceptance = true,
                 "--full" => options.full = true,
                 "--part" => {
@@ -844,20 +903,8 @@ impl Options {
                 "--output" => {
                     options.output = root.join(args.next().ok_or("--output needs a directory")?);
                 }
-                "--pairs" => {
-                    options.pairs = args
-                        .next()
-                        .ok_or("--pairs needs a count")?
-                        .parse()
-                        .map_err(|e| format!("pairs: {e}"))?;
-                }
-                "--memory-pairs" => {
-                    options.memory_pairs = args
-                        .next()
-                        .ok_or("--memory-pairs needs a count")?
-                        .parse()
-                        .map_err(|e| format!("memory pairs: {e}"))?;
-                }
+                "--pairs" => options.pairs = count(args.next(), "pairs")?,
+                "--memory-pairs" => options.memory_pairs = count(args.next(), "memory-pairs")?,
                 "--seed" => {
                     options.seed = args
                         .next()
@@ -865,7 +912,7 @@ impl Options {
                         .parse()
                         .map_err(|e| format!("seed: {e}"))?;
                 }
-                _ => return Err(format!("unknown option {argument}\n{USAGE}")),
+                _ => return Err(format!("unknown option {argument}\n{}", suite.usage())),
             }
         }
         if options.pairs < timing::GATE_PAIRS
@@ -877,7 +924,14 @@ impl Options {
         if options.require_acceptance
             && (options.subset || options.part.is_some() || !options.benchmark || !options.memory)
         {
-            return Err("acceptance requires the full runtime and memory sets".into());
+            let scope = if suite == SuiteKind::OpenIndex {
+                "full"
+            } else {
+                "complete"
+            };
+            return Err(format!(
+                "acceptance requires the {scope} runtime and memory sets"
+            ));
         }
         Ok(options)
     }
@@ -1199,21 +1253,29 @@ fn checkpoint(
     options: &Options,
     unchanged: bool,
 ) -> R<Value> {
+    write_partial(
+        output,
+        base,
+        rows,
+        summary(rows, selection, options, unchanged),
+    )
+}
+
+pub(crate) fn write_partial(
+    output: &Path,
+    base: &Value,
+    rows: &[Value],
+    summary: Value,
+) -> R<Value> {
     let mut report = base.clone();
-    let summary = summary(rows, selection, options, unchanged);
+    let complete = summary.get("collection_complete") == Some(&Value::Bool(true));
     field(&mut report, "summary", summary.clone());
     field(&mut report, "cases", Value::Array(rows.to_vec()));
     field(&mut report, "case_storage", Value::str("sha256-files"));
     field(
         &mut report,
         "collection_status",
-        Value::str(
-            if summary.get("collection_complete") == Some(&Value::Bool(true)) {
-                "complete"
-            } else {
-                "partial"
-            },
-        ),
+        Value::str(if complete { "complete" } else { "partial" }),
     );
     fs::write(
         output.join("partial.json"),
@@ -1271,21 +1333,13 @@ pub fn main(root: &Path, args: &[String]) -> R<i32> {
         return Ok(0);
     }
     let root = root.canonicalize().map_err(|e| e.to_string())?;
-    let options = Options::parse(&root, args)?;
+    let options = Options::parse(&root, args, SuiteKind::OpenIndex)?;
     let suite = Suite::load(&root)?;
     let policy = json::read(&root.join("harness/policy.json"))?;
     let build = Build::load(&root)?;
-    if let Some(parent) = options.output.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    fs::create_dir(&options.output).map_err(|e| {
-        format!(
-            "{}: {e}; use a new output directory",
-            options.output.display()
-        )
-    })?;
+    report::create_output(&options.output)?;
     if options.benchmark || options.memory {
-        let key = gate_key(&root, &options, &build)?;
+        let key = gate_key(&root, &options, &build, SuiteKind::OpenIndex)?;
         reuse::step(&root, &options.output, &key, options.full, || {
             compare(&root, &options, &suite, &build, policy)
         })
@@ -1300,14 +1354,23 @@ pub(crate) fn part_value(part: Option<(usize, usize)>) -> Value {
 }
 
 /// The key of a measuring run: its settings, the suite's inputs and the workers.
-fn gate_key(root: &Path, options: &Options, build: &Build) -> R<reuse::Key> {
-    let command = match (options.benchmark, options.memory) {
-        (true, false) => "isobmff-bench --benchmark",
-        (false, true) => "isobmff-bench --memory",
-        _ => "isobmff-bench --benchmark --memory",
+pub(crate) fn gate_key(
+    root: &Path,
+    options: &Options,
+    build: &Build,
+    suite: SuiteKind,
+) -> R<reuse::Key> {
+    let mode = match (options.benchmark, options.memory) {
+        (true, false) => "--benchmark",
+        (false, true) => "--memory",
+        _ => "--benchmark --memory",
     };
-    let settings = Value::object([
-        ("subset52", Value::Bool(options.subset)),
+    let command = format!("{} {mode}", suite.command());
+    let mut settings = Vec::new();
+    if suite == SuiteKind::OpenIndex {
+        settings.push(("subset52", Value::Bool(options.subset)));
+    }
+    settings.extend([
         ("part", part_value(options.part)),
         (
             "require_acceptance",
@@ -1323,35 +1386,43 @@ fn gate_key(root: &Path, options: &Options, build: &Build) -> R<reuse::Key> {
             std::env::var("TRIERGON_RSS_KERNEL_BOUND").map_or(Value::Null, Value::str),
         ),
     ]);
-    let inputs: Vec<PathBuf> = source_inputs(root)?
-        .iter()
-        .map(|file| root.join(file))
-        .collect();
+    let inputs = match suite {
+        SuiteKind::OpenIndex => source_inputs(root)?,
+        SuiteKind::Seek => crate::isobmff_seek::source_inputs(root)?,
+    };
+    let inputs: Vec<_> = inputs.iter().map(|file| root.join(file)).collect();
     let files: Vec<&Path> = inputs.iter().map(PathBuf::as_path).collect();
     let workers = [
         ("candidate", build.candidate.as_path()),
         ("reference", build.reference.as_path()),
     ];
-    reuse::Key::new(root, command, settings, &files, &workers)
+    reuse::Key::new(root, &command, Value::object(settings), &files, &workers)
 }
 
-/// Compare every case, then measure the selected set as requested.
-fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy: Value) -> R<i32> {
-    let selection = match options.part {
-        Some(part) => suite.part(&suite.selection(options.subset), part),
-        None => suite.selection(options.subset),
-    };
-    let base = Value::object([
+pub(crate) fn report_header(
+    suite: SuiteKind,
+    contract: (&str, &str, Value),
+    options: &Options,
+    build: &Build,
+    policy: Value,
+    selection: &[usize],
+) -> R<Value> {
+    let (contract_sha, corpus_sha, counts) = contract;
+    let mut fields = vec![
         ("schema", Value::int(1)),
-        ("contract", Value::str("isobmff-open-index")),
-        ("contract_id", Value::str("isobmff-open-index")),
+        ("contract", Value::str(suite.report_name())),
+        ("contract_id", Value::str(suite.report_name())),
         ("target", Value::str(report::gate_target()?)),
-        ("counts", counts()),
-        ("contract_sha256", Value::str(CONTRACT_SHA)),
-        ("corpus_sha256", Value::str(CORPUS_SHA)),
-        ("corpus_manifest_sha256", Value::str(CORPUS_SHA)),
+        ("counts", counts),
+        ("contract_sha256", Value::str(contract_sha)),
+        ("corpus_sha256", Value::str(corpus_sha)),
+        ("corpus_manifest_sha256", Value::str(corpus_sha)),
         ("work_contract_sha256", Value::str(WORK_CONTRACT)),
-        ("subset52_sha256", Value::str(SUBSET_SHA)),
+    ];
+    if suite == SuiteKind::OpenIndex {
+        fields.push(("subset52_sha256", Value::str(SUBSET_SHA)));
+    }
+    fields.extend([
         ("part", part_value(options.part)),
         (
             "selection",
@@ -1385,6 +1456,56 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
         ("iterations", Value::int(ITERATIONS)),
         ("seed", Value::int(options.seed)),
     ]);
+    Ok(Value::object(fields))
+}
+
+pub(crate) fn measure_selected_memory(
+    root: &Path,
+    build: &Build,
+    options: &Options,
+    contract: &Value,
+    cases: &[Case],
+    selected: &[usize],
+    rows: &mut [Value],
+) -> R<()> {
+    let workers = memory::WorkerPaths {
+        candidate: &build.candidate,
+        reference: &build.reference,
+        registered: true,
+    };
+    let jobs = selected
+        .iter()
+        .map(|&index| {
+            let (case, row) = (&cases[index], rows[index].clone());
+            memory::Job::new(&workers, [case.path(root)], move |slot| {
+                verify_input(root, case)?;
+                measure_memory(slot, root, build, case, options, contract, &row)
+            })
+        })
+        .collect();
+    for (&index, result) in selected.iter().zip(memory::collect_all(jobs)?) {
+        let result = result?;
+        if result != Value::Null {
+            field(&mut rows[index], "memory", result);
+        }
+    }
+    Ok(())
+}
+
+/// Compare every case, then measure the selected set as requested.
+fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy: Value) -> R<i32> {
+    let selection = match options.part {
+        Some(part) => suite.part(&suite.selection(options.subset), part),
+        None => suite.selection(options.subset),
+    };
+    let base = report_header(
+        SuiteKind::OpenIndex,
+        (CONTRACT_SHA, CORPUS_SHA, counts()),
+        options,
+        build,
+        policy,
+        &selection,
+    )?;
     write_json(&options.output.join("identity.json"), &base)?;
     let mut rows: Vec<_> = suite
         .cases
@@ -1460,29 +1581,15 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
             measured.push(index);
         }
         if options.memory && unchanged {
-            let workers = memory::WorkerPaths {
-                candidate: &build.candidate,
-                reference: &build.reference,
-                registered: true,
-            };
-            let jobs = measured
-                .iter()
-                .map(|&index| {
-                    let (case, row) = (&suite.cases[index], rows[index].clone());
-                    let (root, build, options) = (&root, &build, &options);
-                    let contract = &suite.contract;
-                    memory::Job::new(&workers, [case.path(root)], move |slot| {
-                        verify_input(root, case)?;
-                        measure_memory(slot, root, build, case, options, contract, &row)
-                    })
-                })
-                .collect();
-            for (&index, memory) in measured.iter().zip(memory::collect_all(jobs)?) {
-                let memory = memory?;
-                if memory != Value::Null {
-                    field(&mut rows[index], "memory", memory);
-                }
-            }
+            measure_selected_memory(
+                root,
+                build,
+                options,
+                &suite.contract,
+                &suite.cases,
+                &measured,
+                &mut rows,
+            )?;
         }
         for &index in &selection {
             let case = &suite.cases[index];

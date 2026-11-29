@@ -373,6 +373,7 @@ fn partial_measurement_sets_cannot_request_acceptance() {
     let options = Options::parse(
         &root(),
         &["--subset52".into(), "--benchmark".into(), "--memory".into()],
+        SuiteKind::OpenIndex,
     )
     .unwrap();
     let rows: Vec<_> = suite
@@ -409,7 +410,8 @@ fn partial_measurement_sets_cannot_request_acceptance() {
     assert!(
         Options::parse(
             &root(),
-            &["--subset52".into(), "--require-acceptance".into()]
+            &["--subset52".into(), "--require-acceptance".into()],
+            SuiteKind::OpenIndex,
         )
         .is_err()
     );

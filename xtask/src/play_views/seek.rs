@@ -63,7 +63,7 @@ fn list<'a>(value: &'a Value, field: &str) -> Result<&'a [Value]> {
 
 fn cases(root: &Path) -> Result<Vec<Case>> {
     let mkv = json::read(&root.join(MKV))?;
-    let mp4 = json::read(&root.join(MP4))?;
+    let (mp4, _) = crate::harness::manifest::read(root, &root.join(MP4))?;
     let mut cases = Vec::new();
     for row in list(&mkv, "cases")? {
         let input = root

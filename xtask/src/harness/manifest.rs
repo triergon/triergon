@@ -26,7 +26,8 @@ pub fn read(root: &Path, path: &Path) -> Result<(Value, String), String> {
     }
     let value =
         generated(root, path).ok_or_else(|| format!("{}: no such manifest", path.display()))??;
-    Ok((value.clone(), sha256::hex(canonical(&value).as_bytes())))
+    let bytes = expanded_bytes(path, &value);
+    Ok((value, sha256::hex(bytes.as_bytes())))
 }
 
 /// Whether the required comparison prepares and checks configured AAC workloads.
@@ -189,6 +190,16 @@ pub fn validate_required(contract: &Value, manifest: &Value) -> Result<(), Strin
 /// The bytes a manifest or pin file is committed or written as.
 pub fn canonical(value: &Value) -> String {
     json::to_python(value, Some(2)) + "\n"
+}
+
+/// The sealed bytes for an expanded manifest at its registered path.
+pub(crate) fn expanded_bytes(path: &Path, value: &Value) -> String {
+    let id = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    super::view_corpus::canonical(id, value)
 }
 
 /// The files a manifest is made from: itself, or the pins it takes and what the

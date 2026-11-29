@@ -621,8 +621,11 @@ fn every_feature_manifest_keeps_all_cases_including_nonrequired_profiles() {
 #[test]
 fn aliases_require_registered_identical_operations_and_separate_traces() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let manifest =
-        json::read(&root.join("harness/features/isobmff-open-index/corpus.json")).unwrap();
+    let (manifest, _) = crate::harness::manifest::read(
+        root,
+        &root.join("harness/features/isobmff-open-index/corpus.json"),
+    )
+    .unwrap();
     let cases = array(&manifest, "cases").unwrap();
     let expected = [cases[56].clone(), cases[248].clone()];
     let mut actual: Vec<_> = expected

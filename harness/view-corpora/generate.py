@@ -11,6 +11,7 @@ import bridge
 import elementary
 import hls
 import isobmff
+import isobmff_suites
 import playback
 import subtitles
 import transport
@@ -48,7 +49,8 @@ DERIVED = {
 PSI_POLICIES = {"pat-incomplete-version", "pmt-descriptor-overrun",
                 "pmt-multi-section-forbidden", "mpegts-ts188-basic"}
 PIN_FIELDS = ("expected", "candidate_expected", "expected_by_target",
-              "candidate_expected_by_target")
+              "candidate_expected_by_target", "expected_time_outputs",
+              "expected_memory_outputs")
 
 
 def inventory(name):
@@ -111,6 +113,8 @@ def manifest(feature):
         rows = list(AUTHORED_PLAYBACK[feature](ROOT))
     elif feature in PLAYBACK:
         rows = playback.cases(ROOT, load, feature)
+    elif feature in isobmff_suites.FEATURES:
+        return isobmff_suites.manifest(FEATURES, feature)
     elif feature == "isobmff-dts-entry-source":
         rows = list(isobmff.dts(ROOT))
     elif feature in isobmff.FEATURES:
@@ -176,6 +180,14 @@ def check(feature):
     return len(generated["cases"])
 
 
+def canonical(feature, manifest):
+    if feature != isobmff_suites.FEATURES[0]:
+        return json.dumps(manifest, indent=2) + "\n"
+    header = {key: value for key, value in manifest.items() if key != "cases"}
+    rows = ",\n".join("    " + json.dumps(row) for row in manifest["cases"])
+    return json.dumps(header, indent=2)[:-2] + ',\n  "cases": [\n' + rows + '\n  ]\n}\n'
+
+
 def split(feature):
     """Extract recorded folds after reproducing the complete manifest bytes."""
     path = FEATURES / feature / "corpus.json"
@@ -190,7 +202,7 @@ def split(feature):
         pin = {key: value for key, value in pinned.items() if key in PIN_FIELDS}
         pins[label] = pin
         row.update(pin)
-    if (json.dumps(generated, indent=2) + "\n").encode() != original:
+    if canonical(feature, generated).encode() != original:
         raise SystemExit(f"{feature}: generated manifest bytes differ")
     return {"schema": "triergon.views.pins.v1",
             "manifest_sha256": sha256(original).hexdigest(),
@@ -207,6 +219,7 @@ def main():
         "ts-packet-fields", "facade-mpegts", "ts-psi-readers", "mpegts-dts-legacy", "playback-delivery",
         "playback-mov-index",
         "playback-ts-open", *AUTHORED_PLAYBACK, "hls-segments", *isobmff.FEATURES,
+        *isobmff_suites.FEATURES,
         *bridge.FEATURES, *elementary.FEATURES, *subtitles.CONFIGURATION_CASES,
         *subtitles.TEXT_CASES, *SUBTITLE_VIEWS,
         *authored,

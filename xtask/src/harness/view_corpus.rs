@@ -6,7 +6,7 @@ use std::process::Command;
 use crate::json::{self, Value};
 use crate::{files, process, sha256};
 
-use super::{manifest::canonical, report::save_checkpoint, validation};
+use super::{report::save_checkpoint, validation};
 
 const AUTHORS: &str = "harness/view-corpora";
 const SCHEMA: &str = "triergon.views.pins.v1";
@@ -15,6 +15,8 @@ const FOLDS: &[&str] = &[
     "candidate_expected",
     "expected_by_target",
     "candidate_expected_by_target",
+    "expected_time_outputs",
+    "expected_memory_outputs",
 ];
 
 type R<T> = Result<T, String>;
@@ -29,6 +31,7 @@ enum Author {
     BmffIndex,
     BmffPackets,
     BmffSeek,
+    BmffSuite,
 }
 
 impl Author {
@@ -49,6 +52,7 @@ impl Author {
             match id {
                 "crc-values" => Self::Checksum,
                 "mov-run-recovery" => Self::BmffPackets,
+                "isobmff-seek" | "isobmff-open-index" => Self::BmffSuite,
                 "mov-track-seek" | "isobmff-source-seek" => Self::BmffSeek,
                 _ => Self::Python,
             }
@@ -58,7 +62,7 @@ impl Author {
     fn rows(&self, root: &Path, id: &str) -> R<Value> {
         use crate::{corpus::Paths, framing_views, isobmff_views, matroska_views};
 
-        if matches!(self, Self::Python) {
+        if matches!(self, Self::Python | Self::BmffSuite) {
             return python_rows(root, id);
         }
         let overlay = process::TempDir::new(None)?;
@@ -68,7 +72,7 @@ impl Author {
         };
         let draft = format!("{id}-draft.json");
         let path = match self {
-            Self::Python => return python_rows(root, id),
+            Self::Python | Self::BmffSuite => return python_rows(root, id),
             Self::Nal => {
                 framing_views::nal::fixtures(&paths, true)?;
                 paths.out.join(framing_views::nal::DIRECTORY).join(draft)
@@ -112,7 +116,7 @@ impl Author {
 
     fn inputs(&self) -> &[&str] {
         match self {
-            Self::Python => &[AUTHORS],
+            Self::Python | Self::BmffSuite => &[AUTHORS],
             Self::Nal | Self::Configuration | Self::Streams => &[
                 "xtask/src/framing_views",
                 "xtask/src/framing_bench.rs",
@@ -144,7 +148,6 @@ impl Author {
                 "xtask/src/fixtures/bmff.rs",
                 "harness/fixtures/isobmff-open-index",
                 "harness/fixtures/isobmff-seek",
-                "harness/features/isobmff-seek/corpus.json",
                 "crates/isobmff/tests/fixtures",
             ],
         }
@@ -201,7 +204,7 @@ pub(super) fn read(root: &Path, id: &str, path: &Path) -> R<Value> {
         }
     }
     let expected = validation::hash(&document, "manifest_sha256")?;
-    if sha256::hex(canonical(&manifest).as_bytes()) != expected {
+    if sha256::hex(canonical(id, &manifest).as_bytes()) != expected {
         return Err(format!("{id}: authored manifest differs from its pin file"));
     }
     Ok(manifest)
@@ -214,11 +217,21 @@ pub(super) fn sources(root: &Path, pins: PathBuf) -> Vec<PathBuf> {
         .and_then(|name| name.to_str())
         .unwrap_or_default();
     let author = Author::for_feature(feature);
+    let suite = pins.with_file_name("suite.json");
     let mut sources = vec![
         pins,
         root.join("xtask/src/harness/view_corpus.rs"),
         root.join("xtask/src/fixtures.rs"),
     ];
+    if matches!(author, Author::BmffSuite) {
+        sources.push(suite);
+    }
+    if matches!(author, Author::BmffSeek) {
+        sources.extend(super::manifest::sources(
+            root,
+            &root.join("harness/features/isobmff-seek/corpus.json"),
+        ));
+    }
     for name in author.inputs() {
         let path = root.join(name);
         if path.is_dir() {
@@ -228,6 +241,35 @@ pub(super) fn sources(root: &Path, pins: PathBuf) -> Vec<PathBuf> {
         }
     }
     sources
+}
+
+/// Open/index writes its ordered cases one per line in the sealed manifest.
+pub(super) fn canonical(id: &str, manifest: &Value) -> String {
+    if id != "isobmff-open-index" {
+        return super::manifest::canonical(manifest);
+    }
+    let Value::Object(fields) = manifest else {
+        return super::manifest::canonical(manifest);
+    };
+    let header = Value::object(fields.iter().filter(|(key, _)| key != "cases").cloned());
+    let mut text = json::to_python(&header, Some(2));
+    text.truncate(text.len() - 2);
+    text.push_str(",\n  \"cases\": [\n");
+    let mut rows = manifest
+        .get("cases")
+        .and_then(Value::as_array)
+        .unwrap_or_default()
+        .iter();
+    if let Some(first) = rows.next() {
+        text.push_str("    ");
+        text.push_str(&json::to_python(first, None));
+    }
+    for row in rows {
+        text.push_str(",\n    ");
+        text.push_str(&json::to_python(row, None));
+    }
+    text.push_str("\n  ]\n}\n");
+    text
 }
 
 pub(super) fn save(path: &Path, manifest: &Value) -> R<()> {
@@ -249,11 +291,16 @@ pub(super) fn save(path: &Path, manifest: &Value) -> R<()> {
             Ok((id, Value::object(fields)))
         })
         .collect::<R<Vec<_>>>()?;
+    let id = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
     let document = Value::object([
         ("schema", Value::str(SCHEMA)),
         (
             "manifest_sha256",
-            Value::str(sha256::hex(canonical(manifest).as_bytes())),
+            Value::str(sha256::hex(canonical(id, manifest).as_bytes())),
         ),
         ("pins", Value::object(pins)),
     ]);
@@ -283,7 +330,7 @@ mod tests {
             let original = contract.manifest();
             if original.is_file() {
                 assert_eq!(
-                    canonical(&generated).as_bytes(),
+                    canonical(&contract.id, &generated).as_bytes(),
                     files::read(&original).unwrap()
                 );
             }

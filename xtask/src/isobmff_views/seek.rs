@@ -8,7 +8,7 @@ use crate::files::{sha256, write_if_changed};
 use crate::fixtures::bmff::{boxes, find, locate, number, patch_marker};
 use crate::fixtures::{Row, Rows};
 use crate::isobmff_bench::{strings, text};
-use crate::json::{self, Value};
+use crate::json::Value;
 
 type R<T> = Result<T, String>;
 
@@ -102,7 +102,10 @@ impl Cases {
 }
 
 pub(crate) fn author(root: &Path, out: &Path) -> R<()> {
-    let listing = json::read(&root.join("harness/features/isobmff-seek/corpus.json"))?;
+    let (listing, _) = crate::harness::manifest::read(
+        root,
+        &root.join("harness/features/isobmff-seek/corpus.json"),
+    )?;
     let mut seek = Cases::default();
     let mut source = Cases::default();
     let mut existing = BTreeMap::new();
