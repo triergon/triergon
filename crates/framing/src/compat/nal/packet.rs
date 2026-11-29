@@ -131,14 +131,7 @@ pub(crate) fn freeze_annex_b_output(
     output: &mut Option<BudgetVec<u8>>,
     pool: &Budget,
 ) -> Result<Bytes> {
-    let buffer = output.take().unwrap_or_else(|| BudgetVec::new(pool));
-    match buffer.freeze() {
-        Ok(bytes) => Ok(bytes),
-        Err(error) => {
-            *output = Some(error.value);
-            Err(error.error)
-        }
-    }
+    crate::freeze_started(output, pool)
 }
 
 /// The scalar fields of an FFmpeg `AVPacket`: the default metadata of a
@@ -903,7 +896,7 @@ impl NalPacketSegment {
         let payload = self
             .backing(packet, configuration)
             .get(self.source_range())
-            .ok_or(Error::Invalid("packet segment range"))?;
+            .ok_or(Error::Internal("packet segment range"))?;
         Ok((usize::from(self.prefix_bytes()), payload))
     }
 }
