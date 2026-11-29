@@ -400,14 +400,12 @@ impl HvcConfigParser {
         Ok(parser)
     }
 
-    /// Fails when `cancel` is set; when `configurationVersion` is not 1 or the sample
-    /// length field is three bytes; when the record ends inside its fixed bytes, an
-    /// array header, a length field or a NAL unit; when a NAL unit is empty, shorter
-    /// than its two-byte header, or has `forbidden_zero_bit` set or
-    /// `nuh_temporal_id_plus1` zero; when a limit is exceeded, the pool's own by the
-    /// record with its descriptors included. Every later call returns the same error. A
-    /// pool that lacks the room only until other storage is released is `Backpressure`
-    /// or `Allocation` instead, and the call can be repeated.
+    /// Fails if the walk is cancelled, `configurationVersion` differs from 1, the
+    /// sample length field is three bytes, or a field or NAL unit is truncated.
+    /// Each NAL unit must contain its two-byte header with `forbidden_zero_bit`
+    /// clear and `nuh_temporal_id_plus1` nonzero. The record and its descriptors
+    /// must fit the configured limits and the pool's capacity. Errors persist
+    /// except for `Backpressure` or `Allocation`, which allow another call.
     pub fn step(
         &mut self,
         work: &mut WorkBudget,
