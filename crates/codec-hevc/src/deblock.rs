@@ -346,62 +346,6 @@ fn chroma_segment<P: Pixel>(
     }
 }
 
-#[inline(always)]
-fn filter_luma<P: Pixel, const VERT: bool>(
-    d: &mut [P],
-    pos: usize,
-    stride: usize,
-    bs: i32,
-    bp: BlkInfo,
-    bq: BlkInfo,
-    off: (i32, i32),
-    bd: u32,
-    max: i32,
-) {
-    let (beta, tc) = luma_params(bs, bp, bq, off, bd);
-    if tc == 0 {
-        return;
-    }
-    let (np, nq) = (
-        bp.flags.has(BlockFlags::NO_FILTER),
-        bq.flags.has(BlockFlags::NO_FILTER),
-    );
-    if VERT {
-        luma_segment_v(d, pos, stride, beta, tc, np, nq, max);
-    } else {
-        luma_segment(d, pos, stride, beta, tc, np, nq, max);
-    }
-}
-
-#[inline(always)]
-fn filter_chroma<P: Pixel>(
-    d: &mut [P],
-    pos: usize,
-    xs: usize,
-    ls: usize,
-    bp: BlkInfo,
-    bq: BlkInfo,
-    tc_off: i32,
-    c_qp_off: i32,
-    bd: u32,
-    max: i32,
-) {
-    let tc = chroma_tc(bp, bq, tc_off, c_qp_off, bd);
-    if tc == 0 {
-        return;
-    }
-    chroma_segment(
-        d,
-        pos,
-        xs,
-        ls,
-        tc,
-        bp.flags.has(BlockFlags::NO_FILTER),
-        bq.flags.has(BlockFlags::NO_FILTER),
-        max,
-    );
-}
-
 /// Deblock the luma rows [ys, ye) (multiples of 16): vertical edges in the band, then the
 /// horizontal edges with y in [ys, ye) (the edge at ys modifies the 3 rows above).
 #[inline(never)]
@@ -424,22 +368,13 @@ pub(crate) fn deblock_band<P: Pixel>(
         height,
     };
     // 8.7.2 filters vertical edges before horizontal edges.
+    let chroma_qp_offsets = [pps.cb_qp_offset, pps.cr_qp_offset];
     band.luma_vertical(&mut frame.planes[0], sps.bit_depth_luma);
-    for (c, plane) in frame.planes.iter_mut().enumerate().skip(1) {
-        let qp = if c == 1 {
-            pps.cb_qp_offset
-        } else {
-            pps.cr_qp_offset
-        };
+    for (plane, &qp) in frame.planes[1..].iter_mut().zip(&chroma_qp_offsets) {
         band.chroma_vertical(plane, sps.bit_depth_chroma, qp);
     }
     band.luma_horizontal(&mut frame.planes[0], sps.bit_depth_luma);
-    for (c, plane) in frame.planes.iter_mut().enumerate().skip(1) {
-        let qp = if c == 1 {
-            pps.cb_qp_offset
-        } else {
-            pps.cr_qp_offset
-        };
+    for (plane, &qp) in frame.planes[1..].iter_mut().zip(&chroma_qp_offsets) {
         band.chroma_horizontal(plane, sps.bit_depth_chroma, qp);
     }
 }
@@ -457,6 +392,45 @@ impl EdgeBand<'_> {
     #[inline(always)]
     fn block(&self, x: usize, y: usize) -> BlkInfo {
         self.state.blk[(y >> 2) * self.state.w4 + (x >> 2)]
+    }
+
+    /// beta, tc and whether p and q are excluded from filtering, for the luma edge of
+    /// strength `bs` between the blocks at `p` and `q` (8.7.2.5.3); tc 0 leaves it unfiltered.
+    #[inline(always)]
+    fn luma_edge(
+        &self,
+        bs: u8,
+        (xp, yp): (usize, usize),
+        (xq, yq): (usize, usize),
+        bd: u32,
+    ) -> (i32, i32, bool, bool) {
+        if bs == 0 {
+            return (0, 0, true, true);
+        }
+        let (bp, bq) = (self.block(xp, yp), self.block(xq, yq));
+        let (beta, tc) = luma_params(bs as i32, bp, bq, self.offsets.at(xq, yq), bd);
+        let excluded = |b: BlkInfo| b.flags.has(BlockFlags::NO_FILTER);
+        (beta, tc, excluded(bp), excluded(bq))
+    }
+
+    /// tc and whether p and q are excluded from filtering, for the chroma edge of strength
+    /// `bs` between the luma blocks at `p` and `q` (8.7.2.5.5); only bS 2 is filtered.
+    #[inline(always)]
+    fn chroma_edge(
+        &self,
+        bs: u8,
+        (xp, yp): (usize, usize),
+        (xq, yq): (usize, usize),
+        qp_offset: i32,
+        bd: u32,
+    ) -> (i32, bool, bool) {
+        if bs != 2 {
+            return (0, true, true);
+        }
+        let (bp, bq) = (self.block(xp, yp), self.block(xq, yq));
+        let tc = chroma_tc(bp, bq, self.offsets.at(xq, yq).1, qp_offset, bd);
+        let excluded = |b: BlkInfo| b.flags.has(BlockFlags::NO_FILTER);
+        (tc, excluded(bp), excluded(bq))
     }
 
     #[inline(always)]
@@ -485,19 +459,7 @@ impl EdgeBand<'_> {
                     let mut any = false;
                     for (k, &bs) in g.iter().enumerate() {
                         let y = (y4s + k) * 4;
-                        let (beta, tc, np, nq) = if bs == 0 {
-                            (0, 0, true, true)
-                        } else {
-                            let (bp, bq) = (self.block(x - 1, y), self.block(x, y));
-                            let (beta, tc) =
-                                luma_params(bs as i32, bp, bq, self.offsets.at(x, y), bd);
-                            (
-                                beta,
-                                tc,
-                                bp.flags.has(BlockFlags::NO_FILTER),
-                                bq.flags.has(BlockFlags::NO_FILTER),
-                            )
-                        };
+                        let (beta, tc, np, nq) = self.luma_edge(bs, (x - 1, y), (x, y), bd);
                         any |= tc != 0;
                         lanes.set(k, beta, tc, np, nq);
                     }
@@ -516,17 +478,10 @@ impl EdgeBand<'_> {
                     continue;
                 }
                 let (x, y) = (x8 * 8, y4 * 4);
-                filter_luma::<P, true>(
-                    d,
-                    y * stride + x,
-                    stride,
-                    bs as i32,
-                    self.block(x - 1, y),
-                    self.block(x, y),
-                    self.offsets.at(x, y),
-                    bd,
-                    max,
-                );
+                let (beta, tc, np, nq) = self.luma_edge(bs, (x - 1, y), (x, y), bd);
+                if tc != 0 {
+                    luma_segment_v(d, y * stride + x, stride, beta, tc, np, nq, max);
+                }
             }
         }
     }
@@ -554,16 +509,8 @@ impl EdgeBand<'_> {
                     let mut any = false;
                     for k in 0..4 {
                         let ly = (yms + k) * 8;
-                        let (tc, np, nq) = if bsv(k) == 2 {
-                            let (bp, bq) = (self.block(lx - 1, ly), self.block(lx, ly));
-                            (
-                                chroma_tc(bp, bq, self.offsets.at(lx, ly).1, off, bd),
-                                bp.flags.has(BlockFlags::NO_FILTER),
-                                bq.flags.has(BlockFlags::NO_FILTER),
-                            )
-                        } else {
-                            (0, true, true)
-                        };
+                        let (tc, np, nq) =
+                            self.chroma_edge(bsv(k), (lx - 1, ly), (lx, ly), off, bd);
                         any |= tc != 0;
                         lanes.set(k, 0, tc, np, nq);
                     }
@@ -581,20 +528,9 @@ impl EdgeBand<'_> {
             let mut xc = 8;
             while xc < cw {
                 let lx = xc * 2;
-                if row[lx >> 3] == 2 {
-                    let tc_off = self.offsets.at(lx, ly).1;
-                    filter_chroma(
-                        d,
-                        ym * 4 * stride + xc,
-                        1,
-                        stride,
-                        self.block(lx - 1, ly),
-                        self.block(lx, ly),
-                        tc_off,
-                        off,
-                        bd,
-                        max,
-                    );
+                let (tc, np, nq) = self.chroma_edge(row[lx >> 3], (lx - 1, ly), (lx, ly), off, bd);
+                if tc != 0 {
+                    chroma_segment(d, ym * 4 * stride + xc, 1, stride, tc, np, nq, max);
                 }
                 xc += 8;
             }
@@ -619,20 +555,8 @@ impl EdgeBand<'_> {
                 }
                 let mut any = false;
                 for k in 0..4 {
-                    let bs = row[g + k];
                     let x = (g + k) * 4;
-                    let (beta, tc, np, nq) = if bs == 0 {
-                        (0, 0, true, true)
-                    } else {
-                        let (bp, bq) = (self.block(x, y - 1), self.block(x, y));
-                        let (beta, tc) = luma_params(bs as i32, bp, bq, self.offsets.at(x, y), bd);
-                        (
-                            beta,
-                            tc,
-                            bp.flags.has(BlockFlags::NO_FILTER),
-                            bq.flags.has(BlockFlags::NO_FILTER),
-                        )
-                    };
+                    let (beta, tc, np, nq) = self.luma_edge(row[g + k], (x, y - 1), (x, y), bd);
                     any |= tc != 0;
                     lanes.set(k, beta, tc, np, nq);
                 }
@@ -645,17 +569,10 @@ impl EdgeBand<'_> {
                     continue;
                 }
                 let x = x4 * 4;
-                filter_luma::<P, false>(
-                    d,
-                    y * stride + x,
-                    stride,
-                    bs as i32,
-                    self.block(x, y - 1),
-                    self.block(x, y),
-                    self.offsets.at(x, y),
-                    bd,
-                    max,
-                );
+                let (beta, tc, np, nq) = self.luma_edge(bs, (x, y - 1), (x, y), bd);
+                if tc != 0 {
+                    luma_segment(d, y * stride + x, stride, beta, tc, np, nq, max);
+                }
             }
         }
     }
@@ -679,16 +596,8 @@ impl EdgeBand<'_> {
                 let mut any = false;
                 for k in 0..4 {
                     let lx = (g + k) * 8;
-                    let (tc, np, nq) = if row[lx >> 2] == 2 {
-                        let (bp, bq) = (self.block(lx, ly - 1), self.block(lx, ly));
-                        (
-                            chroma_tc(bp, bq, self.offsets.at(lx, ly).1, off, bd),
-                            bp.flags.has(BlockFlags::NO_FILTER),
-                            bq.flags.has(BlockFlags::NO_FILTER),
-                        )
-                    } else {
-                        (0, true, true)
-                    };
+                    let (tc, np, nq) =
+                        self.chroma_edge(row[lx >> 2], (lx, ly - 1), (lx, ly), off, bd);
                     any |= tc != 0;
                     chroma_lanes.set(k, 0, tc, np, nq);
                 }
@@ -698,20 +607,9 @@ impl EdgeBand<'_> {
             }
             for xm in simd_end..cw / 4 {
                 let lx = xm * 8;
-                if row[lx >> 2] == 2 {
-                    let tc_off = self.offsets.at(lx, ly).1;
-                    filter_chroma(
-                        d,
-                        yc * stride + xm * 4,
-                        stride,
-                        1,
-                        self.block(lx, ly - 1),
-                        self.block(lx, ly),
-                        tc_off,
-                        off,
-                        bd,
-                        max,
-                    );
+                let (tc, np, nq) = self.chroma_edge(row[lx >> 2], (lx, ly - 1), (lx, ly), off, bd);
+                if tc != 0 {
+                    chroma_segment(d, yc * stride + xm * 4, stride, 1, tc, np, nq, max);
                 }
             }
             yc += 8;
