@@ -113,7 +113,10 @@ fn negative_preroll_retry_counts_both_scans_in_the_receipt_and_limit() {
     reader.seek_for_playback(0, 0).unwrap();
     assert_eq!(
         seek(&mut reader, &mut feed, 8192).unwrap_err(),
-        Error::Policy("operation read bytes")
+        Error::Limit {
+            requested: 1,
+            maximum: 0
+        }
     );
 }
 
@@ -670,7 +673,10 @@ fn scan_prefix_declared_block_and_overall_scan_limits_stay_permanent() {
                 scan_bytes: fixture.clusters - 1,
                 ..Limits::default()
             },
-            Error::Policy("operation read bytes"),
+            Error::Limit {
+                requested: 132,
+                maximum: 131,
+            },
         ),
     ] {
         let pool = Budget::new(128 * 1024).unwrap();

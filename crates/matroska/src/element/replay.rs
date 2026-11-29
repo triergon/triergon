@@ -204,7 +204,7 @@ impl ElementReader {
             .required("range changed inside envelope step")?;
         let Some(left) = remaining.checked_sub(consumed) else {
             self.failed = true;
-            return Err(Error::Policy("operation read bytes"));
+            return Err(crate::step::scan_limit_error(consumed, *remaining));
         };
         *remaining = left;
         self.scan_left = left;
@@ -336,7 +336,7 @@ impl ElementReader {
             .required("range changed inside envelope step")?;
         let Some(left) = remaining.checked_sub(consumed) else {
             self.failed = true;
-            return Err(Error::Policy("operation read bytes"));
+            return Err(crate::step::scan_limit_error(consumed, *remaining));
         };
         *remaining = left;
         self.scan_left = left;

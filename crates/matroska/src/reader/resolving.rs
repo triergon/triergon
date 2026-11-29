@@ -234,11 +234,7 @@ impl Resolver {
                     };
                 }
                 Phase::Read { range, header_only } => {
-                    let remaining = stream
-                        .limits
-                        .scan_bytes
-                        .checked_sub(self.scanned)
-                        .ok_or(Error::Policy("operation read bytes"))?;
+                    let remaining = crate::step::scan_left(stream.limits.scan_bytes, self.scanned)?;
                     range.set_read_limit(remaining);
                     let before = stream.position();
                     let step = range.step(stream.envelope.range_input(), work, cancel);

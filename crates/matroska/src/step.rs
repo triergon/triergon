@@ -124,6 +124,19 @@ pub(crate) fn byte_limit_error(requested: u64, maximum: usize) -> Error {
     }
 }
 
+/// Remaining source-read allowance after the requested bytes.
+#[inline(always)]
+pub(crate) fn scan_left(maximum: u64, requested: u64) -> Result<u64> {
+    maximum
+        .checked_sub(requested)
+        .ok_or_else(|| scan_limit_error(requested, maximum))
+}
+
+#[cold]
+pub(crate) fn scan_limit_error(requested: u64, maximum: u64) -> Error {
+    byte_limit_error(requested, usize::try_from(maximum).unwrap_or(usize::MAX))
+}
+
 pub(crate) fn check(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Relaxed) {
         Err(Error::Cancelled)

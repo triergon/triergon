@@ -230,9 +230,13 @@ fn seek_window_scan_limit_keeps_refusal_and_retained_output() {
             let error = reader
                 .seek_for_playback(0, 7_500_000_000, &cancel)
                 .unwrap_err();
-            assert!(
-                matches!(error, Error::Policy(_)),
-                "{policy:?}/{chunk}: {error:?}"
+            assert_eq!(
+                error,
+                Error::Limit {
+                    requested: 3084,
+                    maximum: 911,
+                },
+                "{policy:?}/{chunk}"
             );
             let calls = log.lock().unwrap().clone();
             drop(reader);

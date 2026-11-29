@@ -147,7 +147,10 @@ impl RangeLeafJob {
                                 .min(usize::try_from(left).unwrap_or(usize::MAX))
                         });
                         if maximum == 0 {
-                            return Err(Error::Policy("operation read bytes"));
+                            return Err(Error::Limit {
+                                requested: self.target - self.have,
+                                maximum: 0,
+                            });
                         }
                         match input.read_into(
                             &mut self.bytes[self.have..self.have + maximum],
@@ -259,7 +262,10 @@ impl RangeLeafJob {
                         (self.size - have).min(usize::try_from(left).unwrap_or(usize::MAX))
                     });
                     if maximum == 0 {
-                        return Err(Error::Policy("operation read bytes"));
+                        return Err(Error::Limit {
+                            requested: self.size - have,
+                            maximum: 0,
+                        });
                     }
                     match input.read_span(maximum, work, cancel)? {
                         Step::Ready(span) => {

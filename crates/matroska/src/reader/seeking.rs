@@ -573,11 +573,7 @@ impl Operation {
             .scanned
             .checked_add(self.metadata_bytes)
             .ok_or(Error::Overflow)?;
-        stream
-            .limits
-            .scan_bytes
-            .checked_sub(used)
-            .ok_or(Error::Policy("operation read bytes"))?;
+        crate::step::scan_left(stream.limits.scan_bytes, used)?;
         self.recovery = Some(SubtitleRecovery {
             actual_ns: completion.actual_ns,
             destination_block: completion.location.block_offset(),
@@ -714,11 +710,7 @@ impl Operation {
             // epoch job; its source prefix has already validated in scan.
             return Ok(SeekStage::InitialConfiguration(receipt));
         }
-        let remaining = stream
-            .limits
-            .scan_bytes
-            .checked_sub(scanned_bytes)
-            .ok_or(Error::Policy("operation read bytes"))?;
+        let remaining = crate::step::scan_left(stream.limits.scan_bytes, scanned_bytes)?;
         stream.state = State::Epoch(EpochRestoreJob::new(
             stream.configuration()?.clone(),
             EpochTarget {
@@ -806,13 +798,8 @@ impl Operation {
                         .prior_bytes
                         .checked_add(self.metadata_bytes)
                         .ok_or(Error::Overflow)?;
-                    stream.scan_remaining = Some(
-                        stream
-                            .limits
-                            .scan_bytes
-                            .checked_sub(spent)
-                            .ok_or(Error::Policy("operation read bytes"))?,
-                    );
+                    stream.scan_remaining =
+                        Some(crate::step::scan_left(stream.limits.scan_bytes, spent)?);
                     stream.demux_read_bytes = 0;
                     scan.phase = ScanPhase::Read;
                 }

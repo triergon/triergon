@@ -379,17 +379,26 @@ fn resource_limits_reject_before_allocating_large_elements() {
             }
         );
     }
-    for limits in [
-        Limits {
-            elements: 2,
-            ..Limits::default()
-        },
-        Limits {
-            scan_bytes: 8,
-            ..Limits::default()
-        },
+    for (limits, expected) in [
+        (
+            Limits {
+                elements: 2,
+                ..Limits::default()
+            },
+            Error::Policy("element count"),
+        ),
+        (
+            Limits {
+                scan_bytes: 8,
+                ..Limits::default()
+            },
+            Error::Limit {
+                requested: 11,
+                maximum: 3,
+            },
+        ),
     ] {
-        assert!(matches!(collect(&bytes, limits), Err(Error::Policy(_))));
+        assert_eq!(collect(&bytes, limits).unwrap_err(), expected);
     }
 }
 

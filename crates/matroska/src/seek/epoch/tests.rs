@@ -408,5 +408,11 @@ fn seek_optimization_skipped_payload_keeps_the_full_remaining_scan_limit() {
         }
         assert!(work.spent() <= 1);
     }
-    assert!(matches!(error, Some(Error::Policy("operation read bytes"))));
+    assert_eq!(
+        error,
+        Some(Error::Limit {
+            requested: 32 * 1024 + 4,
+            maximum: 43,
+        })
+    );
 }

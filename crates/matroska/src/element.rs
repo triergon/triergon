@@ -498,7 +498,7 @@ impl ElementReader {
             return Err(crate::step::byte_limit_error(size, maximum));
         }
         if size > self.scan_left {
-            return Err(Error::Policy("operation read bytes"));
+            return Err(crate::step::scan_limit_error(size, self.scan_left));
         }
         self.phase = Phase::Body(BodyState {
             header,
@@ -746,10 +746,10 @@ impl ElementReader {
                                     continue 'advance;
                                 }
                             }
-                            self.scan_left = self
-                                .scan_left
-                                .checked_sub(self.input.position() - old)
-                                .ok_or(Error::Policy("operation read bytes"))?;
+                            self.scan_left = crate::step::scan_left(
+                                self.scan_left,
+                                self.input.position() - old,
+                            )?;
                             Self::check_input_cancel(&mut self.input, cancel)?;
                             continue;
                         }
@@ -945,10 +945,8 @@ impl ElementReader {
                             Step::Yield => return Ok(ParseStep::Yield),
                             Step::End(_) => return Err(Error::Truncated),
                         }
-                        self.scan_left = self
-                            .scan_left
-                            .checked_sub(self.input.position() - old)
-                            .ok_or(Error::Policy("operation read bytes"))?;
+                        self.scan_left =
+                            crate::step::scan_left(self.scan_left, self.input.position() - old)?;
                         continue;
                     }
                     let share_block = self.payload_ownership == PayloadOwnership::SharedBounded
@@ -1009,10 +1007,8 @@ impl ElementReader {
                         Step::Yield => return Ok(ParseStep::Yield),
                         Step::End(_) => return Err(Error::Truncated),
                     }
-                    self.scan_left = self
-                        .scan_left
-                        .checked_sub(self.input.position() - old)
-                        .ok_or(Error::Policy("operation read bytes"))?;
+                    self.scan_left =
+                        crate::step::scan_left(self.scan_left, self.input.position() - old)?;
                     if body.scan == ScanBody::FirstSpan {
                         body.scan = ScanBody::Prefix;
                     }

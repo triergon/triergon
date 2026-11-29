@@ -48,7 +48,10 @@ fn compact_controller_read_limit_keeps_unpublished_body_owner_until_reset() {
     reader.stream.scan_remaining = Some(0);
     assert!(matches!(
         reader.step(&mut WorkBudget::new(8192), &AtomicBool::new(false)),
-        Err(Error::Policy("operation read bytes"))
+        Err(Error::Limit {
+            requested: 3,
+            maximum: 0
+        })
     ));
     assert_eq!(reader.position(), 8);
     assert!(pool.used() > baseline);

@@ -383,7 +383,7 @@ fn failure_position(scan: u64) -> Option<u64> {
                     Bytes::copy_from_slice(&pool, &data[request.offset as usize..]).unwrap();
                 reader.provide(&window(request, bytes)).unwrap();
             }
-            Err(Error::Policy("operation read bytes")) => return Some(reader.position()),
+            Err(Error::Limit { .. }) => return Some(reader.position()),
             Err(other) => panic!("unexpected {other:?}"),
             Ok(_) => (),
         }

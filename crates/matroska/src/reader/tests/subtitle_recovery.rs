@@ -247,7 +247,10 @@ fn subtitle_recovery_whole_operation_limit_is_not_refilled_for_the_extra_scan() 
         match driver.step(false) {
             Ok(Step::NeedInput(_)) => driver.supply(),
             Ok(Step::Yield | Step::Ready(Event::Envelope(_) | Event::Configuration(_))) => (),
-            Err(Error::Policy("operation read bytes")) => {
+            Err(Error::Limit {
+                requested: 1,
+                maximum: 0,
+            }) => {
                 rejected = true;
                 break;
             }

@@ -243,7 +243,13 @@ fn skipped_block_outside_cluster_does_not_reset_scan_policy() {
         }
     }
     assert!(
-        matches!(outcome, Some(Error::Policy("operation read bytes"))),
+        matches!(
+            outcome,
+            Some(Error::Limit {
+                requested: 1,
+                maximum: 0
+            })
+        ),
         "a skipped Block must not replenish a bounded scan: {outcome:?}"
     );
 }

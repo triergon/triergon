@@ -1002,9 +1002,7 @@ impl Stream {
             .checked_sub(before)
             .required("range changed during input step")?;
         if let Some(left) = remaining {
-            *left = left
-                .checked_sub(bytes)
-                .ok_or(Error::Policy("operation read bytes"))?;
+            *left = crate::step::scan_left(*left, bytes)?;
             *total = total.checked_add(bytes).ok_or(Error::Overflow)?;
         }
         Ok(())
