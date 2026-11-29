@@ -264,8 +264,8 @@ impl Text {
             let starts_run = self.chars.last().is_none_or(|previous| {
                 let effect = glyph.karaoke.kind;
                 let other_font = || {
-                    let (a, b) = (library.get(previous.font), library.get(font));
-                    a.family() != b.family() || a.vertical() != b.vertical()
+                    let a = library.get(previous.font).description();
+                    a.family != desc.family || a.vertical != desc.vertical
                 };
                 glyph.karaoke.timing != 0
                     || (effect.is_some() && effect != last_effect)

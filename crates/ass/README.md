@@ -282,8 +282,8 @@ one is `Error::Policy`; an exhausted budget is `Error::Limit` or
 returns an error can be retried with the same ReadOrder.
 
 A `Renderer` charges its glyph lists, outlines, plans, fonts, bitmaps, images
-and scratch to its `Budget`. A refused vertical font description leaves no
-family name in the renderer. `Settings::work` bounds the work of a whole frame,
+and scratch to its `Budget`. A refused font description leaves no
+entry in the renderer. `Settings::work` bounds the work of a whole frame,
 by default `Settings::DEFAULT_WORK` (2²⁸ units), shared by every stage of every
 shown event: evaluation, font selection, shaping, outlines, layout, drawing and
 collision handling. The charge grows linearly with the events and their text.

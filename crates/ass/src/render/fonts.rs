@@ -104,20 +104,13 @@ impl RequestedFont {
         self.faces.as_slice()
     }
 
-    pub(super) fn weight(&self) -> u32 {
-        self.key.weight
-    }
-
-    pub(super) fn slant(&self) -> u32 {
-        self.key.slant
-    }
-
-    pub(super) fn vertical(&self) -> bool {
-        self.key.vertical
-    }
-
-    pub(super) fn family(&self) -> &[u8] {
-        &self.key.family
+    pub(super) fn description(&self) -> FontDesc<'_> {
+        FontDesc {
+            family: &self.key.family,
+            weight: self.key.weight,
+            slant: self.key.slant,
+            vertical: self.key.vertical,
+        }
     }
 }
 
@@ -147,9 +140,9 @@ impl Requested {
 }
 
 /// A requested font's description: family, weight, slant and orientation.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Debug)]
 struct Key {
-    family: Box<[u8]>,
+    family: Arc<[u8]>,
     weight: u32,
     slant: u32,
     vertical: bool,
@@ -175,6 +168,10 @@ enum DefaultFont {
 /// charged by length: the map slots and handles.
 const ENTRY_BYTES: usize = 128;
 
+fn family_bytes(name: &[u8]) -> usize {
+    (2 * size_of::<usize>() + name.len()).next_multiple_of(align_of::<usize>())
+}
+
 /// The faces fonts are selected from and the fonts requested so far, cut to
 /// the font limit of the renderer's [`CacheLimits`](super::CacheLimits) at
 /// each frame: the descriptions asked for least recently go first, never one
@@ -196,10 +193,10 @@ pub(super) struct Library {
     next_font: u64,
     /// The descriptions asked for, by family name, so a lookup borrows the
     /// name it is given.
-    by_family: HashMap<Box<[u8]>, Vec<Requested>>,
+    by_family: HashMap<Arc<[u8]>, Vec<Requested>>,
     /// How many descriptions `by_family` holds.
     requested: usize,
-    /// The bytes of the family names held: the map's keys and the fonts'.
+    /// The bytes of the shared family names, including their reference counts.
     name_bytes: usize,
     /// The current frame, which descriptions are stamped with when asked for.
     frame: u64,
@@ -313,14 +310,14 @@ impl Library {
                 let keep = requested.used > oldest;
                 if !keep {
                     removed += 1;
-                    if let Some(font) = requested.font.and_then(|id| fonts.remove(&id)) {
-                        freed += font.key.family.len();
+                    if let Some(id) = requested.font {
+                        fonts.remove(&id);
                     }
                 }
                 keep
             });
             if list.is_empty() {
-                freed += family.len();
+                freed += family_bytes(family);
             }
             !list.is_empty()
         });
@@ -346,23 +343,42 @@ impl Library {
             requested.used = frame;
             return Ok(requested.font);
         }
-        let key = Key {
-            family: desc.family.into(),
-            weight: desc.weight,
-            slant: desc.slant,
-            vertical: desc.vertical,
+        let choice = self.choose(desc, 0, work)?;
+        let mut faces = BudgetVec::new(&self.budget);
+        if let Some(face) = self.open(choice) {
+            faces.try_push(face).map_err(|e| e.error)?;
+        }
+        let has_font = !faces.is_empty();
+        let family = self
+            .by_family
+            .get_key_value(desc.family)
+            .map(|(key, _)| key);
+        let names = if family.is_none() {
+            family_bytes(desc.family)
+        } else {
+            0
         };
-        let id = match self.choose(&key, 0, work)? {
-            Some(face) => {
-                let mut faces = BudgetVec::new(&self.budget);
-                faces.try_push(face).map_err(|e| e.error)?;
-                let id = FontId(self.next_font);
-                self.next_font += 1;
-                self.name_bytes += key.family.len();
-                self.fonts.insert(id, RequestedFont { key, faces });
-                Some(id)
-            }
-            None => None,
+        let entries = ENTRY_BYTES * (1 + usize::from(has_font));
+        self.charge.resize_to(
+            self.charge
+                .bytes()
+                .saturating_add(entries)
+                .saturating_add(names),
+        )?;
+        let family = family.cloned().unwrap_or_else(|| Arc::from(desc.family));
+        let id = if has_font {
+            let id = FontId(self.next_font);
+            self.next_font += 1;
+            let key = Key {
+                family: Arc::clone(&family),
+                weight: desc.weight,
+                slant: desc.slant,
+                vertical: desc.vertical,
+            };
+            self.fonts.insert(id, RequestedFont { key, faces });
+            Some(id)
+        } else {
+            None
         };
         let requested = Requested {
             weight: desc.weight,
@@ -371,14 +387,9 @@ impl Library {
             font: id,
             used: frame,
         };
-        if let Some(list) = self.by_family.get_mut(desc.family) {
-            list.push(requested);
-        } else {
-            self.name_bytes += desc.family.len();
-            self.by_family.insert(desc.family.into(), vec![requested]);
-        }
+        self.by_family.entry(family).or_default().push(requested);
+        self.name_bytes += names;
         self.requested += 1;
-        self.charge_entries()?;
         Ok(id)
     }
 
@@ -416,8 +427,8 @@ impl Library {
         if font.faces.len() == MAX_FACES {
             return Ok((0, GlyphId(0)));
         }
-        let key = font.key.clone();
-        let Some(face) = self.choose(&key, symbol, work)? else {
+        let choice = self.choose(&font.description(), symbol, work)?;
+        let Some(face) = self.open(choice) else {
             return Ok((0, GlyphId(0)));
         };
         let Some(font) = self.fonts.get_mut(&id) else {
@@ -437,22 +448,22 @@ impl Library {
         Ok((index, glyph.unwrap_or(GlyphId(0))))
     }
 
-    /// The face to add for `key` and `code` (any face for 0), opening the
-    /// default font file if it is chosen.
-    fn choose(&mut self, key: &Key, code: u32, work: &mut WorkBudget) -> Result<Option<Face>> {
-        // The requested and the default family are each matched against
-        // every registered face.
-        charge(work, self.faces.len().saturating_mul(2))?;
-        Ok(match self.select(key, code) {
-            Some(Choice::Registered(index)) => Some(self.faces.as_slice()[index].clone()),
-            Some(Choice::Default) => self.default_face(),
-            None => None,
-        })
+    fn open(&mut self, choice: Option<Choice>) -> Option<Face> {
+        match choice? {
+            Choice::Registered(index) => Some(self.faces[index].clone()),
+            Choice::Default => self.default_face(),
+        }
     }
 
     /// The requested family, then the default family, each for a face that
     /// maps `code`, then the default font file.
-    fn select(&self, key: &Key, code: u32) -> Option<Choice> {
+    fn choose(
+        &self,
+        desc: &FontDesc<'_>,
+        code: u32,
+        work: &mut WorkBudget,
+    ) -> Result<Option<Choice>> {
+        charge(work, self.faces.len().saturating_mul(2))?;
         let character = (code != 0).then_some(code);
         // What matching reads of a face is three fields of the parsed font, so
         // each search reads them as it reaches the face, without storage.
@@ -461,22 +472,22 @@ impl Library {
             let family = std::str::from_utf8(family).ok()?;
             let request = Request {
                 family,
-                weight: key.weight,
-                slant: key.slant,
+                weight: desc.weight,
+                slant: desc.slant,
                 character,
             };
             select(infos(), &request).map(Choice::Registered)
         };
-        let requested = Some(&*key.family)
-            .filter(|family| !family.is_empty())
-            .and_then(by_family);
+        let requested = (!desc.family.is_empty())
+            .then(|| by_family(desc.family))
+            .flatten();
         let default = matches!(
             self.default_font,
             DefaultFont::Unopened(_) | DefaultFont::Opened(_)
         );
-        requested
+        Ok(requested
             .or_else(|| self.default_family.as_deref().and_then(by_family))
-            .or_else(|| default.then_some(Choice::Default))
+            .or_else(|| default.then_some(Choice::Default)))
     }
 
     /// The default font file's first face, opened once; `None` when it does
@@ -499,6 +510,26 @@ impl Library {
 mod tests {
     use super::{Fonts, Library};
     use triergon_core::Budget;
+
+    #[test]
+    fn a_refused_font_request_is_never_cached() {
+        let budget = Budget::new(4096).unwrap();
+        let mut library = Library::new(&budget, &Fonts::default()).unwrap();
+        let desc = crate::FontDesc {
+            family: b"Arial",
+            vertical: false,
+            weight: 400,
+            slant: 0,
+        };
+        let blocker = budget.reserve(budget.available()).unwrap();
+        let mut work = triergon_core::WorkBudget::new(4096);
+        assert!(library.font(&desc, &mut work).is_err());
+        assert!(!library.by_family.contains_key(desc.family));
+        drop(blocker);
+        let previous = budget.used();
+        assert_eq!(library.font(&desc, &mut work), Ok(None));
+        assert!(budget.used() > previous);
+    }
 
     #[test]
     fn without_fonts_nothing_is_selected() {

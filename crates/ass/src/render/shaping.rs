@@ -559,8 +559,9 @@ impl Shaper {
         let face_font = &font.faces()[usize::from(itemised.face)];
         let script = itemised.script;
         let language = language_code(shaping.language, script);
+        let desc = font.description();
         let features = Features {
-            vertical: font.vertical(),
+            vertical: desc.vertical,
             kerning: shaping.kerning,
             ligatures: text.style(first).spacing == 0.0,
         };
@@ -590,10 +591,10 @@ impl Shaper {
         let sized = libass::at_size(&face_font.font, pixels_26_6(text.style(first).size))?;
         let mut metrics = SizedMetrics::with_charmap(sized, face_font.charmap(), work)?;
         let rotations;
-        if font.vertical() {
+        if desc.vertical {
             let id = self
                 .vertical_fonts
-                .id(font.family(), font.weight(), font.slant())?;
+                .id(desc.family, desc.weight, desc.slant)?;
             let size = text.style(first).size.to_bits();
             rotations = FaceRotations::new(&self.rotations, (id, face_font.uid, size));
             metrics = metrics.rotating(&rotations);

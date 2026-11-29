@@ -281,7 +281,8 @@ impl Outlines {
         charge(work, scratch.points().len())?;
         // An outline FreeType refuses to embolden is drawn as it is
         // (`decorations-orientation.ass`).
-        let synthesis = libass::synthesis(source, font.weight(), font.slant());
+        let desc = font.description();
+        let synthesis = libass::synthesis(source, desc.weight, desc.slant);
         libass::synthesize(&sized, scratch, synthesis)?;
         // A glyph an `@` font draws rotated advances by its linear vertical
         // advance, 16.16 rounded to 26.6 in `int`.
