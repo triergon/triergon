@@ -17,8 +17,8 @@ use triergon_isobmff::{
 };
 use triergon_subtitles::{compat, pgs::Clock};
 
-/// The object type of DVD subpicture streams.
-const OBJECT_TYPE_VOBSUB: u8 = 0xe0;
+/// The MPEG-4 object type of a DVD subpicture (`mp4s`) sample entry.
+pub const OBJECT_TYPE_VOBSUB: u8 = 0xe0;
 
 /// Reads one DVD subtitle track's sample entry.
 #[derive(Debug)]
