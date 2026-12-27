@@ -48,25 +48,18 @@ pub enum DemuxObservation {
 pub struct RecoveryObserver {
     inner: DemuxObserver,
     pmt_binding: Option<PmtBinding>,
-    budget: Budget,
     mode: RecoveryMode,
     pending: Option<TransportFaultJob>,
     pending_timeline: Option<(u64, SourceEpochs)>,
     last: Option<(u64, u64)>,
-    entity_first: bool,
     fault: Option<Error>,
 }
 impl RecoveryObserver {
     /// Observe AVC PES, including TS188 carriers rejected solely for an OPCR without a PCR.
     /// Closure, scope and bound checks follow [`DemuxObserver::new_registered`].
     pub fn new_avc(scope: DemuxScope, budget: Budget, limits: ParseLimits) -> Result<Self> {
-        let inner =
-            DemuxObserver::new_registered(scope, RegisteredCarriage::Avc, budget.clone(), limits)?;
-        Ok(Self::with_observer(
-            inner,
-            budget,
-            RecoveryMode::RejectedOpcr,
-        ))
+        let inner = DemuxObserver::new_registered(scope, RegisteredCarriage::Avc, budget, limits)?;
+        Ok(Self::with_observer(inner, RecoveryMode::RejectedOpcr))
     }
     /// Observe finite private-audio PES from accepted carriers.
     ///
@@ -78,13 +71,8 @@ impl RecoveryObserver {
         budget: Budget,
         limits: ParseLimits,
     ) -> Result<Self> {
-        let inner =
-            DemuxObserver::new_private_audio(scope, carriage, descriptors, budget.clone(), limits)?;
-        Ok(Self::with_observer(
-            inner,
-            budget,
-            RecoveryMode::AcceptedOnly,
-        ))
+        let inner = DemuxObserver::new_private_audio(scope, carriage, descriptors, budget, limits)?;
+        Ok(Self::with_observer(inner, RecoveryMode::AcceptedOnly))
     }
     /// Observe finite DVB subtitle PES in the selected program. The namespace,
     /// descriptors and stream identifiers must satisfy [`DemuxObserver::new_dvb_subtitles`].
@@ -95,32 +83,33 @@ impl RecoveryObserver {
         budget: Budget,
         limits: ParseLimits,
     ) -> Result<Self> {
-        let inner = DemuxObserver::new_dvb_subtitles(
-            scope,
-            namespace,
-            descriptors,
-            budget.clone(),
-            limits,
-        )?;
-        Ok(Self::with_observer(
-            inner,
-            budget,
-            RecoveryMode::AcceptedOnly,
-        ))
+        let inner =
+            DemuxObserver::new_dvb_subtitles(scope, namespace, descriptors, budget, limits)?;
+        Ok(Self::with_observer(inner, RecoveryMode::AcceptedOnly))
     }
 
-    fn with_observer(inner: DemuxObserver, budget: Budget, mode: RecoveryMode) -> Self {
+    fn with_observer(inner: DemuxObserver, mode: RecoveryMode) -> Self {
         Self {
             inner,
-            budget,
             mode,
             pmt_binding: None,
             pending: None,
             pending_timeline: None,
             last: None,
-            entity_first: false,
             fault: None,
         }
+    }
+
+    fn budget(&self) -> &Budget {
+        self.inner.recovery_budget()
+    }
+    /// Whether an input at `offset` comes after the PMT binding and after every earlier input.
+    fn is_next(&self, context: SourceContext, offset: u64) -> bool {
+        self.pmt_binding.is_none_or(|binding| {
+            context.source_event_ordinal > binding.context.source_event_ordinal
+        }) && self
+            .last
+            .is_none_or(|(event, last)| context.source_event_ordinal > event && offset > last)
     }
 
     /// Binds the observer to the input positions `context` found; see
@@ -195,12 +184,8 @@ impl RecoveryObserver {
             });
         }
         if self.pending.is_some()
-            || !self.after_pmt_binding(context)
             || self.fault.is_some()
-            || self.last.is_some_and(|(event, offset)| {
-                context.source_event_ordinal <= event
-                    || (!self.entity_first && packet.source_offset <= offset)
-            })
+            || !self.is_next(context, packet.source_offset)
         {
             return Err(Refused {
                 error: Error::Invalid("PES recovery input is pending or out of order"),
@@ -230,7 +215,6 @@ impl RecoveryObserver {
             self.inner.push_unconfirmed(packet, context, input)?;
         }
         self.last = Some((context.source_event_ordinal, offset));
-        self.entity_first = false;
         Ok(())
     }
     /// Pushes a carrier the source view rejected, to assemble its packet under the policy.
@@ -262,7 +246,7 @@ impl RecoveryObserver {
             Some(Error::Invalid(
                 "rejected-carrier recovery must drain pending input",
             ))
-        } else if !rejection.bytes().belongs_to(&self.budget) {
+        } else if !rejection.bytes().belongs_to(self.budget()) {
             Some(Error::ForeignPool)
         } else if self.mode == RecoveryMode::AcceptedOnly {
             Some(Error::Unsupported(if self.inner.is_dvb_subtitles() {
@@ -277,11 +261,7 @@ impl RecoveryObserver {
             Some(Error::Unsupported(
                 "rejected carrier belongs to a different entity or source epoch",
             ))
-        } else if !self.after_pmt_binding(context)
-            || self.last.is_some_and(|(event, offset)| {
-                context.source_event_ordinal <= event || rejection.source_offset() <= offset
-            })
-        {
+        } else if !self.is_next(context, rejection.source_offset()) {
             Some(Error::Invalid(
                 "PES recovery source events are out of order",
             ))
@@ -314,7 +294,7 @@ impl RecoveryObserver {
             rejection,
             context,
             scope,
-            &self.budget,
+            self.budget(),
         ));
         Ok(())
     }

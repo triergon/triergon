@@ -1,6 +1,5 @@
-//! Explicit finite AVC diagnostic view: the selected carriers are staged as the fault jobs of
-//! [`TransportFaultRecovery`](crate::compat::pes::TransportFaultRecovery), under this
-//! observer's own admission.
+//! Packets from finite AVC carriers with a source diagnostic, cut by the fault jobs of
+//! [`TransportFaultRecovery`](crate::compat::pes::TransportFaultRecovery).
 use super::*;
 use crate::compat::pes::fault::{is_sole_clock_fault, video_timing_hint};
 use crate::stream::TraceFault;
@@ -44,7 +43,7 @@ impl RecoveryObserver {
         if self.pending.is_some() || !self.inner.recovery_idle() || self.fault.is_some() {
             return Err(Error::Invalid("selected diagnostic input not drained"));
         }
-        if !bytes.belongs_to(&self.budget) {
+        if !bytes.belongs_to(self.budget()) {
             return Err(Error::ForeignPool);
         }
         if source != Some(s.entity) || c.epochs != s.epochs || c.byte_run_epoch.is_some() {
@@ -52,11 +51,7 @@ impl RecoveryObserver {
                 "selected diagnostic source context unobserved",
             ));
         }
-        if !self.after_pmt_binding(c)
-            || self.last.is_some_and(|(event, old)| {
-                c.source_event_ordinal <= event || (!self.entity_first && offset <= old)
-            })
-        {
+        if !self.is_next(c, offset) {
             return Err(Error::Invalid("selected diagnostic source order"));
         }
         offset
@@ -99,7 +94,6 @@ impl RecoveryObserver {
         let offset = packet.source_offset;
         let job = TransportFaultJob::new(packet, c, &self.inner, input)?;
         self.last = Some((c.source_event_ordinal, offset));
-        self.entity_first = false;
         self.pending = Some(job);
         Ok(())
     }
@@ -153,7 +147,6 @@ impl RecoveryObserver {
         };
         let job = TransportFaultJob::new_rejected(fault, c, &self.inner)?;
         self.last = Some((c.source_event_ordinal, offset));
-        self.entity_first = false;
         self.pending = Some(job);
         Ok(())
     }
@@ -167,7 +160,6 @@ impl RecoveryObserver {
             ))?
             .confirm(fault, c)?;
         self.last = Some((c.source_event_ordinal, fault.location.offset));
-        self.entity_first = false;
         Ok(())
     }
     /// Advance the source clock epoch after draining a validated PCR discontinuity.
