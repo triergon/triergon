@@ -6,7 +6,7 @@
 //! caller; `AvcPictures` compares pictures for access-unit boundaries.
 use super::prefix::AvcVuiTiming;
 use crate::nal::syntax::{SyntaxError, skip_avc_scaling_matrix};
-use crate::nal::{Codec, NalHeader, skip_vui_to_timing};
+use crate::nal::{Codec, NalHeader, syntax::skip_vui_to_timing};
 use triergon_bitstream::{BitError, BitSource};
 use triergon_core::{Error, Result};
 

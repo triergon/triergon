@@ -35,7 +35,7 @@ pub use raw_annex_b::{RawAccessUnit, RawAnnexBLimits, RawAnnexBReader, RawAnnexB
 pub use reader::{
     AnnexBPrefix, Framing, LengthSize, NalFacts, NalFraming, NalReader, NalUnit, ReaderLimits,
 };
-pub use syntax::{skip_hevc_profile_tier_level, skip_vui_to_timing};
+pub use syntax::skip_hevc_profile_tier_level;
 pub use units::{AnnexBUnits, split_length_prefixed, start_code};
 
 /// The Annex B reader found nonzero bytes before the first start code.

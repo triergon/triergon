@@ -6,7 +6,7 @@
 //! Each reader takes the payload after the two-byte NAL header and checks
 //! emulation prevention in the bytes it reads.
 
-use crate::nal::{Codec, skip_hevc_profile_tier_level, skip_vui_to_timing};
+use crate::nal::{Codec, skip_hevc_profile_tier_level, syntax::skip_vui_to_timing};
 use triergon_bitstream::{BitError, BitSource};
 use triergon_core::{Error, Result};
 
