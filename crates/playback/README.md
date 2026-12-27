@@ -230,101 +230,99 @@ packet's configuration supplies its allocation budget to the output.
 The immutable seek index reuses keyframe positions after one sequential read and
 needs no Cues.
 
-**MP4.** Indexed packets share immutable track metadata. The track limit must
-be between one and `MAXIMUM_TRACKS`. The index returns `Error::Policy` when the
-movie exceeds its configured track or media-extent count. Seek jobs report
-configured track, index row, replay occurrence and scan row limits as
-`Error::Policy`. A complete sample in a
-shared input window can retain that window as its payload.
-When the movie declares its duration, the range player checks source ranges and
-packet projections before merging the tracks for delivery.
-Regular AVC with a leading empty edit keeps its video start delay in range and
-forward playback. A media edit can start at a later sync sample, and a backward
-seek accounts for the composition lead. A short edit retains enough of the next
-decode interval to complete its displayed pictures. An empty edit does not
-produce a packet.
-QuickTime range playback reads AAC configuration from version 1 and version 2
-sound descriptions with `wave` extensions.
-`Mp4RangeOpen::for_media` projects media tracks for playback and seek alignment.
-Data tracks such as RTP hints and timecode still have their sample extents checked.
-An all-track demux seek retains RTP hint samples, including a final sample with
-a zero decode delta when it belongs to the replay.
-Supply any edit plans in source track order, with `None` for each data track.
-A forward MP4 fragment without `tfdt` starts where its track's indexed samples end,
-so source timestamps continue across fragments; a truncated fragment sample ends
-source delivery with a data refusal after the complete samples.
-Progressive playback of a front-`moov` file continues through later
-`moof`/`mdat` pairs with at most 64 pending fragment slots. Exceeding the configured
-root, media-extent, pending-fragment or sample count returns `Error::Policy`.
-A zero fragment track ID is invalid before track defaults are selected.
-A size-zero terminal `mdat` ends only on a matching `SourceReply::End`. A track whose
-later fragment lies before an earlier one in the file still leaves in decode order:
-a forward-only source holds that media extent, at most 32 KiB, and refuses a
-larger one. An in-band second `moov` is not
-accepted; replace the catalogue explicitly with a freshly opened source.
-Range seeks plan from the sample tables without reading payload; the first
-media request starts at the command's `start_offset()`.
-`PreparedMp4::movie_seek` maps a movie time through a track's edit list. The
-mapped point gives the request of the demux-clock or the source-clock seek, so
-every track starts at the landing that seek plans for it; a time in an empty edit
-or outside the edits maps to no seek.
-When the movie header's duration is unknown or exceeds the presentation clock,
-range playback finds the latest packet end while checking projections. It scans
-in merged order when the seek restarts could reach their count or storage limit.
-`Mp4RangePlayer::duration_us` reports the presentation duration in microseconds.
-Keep a finished range seek in a caller-owned `Option` when applying it.
-An applied seek empties the slot. A yield or refusal leaves the command ready
-for inspection or retry.
-`discard_seek_checkpoints` releases optional restart state and reports whether it
-released any. The player can still plan a seek from the sample tables.
-Fragmented files support an open-ended rate-one media edit. Forward playback
-applies it from the front movie, including tracks first seen in later fragments. A
-leading empty subtitle edit delays the subtitle packet clocks. When video
-seeks before the first sync packet of a secondary fragment track, range
-playback replays that track from its first packet. An AAC track with a
-single initialization edit carries leading trim in the first packet's
-`Mp4Packet::sample_trim`. A recovered short first packet carries its
-leading trim in `Mp4ShortPacket::sample_trim`. The MPEG-4 object
-type identifies AAC. An edited MP3 track has the projected clocks without AAC
-trim. Source sample
-clocks and byte ranges stay literal while the compatibility packet clocks
-reflect the edit.
-For regular front-metadata input with one finite media extent,
-`compat::mov::forward_encoded_edits` accepts checked encoded edit plans
-and delivers projected packets in source byte order. AAC packets include the
-decoder priming and end-of-edit trim needed for PCM playback. The index refuses
-edits that require revisiting media bytes.
-`Mp4RangePlayer::prepare_seek_with_opus_recovery` includes the regular
-Opus track's declared preroll. Decode from the reported first sample and
-present PCM from the video landing through the track's edited end. A refused
-recovery leaves the active playback generation and ordinary seek available.
-A file whose timing runs count more samples than it has plays the samples the
-runs cover, in every view; each track's table reports the unused timing
-occurrences. `Mp4Open::with_timing_policy` can refuse such a file instead.
-`subp` tracks are subtitle tracks.
+**MP4.** Indexed packets share immutable track metadata, and a complete sample
+in a shared input window can retain that window as its payload. `subp` tracks
+are subtitle tracks.
 
-The MOV demux packet view opens with `Mp4Open::new_recovery`. When
-the opener read the metadata before any media
+- *Limits.* The track limit is between one and `MAXIMUM_TRACKS`. Exceeding a
+  configured track, root, media-extent, pending-fragment, sample, index row,
+  replay occurrence or scan row count returns `Error::Policy`.
+- *Timing tables.* A file whose timing runs count more samples than it has
+  plays the samples the runs cover, in every view, and each track's table
+  reports the unused timing occurrences. `Mp4Open::with_timing_policy` can
+  refuse such a file instead.
+- *Fragments.* A forward fragment without `tfdt` starts where its track's
+  indexed samples end, so source timestamps continue across fragments. A
+  truncated fragment sample ends source delivery with a data refusal after the
+  complete samples. A zero fragment track ID is invalid before track defaults
+  are selected.
+- *Progressive playback* of a front-`moov` file continues through later
+  `moof`/`mdat` pairs with at most 64 pending fragment slots. A size-zero
+  terminal `mdat` ends only on a matching `SourceReply::End`. A track whose
+  later fragment lies before an earlier one in the file still leaves in decode
+  order: a forward-only source holds that media extent, at most 32 KiB, and
+  refuses a larger one. An in-band second `moov` is not accepted; replace the
+  catalogue explicitly with a freshly opened source.
+- *Range playback.* `Mp4RangeOpen::for_media` projects media tracks for
+  playback and seek alignment; data tracks such as RTP hints and timecode still
+  have their sample extents checked. Supply any edit plans in source track
+  order, with `None` for each data track. When the movie declares its duration,
+  the range player checks source ranges and packet projections before merging
+  the tracks for delivery. When the duration is unknown or exceeds the
+  presentation clock, it finds the latest packet end while checking
+  projections, scanning in merged order when the seek restarts could reach
+  their count or storage limit. `Mp4RangePlayer::duration_us` reports the
+  presentation duration in microseconds. QuickTime sound descriptions of
+  version 1 and 2 with `wave` extensions supply the AAC configuration.
+- *Range seeks* plan from the sample tables without reading payload; the first
+  media request starts at the command's `start_offset()`. Keep a finished seek
+  in a caller-owned `Option` when applying it: an applied seek empties the
+  slot, and a yield or refusal leaves the command ready for inspection or
+  retry. `discard_seek_checkpoints` releases optional restart state and reports
+  whether it released any; the player can still plan a seek afterwards. An
+  all-track demux seek retains RTP hint samples, including a final sample with
+  a zero decode delta when it belongs to the replay. When video seeks before
+  the first sync packet of a secondary fragment track, that track replays from
+  its first packet. `PreparedMp4::movie_seek` maps a movie time through a
+  track's edit list to the request of a demux-clock or source-clock seek, so
+  every track starts at the landing that seek plans for it; a time in an empty
+  edit or outside the edits maps to no seek.
+  `Mp4RangePlayer::prepare_seek_with_opus_recovery` includes the regular Opus
+  track's declared preroll: decode from the reported first sample and present
+  PCM from the video landing through the track's edited end. A refused recovery
+  leaves the active playback generation and ordinary seek available.
+- *Edits.* Source sample clocks and byte ranges stay literal while the
+  compatibility packet clocks reflect the edit. Regular AVC with a leading
+  empty edit keeps its video start delay in range and forward playback. A media
+  edit can start at a later sync sample, and a backward seek accounts for the
+  composition lead. A short edit retains enough of the next decode interval to
+  complete its displayed pictures. An empty edit produces no packet; a leading
+  empty subtitle edit delays the subtitle packet clocks. Fragmented files
+  support an open-ended rate-one media edit, applied from the front movie in
+  forward playback, including tracks first seen in later fragments.
+- *Trim.* An AAC track (identified by its MPEG-4 object type) with a single
+  initialization edit carries leading trim in the first packet's
+  `Mp4Packet::sample_trim`; a recovered short first packet carries it in
+  `Mp4ShortPacket::sample_trim`. An edited MP3 track has the projected clocks
+  without trim. For regular front-metadata input with one finite media extent,
+  `compat::mov::forward_encoded_edits` accepts checked encoded edit plans and
+  delivers projected packets in source byte order, AAC with the decoder priming
+  and end-of-edit trim that PCM playback needs. The index refuses edits that
+  require revisiting media bytes.
+
+**The MOV demux packet view** opens with `Mp4Open::new_recovery`. When the
+opener read the metadata before any media
 (`MetadataReadScope::FrontMetadataBeforeMdat`, which a nonseekable source with
-a front `moov` gives), it indexes with `compat::mov::index_front`
-and reads with `compat::mov::open_front`; otherwise it indexes with
-`compat::mov::index` and reads with `Engine::mp4`. On a complete source opened
-without recovery `compat::mov::index` first reads the encoded edits of the edited
-audio and video tracks, so their packets, skip samples and demux seeks follow those
-edits as with `compat::mov::index_encoded_range`. If applying the resolved edits
-needs more pool capacity, release memory and poll the same index job again. The
-recovery view ends after a first sample outside the source with
-`MissingSample`, a truncated sample becomes a corrupt
-`ShortPacket` carrying the available prefix, a zero media timescale
-reads in a 1/1 base, and a zero-size read ends demux delivery, with an
-`EmptyPacket` where FFmpeg emits one. On a seekable source the recovery
-opener refuses a zero-size fragment sample in the header, as FFmpeg does.
-`Mp4Open::new` refuses out-of-source, truncated and zero-timescale media and
-reads zero-size samples as declared. When a single track's first chunk lies
-beyond the media read before indexing and a later chunk lies before it, a
-source of unknown length may still hold that chunk in a later `mdat`: the
-view reads on and refuses it as outside the media extent (`Invalid`) at the
-physical end, or as an unsupported layout once the source passes its start.
+a front `moov` gives), index with `compat::mov::index_front` and read with
+`compat::mov::open_front`; otherwise index with `compat::mov::index` and read
+with `Engine::mp4`. On a complete source opened without recovery,
+`compat::mov::index` first reads the encoded edits of the edited audio and
+video tracks, so their packets, skip samples and demux seeks follow those edits
+as with `compat::mov::index_encoded_range`. If applying the resolved edits
+needs more pool capacity, release memory and poll the same index job again.
+
+| Input | `Mp4Open::new` | `Mp4Open::new_recovery` |
+|---|---|---|
+| First sample outside the source | refused | the view ends with `MissingSample` |
+| Truncated sample | refused | a corrupt `ShortPacket` with the available prefix |
+| Zero media timescale | refused | read in a 1/1 base |
+| Zero-size sample | read as declared | ends demux delivery, with an `EmptyPacket` where FFmpeg emits one; on a seekable source a zero-size fragment sample in the header is refused, as FFmpeg does |
+
+When a single track's first chunk lies beyond the media read before indexing
+and a later chunk lies before it, a source of unknown length may still hold
+that chunk in a later `mdat`: the view reads on and refuses it as outside the
+media extent (`Invalid`) at the physical end, or as an unsupported layout once
+the source passes its start.
 
 **MPEG-TS.** `compat::pes::open` selects PIDs of one TS188 program.
 Private stream type `0x06` is audio only after explicit AC-3/E-AC-3 or DVB
