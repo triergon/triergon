@@ -15,7 +15,7 @@ use triergon_core::{Error, InputCursor, Result, Time, WorkBudget};
 use triergon_mpegts::compat::pes::{FeedPacket, PesInput, SpentLists};
 use triergon_mpegts::psi::{PatTable, ProgramMap, stream_type};
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
-use triergon_mpegts::transport::ContinuityOutcome;
+use triergon_mpegts::transport::{ContinuityOutcome, pid};
 use triergon_mpegts::{AssemblyStep, ParseLimits};
 use triergon_playback::compat::pes::{AdmittedCarriage, ProgramTrack};
 use triergon_playback::pes_feed::{FeedEvent, ProgressiveFeed};
@@ -61,6 +61,9 @@ enum Drain {
     Video,
     Audio,
 }
+
+/// The phase names a lane only after the program map bound it.
+const LANE_MISSING: Error = Error::Internal("TS lane missing in its phase");
 
 #[derive(Debug)]
 #[expect(
@@ -283,8 +286,8 @@ impl<S: Source> TsProgressiveReader<S> {
                 turn: Turn::Video, ..
             }
             | Phase::Drain(Drain::Video) => {
-                let lanes = self.lanes.as_mut().ok_or(Error::Closed)?;
-                let video = lanes.video.as_mut().ok_or(Error::Closed)?;
+                let lanes = self.lanes.as_mut().ok_or(LANE_MISSING)?;
+                let video = lanes.video.as_mut().ok_or(LANE_MISSING)?;
                 match video.step(work, cancel)? {
                     AssemblyStep::Output(unit) => {
                         if unit.clock.and_then(|clock| clock.pts90).is_none() {
@@ -310,8 +313,8 @@ impl<S: Source> TsProgressiveReader<S> {
                 turn: Turn::Audio, ..
             }
             | Phase::Drain(Drain::Audio) => {
-                let lanes = self.lanes.as_mut().ok_or(Error::Closed)?;
-                let audio = lanes.audio.as_mut().ok_or(Error::Closed)?;
+                let lanes = self.lanes.as_mut().ok_or(LANE_MISSING)?;
+                let audio = lanes.audio.as_mut().ok_or(LANE_MISSING)?;
                 match audio.poll(work, cancel)? {
                     AssemblyStep::Output(frame) => {
                         let presentation = audio_presentation(
@@ -547,7 +550,7 @@ impl<S: Source> TsProgressiveReader<S> {
     }
 
     fn required_pid(&self, pid: u16) -> bool {
-        pid == 0
+        pid == pid::PAT
             || self.pat.is_some_and(|pat| pat.pmt_pid == pid)
             || self.lanes.as_ref().is_some_and(|lanes| {
                 let tracks = &lanes.tracks;

@@ -646,6 +646,7 @@ impl TsEngine {
     #[inline(never)]
     #[cold]
     fn next_track_update(&mut self, at: usize) -> Option<FeedEvent> {
+        let program = self.program.as_ref()?.id.get();
         let (index, pid, update) = self
             .pes_tracks
             .as_mut_slice()
@@ -657,7 +658,7 @@ impl TsEngine {
         Some(match update {
             TrackUpdate::Configuration(configuration) => FeedEvent::Configuration(configuration),
             TrackUpdate::Refusal(error) => FeedEvent::Refusal {
-                track: ProgramTrack::new(self.program.as_ref()?.id.get(), pid),
+                track: ProgramTrack::new(program, pid),
                 error,
                 source_event_ordinal: self.event_ordinal,
             },
@@ -1151,7 +1152,7 @@ mod projection_tests {
         ));
         assert!(matches!(
             InPlace::<true>::project(&mut slot, TsStep::AwaitEntity),
-            Err(Error::Invalid("unexpected TS entity boundary"))
+            Err(Error::Internal("PES feed entity boundary"))
         ));
         assert!(slot.is_none());
     }

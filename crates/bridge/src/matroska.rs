@@ -34,7 +34,7 @@ use triergon_framing::{
     },
 };
 use triergon_matroska::{
-    Configuration, Event as MkvEvent, LegacyAacProfile, TypedPacket as Packet,
+    Configuration, Event as MkvEvent, LegacyAacProfile, Track, TypedPacket as Packet,
 };
 use triergon_playback::{Delivery, Event, Output};
 pub use video_clock::MatroskaAvcClock;
@@ -50,7 +50,7 @@ use triergon_framing::compat::nal::access::{AccessUnitLimits, AccessUnits, Acces
 /// Refuses raw AAC without an initialization record or usable track parameters.
 pub fn access_units(
     pool: &Budget,
-    track: &triergon_matroska::Track,
+    track: &Track,
     limits: AccessUnitLimits,
 ) -> Result<AccessUnitsSetup> {
     match superseded_aac_lc_track_parameters(track)? {
@@ -182,7 +182,7 @@ impl MatroskaFeedSetup {
             .ok_or(Error::Invalid("Matroska feed track index"))?;
         let codec = descriptor.codec.as_str();
         let parser = match (descriptor.kind, codec) {
-            (1, "V_MPEG4/ISO/AVC") => {
+            (Track::VIDEO, "V_MPEG4/ISO/AVC") => {
                 let (generation, record) = initialization(
                     pool,
                     configuration,
@@ -200,7 +200,7 @@ impl MatroskaFeedSetup {
                     limits.avc_config,
                 )?)
             }
-            (1, "V_MPEGH/ISO/HEVC") => {
+            (Track::VIDEO, "V_MPEGH/ISO/HEVC") => {
                 let (generation, record) = initialization(
                     pool,
                     configuration,
@@ -218,7 +218,7 @@ impl MatroskaFeedSetup {
                     limits.hevc_config,
                 )?)
             }
-            (2, _)
+            (Track::AUDIO, _)
                 if codec == "A_AAC"
                     || descriptor.legacy_aac_profile() == Some(LegacyAacProfile::LowComplexity) =>
             {
@@ -257,10 +257,10 @@ impl MatroskaFeedSetup {
                     }
                 }
             }
-            (2, "A_AC3") => Parser::Dolby(DolbyCodec::Ac3),
-            (2, "A_AC3/BSID9") => Parser::Dolby(DolbyCodec::Ac3Bsid(9)),
-            (2, "A_AC3/BSID10") => Parser::Dolby(DolbyCodec::Ac3Bsid(10)),
-            (2, "A_EAC3") => Parser::Dolby(DolbyCodec::Eac3),
+            (Track::AUDIO, "A_AC3") => Parser::Dolby(DolbyCodec::Ac3),
+            (Track::AUDIO, "A_AC3/BSID9") => Parser::Dolby(DolbyCodec::Ac3Bsid(9)),
+            (Track::AUDIO, "A_AC3/BSID10") => Parser::Dolby(DolbyCodec::Ac3Bsid(10)),
+            (Track::AUDIO, "A_EAC3") => Parser::Dolby(DolbyCodec::Eac3),
             _ => return Err(Error::Unsupported("Matroska feed codec")),
         };
         Ok(Self {
@@ -331,7 +331,9 @@ fn parse(
                 BuildStep::Ready(FeedCodec::Hevc(HevcAnnexBConfig::new(record)?))
             }
             BuildStep::Yield => BuildStep::Yield,
-            BuildStep::Complete => return Err(Error::Invalid("HEVC setup lost its configuration")),
+            BuildStep::Complete => {
+                return Err(Error::Internal("HEVC setup lost its configuration"));
+            }
         }),
         Parser::Dolby(codec) => {
             if cancel.load(Ordering::Relaxed) {
@@ -386,7 +388,7 @@ fn parse(
 
 /// A configuration parser that ended without its record.
 // A completed framing job must already have delivered its configuration.
-const SETUP_LOST: Error = Error::Invalid("AVC/AAC setup lost its configuration");
+const SETUP_LOST: Error = Error::Internal("AVC/AAC setup lost its configuration");
 
 /// The feed of one bound AVC, HEVC, AAC, AC-3 or E-AC-3 track.
 #[derive(Debug)]
