@@ -102,7 +102,7 @@ pub(crate) fn parse_st_rps(
                 s1.push((dpoc, used_by_curr[nneg + j]));
             }
         }
-        if s0.len() + s1.len() > 16 {
+        if s0.len() + s1.len() > max_dec_pic_buffering_minus1 as usize {
             return Err(DecodeError::Invalid("too many RPS entries"));
         }
         out.num_negative = s0.len() as u8;
@@ -112,11 +112,8 @@ pub(crate) fn parse_st_rps(
             out.used[i] = u;
         }
     } else {
-        let nneg = r.ue_max(max_dec_pic_buffering_minus1.max(15), "num_negative_pics")?;
-        let npos = r.ue_max(max_dec_pic_buffering_minus1.max(15), "num_positive_pics")?;
-        if nneg + npos > 16 {
-            return Err(DecodeError::Invalid("too many RPS entries"));
-        }
+        let nneg = r.ue_max(max_dec_pic_buffering_minus1, "num_negative_pics")?;
+        let npos = r.ue_max(max_dec_pic_buffering_minus1 - nneg, "num_positive_pics")?;
         out.num_negative = nneg as u8;
         out.num_positive = npos as u8;
         let mut poc = 0i32;

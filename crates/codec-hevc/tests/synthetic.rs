@@ -232,3 +232,19 @@ fn an_sps_change_within_a_coded_video_sequence_is_refused() {
     decoder.flush();
     while decoder.receive().is_some() {}
 }
+
+/// A sequence whose decoded picture buffer holds two pictures has at most one reference
+/// picture in a short-term set (7.4.8).
+#[test]
+fn a_reference_picture_set_is_bounded_by_the_decoded_picture_buffer() {
+    let mut decoder = Decoder::new();
+    let _ = decoder.send(&access_unit(), None);
+    assert_eq!(
+        decoder.send_nal(&bare_nal(1, &support::p_slice(1, 2)), None),
+        Err(DecodeError::Invalid("num_negative_pics"))
+    );
+    assert_ne!(
+        decoder.send_nal(&bare_nal(1, &support::p_slice(1, 1)), None),
+        Err(DecodeError::Invalid("num_negative_pics"))
+    );
+}
