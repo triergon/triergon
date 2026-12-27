@@ -186,17 +186,10 @@ impl Pages {
         let Some(service) = service else {
             return Self::All;
         };
-        let at = service
-            .checked_mul(5)
-            .filter(|&at| {
-                configuration
-                    .len()
-                    .checked_sub(5)
-                    .is_some_and(|last| at <= last)
-            })
-            .unwrap_or(0);
-        match configuration.get(at..at + 4) {
-            Some(&[c0, c1, a0, a1]) => {
+        // A service past the last record selects the first.
+        let record = configuration.chunks_exact(5).nth(service);
+        match record.or(configuration.get(..4)) {
+            Some(&[c0, c1, a0, a1, ..]) => {
                 let (composition, ancillary) = Service::private_pages([c0, c1, a0, a1]);
                 Self::Service {
                     composition,
