@@ -182,7 +182,7 @@ impl NalPacketConfiguration {
     /// Where the caller says the record came from, and its generation there, as
     /// they were given to the record's parser. `None` for passthrough. It says
     /// nothing about the record's validity.
-    pub fn source_identity(&self) -> Option<(SourceLocation, u64)> {
+    fn source_identity(&self) -> Option<(SourceLocation, u64)> {
         self.record().source_identity()
     }
     /// Element-count lower bound for live descriptor storage.

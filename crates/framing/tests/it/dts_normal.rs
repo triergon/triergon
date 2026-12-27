@@ -261,7 +261,7 @@ fn all448_payload_controls_keep_every_bit_all_tails_and_unused_high_values() {
                         assert_eq!(output.valid_bits(), bits.len());
                         assert_eq!(output.identity(), identity());
                         assert_eq!(
-                            usize::from(output.alignment_zero_bits()),
+                            output.storage_bytes().len() * 8 - output.valid_bits(),
                             (8 - bits.len() % 8) % 8
                         );
                         for (i, expected) in bits.iter().enumerate() {
@@ -487,9 +487,17 @@ fn all27_header_fields_follow_independently_authored_conditional_source_widths()
                 continue;
             }
             assert_eq!(header.value(field), Some(expected[i]));
+            let FieldObservation::Bits {
+                offset,
+                observed_bits,
+                ..
+            } = header.field(field)
+            else {
+                panic!("{field:?} has no bits")
+            };
             assert_eq!(
-                header.field(field).bit_range(),
-                Some(position..position + WIDTHS[i] as u16)
+                (offset, u16::from(observed_bits)),
+                (position, WIDTHS[i] as u16)
             );
             position += WIDTHS[i] as u16;
         }
@@ -560,7 +568,7 @@ fn seven_low14_words_do_not_turn_six_alignment_zeros_into_header_presence() {
         let output = complete(&mut job(&pool, &raw[..14], packing), 1);
         assert_eq!(output.valid_bits(), 98);
         assert_eq!(output.storage_bytes().len(), 13);
-        assert_eq!(output.alignment_zero_bits(), 6);
+        assert_eq!(output.storage_bytes().len() * 8 - output.valid_bits(), 6);
         let h =
             dts::inspect_header_bits(output.storage_bytes().as_ref(), output.valid_bits()).unwrap();
         assert_eq!(h.source_status(), Status::Truncated);

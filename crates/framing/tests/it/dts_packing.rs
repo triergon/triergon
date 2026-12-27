@@ -88,8 +88,11 @@ fn whole(value: &DtsPackedPayload) -> &[u8] {
 /// How many payload bits follow the whole bytes, and their value.
 fn residual(value: &DtsPackedPayload) -> (u8, u8) {
     let count = (value.valid_bits() % 8) as u8;
-    assert_eq!(value.alignment_zero_bits(), (8 - count) % 8);
     let storage = value.storage_bytes().as_ref();
+    assert_eq!(
+        storage.len() * 8 - value.valid_bits(),
+        usize::from((8 - count) % 8)
+    );
     assert_eq!(storage.len(), value.valid_bits().div_ceil(8));
     if count == 0 {
         return (0, 0);

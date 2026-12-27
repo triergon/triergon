@@ -7,7 +7,6 @@ use super::core_frame::{
     NORMAL_SHORT, OPEN_RATE, core_rate, dialog_gain_db, full_bandwidth_channels, is_extension_id,
     is_normal_block_count, is_pcm_resolution, nominal_bitrate,
 };
-use std::ops::Range;
 use triergon_bitstream::bits_at;
 use triergon_core::{Error, Result, Time};
 
@@ -175,20 +174,6 @@ impl FieldObservation {
                 prefix,
                 ..
             } if width == observed_bits => Some(prefix),
-            _ => None,
-        }
-    }
-
-    /// The bits read for the field, as bit offsets from the start of the
-    /// inspected bytes: `offset..offset + observed_bits`. `None` when no bit was
-    /// read.
-    pub fn bit_range(self) -> Option<Range<u16>> {
-        match self {
-            Self::Bits {
-                offset,
-                observed_bits,
-                ..
-            } => Some(offset..offset.checked_add(u16::from(observed_bits))?),
             _ => None,
         }
     }

@@ -56,11 +56,6 @@ impl DtsPackedPayload {
     pub const fn valid_bits(&self) -> usize {
         self.valid_bits
     }
-    /// Number of zero bits after the payload in the last storage byte: 0, 2, 4
-    /// or 6. They are not source bits.
-    pub fn alignment_zero_bits(&self) -> u8 {
-        ((8 - self.valid_bits % 8) % 8) as u8
-    }
     /// Where payload bit `position`, counted from zero in bitstream order, lies in the
     /// source. Fails with `Invalid` when `position` is not below `valid_bits()`.
     pub fn source_bit(&self, position: usize) -> Result<DtsPackedBitLocation> {

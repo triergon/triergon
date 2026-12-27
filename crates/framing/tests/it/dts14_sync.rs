@@ -194,7 +194,10 @@ fn all30_source_cases_preserve_bytes_offsets_boundaries_across_chunk_work_and_eo
                         );
                         assert_eq!(facts.source_payload_bits, frame.storage_bytes().len() * 8);
                         assert_eq!(frame.payload().valid_bits(), facts.source_payload_bits);
-                        assert_eq!(frame.payload().alignment_zero_bits(), 0);
+                        assert_eq!(
+                            frame.payload().storage_bytes().len() * 8,
+                            frame.payload().valid_bits()
+                        );
                         match facts.boundary {
                             DtsFrameBoundary::FollowingNormalSync { offset } => {
                                 assert_eq!(boundaries[i], "sync");

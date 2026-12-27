@@ -100,8 +100,22 @@ fn canonical_cpf_absence_and_coded_zero_are_distinct() {
     let crc = inspect(&authored(true, &[("hcrc", 0)]), 1);
     assert_eq!(crc.header().field(F::Hcrc).value(), Some(0));
     assert_eq!(crc.header().required_header_bits(), Some(120));
-    assert_eq!(crc.header().field(F::Hcrc).bit_range(), Some(88..104));
-    assert_eq!(crc.header().field(F::Version).bit_range(), Some(105..109));
+    assert!(matches!(
+        crc.header().field(F::Hcrc),
+        FieldObservation::Bits {
+            offset: 88,
+            observed_bits: 16,
+            ..
+        }
+    ));
+    assert!(matches!(
+        crc.header().field(F::Version),
+        FieldObservation::Bits {
+            offset: 105,
+            observed_bits: 4,
+            ..
+        }
+    ));
 }
 
 #[test]

@@ -103,7 +103,8 @@ pub(super) const fn core_rate(code: u32) -> Option<u32> {
 pub struct DtsCoreHeader {
     /// `FTYPE`, the frame type: 1 for normal, 0 for termination.
     pub normal: u8,
-    /// `SHORT`: 31 in a normal frame, 0 to 30 in a termination frame.
+    /// `SHORT`: 31 in a normal frame. In a termination frame, 0 to 30: one less than
+    /// the core samples per channel that pad it.
     pub short: u8,
     /// `CPF`: 1 when the header carries `HCRC`, otherwise 0.
     pub cpf: u8,
@@ -188,18 +189,6 @@ pub struct DtsCoreHeader {
     /// PTS/DTS, does not use the higher output rate of an extension, and is not
     /// the presentation duration of a termination frame.
     pub window: Time,
-}
-
-impl DtsCoreHeader {
-    /// Termination padding in core samples per channel. Returns `SHORT + 1`
-    /// when `FTYPE` is 0 and `SHORT` is below 31, otherwise `None`.
-    pub const fn termination_padding_samples(self) -> Option<u8> {
-        if self.normal == 0 && self.short < 31 {
-            Some(self.short + 1)
-        } else {
-            None
-        }
-    }
 }
 
 fn check_sync(input: &[u8]) -> Result<()> {
