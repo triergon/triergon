@@ -738,7 +738,7 @@ fn build_in_link_order(
     let directory = root.join("target/harness/link-order");
     fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
     let path = directory.join(format!("{name}-{}.txt", &hash[..16]));
-    fs::write(&path, &order.text).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::files::write(&path, &order.text)?;
     command.extend(gate_build::ordered_link_arguments(root, Some(&path))?);
     cargo(command)?;
     if super::link_order::symbol_order(binary, &trained.names)?.text != order.text {

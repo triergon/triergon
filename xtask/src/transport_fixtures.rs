@@ -239,7 +239,7 @@ impl Transport {
 
 /// Convert a TS188 fixture with 100 microseconds between packet arrivals.
 pub fn program_m2ts(source: &Path, target: &Path) -> R<()> {
-    let bytes = fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?;
+    let bytes = crate::files::read(source)?;
     if bytes.is_empty() || !bytes.len().is_multiple_of(188) {
         return Err("input is not whole TS188 packets".into());
     }
@@ -247,7 +247,7 @@ pub fn program_m2ts(source: &Path, target: &Path) -> R<()> {
         return Err(format!("packet {index} has no sync byte"));
     }
     let output = wrap_m2ts(&bytes, |index| index.wrapping_mul(2700) & 0x3fff_ffff);
-    fs::write(target, output).map_err(|e| format!("{}: {e}", target.display()))
+    crate::files::write(target, output)
 }
 
 struct Codec {

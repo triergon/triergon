@@ -138,8 +138,7 @@ pub fn finish(
     summary: &str,
     compare: Option<&Path>,
 ) -> Result<i32, String> {
-    fs::write(output, json::to_python(&record, Some(1)) + "\n")
-        .map_err(|e| format!("{}: {e}", output.display()))?;
+    crate::files::write(output, json::to_python(&record, Some(1)) + "\n")?;
     println!("{summary}");
     let Some(compare) = compare else {
         return Ok(0);

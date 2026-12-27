@@ -279,8 +279,7 @@ pub fn manifest(out: &Path, lanes: &[String]) -> Result<(), String> {
         ("schema", Value::str(MANIFEST_SCHEMA)),
         ("vectors", Value::Array(rows)),
     ]);
-    fs::write(out, json::to_python(&document, Some(1)) + "\n")
-        .map_err(|e| format!("{}: {e}", out.display()))?;
+    crate::files::write(out, json::to_python(&document, Some(1)) + "\n")?;
     println!("{count} vectors");
     Ok(())
 }

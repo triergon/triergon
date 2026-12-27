@@ -56,7 +56,7 @@ pub(super) fn run(
     no_early_stop: bool,
     selection: Option<&[String]>,
 ) -> R<i32> {
-    fs::create_dir_all(output).map_err(|e| format!("{}: {e}", output.display()))?;
+    crate::files::make_directory(output)?;
     let output = output
         .canonicalize()
         .map_err(|e| format!("{}: {e}", output.display()))?;
@@ -196,7 +196,7 @@ pub(super) fn run(
 /// development build `cargo xtask` runs; the build's log goes to DIR/logs.
 fn release_xtask(root: &Path, output: &Path) -> R<PathBuf> {
     let logs = output.join("logs");
-    fs::create_dir_all(&logs).map_err(|e| format!("{}: {e}", logs.display()))?;
+    crate::files::make_directory(&logs)?;
     let log = fs::File::create(logs.join("xtask-release.log")).map_err(|e| e.to_string())?;
     let errors = log.try_clone().map_err(|e| e.to_string())?;
     let code = status(
@@ -335,7 +335,7 @@ pub(super) struct Ran {
 /// Runs `command` with its output in `DIR/logs/NAME.log`, noted in the run log.
 fn execute(output: &Path, log: &Path, name: &str, command: &mut Command) -> R<Ran> {
     let logs = output.join("logs");
-    fs::create_dir_all(&logs).map_err(|e| format!("{}: {e}", logs.display()))?;
+    crate::files::make_directory(&logs)?;
     let file = fs::File::create(logs.join(format!("{name}.log"))).map_err(|e| e.to_string())?;
     let errors = file.try_clone().map_err(|e| e.to_string())?;
     append(log, name)?;

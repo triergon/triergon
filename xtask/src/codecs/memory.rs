@@ -12,7 +12,6 @@
 //! least [`PAIRS`] pairs. Every raw observation is written.
 
 use std::ffi::OsString;
-use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
@@ -111,8 +110,7 @@ pub fn verdict(
 }
 
 fn write(path: &Path, value: &Value) -> Result<(), String> {
-    fs::write(path, json::to_python(value, Some(1)) + "\n")
-        .map_err(|e| format!("{}: {e}", path.display()))
+    crate::files::write(path, json::to_python(value, Some(1)) + "\n")
 }
 
 /// How long one observer run of `manifest`'s workloads may take on `target`: its

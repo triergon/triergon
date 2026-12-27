@@ -74,7 +74,7 @@ impl WorkerImage {
 
     fn write(&self, target: &Path) -> Result<(), String> {
         let slot = target.parent().ok_or("worker path has no parent")?;
-        fs::create_dir_all(slot).map_err(|e| format!("{}: {e}", slot.display()))?;
+        crate::files::make_directory(slot)?;
         let pending = slot.join(format!(".worker-{}", std::process::id()));
         let mut file =
             fs::File::create_new(&pending).map_err(|e| format!("{}: {e}", pending.display()))?;

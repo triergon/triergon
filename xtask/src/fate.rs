@@ -134,7 +134,7 @@ pub fn inventory(source: &Path) -> Result<Value, String> {
     let mut cases: BTreeMap<String, Case> = BTreeMap::new();
     let mut definitions = Vec::new();
     for path in files {
-        let data = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let data = crate::files::read(&path)?;
         let relative = format!(
             "tests/fate/{}",
             path.file_name().unwrap_or_default().to_string_lossy()

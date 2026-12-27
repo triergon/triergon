@@ -32,7 +32,7 @@ fn authored() -> [side_data::Cases; 4] {
 
 pub(crate) fn generate(root: &Path) -> Result<String, String> {
     let directory = root.join(DIRECTORY);
-    fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    crate::files::make_directory(&directory)?;
     let mut count = 0;
     for (name, bytes) in authored().into_iter().flatten() {
         let path = directory.join(format!("{name}.mkv"));

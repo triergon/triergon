@@ -161,7 +161,7 @@ pub(crate) fn make(root: &Path, ffmpeg: &Path, stream: &Stream) -> Result<bool, 
     let source = root.join(FATE).join(&stream.source);
     let out = root.join(&stream.path);
     let parent = out.parent().ok_or("a derived stream without a directory")?;
-    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    crate::files::make_directory(parent)?;
     let mut partial = out.clone().into_os_string();
     partial.push(format!(".{}.partial", std::process::id()));
     let partial = PathBuf::from(partial);

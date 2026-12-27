@@ -814,8 +814,7 @@ pub fn campaign(root: &Path, args: &Campaign) -> R<i32> {
             root.join(p)
         }
     };
-    let manifest_bytes =
-        fs::read(&args.manifest).map_err(|e| format!("{}: {e}", args.manifest.display()))?;
+    let manifest_bytes = crate::files::read(&args.manifest)?;
     let manifest_digest = sha256::hex(&manifest_bytes);
     let manifest = strict_json(&manifest_bytes)?;
     if py_int(manifest.get("schema")) != Some(1) {

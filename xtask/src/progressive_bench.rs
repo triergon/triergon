@@ -100,7 +100,7 @@ fn validate(root: &Path, options: &Options) -> Result<(), String> {
             return Err(format!("progressive membership changed at {id}"));
         }
         let path = root.join(FEATURE).join("inputs").join(file);
-        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = crate::files::read(&path)?;
         if case.text("sha256")? != sha256::hex(&bytes)
             || case.get("size") != Some(&Value::int(bytes.len() as u64))
         {
@@ -378,7 +378,7 @@ fn check_artifacts(
                 .ok_or("missing outcome")?;
             let read = |field| -> Result<Vec<u8>, String> {
                 let path = artifact_path(root, proof_path, outcome.text(field)?);
-                let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let bytes = crate::files::read(&path)?;
                 if outcome.text(&format!("{field}_sha256"))? != sha256::hex(&bytes) {
                     return Err(format!(
                         "{}: functional control {field} hash mismatch",
@@ -445,7 +445,7 @@ pub(crate) fn validate_report_controls(
         "attachment status",
     )?;
     let path = artifact_path(root, report_path, attachment.text("path")?);
-    let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = crate::files::read(&path)?;
     if attachment.text("sha256")? != sha256::hex(&bytes) {
         return Err("functional control proof hash mismatch".into());
     }
@@ -526,7 +526,7 @@ fn trace_outcome(
         Ok(Some(finished)) => {
             for (suffix, bytes) in [("stdout", &finished.stdout), ("stderr", &finished.stderr)] {
                 let path = output.with_extension(suffix);
-                fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                crate::files::write(&path, bytes)?;
                 fields.push((suffix, Value::str(path.to_string_lossy())));
             }
             fields.extend([

@@ -1,5 +1,4 @@
 //! Aligned ADTS inputs and explicit buffer-boundary controls.
-use std::fs;
 use std::path::Path;
 
 use crate::{codecs::derived, corpus::Paths, fixtures::Input};
@@ -130,10 +129,7 @@ pub(super) fn authored(paths: &Paths, corpus: &mut StreamCorpus) -> Result<()> {
         "ps-no-sbr-element",
     ] {
         let path = paths.root.join(format!("{PS}/{file}.adts"));
-        control(
-            file,
-            &fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?,
-        )?;
+        control(file, &crate::files::read(&path)?)?;
     }
     Ok(())
 }

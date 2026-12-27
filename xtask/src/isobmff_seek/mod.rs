@@ -446,10 +446,10 @@ pub fn main(root: &Path, args: &[String]) -> R<i32> {
             return Err(USAGE.into());
         }
         let out = root.join(out);
-        fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        crate::files::make_directory(&out)?;
         for (name, bytes) in fixtures::all() {
             let path = out.join(name);
-            fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::files::write(&path, &bytes)?;
             println!("{} {name}", crate::sha256::hex(&bytes));
         }
         return Ok(0);

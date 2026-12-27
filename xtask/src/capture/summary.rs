@@ -181,8 +181,7 @@ pub fn run(run: &Path) -> Result<(), String> {
     println!("{HEADER}");
     println!("|---|---|---|---|---|---|---|---|---|---|");
     for path in results {
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = crate::files::read_text(&path)?;
         let result = python::loads(&text).ok_or_else(|| format!("{}: not JSON", path.display()))?;
         println!("{}", row(&result)?);
     }

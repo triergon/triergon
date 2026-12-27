@@ -140,7 +140,7 @@ pub fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
 /// Replace `path` with `data` through a sibling temporary file.
 pub fn publish(path: &Path, data: &[u8]) -> Result<(), String> {
     let temporary = path.with_extension("partial");
-    fs::write(&temporary, data).map_err(|e| format!("{}: {e}", temporary.display()))?;
+    crate::files::write(&temporary, data)?;
     fs::rename(&temporary, path).map_err(|e| {
         let _ = fs::remove_file(&temporary);
         format!("{}: {e}", path.display())
@@ -237,9 +237,8 @@ fn pinned_in(
 
 fn store_download(cache: Option<&Path>, sha256: &str, data: &[u8]) {
     if let Some(dir) = cache {
-        let stored = fs::create_dir_all(dir)
-            .map_err(|e| format!("{}: {e}", dir.display()))
-            .and_then(|()| publish(&dir.join(sha256), data));
+        let stored =
+            crate::files::make_directory(dir).and_then(|()| publish(&dir.join(sha256), data));
         if let Err(error) = stored {
             eprintln!("download cache not updated: {error}");
         }
@@ -314,7 +313,7 @@ const SPEC_LIMIT: usize = 4 * 1024 * 1024;
 /// with `record`, rewrite the manifest from what is cached instead.
 pub fn specs(root: &Path, record: bool, net: &dyn Transport) -> Result<String, String> {
     let cache = root.join(".research/specs");
-    fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+    crate::files::make_directory(&cache)?;
     let manifest = root.join("specs/sources.json");
     let expected = if record {
         Value::Null
@@ -357,9 +356,9 @@ pub fn specs(root: &Path, record: bool, net: &dyn Transport) -> Result<String, S
             if data.len() > SPEC_LIMIT {
                 return Err("specification size limit".into());
             }
-            fs::write(&path, &data).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::files::write(&path, &data)?;
         }
-        let data = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let data = crate::files::read(&path)?;
         let sha = sha256::hex(&data);
         if !record && pinned(id).as_deref() != Some(sha.as_str()) {
             return Err(format!(
@@ -619,7 +618,7 @@ fn fetch_vector(
         data
     };
     let parent = path.parent().expect("vector inside the cache");
-    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    crate::files::make_directory(parent)?;
     publish(&path, &data)
 }
 

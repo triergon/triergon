@@ -221,7 +221,7 @@ pub fn file_identity(root: &Path, path: &Path) -> Result<(String, String), Strin
             ));
         }
     }
-    let data = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let data = crate::files::read(&path)?;
     let name = relative
         .components()
         .map(|c| c.as_os_str().to_string_lossy().into_owned())

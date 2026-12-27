@@ -949,7 +949,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
     let cases = corpus(&options.root)?;
     let only: Option<Vec<&str>> = options.only.as_deref().map(|o| o.split(',').collect());
     if let Some(parent) = options.out.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        crate::files::make_directory(parent)?;
     }
     let mut out = fs::OpenOptions::new()
         .create(true)
@@ -1027,8 +1027,7 @@ pub fn run(options: &Options) -> Result<i32, String> {
         ("columns", Value::strings(COLUMNS)),
         ("cases", Value::Array(proposals)),
     ]);
-    fs::write(&record, differences_text(&document))
-        .map_err(|e| format!("{}: {e}", record.display()))?;
+    crate::files::write(&record, differences_text(&document))?;
     counts.sort_unstable();
     for (status, n) in &counts {
         println!("COUNT {status} {n}");

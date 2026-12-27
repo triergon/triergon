@@ -105,7 +105,7 @@ fn generated(
     source: &Path,
     output: &Path,
 ) -> Result<(), Stop> {
-    let bytes = fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?;
+    let bytes = crate::files::read(source)?;
     let result = if let Some(samples) = vector.get("preskip").and_then(python::int) {
         let mut result = bytes;
         opus_preskip(
@@ -116,7 +116,7 @@ fn generated(
     } else if vector.get("tail_source").is_some() {
         let tail = pinned_source(tools.root, vector, "tail_source", "tail_source_sha256")?;
         let mut result = bytes;
-        result.extend(fs::read(&tail).map_err(|e| format!("{}: {e}", tail.display()))?);
+        result.extend(crate::files::read(&tail)?);
         result
     } else if let Some(packing) = vector.get("packing").and_then(Value::as_str) {
         crate::framing_views::dts::pack_frames(&bytes, packing)
@@ -168,7 +168,7 @@ fn generated(
         }
         return Ok(());
     };
-    fs::write(output, result).map_err(|e| format!("{}: {e}", output.display()))?;
+    crate::files::write(output, result)?;
     Ok(())
 }
 

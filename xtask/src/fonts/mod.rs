@@ -123,7 +123,7 @@ fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, Strin
         return Err("jobs must be 1..8".into());
     }
     let cache = root.join(CACHE);
-    fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+    crate::files::make_directory(&cache)?;
     let archive_path = cache.join(format!("freetype-{VERSION}.tar.xz"));
     if !archive_path.exists() {
         let name = format!("freetype-{VERSION}.tar.xz");
@@ -175,7 +175,7 @@ fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, Strin
             .env("PKG_CONFIG_LIBDIR", prefix.join("lib/pkgconfig")),
     )?;
     let library = prefix.join("lib/libfreetype.a");
-    let library = fs::read(&library).map_err(|e| format!("{}: {e}", library.display()))?;
+    let library = crate::files::read(&library)?;
     let manifest = Value::object([
         ("schema", Value::int(1)),
         ("release", Value::str(VERSION)),
@@ -254,8 +254,8 @@ pub(crate) fn corpus(root: &Path) -> Result<Vec<(Value, Vec<CorpusFile>)>, Strin
 fn fetch_corpus(root: &Path, net: &dyn Transport) -> Result<usize, String> {
     let downloads = root.join(FONTS).join("downloads");
     let files = root.join(FONTS).join("files");
-    fs::create_dir_all(&downloads).map_err(|e| format!("{}: {e}", downloads.display()))?;
-    fs::create_dir_all(&files).map_err(|e| format!("{}: {e}", files.display()))?;
+    crate::files::make_directory(&downloads)?;
+    crate::files::make_directory(&files)?;
     let mut verified = 0;
     for (source, list) in corpus(root)? {
         if source.get("generator").and_then(Value::as_str) == Some("authored-fonts") {

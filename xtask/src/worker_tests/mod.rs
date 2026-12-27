@@ -151,7 +151,7 @@ fn refuse_invalid_sup_after_large_canvas(cx: &mut Context<'_>) -> Outcome {
                   00PG\x00\x00\x00\x00\x00\x00\x00\x00\x80\x00\x00";
     let directory = crate::process::TempDir::new(None)?;
     let path = directory.0.join("invalid-sync.sup");
-    std::fs::write(&path, input).map_err(|e| format!("{}: {e}", path.display()))?;
+    crate::files::write(&path, input)?;
     let candidate = cx
         .root
         .join(crate::harness::gate_build::release_dir()?)
@@ -461,7 +461,7 @@ impl Scratch {
     /// `name` in this directory, holding `data`.
     pub fn file(&self, name: &str, data: &[u8]) -> Result<PathBuf, String> {
         let path = self.0.join(name);
-        std::fs::write(&path, data).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::files::write(&path, data)?;
         Ok(path)
     }
 

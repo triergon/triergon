@@ -240,13 +240,13 @@ fn ffmpeg(out: &Path, inputs: &[&str], seconds: &str, options: &[&str], file: &s
 }
 
 fn write(path: &Path, bytes: impl AsRef<[u8]>) -> R<()> {
-    fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+    crate::files::write(path, bytes)
 }
 
 /// Makes the training corpus in `out` and prints each kept file's name and SHA-256 as
 /// the manifest lists them.
 pub fn corpus(out: &Path) -> R<()> {
-    fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    crate::files::make_directory(out)?;
     write(&out.join(CUES.0), CUES.1)?;
     let mut made = Vec::new();
     for recipe in RECIPES {
@@ -341,7 +341,7 @@ fn be32(value: usize) -> R<[u8; 4]> {
 /// A packet-framing script (`SMBSF001`) of the first `count` packets of the first
 /// video stream of `source`, then a drain.
 fn framing_script(source: &Path, count: usize) -> R<Vec<u8>> {
-    let data = fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?;
+    let data = crate::files::read(source)?;
     let probe = crate::process::check_json(
         Path::new("ffprobe"),
         &[

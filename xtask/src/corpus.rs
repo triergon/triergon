@@ -39,7 +39,7 @@ impl Paths {
 
     pub(crate) fn fixtures(&self, dir: &str) -> Result<PathBuf, String> {
         let path = self.out.join(".research").join(dir);
-        fs::create_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::files::make_directory(&path)?;
         Ok(path)
     }
 
@@ -125,7 +125,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     let seed = paths
         .root
         .join("crates/isobmff/tests/fixtures/encoded-edit/original.mp4");
-    let control = fs::read(&seed).map_err(|e| format!("{}: {e}", seed.display()))?;
+    let control = crate::files::read(&seed)?;
     if sha256::hex(&control) != "7f2f92cb0e7a97920828fc9f79daeec2471a58d990572305d7aa08c30fb512fd" {
         return Err("MP4 range seed changed".into());
     }
@@ -140,7 +140,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
         .root
         .join("crates/playback/tests/fixtures/mp4")
         .join(FRAGMENTED);
-    let fragmented = fs::read(&seed).map_err(|e| format!("{}: {e}", seed.display()))?;
+    let fragmented = crate::files::read(&seed)?;
     if sha256::hex(&fragmented)
         != "a258b6b9f59997eff8fb806503d1ca42c70f9be2d3cb81aa60c80fc319be5fe7"
     {
@@ -249,7 +249,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
         .root
         .join("crates/isobmff/tests/fixtures/range-encoded-edits")
         .join(opus_file);
-    let opus = fs::read(&seed).map_err(|e| format!("{}: {e}", seed.display()))?;
+    let opus = crate::files::read(&seed)?;
     if sha256::hex(&opus) != "109d8d19991c550fc5381c26c8a7fe9f1f006fa400a80d84ea31675cc0e0c18a" {
         return Err("MP4 Opus seed changed".into());
     }
@@ -394,8 +394,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
         .root
         .join("crates/playback/tests/fixtures/mp4")
         .join(surround_file);
-    let surround =
-        fs::read(&surround_seed).map_err(|e| format!("{}: {e}", surround_seed.display()))?;
+    let surround = crate::files::read(&surround_seed)?;
     if sha256::hex(&surround) != "5f94b5c969cd70d5b98facc5e32cc587036591a39de4291b035edeb9a11762b5"
     {
         return Err("QuickTime surround AAC range seed changed".into());
@@ -434,8 +433,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     ]);
     let reordered_file = "avc-aac-quicktime-reordered.mov";
     let reordered_seed = surround_seed.with_file_name(reordered_file);
-    let reordered =
-        fs::read(&reordered_seed).map_err(|e| format!("{}: {e}", reordered_seed.display()))?;
+    let reordered = crate::files::read(&reordered_seed)?;
     if sha256::hex(&reordered) != "946ac59417d07672df8b151a4c24093d1cc241453c8a9835cafe5fdb1aa3ed0b"
     {
         return Err("Reordered QuickTime AAC range seed changed".into());
@@ -459,8 +457,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     ]);
     let fragmented_file = "avc-aac-quicktime-fragmented.mov";
     let fragmented_seed = surround_seed.with_file_name(fragmented_file);
-    let fragmented =
-        fs::read(&fragmented_seed).map_err(|e| format!("{}: {e}", fragmented_seed.display()))?;
+    let fragmented = crate::files::read(&fragmented_seed)?;
     if sha256::hex(&fragmented)
         != "be592508645005099c312154a45504c5bb5be002d9616cc94af399394e493b83"
     {
@@ -485,8 +482,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     ]);
     let eight_channel_file = "avc-aac-quicktime-7-1.mov";
     let eight_channel_seed = surround_seed.with_file_name(eight_channel_file);
-    let eight_channel = fs::read(&eight_channel_seed)
-        .map_err(|e| format!("{}: {e}", eight_channel_seed.display()))?;
+    let eight_channel = crate::files::read(&eight_channel_seed)?;
     if sha256::hex(&eight_channel)
         != "005afe6563563ff5af1eee044f68759a188fe75079cf9e74745d43d5b2231c3c"
     {
@@ -514,7 +510,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
         .root
         .join("crates/playback/tests/fixtures/mp4")
         .join(hinted_file);
-    let hinted = fs::read(&hinted_seed).map_err(|e| format!("{}: {e}", hinted_seed.display()))?;
+    let hinted = crate::files::read(&hinted_seed)?;
     if sha256::hex(&hinted) != "93188e58d7231bd9d90d97af6db4a0813cbaf2645cc577ca27b5ed94f7975273" {
         return Err("RTP hint MP4 range seed changed".into());
     }
@@ -540,8 +536,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
         .root
         .join("crates/playback/tests/fixtures/mp4")
         .join(program_file);
-    let program =
-        fs::read(&program_seed).map_err(|error| format!("{}: {error}", program_seed.display()))?;
+    let program = crate::files::read(&program_seed)?;
     if sha256::hex(&program) != "94d4bb82ba6895b4b1de5408ea028b0643eaf838a211724343ab6d09ff9c7cd9" {
         return Err("AAC program range seed changed".into());
     }
@@ -589,7 +584,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
             .root
             .join("crates/playback/tests/fixtures/mp4")
             .join(&file);
-        let bytes = fs::read(&source).map_err(|error| format!("{}: {error}", source.display()))?;
+        let bytes = crate::files::read(&source)?;
         if sha256::hex(&bytes) != hash {
             return Err(format!("Fragmented subtitle range seed changed: {file}"));
         }
@@ -901,7 +896,7 @@ fn mp4_range_fate_cases(root: &Path) -> Result<Vec<Value>, String> {
 fn mp4_range_entries(paths: &Paths, output: &Path) -> Result<Vec<Value>, String> {
     let seed = |name: &str, expected: &str| {
         let file = paths.root.join("crates/playback/tests/fixtures").join(name);
-        let bytes = fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+        let bytes = crate::files::read(&file)?;
         if sha256::hex(&bytes) != expected {
             return Err(format!("MP4 range seed changed: {name}"));
         }
@@ -1150,7 +1145,7 @@ fn base(paths: &Paths) -> Result<String, String> {
         }
         let path = output.join(name);
         if path.exists() {
-            let cached = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let cached = crate::files::read(&path)?;
             if sha256::hex(&cached) != sha {
                 return Err(format!("cached fixture changed: {name}"));
             }

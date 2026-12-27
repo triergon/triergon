@@ -353,8 +353,7 @@ impl Pins {
             ("note", Value::str(NOTE)),
             ("pins", pins),
         ]);
-        std::fs::write(&self.path, json::to_python(&document, Some(1)) + "\n")
-            .map_err(|e| format!("{}: {e}", self.path.display()))
+        crate::files::write(&self.path, json::to_python(&document, Some(1)) + "\n")
     }
 }
 

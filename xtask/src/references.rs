@@ -320,7 +320,7 @@ impl Build {
         if staged.exists() {
             fs::remove_dir_all(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
         }
-        fs::create_dir_all(&staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+        crate::files::make_directory(&staged)?;
         let mut unzstd = Command::new("zstd")
             .args(["-dcq"])
             .arg(pack)
@@ -379,7 +379,7 @@ impl Build {
             return Ok(pack);
         }
         let parent = pack.parent().expect("under the cache");
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        crate::files::make_directory(parent)?;
         let partial = pack.with_extension("part");
         let out = File::create(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
         let mut tar = Command::new("tar")
@@ -533,7 +533,7 @@ pub fn main(root: &Path, args: &[String]) -> R<()> {
                     continue;
                 }
                 let parent = pack.parent().expect("under the cache");
-                fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+                crate::files::make_directory(parent)?;
                 let partial = pack.with_extension("part");
                 let from = format!("{archive}/{}", build.archive_key(&key));
                 if aws(&[

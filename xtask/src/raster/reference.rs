@@ -122,7 +122,7 @@ fn configured(
 /// definitions, without warnings and include paths, which the worker build sets.
 fn library_cflags(source: &Path) -> Result<Vec<String>, String> {
     let makefile = source.join("Makefile");
-    let text = fs::read_to_string(&makefile).map_err(|e| format!("{}: {e}", makefile.display()))?;
+    let text = crate::files::read_text(&makefile)?;
     let mut flags = Vec::new();
     for variable in ["CFLAGS = ", "AM_CFLAGS = ", "DEFS = "] {
         let line = text
@@ -146,7 +146,7 @@ pub fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, S
     let cache = root.join(CACHE);
     let prefix = cache.join("install");
     let pkgconfig = prefix.join("lib/pkgconfig");
-    fs::create_dir_all(&pkgconfig).map_err(|e| format!("{}: {e}", pkgconfig.display()))?;
+    crate::files::make_directory(&pkgconfig)?;
     // Static linking resolves libass's requirements from this one directory.
     let mut dependencies = Vec::new();
     for (profile, command, files) in DEPENDENCIES {
@@ -190,7 +190,7 @@ pub fn prepare(root: &Path, jobs: u32, net: &dyn Transport) -> Result<PathBuf, S
     .map_err(|e| e.to_string())?;
 
     let library = prefix.join("lib/libass.a");
-    let library = fs::read(&library).map_err(|e| format!("{}: {e}", library.display()))?;
+    let library = crate::files::read(&library)?;
     let manifest = Value::object([
         ("schema", Value::int(1)),
         (

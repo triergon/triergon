@@ -313,7 +313,7 @@ fn restore_outputs(root: &Path, set: &str, path: &str, output: &Path) -> R<()> {
     let staging = PathBuf::from(staging);
     let _ = fs::remove_dir_all(&staging);
     let restored = crate::evidence::restore(root, set, &directory, &staging).and_then(|_| {
-        fs::create_dir_all(output).map_err(|e| format!("{}: {e}", output.display()))?;
+        crate::files::make_directory(output)?;
         for entry in fs::read_dir(&staging).map_err(|e| format!("{}: {e}", staging.display()))? {
             let entry = entry.map_err(|e| e.to_string())?;
             let to = output.join(entry.file_name());
@@ -345,7 +345,7 @@ pub fn record(output: &Path, key: &Key, status: i32, reused: Option<Value>) -> R
         ("reused", reused.unwrap_or(Value::Null)),
         ("components", key.components.clone()),
     ]);
-    fs::create_dir_all(output).map_err(|e| format!("{}: {e}", output.display()))?;
+    crate::files::make_directory(output)?;
     json::write(&output.join(RESULT), &result)
 }
 

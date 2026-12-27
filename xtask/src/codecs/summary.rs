@@ -799,8 +799,7 @@ fn summarize_with(
         ("failures", Value::Array(failures.clone())),
         ("rows", Value::Array(listed)),
     ]);
-    fs::write(out, json::to_python(&summary, Some(1)) + "\n")
-        .map_err(|e| format!("{}: {e}", out.display()))?;
+    crate::files::write(out, json::to_python(&summary, Some(1)) + "\n")?;
     for (lane, c) in &per_lane {
         println!("{lane} {}", python::repr(&counts(c)));
     }

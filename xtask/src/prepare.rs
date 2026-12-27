@@ -329,7 +329,7 @@ pub fn prepare(
         return Err("jobs must be 1..8".into());
     }
     let cache = root.join(profile.cache());
-    fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+    crate::files::make_directory(&cache)?;
     let (source, archive_sha) = match profile.source() {
         Source::Revision => revision_source(root, &cache, profile, net)?,
         Source::Release => release_source(root, &cache, net)?,
@@ -372,8 +372,7 @@ pub fn prepare(
             run(build("make").arg("distclean"))?;
         }
         run(build(&argv[0]).args(&argv[1..]))?;
-        fs::write(&record, json::to_python(&configuration, None))
-            .map_err(|e| format!("{}: {e}", record.display()))?;
+        crate::files::write(&record, json::to_python(&configuration, None))?;
     }
     run(build("make").arg(format!("-j{jobs}")))?;
     run(build("make").arg("install"))?;
@@ -430,7 +429,7 @@ pub fn prepare(
             .collect();
         entries.sort();
         for path in entries {
-            let data = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let data = crate::files::read(&path)?;
             let key = path
                 .strip_prefix(&cache)
                 .expect("library under the cache")
@@ -575,7 +574,7 @@ fn release_source(
             "triergon-reference-builder",
         )?;
         let parent = archive_path.parent().expect("archive has a parent");
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        crate::files::make_directory(parent)?;
         fetch::publish(&archive_path, &data)?;
     }
     let archive = fetch::read_bounded(&archive_path, ARCHIVE_LIMIT)?;
@@ -636,7 +635,7 @@ pub fn unpack_release(
     release: &PinnedRelease<'_>,
     net: &dyn Transport,
 ) -> Result<PathBuf, String> {
-    fs::create_dir_all(cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+    crate::files::make_directory(cache)?;
     let archive_path = cache.join(release.file);
     if !archive_path.exists() {
         let data = fetch::pinned(
@@ -737,7 +736,7 @@ fn release_manifest(
             .collect();
         paths.sort();
         for path in paths {
-            let data = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let data = crate::files::read(&path)?;
             let key = path
                 .strip_prefix(cache)
                 .expect("installed under the cache")

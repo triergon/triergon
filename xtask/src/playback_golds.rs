@@ -90,7 +90,7 @@ pub fn main(root: &Path, args: &[String]) -> R<String> {
     for (path, data) in &outputs {
         let path = root.join(path);
         fs::create_dir_all(path.parent().expect("file has a parent")).map_err(|e| e.to_string())?;
-        fs::write(&path, data).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::files::write(&path, data)?;
     }
     Ok(format!("wrote {GOLDS} and {MANIFEST} from {SET}"))
 }

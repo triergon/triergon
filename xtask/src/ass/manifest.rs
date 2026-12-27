@@ -242,7 +242,7 @@ fn fixtures(root: &Path, directory: &str) -> R<Vec<(String, Vec<u8>)>> {
             .and_then(|n| n.to_str())
             .ok_or_else(|| format!("{}: not a UTF-8 name", path.display()))?
             .to_owned();
-        let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let data = crate::files::read(&path)?;
         files.push((name, data));
     }
     files.sort();
@@ -349,7 +349,7 @@ fn settings_rows(root: &Path) -> R<Vec<Value>> {
     let mut rows = Vec::new();
     for name in SETTINGS_FIXTURES {
         let path = root.join(RENDER_FIXTURES).join(name);
-        let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let data = crate::files::read(&path)?;
         for (variant, overrides) in RENDER_SETTINGS {
             rows.push(render_row(
                 name,
@@ -370,7 +370,7 @@ fn settings_rows(root: &Path) -> R<Vec<Value>> {
         }
     }
     let path = root.join(RENDER_FIXTURES).join(PLAY_EXAMPLE);
-    let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let data = crate::files::read(&path)?;
     rows.push(render_row(
         PLAY_EXAMPLE,
         &data,

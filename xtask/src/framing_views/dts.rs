@@ -362,7 +362,7 @@ fn fetched(root: &Path, corpus: &mut Corpus) -> Result<()> {
                 path.display()
             ));
         }
-        let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let bytes = crate::files::read(&path)?;
         if sha256::hex(&bytes) != recipe.sha256 {
             return Err(format!("{} does not match its pin", path.display()));
         }

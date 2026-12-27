@@ -123,8 +123,7 @@ impl MeasurementInputs {
     }
 
     fn create_output(&self) -> Result<(), String> {
-        std::fs::create_dir_all(&self.out)
-            .map_err(|error| format!("{}: {error}", self.out.display()))
+        crate::files::make_directory(&self.out)
     }
 
     fn build_admission(&self) -> (Vec<&Path>, Vec<String>) {

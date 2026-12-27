@@ -2459,8 +2459,7 @@ pub fn run(options: &Options) -> Result<(), String> {
         ("columns", Value::strings(COLUMNS)),
         ("cases", Value::Array(proposals)),
     ]);
-    fs::write(&record, differences_text(&document))
-        .map_err(|e| format!("{}: {e}", record.display()))?;
+    crate::files::write(&record, differences_text(&document))?;
     counts.sort();
     for (key, n) in &counts {
         println!("COUNT {key} {n}");

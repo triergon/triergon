@@ -191,7 +191,7 @@ fn reference_diagnostics(stderr: &str) -> String {
 }
 
 fn document(path: &Path) -> R<(Value, String)> {
-    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = crate::files::read(path)?;
     let value = json::parse_observations(
         std::str::from_utf8(&bytes).map_err(|e| format!("{}: {e}", path.display()))?,
     )

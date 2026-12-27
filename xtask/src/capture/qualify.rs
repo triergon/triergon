@@ -485,7 +485,7 @@ fn correctness_and_timing(
 ) -> Result<MeasuredCase, String> {
     let id = python::str(case.get("id").unwrap_or(&Value::Null));
     let directory = a.out.join(&id);
-    fs::create_dir_all(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+    crate::files::make_directory(&directory)?;
     let path = input(root, a, case)?;
     let path_text = python::path(&path);
     let mut record = vec![
@@ -660,7 +660,7 @@ fn finish_case(
     }
     record.push(("verdict".into(), Value::Object(verdict.clone())));
     let directory = a.out.join(&id);
-    fs::create_dir_all(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+    crate::files::make_directory(&directory)?;
     write(
         &directory.join("result.json"),
         json::to_python(&Value::Object(record), Some(1)).as_bytes(),
@@ -955,7 +955,7 @@ fn finish_requirements(failing: &[String], still_open: Result<(), String>) -> Re
 /// at `--stage memory`, read what its timing run recorded of them.
 fn prepare(root: &Path, a: &Options) -> Result<Prepared, String> {
     for dir in [&a.out, &a.inputs] {
-        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        crate::files::make_directory(dir)?;
     }
     let manifest = json::read(&a.cases)?;
     let contract = json::read(&root.join("harness/capture/contract.json"))?;

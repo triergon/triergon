@@ -85,8 +85,7 @@ impl Subtitles {
             return Ok(None);
         };
         let fixture = root.join(spec.text("path")?);
-        let source =
-            std::fs::read(&fixture).map_err(|error| format!("{}: {error}", fixture.display()))?;
+        let source = crate::files::read(&fixture)?;
         let hash = sha256::hex(&source);
         if spec.get("sha256").and_then(Value::as_str) != Some(hash.as_str()) {
             return Err(format!(
@@ -123,7 +122,7 @@ impl Subtitles {
             .flatten()
             .copied()
             .collect();
-        std::fs::write(&script, data).map_err(|error| format!("{}: {error}", script.display()))?;
+        crate::files::write(&script, data)?;
         Ok(Some(Self { script, times }))
     }
 

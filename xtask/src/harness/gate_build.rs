@@ -17,7 +17,7 @@ use crate::{sha256, toml};
 /// The compiler release `rust-toolchain.toml` pins.
 pub fn pinned_release(root: &Path) -> Result<String, String> {
     let path = root.join("rust-toolchain.toml");
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = crate::files::read_text(&path)?;
     let parsed = toml::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     parsed
         .get("toolchain")

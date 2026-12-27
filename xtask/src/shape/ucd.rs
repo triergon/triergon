@@ -295,7 +295,7 @@ impl Loaded {
                     return Err(format!("{url}: hash mismatch"));
                 }
                 let parent = path.parent().ok_or("cache path without a parent")?;
-                fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+                crate::files::make_directory(parent)?;
                 fetch::publish(&path, &data)?;
                 data
             };

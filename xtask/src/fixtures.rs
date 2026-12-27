@@ -89,8 +89,7 @@ impl Writer {
 
 pub(crate) fn stage(root: &Path) -> Result<crate::process::TempDir, String> {
     let directory = root.join(".research");
-    std::fs::create_dir_all(&directory)
-        .map_err(|error| format!("{}: {error}", directory.display()))?;
+    crate::files::make_directory(&directory)?;
     crate::process::TempDir::new(Some(&directory))
 }
 
@@ -113,8 +112,7 @@ pub(crate) fn publish_pinned(source: &Path, output: &Path, pin: &str) -> Result<
     }
     if source != output {
         let parent = output.parent().ok_or("fixture without a directory")?;
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("{}: {error}", parent.display()))?;
+        crate::files::make_directory(parent)?;
         crate::fetch::publish(output, &bytes)?;
     }
     Ok(())

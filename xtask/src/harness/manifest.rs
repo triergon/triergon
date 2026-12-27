@@ -10,7 +10,6 @@
 //! deterministic.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::json::{self, Value};
@@ -19,7 +18,7 @@ use crate::sha256;
 /// The manifest at `path` and the SHA-256 of its bytes.
 pub fn read(root: &Path, path: &Path) -> Result<(Value, String), String> {
     if path.exists() {
-        let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = crate::files::read(path)?;
         let text = std::str::from_utf8(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         let value = json::parse(text).map_err(|e| format!("{}: {e}", path.display()))?;
         return Ok((value, sha256::hex(&bytes)));

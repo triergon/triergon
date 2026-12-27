@@ -467,8 +467,7 @@ pub fn train(root: &Path, directory: Option<&Path>, only: Option<&str>) -> R<()>
             fs::remove_dir_all(&directory_logs)
                 .map_err(|e| format!("{}: {e}", directory_logs.display()))?;
         }
-        fs::create_dir_all(&directory_logs)
-            .map_err(|e| format!("{}: {e}", directory_logs.display()))?;
+        crate::files::make_directory(&directory_logs)?;
         let mut runs = Vec::new();
         for operation in training.operations_of(worker.name, target) {
             let log = directory_logs.join(format!("{}.log", runs.len()));
@@ -493,14 +492,14 @@ pub fn train(root: &Path, directory: Option<&Path>, only: Option<&str>) -> R<()>
         let names = link_order::first_use(&binary, &runs)?;
         let path = link_order::trained_path(root, target, worker.name);
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            crate::files::make_directory(parent)?;
         }
         let mut text = header(worker.name, target, &training.digest(worker.name, target));
         for name in &names {
             text.push_str(name);
             text.push('\n');
         }
-        fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::files::write(&path, text)?;
         println!(
             "{}: {} functions from {} operations",
             path.strip_prefix(root).unwrap_or(&path).display(),
@@ -540,7 +539,7 @@ pub fn check(root: &Path) -> R<()> {
     }
     let host = gate_build::worker_target()?;
     let directory = root.join("target/link-order-check");
-    fs::create_dir_all(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+    crate::files::make_directory(&directory)?;
     for worker in workers() {
         if !trained.iter().any(|(name, ..)| *name == worker.name) {
             continue;
@@ -564,7 +563,7 @@ pub fn check(root: &Path) -> R<()> {
             }
             let hash = sha256::hex(ordering.text.as_bytes());
             let path = directory.join(format!("{}-{}.txt", worker.name, &hash[..16]));
-            fs::write(&path, &ordering.text).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::files::write(&path, &ordering.text)?;
             link(root, worker, Some(&path))?;
             if link_order::symbol_order(&binary, &order.names)?.text != ordering.text {
                 return Err(format!(

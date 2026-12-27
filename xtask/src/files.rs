@@ -5,13 +5,27 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The bytes of the file at `path`.
-pub fn read(path: &Path) -> Result<Vec<u8>, String> {
+pub fn read(path: impl AsRef<Path>) -> Result<Vec<u8>, String> {
+    let path = path.as_ref();
     fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The UTF-8 text of the file at `path`.
+pub fn read_text(path: impl AsRef<Path>) -> Result<String, String> {
+    let path = path.as_ref();
+    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Writes `data` to `path`, replacing the file.
-pub fn write(path: &Path, data: &[u8]) -> Result<(), String> {
+pub fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> Result<(), String> {
+    let path = path.as_ref();
     fs::write(path, data).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Makes the directory `path` and every missing parent.
+pub fn make_directory(path: impl AsRef<Path>) -> Result<(), String> {
+    let path = path.as_ref();
+    fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// An exclusive lock that releases the OS lock even after another process has

@@ -927,7 +927,7 @@ pub(crate) fn create_output(path: &Path) -> Result<(), String> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
-        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+        crate::files::make_directory(parent)?;
     }
     fs::create_dir(path)
         .map_err(|error| format!("{}: {error}; use a new output directory", path.display()))
