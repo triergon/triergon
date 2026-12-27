@@ -49,15 +49,22 @@ enum Operation {
 }
 
 impl Operation {
-    fn parse(name: &str, count: usize) -> Option<Self> {
-        Some(match (name, count) {
-            ("convert", 8) => Self::Convert,
-            ("recon", 9) => Self::Recon,
-            ("pipeline", 9) => Self::Pipeline,
-            ("bench", 9) => Self::Bench,
-            ("memory", 8) => Self::Memory,
+    /// The operation `name` and the number of arguments before its options, when
+    /// `count` arguments hold them. `convert` takes no options.
+    fn parse(name: &str, count: usize) -> Option<(Self, usize)> {
+        let (operation, positional) = match name {
+            "convert" => (Self::Convert, 8),
+            "recon" => (Self::Recon, 9),
+            "pipeline" => (Self::Pipeline, 9),
+            "bench" => (Self::Bench, 9),
+            "memory" => (Self::Memory, 8),
             _ => return None,
-        })
+        };
+        let fits = match operation {
+            Self::Convert => count == positional,
+            _ => count >= positional,
+        };
+        fits.then_some((operation, positional))
     }
 }
 
@@ -94,14 +101,11 @@ fn configure(cfg: &mut SessionConfig, options: &[String]) -> Result<(), &'static
 #[cfg_attr(test, allow(dead_code))]
 fn worker_main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().collect();
-    let positional = match args.get(1).map(String::as_str) {
-        Some("bench" | "pipeline" | "recon") => 9,
-        Some("memory") => 8,
-        _ => args.len(),
-    };
-    let operation = args
+    let parsed = args
         .get(1)
-        .and_then(|name| Operation::parse(name, args.len().min(positional)));
+        .and_then(|name| Operation::parse(name, args.len()));
+    let positional = parsed.as_ref().map_or(args.len(), |&(_, count)| count);
+    let operation = parsed.map(|(operation, _)| operation);
     if operation == Some(Operation::Bench) {
         // The timing command line, input and iterations first, in the order of
         // the other modes: <w> <h> <flip> <frames> <bitrate> <in.rgba> <iterations>.
