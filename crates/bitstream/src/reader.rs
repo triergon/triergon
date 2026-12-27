@@ -236,7 +236,8 @@ impl<'a, W: Window> Reader<'a, W> {
         ((1u64 << zeros) - 1 + ((high << low_bits) | low)).min(u64::from(u32::MAX)) as u32
     }
 
-    /// se(v), over the code numbers of [`Reader::ue`].
+    /// se(v), over the code numbers of [`Reader::ue`]; its saturated `u32::MAX`
+    /// reads as `i32::MIN`.
     #[inline(always)]
     pub fn se(&mut self) -> i32 {
         let code = i64::from(self.ue());
@@ -268,7 +269,8 @@ impl<'a, W: Window> Reader<'a, W> {
         self.position < last * 8 + (7 - bytes[last].trailing_zeros() as usize)
     }
 
-    /// Passes over `count` bits.
+    /// Passes over `count` bits. The caller bounds `count`: the position must not
+    /// overflow `usize`.
     #[inline(always)]
     pub fn skip(&mut self, count: usize) {
         self.position += count;

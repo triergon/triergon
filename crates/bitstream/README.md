@@ -7,8 +7,8 @@ plain values, so a caller chooses its own error type and text.
 
 ## Decode loops
 
-`nonzero_prefix_len` returns the number of bytes before the first zero byte
-in a prefix scanned for byte-stream start codes.
+`nonzero_prefix_len` counts the bytes before the first zero byte of a slice,
+the step a start-code scan repeats.
 
 [`BitReader`] and [`CachedBitReader`] read MSB-first bits of a slice and yield zeros past
 what they can reach, so a decoder polls [`Reader::overrun`] at syntax boundaries instead
@@ -111,8 +111,8 @@ assert_eq!(Engine::<WithHeadroom>::new(&[0xff, 0x80], 0).err(), Some(InvalidOffs
 
 ## Checksums
 
-[`crc`] includes CRC-16/CCITT for DTS-HD headers alongside the A/52, FLAC,
-MPEG-2 and EBML checksums. A register accepts a whole message with `of` or
+[`crc`] holds the A/52, FLAC, MPEG-2, EBML and CRC-16/CCITT (DTS-HD header)
+checksums. A register accepts a whole message with `of` or
 successive slices with `update`. CRC-8, A/52 and CCITT also accept a custom
 initial value with `from_register` or `of_seeded`.
 

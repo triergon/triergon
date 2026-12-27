@@ -24,6 +24,7 @@ fn present_video(video: &mut VideoSession, present: &mut impl FnMut(Presented<'_
 
 fn present_audio(audio: &mut AudioSession, present: &mut impl FnMut(Presented<'_>)) {
     let mut block = PcmBlock::default();
+    // No clock and no lead: every decoded sample is due.
     audio.pull(None, 0, &mut block);
     if !block.samples.is_empty() {
         present(Presented::Pcm(&block));
@@ -70,6 +71,7 @@ fn decode(
     video.end_of_stream();
     present_video(&mut video, present);
     audio.end_of_stream();
+    // After end of stream a session leaves `Running` once its decoder is drained.
     while audio.state() == SessionState::Running {
         present_audio(&mut audio, present);
     }

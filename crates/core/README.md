@@ -5,8 +5,9 @@ time, capacity-accounted byte storage, a poll-based input cursor, resumable
 steps, per-step work budgets, one error type and the format-neutral container
 model. It is the bottom layer of the workspace and depends only on `std`. Apart
 from the `blocking` adapter, which reads a caller's `std::io` source, it performs
-no I/O; it owns no threads and implements no format: packet boundaries,
-codec configuration and clock epochs belong to the format crates built on it.
+no I/O and owns no threads. Of the formats it knows only the opening
+signatures that `signature` tells apart: packet boundaries, codec configuration
+and clock epochs belong to the format crates built on it.
 
 ## Usage
 
