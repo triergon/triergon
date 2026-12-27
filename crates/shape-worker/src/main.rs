@@ -203,6 +203,12 @@ fn bidi_line(line: &[u8], with_starts: bool) -> Option<(Vec<char>, Vec<usize>)> 
 
 // -------------------------------------------------------------- operations
 
+/// The budget of a face's font functions: the comparison measures answers, not
+/// work.
+fn unbounded() -> WorkBudget {
+    WorkBudget::new(u64::MAX)
+}
+
 fn shape_text(
     file: &Bytes,
     budget: &Budget,
@@ -216,16 +222,15 @@ fn shape_text(
             sink.record(Record::FaceError(index))?;
             continue;
         };
+        let mut work = unbounded();
         match settings.functions {
             Functions::OpenType => {
                 sink.record(Record::Face(index))?;
-                let metrics = OtMetrics::new(&font, Scale::units(font.units_per_em()));
+                let scale = Scale::units(font.units_per_em());
+                let metrics = OtMetrics::new(&font, scale, &mut work);
                 shape_texts(&font, &metrics, budget, settings, &mut buffer, sink)?;
             }
             Functions::Libass(height) => {
-                // The comparison measures answers, not work: a face's runs
-                // share an unbounded budget.
-                let mut work = WorkBudget::new(u64::MAX);
                 let Ok(metrics) = libass::at_size(&font, height)
                     .and_then(|sized| SizedMetrics::new(sized, &mut work))
                 else {
@@ -300,7 +305,8 @@ fn shape_extents(file: &Bytes, budget: &Budget, sink: &mut impl Records) -> Resu
         };
         sink.record(Record::Face(index))?;
         sink.record(Record::Glyphs(font.glyph_count()))?;
-        let metrics = OtMetrics::new(&font, Scale::units(font.units_per_em()));
+        let mut work = unbounded();
+        let metrics = OtMetrics::new(&font, Scale::units(font.units_per_em()), &mut work);
         for glyph in font.glyphs() {
             let record = match metrics.extents(glyph) {
                 Ok(extents) => Record::Extents {

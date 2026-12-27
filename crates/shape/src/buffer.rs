@@ -69,7 +69,8 @@ enum Output {
 /// Reusable storage for shaping one item: its characters on input, its glyphs and
 /// positions on output. Capacity is charged to the [`Budget`] it was created with
 /// and kept across items; the work of each shaping call is bounded by its
-/// [`Limits`].
+/// [`Limits`], beyond what the font functions ([`Metrics`](crate::Metrics))
+/// spend of their own budget.
 #[derive(Debug)]
 pub struct Buffer {
     pub(crate) info: BudgetVec<Info>,
