@@ -10,35 +10,59 @@ use crate::postscript::{
 use crate::read::Reader;
 use crate::work::charge;
 use std::num::NonZeroU16;
-use std::sync::{Mutex, PoisonError};
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 
-/// The names of a face's glyphs.
+/// The names of a face's glyphs, which only opening the face reads.
 #[derive(Debug)]
-pub(super) struct Charset {
-    pub(super) strings: Index,
+pub(crate) struct Charset<'a> {
+    table: &'a [u8],
+    strings: Index,
     /// Each glyph's SID, or in a CID-keyed face its CID.
-    pub(super) identifiers: BudgetVec<u16>,
+    sids: BudgetVec<u16>,
 }
 
-impl Charset {
-    pub(super) fn new(budget: &Budget) -> Self {
-        Self {
-            strings: Index::default(),
-            identifiers: BudgetVec::new(budget),
-        }
-    }
+/// The first glyph of each SID below the table's length, one added.
+type GlyphsBySid = [Option<NonZeroU16>];
 
+/// The SIDs of the Standard encoding, which accented glyphs name their parts
+/// by, are below this.
+const STANDARD_SIDS: usize = 150;
+
+/// The first glyph of each SID of the Standard encoding.
+#[derive(Debug)]
+pub(super) struct StandardGlyphs([Option<NonZeroU16>; STANDARD_SIDS]);
+
+impl StandardGlyphs {
+    pub(super) const NONE: Self = Self([None; STANDARD_SIDS]);
+
+    pub(super) fn glyph(&self, sid: u16) -> Option<u32> {
+        glyph_of(&self.0, sid).map(u32::from)
+    }
+}
+
+fn glyph_of(glyphs: &GlyphsBySid, sid: u16) -> Option<u16> {
+    let glyph = glyphs.get(usize::from(sid)).copied().flatten()?;
+    Some(glyph.get() - 1)
+}
+
+impl<'a> Charset<'a> {
     /// Reads the SID of every glyph from a charset table (formats 0, 1 and
-    /// 2) or a predefined one, which must cover the glyphs.
+    /// 2) or a predefined one, which must cover the glyphs. `strings` is the
+    /// string INDEX.
     pub(super) fn read(
-        &mut self,
         glyph_count: u16,
-        table: &[u8],
+        table: &'a [u8],
         offset: usize,
+        strings: Index,
+        budget: &Budget,
         work: &mut WorkBudget,
-    ) -> Result<()> {
-        let sids = &mut self.identifiers;
+    ) -> Result<Self> {
+        let mut charset = Self {
+            table,
+            strings,
+            sids: BudgetVec::new(budget),
+        };
+        let sids = &mut charset.sids;
         let count = usize::from(glyph_count);
         charge(work, count)?;
         sids.try_reserve_exact(count)?;
@@ -48,11 +72,12 @@ impl Charset {
             2 => Some(&EXPERTSUBSET_CHARSET),
             _ => None,
         };
-        if let Some(charset) = predefined {
-            let predefined = charset.get(..count).ok_or(Error::Invalid(
+        if let Some(predefined) = predefined {
+            let predefined = predefined.get(..count).ok_or(Error::Invalid(
                 "CFF predefined charset shorter than the font",
             ))?;
-            return sids.try_extend_from_slice(predefined);
+            sids.try_extend_from_slice(predefined)?;
+            return Ok(charset);
         }
         let mut r = Reader::at(table, offset)?;
         let format = r.u8()?;
@@ -83,62 +108,48 @@ impl Charset {
             }
             _ => return Err(Error::Invalid("CFF charset format")),
         }
-        Ok(())
+        Ok(charset)
+    }
+
+    /// The glyph names in index order, for a Unicode charmap; `None` for a
+    /// SID beyond the strings. A CID-keyed font's CIDs are read as SIDs too.
+    pub(crate) fn names(&self) -> impl Iterator<Item = Option<&'a [u8]>> {
+        self.sids.iter().map(|&sid| self.string(sid))
     }
 
     /// String `sid`: a standard one below 391, else an object of the string
     /// INDEX, up to a NUL.
-    pub(super) fn string<'a>(&self, table: &'a [u8], sid: u16) -> Option<&'a [u8]> {
+    fn string(&self, sid: u16) -> Option<&'a [u8]> {
         match sid {
             0xffff => None,
             0..=390 => standard_string(sid).map(str::as_bytes),
             _ => {
-                let name = self.strings.get(table, u32::from(sid - 391)).ok()?;
+                let name = self.strings.get(self.table, u32::from(sid - 391)).ok()?;
                 Some(&name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())])
             }
         }
     }
-}
 
-/// Charset indexing deferred until a glyph or custom encoding needs it.
-#[derive(Debug)]
-pub(super) struct SidIndex {
-    len: usize,
-    entries: Mutex<BudgetVec<Option<NonZeroU16>>>,
-}
-
-impl SidIndex {
-    pub(super) fn new(budget: &Budget) -> Self {
-        Self {
-            len: 0,
-            entries: Mutex::new(BudgetVec::new(budget)),
-        }
+    /// Charges `work` for looking glyphs up by SID, over every SID up to the
+    /// highest, and finds those of the Standard encoding.
+    pub(super) fn standard_glyphs(&self, work: &mut WorkBudget) -> Result<StandardGlyphs> {
+        charge(work, self.sids.len() + self.highest_sid())?;
+        let mut glyphs = StandardGlyphs::NONE;
+        self.index(&mut glyphs.0);
+        Ok(glyphs)
     }
 
-    pub(super) fn prepare(&mut self, sids: &[u16], work: &mut WorkBudget) -> Result<()> {
-        let most = sids.iter().copied().max().map_or(0, usize::from);
-        charge(work, sids.len() + most)?;
-        let entries = self
-            .entries
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
-        entries.try_reserve_exact(most + 1)?;
-        self.len = most + 1;
-        Ok(())
+    fn highest_sid(&self) -> usize {
+        self.sids.iter().copied().max().map_or(0, usize::from)
     }
 
-    pub(super) fn glyph(&self, sids: &[u16], sid: u16) -> Result<Option<u32>> {
-        if usize::from(sid) >= self.len {
-            return Ok(None);
-        }
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        if entries.is_empty() {
-            entries.try_resize(self.len, None)?;
-            for (glyph, &sid) in sids.iter().enumerate().rev() {
-                entries[usize::from(sid)] = NonZeroU16::new(glyph as u16 + 1);
+    /// Enters the first glyph of each SID `glyphs` has room for.
+    fn index(&self, glyphs: &mut GlyphsBySid) {
+        for (glyph, &sid) in self.sids.iter().enumerate().rev() {
+            if let Some(entry) = glyphs.get_mut(usize::from(sid)) {
+                *entry = NonZeroU16::new(glyph as u16 + 1);
             }
         }
-        Ok(entries[usize::from(sid)].map(|glyph| u32::from(glyph.get() - 1)))
     }
 }
 
@@ -189,15 +200,14 @@ impl Encoding {
     /// charset; `None` when no code has a glyph, where FreeType lists no
     /// Adobe charmap.
     pub(super) fn read(
-        sids: &[u16],
-        glyphs_by_sid: &SidIndex,
-        table: &[u8],
+        charset: &Charset<'_>,
         offset: usize,
+        budget: &Budget,
     ) -> Result<Option<Self>> {
         match offset {
-            0 => Self::predefined(EncodingKind::Standard, &STANDARD_CODES, sids),
-            1 => Self::predefined(EncodingKind::Expert, &EXPERT_CODES, sids),
-            _ => Self::custom(sids, glyphs_by_sid, Reader::at(table, offset)?),
+            0 => Self::predefined(EncodingKind::Standard, &STANDARD_CODES, &charset.sids),
+            1 => Self::predefined(EncodingKind::Expert, &EXPERT_CODES, &charset.sids),
+            _ => Self::custom(charset, Reader::at(charset.table, offset)?, budget),
         }
     }
 
@@ -220,8 +230,8 @@ impl Encoding {
         Ok(coded.then_some(Self { id, glyphs }))
     }
 
-    fn custom(sids: &[u16], glyphs_by_sid: &SidIndex, mut r: Reader<'_>) -> Result<Option<Self>> {
-        let count = sids.len();
+    fn custom(charset: &Charset<'_>, mut r: Reader<'_>, budget: &Budget) -> Result<Option<Self>> {
+        let count = charset.sids.len();
         let mut glyphs = [0; 256];
         let format = r.u8()?;
         let entries = usize::from(r.u8()?);
@@ -250,11 +260,13 @@ impl Encoding {
             _ => return Err(Error::Invalid("CFF encoding format")),
         };
         if format & 0x80 != 0 {
+            let mut glyphs_by_sid = BudgetVec::new(budget);
+            glyphs_by_sid.try_resize(charset.highest_sid() + 1, None)?;
+            charset.index(&mut glyphs_by_sid);
             for _ in 0..r.u8()? {
                 let code = usize::from(r.u8()?);
-                let sid = r.u16()?;
-                if let Some(glyph) = glyphs_by_sid.glyph(sids, sid)? {
-                    glyphs[code] = narrow(glyph as usize)?;
+                if let Some(glyph) = glyph_of(&glyphs_by_sid, r.u16()?) {
+                    glyphs[code] = glyph;
                 }
             }
         }

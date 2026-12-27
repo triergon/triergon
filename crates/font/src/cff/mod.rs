@@ -24,10 +24,10 @@ use crate::read::{Reader, slice};
 use crate::sfnt::Table;
 use crate::work::charge;
 use crate::{GlyphId, Limits};
-pub(crate) use charset::Encoding;
 #[cfg(test)]
 pub(crate) use charset::EncodingKind;
-use charset::{Charset, SidIndex};
+use charset::StandardGlyphs;
+pub(crate) use charset::{Charset, Encoding};
 use dict::{
     CFF_PRIVATE_STACK, CFF_TOP_STACK, CFF2_PRIVATE_STACK, CFF2_TOP_STACK, Entry, Kind, Weights, op,
 };
@@ -71,12 +71,10 @@ struct Private {
 #[allow(clippy::large_enum_variant, reason = "the encoding table stays inline")]
 enum Keying {
     Name {
-        charset: Charset,
-        glyphs_by_sid: SidIndex,
+        standard: StandardGlyphs,
         encoding: Option<Encoding>,
     },
     Cid {
-        charset: Charset,
         select: Option<FdSelect>,
     },
     Cff2 {
@@ -102,17 +100,18 @@ pub(crate) struct Cff {
 }
 
 impl Cff {
-    /// The `CFF ` or `CFF2` table at `table`. `fvar_axes` is the axis count of
-    /// the face's `fvar`, zero without one, which decides the region scalars.
-    pub(crate) fn parse(
-        data: &[u8],
+    /// The `CFF ` or `CFF2` table at `table`, and the charset of a `CFF `
+    /// one. `fvar_axes` is the axis count of the face's `fvar`, zero without
+    /// one, which decides the region scalars.
+    pub(crate) fn parse<'a>(
+        data: &'a [u8],
         table: Table,
         version: Version,
         units_per_em: u16,
         fvar_axes: u16,
         budget: &Budget,
         work: &mut WorkBudget,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Option<Charset<'a>>)> {
         let bytes = slice(data, table.offset, table.len)?;
         let mut r = Reader::new(bytes);
         let major = r.u8()?;
@@ -125,8 +124,7 @@ impl Cff {
             font_dicts: BudgetVec::new(budget),
             keying: match version {
                 Version::Cff1 => Keying::Name {
-                    charset: Charset::new(budget),
-                    glyphs_by_sid: SidIndex::new(budget),
+                    standard: StandardGlyphs::NONE,
                     encoding: None,
                 },
                 Version::Cff2 => Keying::Cff2 {
@@ -138,6 +136,7 @@ impl Cff {
             units_per_em: i64::from(units_per_em),
             face_units_per_em: units_per_em,
         };
+        let mut strings = Index::default();
         let top = match (version, major) {
             (Version::Cff1, 1) => {
                 r = r.moved_to(header)?;
@@ -146,9 +145,7 @@ impl Cff {
                 if names.is_empty() || tops.is_empty() {
                     return Err(Error::Invalid("CFF without a font"));
                 }
-                if let Keying::Name { charset, .. } = &mut cff.keying {
-                    charset.strings = Index::parse(&mut r, version)?;
-                }
+                strings = Index::parse(&mut r, version)?;
                 cff.global = Index::parse(&mut r, version)?;
                 tops.get(bytes, 0)?
             }
@@ -188,37 +185,34 @@ impl Cff {
             .unwrap_or(FontMatrix::identity(i64::from(units_per_em)))
             .normalized();
         cff.units_per_em = top_matrix.units_per_em();
-        if let Keying::Name {
-            charset,
-            glyphs_by_sid,
-            encoding,
-        } = &mut cff.keying
-        {
-            charset.read(cff.glyph_count, bytes, top.charset, work)?;
-            if !top.ros {
-                glyphs_by_sid.prepare(&charset.identifiers, work)?;
-                *encoding =
-                    Encoding::read(&charset.identifiers, glyphs_by_sid, bytes, top.encoding)?;
+        let charset = match version {
+            Version::Cff1 => {
+                let (count, at) = (cff.glyph_count, top.charset);
+                Some(Charset::read(count, bytes, at, strings, budget, work)?)
             }
-        }
-        if top.ros || version == Version::Cff2 {
-            let select = cff.read_font_dicts(bytes, &top, top_matrix, work)?;
-            cff.keying = match cff.keying {
-                Keying::Name { charset, .. } | Keying::Cid { charset, .. } => {
-                    Keying::Cid { charset, select }
-                }
-                Keying::Cff2 { store, .. } => Keying::Cff2 { select, store },
+            Version::Cff2 => None,
+        };
+        if let Some(charset) = charset.as_ref().filter(|_| !top.ros) {
+            cff.keying = Keying::Name {
+                standard: charset.standard_glyphs(work)?,
+                encoding: Encoding::read(charset, top.encoding, budget)?,
             };
-        } else {
             let private = cff.private_dict(bytes, top.private, work)?;
+            cff.font_dicts.try_reserve_exact(1)?;
             cff.font_dicts
                 .try_push(FontDict {
                     private,
                     matrix: top_matrix,
                 })
                 .map_err(|e| e.error)?;
+        } else {
+            let select = cff.read_font_dicts(bytes, &top, top_matrix, work)?;
+            cff.keying = match cff.keying {
+                Keying::Cff2 { store, .. } => Keying::Cff2 { select, store },
+                Keying::Name { .. } | Keying::Cid { .. } => Keying::Cid { select },
+            };
         }
-        Ok(cff)
+        Ok((cff, charset))
     }
 
     /// Reads the FDArray of a CID-keyed or CFF2 face, each Font DICT with
@@ -444,7 +438,7 @@ impl Cff {
     fn font_dict(&self, table: &[u8], glyph: u32) -> Result<&FontDict> {
         let select = match self.keying {
             Keying::Name { .. } => None,
-            Keying::Cid { select, .. } | Keying::Cff2 { select, .. } => select,
+            Keying::Cid { select } | Keying::Cff2 { select, .. } => select,
         };
         let fd = match select {
             None => 0,
@@ -475,46 +469,13 @@ impl Cff {
         }
     }
 
-    /// The first glyph whose charset SID is `sid`.
-    pub(super) fn glyph_for_sid(&self, sid: u16) -> Result<Option<u32>> {
-        let Keying::Name {
-            charset,
-            glyphs_by_sid,
-            ..
-        } = &self.keying
-        else {
-            return Ok(None);
-        };
-        glyphs_by_sid.glyph(&charset.identifiers, sid)
-    }
-
-    fn charset(&self) -> Option<&Charset> {
+    /// The first glyph of a name-keyed face whose charset SID is `sid`, one of
+    /// the Standard encoding's.
+    fn standard_glyph(&self, sid: u16) -> Option<u32> {
         match &self.keying {
-            Keying::Name { charset, .. } | Keying::Cid { charset, .. } => Some(charset),
-            Keying::Cff2 { .. } => None,
+            Keying::Name { standard, .. } => standard.glyph(sid),
+            Keying::Cid { .. } | Keying::Cff2 { .. } => None,
         }
-    }
-
-    /// The glyph names in index order, for a Unicode charmap: each glyph's
-    /// charset SID as a standard string below 391, else as an object of the
-    /// string INDEX, up to a NUL; `None` beyond the strings. A CID-keyed
-    /// font's CIDs are read as SIDs too. Empty for CFF2.
-    pub(crate) fn glyph_names<'a>(
-        &'a self,
-        data: &'a [u8],
-    ) -> impl Iterator<Item = Option<&'a [u8]>> + 'a {
-        let table = self.table.bytes(data);
-        self.charset().into_iter().flat_map(move |charset| {
-            let sids = charset.identifiers.iter();
-            sids.map(move |&sid| charset.string(table, sid))
-        })
-    }
-
-    /// Whether the face has glyph names to build a Unicode charmap from: a
-    /// charset, which CFF2 has not.
-    pub(crate) fn has_charset(&self) -> bool {
-        self.charset()
-            .is_some_and(|charset| !charset.identifiers.is_empty())
     }
 
     /// The face's encoding, where it maps a code.
@@ -750,7 +711,8 @@ mod tests {
             len: table.len(),
         };
         let mut work = WorkBudget::new(1 << 20);
-        Cff::parse(table, whole, Version::Cff1, 1000, 0, &budget, &mut work)
+        let parsed = Cff::parse(table, whole, Version::Cff1, 1000, 0, &budget, &mut work);
+        parsed.map(|(cff, _)| cff)
     }
 
     /// The points of glyph 1 at the 16.16 `scale`, hinted or not.
@@ -788,6 +750,44 @@ mod tests {
     /// Two in 16.16, whose 64th FreeType's hinter scales by: 2048, exactly a
     /// 32nd of a pixel per unit, so unhinted points double.
     const TWO: i64 = 2 << 16;
+
+    #[test]
+    fn an_open_face_keeps_nothing_for_each_glyph_or_string_id() {
+        // The supplement gives code 65 to SID 65000, glyph 1.
+        let program = |sid: u16| {
+            let [high, low] = sid.to_be_bytes();
+            CffProgram {
+                glyphs: vec![charstring("endchar"); 400],
+                global: Vec::new(),
+                local: Vec::new(),
+                charset: Some((0..399).map(|glyph| sid - glyph).collect()),
+                strings: Vec::new(),
+                encoding: Some(vec![0x80, 0, 1, 65, high, low]),
+                matrix: None,
+                nominal_width: 0,
+                private: Vec::new(),
+            }
+            .build()
+        };
+        let retained = |table: &[u8]| {
+            let budget = Budget::new(1 << 20).unwrap();
+            let before = budget.used();
+            let whole = Table {
+                offset: 0,
+                len: table.len(),
+            };
+            let mut work = WorkBudget::new(1 << 20);
+            let version = Version::Cff1;
+            let (cff, charset) =
+                Cff::parse(table, whole, version, 1000, 0, &budget, &mut work).unwrap();
+            assert_eq!(charset.unwrap().names().count(), 400);
+            assert_eq!(cff.encoding().unwrap().glyphs[65], 1);
+            budget.used() - before
+        };
+        // One Font DICT, whatever the charset holds.
+        assert_eq!(retained(&program(65000)), size_of::<super::FontDict>());
+        assert_eq!(retained(&program(500)), size_of::<super::FontDict>());
+    }
 
     #[test]
     fn a_missing_or_empty_private_dict_reads_as_none() {

@@ -399,7 +399,7 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
                 let sid = STANDARD_ENCODING[code];
                 let component = self
                     .cff
-                    .glyph_for_sid(sid)?
+                    .standard_glyph(sid)
                     .ok_or(Error::Invalid("seac component"))?;
                 self.glyph::<N, CFF2>(component, at, false)?;
             }
@@ -955,5 +955,7 @@ mod tests {
             [1, 34, 95, 96, 149]
         );
         assert_eq!(STANDARD_ENCODING[127], 0);
+        // Accents look their glyphs up in a table of 150 SIDs.
+        assert_eq!(STANDARD_ENCODING.iter().max(), Some(&149));
     }
 }

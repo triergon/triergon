@@ -313,24 +313,24 @@ impl Outlines {
         Ok((Self::Glyf(glyf, hinting), count))
     }
 
-    /// The `CFF ` or, without it, `CFF2` charstrings of a face and its
-    /// glyph count.
-    fn cff(
-        bytes: &[u8],
+    /// The `CFF ` or, without it, `CFF2` charstrings of a face, its glyph
+    /// count and the charset of a `CFF ` table.
+    fn cff<'a>(
+        bytes: &'a [u8],
         tables: &Tables,
         units_per_em: u16,
         budget: &Budget,
         work: &mut WorkBudget,
-    ) -> Result<(Self, u16)> {
+    ) -> Result<(Self, u16, Option<cff::Charset<'a>>)> {
         let (table, version) = match (tables.cff, tables.cff2) {
             (Some(t), _) => (t, Version::Cff1),
             (None, Some(t)) => (t, Version::Cff2),
             (None, None) => return Err(Error::Invalid("missing CFF table")),
         };
         let axes = sfnt::fvar_axes(bytes, tables.fvar);
-        let cff = Cff::parse(bytes, table, version, units_per_em, axes, budget, work)?;
+        let (cff, charset) = Cff::parse(bytes, table, version, units_per_em, axes, budget, work)?;
         let count = cff.glyph_count();
-        Ok((Self::Cff(Box::new(cff)), count))
+        Ok((Self::Cff(Box::new(cff)), count, charset))
     }
 }
 
@@ -417,10 +417,12 @@ impl Font {
             Some(t) => cmap::parse(bytes, t, budget, &mut work)?,
             None => cmap::Subtables::empty(budget),
         };
-        let (outlines, glyph_count) = match flavor {
+        let (outlines, glyph_count, charset) = match flavor {
             Flavor::TrueType => {
                 let family = first_name(names, bytes, os2, &FAMILY_NAMES);
-                Outlines::truetype(bytes, &tables, &head, maxp_glyphs, family, budget)?
+                let (outlines, count) =
+                    Outlines::truetype(bytes, &tables, &head, maxp_glyphs, family, budget)?;
+                (outlines, count, None)
             }
             Flavor::Cff => Outlines::cff(bytes, &tables, head.units_per_em, budget, &mut work)?,
         };
@@ -435,9 +437,9 @@ impl Font {
         let underline = metrics::underline(tables.post.map(|t| t.bytes(bytes)));
         // A CFF face without a Windows BMP or Unicode-platform charmap gets a
         // Unicode charmap built from its glyph names.
-        let name_map = match &outlines {
-            Outlines::Cff(cff) if !cmap.has_unicode() && cff.has_charset() => {
-                postscript::UnicodeMap::new(cff.glyph_names(bytes), budget)?
+        let name_map = match &charset {
+            Some(charset) if !cmap.has_unicode() => {
+                postscript::UnicodeMap::new(charset.names(), budget)?
             }
             _ => None,
         };
