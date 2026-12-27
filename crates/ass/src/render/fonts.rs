@@ -8,7 +8,8 @@ use triergon_core::{Budget, BudgetVec, Bytes, Charged, Error, Result, WorkBudget
 use triergon_font::compat::libass::{self, FaceInfo, Request, select};
 use triergon_font::{Charmap, Font, GlyphId, Limits};
 
-use super::cache::{Table, arc_bytes};
+use super::kept::arc_bytes;
+use super::table::Table;
 use crate::{EmbeddedFont, FontDesc, charge};
 
 /// Faces libass keeps per requested font at most.
@@ -214,24 +215,27 @@ impl Library {
             return Ok(());
         }
         let (faces, uid) = (self.faces.len(), self.next_uid);
-        let result = (|| {
-            for font in &fonts[registered..] {
-                self.register(&font.data, work)?;
+        let result = fonts[registered..]
+            .iter()
+            .try_for_each(|font| self.register(&font.data, work))
+            .and_then(|()| {
+                let new = registered == 0;
+                new.then(|| self.embedded.reserve()).transpose()
+            });
+        match result {
+            Ok(Some(vacancy)) => {
+                self.embedded.insert(vacancy, script, (script, fonts.len()));
             }
-            if registered == 0 {
-                self.embedded.reserve()?;
+            Ok(None) => {
+                if let Some(entry) = self.embedded.get_mut(script, progress) {
+                    entry.1 = fonts.len();
+                }
             }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            self.faces.truncate(faces);
-            self.next_uid = uid;
-            return Err(error);
-        }
-        if let Some(entry) = self.embedded.get_mut(script, progress) {
-            entry.1 = fonts.len();
-        } else {
-            self.embedded.insert(script, (script, fonts.len()));
+            Err(error) => {
+                self.faces.truncate(faces);
+                self.next_uid = uid;
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -335,12 +339,12 @@ impl Library {
         if let Some(face) = self.open(choice, work)? {
             faces.try_push(face).map_err(|e| e.error)?;
         }
-        let id = if faces.is_empty() {
+        let new = if faces.is_empty() {
             None
         } else {
-            self.fonts.reserve()?;
-            Some(FontId(self.next_font))
+            Some((FontId(self.next_font), self.fonts.reserve()?))
         };
+        let id = new.as_ref().map(|&(id, _)| id);
         let requested = Requested {
             weight: desc.weight,
             slant: desc.slant,
@@ -355,8 +359,9 @@ impl Library {
             let name = Bytes::copy_from_slice(&self.budget, desc.family)?;
             let mut requests = BudgetVec::new(&self.budget);
             requests.try_push(requested).map_err(|e| e.error)?;
-            self.by_family.reserve()?;
+            let vacancy = self.by_family.reserve()?;
             self.by_family.insert(
+                vacancy,
                 hash,
                 Family {
                     name: name.clone(),
@@ -365,14 +370,15 @@ impl Library {
             );
             name
         };
-        if let Some(id) = id {
+        if let Some((id, vacancy)) = new {
             let key = Key {
                 family: name,
                 weight: desc.weight,
                 slant: desc.slant,
                 vertical: desc.vertical,
             };
-            self.fonts.insert(id.0, (id, RequestedFont { key, faces }));
+            let font = RequestedFont { key, faces };
+            self.fonts.insert(vacancy, id.0, (id, font));
             self.next_font += 1;
         }
         self.requested += 1;

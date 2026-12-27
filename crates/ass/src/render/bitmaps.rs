@@ -15,7 +15,8 @@ use triergon_raster::{
 };
 
 use super::CacheLimits;
-use super::cache::{Cache, CacheKey, Found, Kept};
+use super::cache::{Cache, CacheKey, Found};
+use super::kept::Kept;
 use super::outlines::{KeptOutline, Outlines};
 use super::placement::{GlyphDrawing, PlacedRun, Placer, Runs};
 use crate::compat::libass::COUNTS;

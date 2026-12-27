@@ -2,183 +2,15 @@
 //! An entry a frame still holds leaves the use queue but remains charged and findable.
 //! Bitmap keys keep their outlines alive; composite keys keep the bitmap keys rather
 //! than the bitmaps, which may leave their cache while the composite is displayed.
-//! An image may carry a cached value to another thread and outlive the renderer, so a
-//! value holds its own charge behind a lock and reports its release through one. The
-//! allocation of a value the cache lent out stays charged until its weak reference goes.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
-use std::hash::{BuildHasher, Hash, Hasher, RandomState};
-use std::num::NonZeroU32;
-use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::hash::{BuildHasher, Hash};
+use std::sync::Arc;
 
-use triergon_core::{Budget, BudgetVec, Error, Reservation, Result};
+use triergon_core::{Budget, BudgetVec, Error, Result};
 
-/// A one-based address in the cache slab.
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SlotId(NonZeroU32);
-
-impl SlotId {
-    pub(super) fn new(index: usize) -> Option<Self> {
-        NonZeroU32::new(u32::try_from(index).ok()?.checked_add(1)?).map(Self)
-    }
-
-    pub(super) fn index(self) -> usize {
-        self.0.get() as usize - 1
-    }
-}
-
-/// A shared cache value. External holders pin its entry.
-#[derive(Debug)]
-pub(super) struct Kept<T>(Arc<Node<T>>);
-
-impl<T> Kept<T> {
-    pub(super) fn ptr_eq(a: &Self, b: &Self) -> bool {
-        Arc::ptr_eq(&a.0, &b.0)
-    }
-
-    pub(super) fn as_ptr(this: &Self) -> *const () {
-        Arc::as_ptr(&this.0).cast()
-    }
-}
-
-impl<T> Clone for Kept<T> {
-    fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
-    }
-}
-
-impl<T> Deref for Kept<T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        &self.0.value
-    }
-}
-
-#[derive(Debug)]
-struct Node<T> {
-    value: T,
-    released: Released,
-    charge: Mutex<Option<Reservation>>,
-}
-
-#[derive(Debug)]
-struct Lent<T> {
-    // The weak reference drops before the charge if the value is gone.
-    node: Weak<Node<T>>,
-    charge: Option<Reservation>,
-}
-
-impl<T> Node<T> {
-    fn charge(&self) -> MutexGuard<'_, Option<Reservation>> {
-        self.charge.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-impl<T> Lent<T> {
-    fn new(node: &Arc<Node<T>>) -> Self {
-        Self {
-            node: Arc::downgrade(node),
-            charge: node.charge().take(),
-        }
-    }
-
-    fn reclaim(&mut self) -> Option<Arc<Node<T>>> {
-        let node = self.node.upgrade()?;
-        self.node = Weak::new();
-        *node.charge() = self.charge.take();
-        Some(node)
-    }
-}
-
-impl<T> Drop for Lent<T> {
-    fn drop(&mut self) {
-        // Return the charge to a value that outlives the cache.
-        if self.charge.is_some() {
-            self.reclaim();
-        }
-    }
-}
-
-/// A slot queues once until the cache checks whether its lent value is gone.
-#[derive(Clone, Copy, Debug)]
-enum Release {
-    Idle,
-    Queued(Option<SlotId>),
-}
-
-#[derive(Debug)]
-struct ReleaseQueue {
-    slots: BudgetVec<Release>,
-    newest: Option<SlotId>,
-}
-
-#[derive(Debug)]
-struct ReleaseLog {
-    queue: Mutex<ReleaseQueue>,
-    pending: AtomicBool,
-}
-
-impl ReleaseLog {
-    fn new(budget: &Budget) -> Self {
-        Self {
-            queue: Mutex::new(ReleaseQueue {
-                slots: BudgetVec::new(budget),
-                newest: None,
-            }),
-            pending: AtomicBool::new(false),
-        }
-    }
-
-    fn lock(&self) -> MutexGuard<'_, ReleaseQueue> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn push(&self, slot: SlotId) {
-        let mut queue = self.lock();
-        if matches!(queue.slots[slot.index()], Release::Idle) {
-            queue.slots[slot.index()] = Release::Queued(queue.newest);
-            queue.newest = Some(slot);
-            self.pending.store(true, Ordering::Relaxed);
-        }
-    }
-
-    fn pop(&self) -> Option<SlotId> {
-        if !self.pending.load(Ordering::Relaxed) {
-            return None;
-        }
-        let mut queue = self.lock();
-        let slot = queue.newest.take()?;
-        if let Release::Queued(next) =
-            std::mem::replace(&mut queue.slots[slot.index()], Release::Idle)
-        {
-            queue.newest = next;
-        }
-        self.pending
-            .store(queue.newest.is_some(), Ordering::Relaxed);
-        Some(slot)
-    }
-}
-
-#[derive(Debug)]
-struct Released {
-    log: Arc<ReleaseLog>,
-    slot: SlotId,
-    /// A lent node tells the cache when its last strong reference drops.
-    lent: AtomicBool,
-}
-
-impl<T> Drop for Node<T> {
-    fn drop(&mut self) {
-        let Released { log, slot, lent } = &self.released;
-        if lent.load(Ordering::Relaxed) {
-            log.push(*slot);
-        }
-    }
-}
+use super::kept::{Kept, Lent, Node, ReleaseLog, arc_bytes};
+use super::table::{Index, KeyHasher, SlotId, Vacancy};
 
 /// A cache key and a borrowed view that hashes and compares alike.
 pub(super) trait CacheKey {
@@ -208,12 +40,6 @@ impl<T> Found<T> {
     }
 }
 
-/// Storage for a sized value and the two counts in its shared allocation.
-pub(super) const fn arc_bytes<T>() -> usize {
-    ((2 * size_of::<usize>()).next_multiple_of(align_of::<T>()) + size_of::<T>())
-        .next_multiple_of(align_of::<usize>())
-}
-
 /// A failed construction keeps its key without a value.
 #[derive(Debug)]
 enum Value<T> {
@@ -238,231 +64,6 @@ struct Entry<K, T> {
 enum SlotState<K, T> {
     Free { next: Option<SlotId> },
     Used(Entry<K, T>),
-}
-
-/// A seeded hash for short keys, with a folded multiply per word.
-#[derive(Clone, Copy, Debug)]
-struct KeyHasher {
-    seed: u64,
-}
-
-impl KeyHasher {
-    fn new() -> Self {
-        Self {
-            seed: RandomState::new().hash_one(0_u64),
-        }
-    }
-}
-
-impl BuildHasher for KeyHasher {
-    type Hasher = KeyState;
-
-    fn build_hasher(&self) -> KeyState {
-        KeyState(self.seed)
-    }
-}
-
-/// The odd constant the state is multiplied by: 2^64 over the golden ratio.
-const MIX: u64 = 0x9e37_79b9_7f4a_7c15;
-
-/// The low and high halves of `a * b`, folded together.
-const fn folded_multiply(a: u64, b: u64) -> u64 {
-    let product = (a as u128) * (b as u128);
-    (product as u64) ^ ((product >> 64) as u64)
-}
-
-struct KeyState(u64);
-
-impl Hasher for KeyState {
-    fn finish(&self) -> u64 {
-        folded_multiply(self.0, MIX.rotate_left(32))
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        let (words, rest) = bytes.as_chunks::<8>();
-        for word in words {
-            self.write_u64(u64::from_le_bytes(*word));
-        }
-        if !rest.is_empty() {
-            let mut word = [0; 8];
-            word[..rest.len()].copy_from_slice(rest);
-            self.write_u64(u64::from_le_bytes(word));
-        }
-    }
-
-    fn write_u8(&mut self, value: u8) {
-        self.write_u64(u64::from(value));
-    }
-
-    fn write_u16(&mut self, value: u16) {
-        self.write_u64(u64::from(value));
-    }
-
-    fn write_u32(&mut self, value: u32) {
-        self.write_u64(u64::from(value));
-    }
-
-    fn write_u64(&mut self, value: u64) {
-        self.0 = folded_multiply(self.0 ^ value, MIX);
-    }
-
-    fn write_usize(&mut self, value: usize) {
-        self.write_u64(value as u64);
-    }
-}
-
-#[derive(Debug)]
-struct Bucket<T> {
-    hash: u64,
-    value: Option<T>,
-}
-
-impl<T> Bucket<T> {
-    const EMPTY: Self = Self {
-        hash: 0,
-        value: None,
-    };
-}
-
-/// A charged table with wraparound probing and backshift deletion.
-#[derive(Debug)]
-pub(super) struct Table<T> {
-    buckets: BudgetVec<Bucket<T>>,
-    len: usize,
-}
-
-pub(super) type Index = Table<SlotId>;
-
-impl<T> Table<T> {
-    pub(super) fn new(budget: &Budget) -> Self {
-        Self {
-            buckets: BudgetVec::new(budget),
-            len: 0,
-        }
-    }
-
-    pub(super) fn clear(&mut self) {
-        for bucket in &mut *self.buckets {
-            *bucket = Bucket::EMPTY;
-        }
-        self.len = 0;
-    }
-
-    fn position(buckets: &[Bucket<T>], hash: u64, matches: impl Fn(&T) -> bool) -> usize {
-        let mask = buckets.len() - 1;
-        let mut index = hash as usize & mask;
-        while let Some(value) = &buckets[index].value {
-            if buckets[index].hash == hash && matches(value) {
-                break;
-            }
-            index = (index + 1) & mask;
-        }
-        index
-    }
-
-    pub(super) fn get(&self, hash: u64, matches: impl Fn(&T) -> bool) -> Option<&T> {
-        if self.buckets.is_empty() {
-            return None;
-        }
-        self.buckets[Self::position(&self.buckets, hash, matches)]
-            .value
-            .as_ref()
-    }
-
-    pub(super) fn get_mut(&mut self, hash: u64, matches: impl Fn(&T) -> bool) -> Option<&mut T> {
-        if self.buckets.is_empty() {
-            return None;
-        }
-        let at = Self::position(&self.buckets, hash, matches);
-        self.buckets[at].value.as_mut()
-    }
-
-    pub(super) fn insert(&mut self, hash: u64, value: T) {
-        let index = Self::position(&self.buckets, hash, |_| false);
-        self.buckets[index] = Bucket {
-            hash,
-            value: Some(value),
-        };
-        self.len += 1;
-    }
-
-    pub(super) fn remove(&mut self, hash: u64, matches: impl Fn(&T) -> bool) {
-        let gap = Self::position(&self.buckets, hash, matches);
-        self.remove_at(gap);
-    }
-
-    fn remove_at(&mut self, mut gap: usize) {
-        self.buckets[gap] = Bucket::EMPTY;
-        let mask = self.buckets.len() - 1;
-        let mut next = (gap + 1) & mask;
-        while self.buckets[next].value.is_some() {
-            let home = self.buckets[next].hash as usize & mask;
-            if gap.wrapping_sub(home) & mask < next.wrapping_sub(home) & mask {
-                self.buckets.swap(gap, next);
-                gap = next;
-            }
-            next = (next + 1) & mask;
-        }
-        self.len -= 1;
-    }
-
-    pub(super) fn values(&self) -> impl Iterator<Item = &T> {
-        self.buckets.iter().filter_map(|b| b.value.as_ref())
-    }
-
-    pub(super) fn retain(&mut self, mut keep: impl FnMut(&mut T) -> bool) {
-        let Some(end) = self.buckets.iter().position(|b| b.value.is_none()) else {
-            return;
-        };
-        let mask = self.buckets.len() - 1;
-        let mut at = (end + 1) & mask;
-        while at != end {
-            if self.buckets[at]
-                .value
-                .as_mut()
-                .is_some_and(|value| !keep(value))
-            {
-                self.remove_at(at);
-            } else {
-                at = (at + 1) & mask;
-            }
-        }
-    }
-
-    pub(super) fn reserve(&mut self) -> Result<()> {
-        let buckets = self.buckets.len();
-        // Leave at least one bucket empty so every probe terminates.
-        if self.len + (buckets / 8).max(1) >= buckets {
-            self.resize(buckets.checked_mul(2).ok_or(Error::Overflow)?.max(4))?;
-        }
-        Ok(())
-    }
-
-    fn shrink(&mut self) {
-        if self.buckets.len() > 4 * self.len + 64 {
-            let buckets = if self.len == 0 {
-                0
-            } else {
-                (2 * self.len).next_power_of_two().max(4)
-            };
-            let _ = self.resize(buckets);
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn resize(&mut self, size: usize) -> Result<()> {
-        let mut buckets = BudgetVec::new(self.buckets.budget());
-        buckets.try_extend_with(size, |_| Bucket::EMPTY)?;
-        for old in &mut *self.buckets {
-            if old.value.is_some() {
-                let index = Self::position(&buckets, old.hash, |_| false);
-                buckets[index] = std::mem::replace(old, Bucket::EMPTY);
-            }
-        }
-        self.buckets = buckets;
-        Ok(())
-    }
 }
 
 /// The slots, index, shared values and release records charge the renderer's
@@ -510,7 +111,6 @@ impl<K: CacheKey, T> Cache<K, T> {
                     self.remove(at);
                     return None;
                 };
-                node.released.lent.store(false, Ordering::Relaxed);
                 entry.value = Value::Kept(Arc::clone(&node));
                 Found::Value(Kept(node))
             }
@@ -526,15 +126,7 @@ impl<K: CacheKey, T> Cache<K, T> {
     pub(super) fn insert(&mut self, key: K, value: T, size: usize) -> Result<Kept<T>> {
         let charge = self.slots.budget().reserve(Self::NODE_BYTES)?;
         let at = self.add(key, size)?;
-        let node = Arc::new(Node {
-            value,
-            released: Released {
-                log: Arc::clone(&self.released),
-                slot: at,
-                lent: AtomicBool::new(false),
-            },
-            charge: Mutex::new(Some(charge)),
-        });
+        let node = Arc::new(Node::new(value, charge, &self.released, at));
         self.entry_mut(at).value = Value::Kept(Arc::clone(&node));
         self.settle();
         Ok(Kept(node))
@@ -550,9 +142,9 @@ impl<K: CacheKey, T> Cache<K, T> {
         let hash = self.hasher.hash_one(key.view());
         debug_assert!(self.find(&key.view()).is_none(), "a key kept twice");
         let total = self.size.checked_add(size).ok_or(Error::Overflow)?;
-        let at = self.reserve()?;
+        let (at, vacancy) = self.reserve()?;
         self.take_slot(at)?;
-        self.index.insert(hash, at);
+        self.index.insert(vacancy, hash, at);
         self.slots[at.index()] = SlotState::Used(Entry {
             key,
             hash,
@@ -583,12 +175,7 @@ impl<K: CacheKey, T> Cache<K, T> {
             self.unqueue(at);
             let entry = self.entry_mut(at);
             let held = match &entry.value {
-                Value::Kept(node) if Arc::strong_count(node) > 1 => {
-                    // Lent before the cache lets go, so that the last holder
-                    // tells it.
-                    node.released.lent.store(true, Ordering::Relaxed);
-                    Some(Lent::new(node))
-                }
+                Value::Kept(node) if Arc::strong_count(node) > 1 => Some(Lent::new(node)),
                 _ => None,
             };
             match held {
@@ -609,7 +196,7 @@ impl<K: CacheKey, T> Cache<K, T> {
                 value: Value::Lent(value),
                 ..
             })) = self.slots.get(at.index())
-                && value.node.strong_count() == 0
+                && value.is_gone()
             {
                 self.remove(at);
             }
@@ -617,7 +204,7 @@ impl<K: CacheKey, T> Cache<K, T> {
     }
 
     /// Reserves the slot, index bucket and release record before insertion.
-    fn reserve(&mut self) -> Result<SlotId> {
+    fn reserve(&mut self) -> Result<(SlotId, Vacancy<SlotId>)> {
         let at = if let Some(free) = self.free {
             free
         } else {
@@ -630,16 +217,13 @@ impl<K: CacheKey, T> Cache<K, T> {
             }
             at
         };
-        self.index.reserve()?;
+        let vacancy = self.index.reserve()?;
         let records = self.slots.capacity();
         if self.records < records {
-            self.released
-                .lock()
-                .slots
-                .try_resize(records, Release::Idle)?;
+            self.released.resize(records)?;
             self.records = records;
         }
-        Ok(at)
+        Ok((at, vacancy))
     }
 
     fn take_slot(&mut self, at: SlotId) -> Result<()> {
@@ -738,26 +322,10 @@ impl<K: CacheKey, T> Cache<K, T> {
 mod tests {
     use triergon_core::Budget;
 
-    use std::hash::BuildHasher;
-
-    use super::{Bucket, CacheKey, Found, Index, Kept, KeyHasher, Release, ReleaseLog, SlotId};
+    use super::super::table::Bucket;
+    use super::{CacheKey, Found, Kept, SlotId};
 
     type Cache<T = u32> = super::Cache<u32, T>;
-
-    #[test]
-    fn keys_hash_alike_within_a_cache_and_apart_by_any_word() {
-        let hasher = KeyHasher::new();
-        let keys: [&[u8]; 5] = [b"", b"a", b"a\0", b"abcdefgh", b"abcdefghi"];
-        let hashes = keys.map(|key| hasher.hash_one(key));
-        for (i, a) in hashes.iter().enumerate() {
-            assert_eq!(*a, hasher.hash_one(keys[i]));
-            assert!(hashes[i + 1..].iter().all(|b| a != b), "{:?}", keys[i]);
-        }
-        assert_ne!(
-            hasher.hash_one((1_u32, 2_u32)),
-            hasher.hash_one((2_u32, 1_u32))
-        );
-    }
 
     impl CacheKey for u32 {
         type View<'a> = u32;
@@ -840,23 +408,6 @@ mod tests {
     }
 
     #[test]
-    fn releases_use_one_charged_record_per_slot() {
-        let budget = Budget::new(1024).unwrap();
-        let log = ReleaseLog::new(&budget);
-        log.lock().slots.try_resize(1, Release::Idle).unwrap();
-        let charge = budget.used();
-        let slot = SlotId::new(0).unwrap();
-        log.push(slot);
-        log.push(slot);
-        assert_eq!(log.pop(), Some(slot));
-        assert_eq!(log.pop(), None);
-        assert_eq!(budget.used(), charge);
-        assert!(charge > Budget::control_storage_bytes());
-        drop(log);
-        assert_eq!(budget.used(), Budget::control_storage_bytes());
-    }
-
-    #[test]
     fn a_stale_release_record_leaves_the_slot_s_new_entry() {
         let mut cache = cache();
         let held = cache.insert(0, 0, 100).unwrap();
@@ -900,17 +451,12 @@ mod tests {
         let budget = Budget::new(4096).unwrap();
         let mut cache: Cache = Cache::new(&budget);
         cache.slots.try_reserve_exact(16).unwrap();
-        cache
-            .released
-            .lock()
-            .slots
-            .try_resize(16, Release::Idle)
-            .unwrap();
+        cache.released.resize(16).unwrap();
         cache.records = 16;
         let blocker = budget.reserve(budget.available()).unwrap();
 
         assert!(cache.insert_absent(0, 1).is_err());
-        assert_eq!(cache.index.buckets.capacity(), 0);
+        assert_eq!(cache.index.capacity(), 0);
 
         drop(blocker);
         cache.insert_absent(0, 1).unwrap();
@@ -922,7 +468,7 @@ mod tests {
         let budget = Budget::new(4096).unwrap();
         let mut cache: Cache = Cache::new(&budget);
         let held = cache.insert(0, 42, 1).unwrap();
-        let records = cache.released.lock().slots.capacity() * size_of::<Release>();
+        let records = cache.released.storage_bytes();
         cache.cut(0);
         drop(cache);
 
@@ -947,26 +493,6 @@ mod tests {
         assert_eq!(budget.used(), charged);
         cache.settle();
         assert_eq!(budget.used(), charged - Cache::<u32>::NODE_BYTES);
-    }
-
-    #[test]
-    fn removing_a_wrapped_probe_chain_keeps_its_storage_charged() {
-        let budget = Budget::new(4096).unwrap();
-        let mut index = Index::new(&budget);
-        let [first, collision, last] = [0, 1, 2].map(|i| SlotId::new(i).unwrap());
-        for (hash, slot) in [(3, first), (3, collision), (4, last)] {
-            index.reserve().unwrap();
-            index.insert(hash, slot);
-        }
-        let charged = Budget::control_storage_bytes() + 4 * size_of::<Bucket<SlotId>>();
-        assert_eq!(budget.used(), charged);
-        index.remove(3, |&slot| slot == first);
-        assert_eq!(index.get(3, |&slot| slot == first), None);
-        assert_eq!(index.get(3, |&slot| slot == collision), Some(&collision));
-        assert_eq!(index.get(4, |_| true), Some(&last));
-        assert_eq!(budget.used(), charged);
-        drop(index);
-        assert_eq!(budget.used(), Budget::control_storage_bytes());
     }
 
     #[test]

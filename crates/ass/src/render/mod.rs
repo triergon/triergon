@@ -12,10 +12,12 @@ mod font_fixture;
 mod fonts;
 mod geometry;
 mod images;
+mod kept;
 mod layout;
 mod outlines;
 mod placement;
 mod shaping;
+mod table;
 mod text;
 mod wrap;
 

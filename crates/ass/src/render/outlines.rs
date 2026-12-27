@@ -13,8 +13,9 @@ use triergon_font::{Font, GlyphId, Orientation};
 use triergon_raster::compat::libass::BorderStroke;
 use triergon_raster::{OUTLINE_MAX, Outline, Raster, Shape, Vector, pixels_26_6};
 
-use super::cache::{Cache, CacheKey, Found, Kept};
+use super::cache::{Cache, CacheKey, Found};
 use super::fonts::{FontId, RequestedFont};
+use super::kept::Kept;
 use super::text::{Decorations, DrawingText};
 use crate::{Bold, Drawing, Italic, Limits, charge};
 

@@ -8,7 +8,7 @@ use triergon_raster::compat::libass::{Clip, ClipFrame, Colour, PlacedBitmap};
 use triergon_raster::{Bitmap, Limits, Rect};
 
 use super::bitmaps::{Combined, Composited, SharedBitmap};
-use super::cache::Kept;
+use super::kept::Kept;
 use crate::{Karaoke, Rgba};
 
 /// What an image draws.

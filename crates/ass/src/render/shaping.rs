@@ -15,8 +15,8 @@ use triergon_shape::{
     Buffer, Direction, Face, Feature, Language, Plan, Script as WritingScript, Tag,
 };
 
-use super::cache::{Index, SlotId};
 use super::fonts::Library;
+use super::table::{Index, SlotId};
 use super::text::{Char, Text};
 use super::wrap::Line;
 use crate::{Encoding, Info, charge};
@@ -180,10 +180,10 @@ impl Plans {
             self.index.clear();
         }
         let plan = build()?;
-        self.index.reserve()?;
+        let vacancy = self.index.reserve()?;
         let id = SlotId::new(self.entries.len()).ok_or(Error::Overflow)?;
         self.entries.try_push((key, plan)).map_err(|e| e.error)?;
-        self.index.insert(hash, id);
+        self.index.insert(vacancy, hash, id);
         Ok(&self.entries[id.index()].1)
     }
 }
