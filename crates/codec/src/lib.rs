@@ -244,7 +244,9 @@ pub trait VideoDecoder: Send {
     /// The next picture in output order, if ready. The view borrows the decoder until
     /// the next call; it returns `None` once no picture is ready.
     fn receive(&mut self) -> Option<PictureView<'_>>;
-    /// End of stream: every remaining picture becomes receivable.
+    /// End of stream: every remaining picture becomes receivable. Access units sent
+    /// afterwards find no earlier picture to refer to, so decoding resumes at the next
+    /// random access point.
     fn flush(&mut self);
     /// Discontinuity: drop all decoder state except parameter sets.
     fn reset(&mut self);
