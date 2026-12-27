@@ -929,61 +929,55 @@ impl Ps {
         if n > 0 {
             self.keep(h, &iid, &icc, n, policy);
         }
-        if let Some(phases) = &raw.ipd {
-            self.resolve_phases(phases, n, envelopes);
+        if let Some(PhaseData {
+            enabled,
+            envelopes: coded,
+        }) = &raw.ipd
+        {
+            self.phase_on = *enabled;
+            if *enabled {
+                let iid_bands = self.iid_bands();
+                let nb = ipd_bands(iid_bands);
+                let mut vals = [[[0u8; 17]; 2]; 4];
+                for e in 0..n {
+                    for k in 0..2 {
+                        let Coded {
+                            time_differential,
+                            values,
+                        } = &coded[e][k];
+                        let mut prev = 0u8;
+                        for b in 0..nb {
+                            let base = match (*time_differential, e) {
+                                (false, _) => prev,
+                                (true, 0) => self.last_ipd[k][b],
+                                (true, _) => vals[e - 1][k][b],
+                            };
+                            vals[e][k][b] = (base + values[b]) & 7;
+                            prev = vals[e][k][b];
+                        }
+                        let mut full = [0u8; MAX_PAR];
+                        full[..17].copy_from_slice(&vals[e][k]);
+                        self.phase[e][k] = full;
+                    }
+                }
+                if n > 0 {
+                    self.last_ipd = vals[n - 1];
+                }
+                self.phase_bands[..n].fill(iid_bands);
+                for e in n.max(1)..envelopes {
+                    self.phase[e] = self.phase[e - 1];
+                    self.phase_bands[e] = self.phase_bands[e - 1];
+                }
+            } else {
+                self.phase = [[[0; MAX_PAR]; 2]; MAX_ENV];
+                self.last_ipd = [[0; 17]; 2];
+            }
         }
         self.count_before = self.count;
         self.count = envelopes;
         self.read_config(bands);
         self.running = Running::On;
         true
-    }
-
-    /// Resolve the phase indices of `n` coded envelopes and extend the last over the
-    /// frame's `envelopes`, or clear the phase history when the extension is disabled.
-    fn resolve_phases(&mut self, phases: &PhaseData, n: usize, envelopes: usize) {
-        let PhaseData {
-            enabled,
-            envelopes: coded,
-        } = phases;
-        self.phase_on = *enabled;
-        if *enabled {
-            let iid_bands = self.iid_bands();
-            let nb = ipd_bands(iid_bands);
-            let mut vals = [[[0u8; 17]; 2]; 4];
-            for e in 0..n {
-                for k in 0..2 {
-                    let Coded {
-                        time_differential,
-                        values,
-                    } = &coded[e][k];
-                    let mut prev = 0u8;
-                    for b in 0..nb {
-                        let base = match (*time_differential, e) {
-                            (false, _) => prev,
-                            (true, 0) => self.last_ipd[k][b],
-                            (true, _) => vals[e - 1][k][b],
-                        };
-                        vals[e][k][b] = (base + values[b]) & 7;
-                        prev = vals[e][k][b];
-                    }
-                    let mut full = [0u8; MAX_PAR];
-                    full[..17].copy_from_slice(&vals[e][k]);
-                    self.phase[e][k] = full;
-                }
-            }
-            if n > 0 {
-                self.last_ipd = vals[n - 1];
-            }
-            self.phase_bands[..n].fill(iid_bands);
-            for e in n.max(1)..envelopes {
-                self.phase[e] = self.phase[e - 1];
-                self.phase_bands[e] = self.phase_bands[e - 1];
-            }
-        } else {
-            self.phase = [[[0; MAX_PAR]; 2]; MAX_ENV];
-            self.last_ipd = [[0; 17]; 2];
-        }
     }
 
     pub(super) fn has_seen_extension(&self) -> bool {
