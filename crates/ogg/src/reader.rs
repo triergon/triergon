@@ -4,7 +4,7 @@ use crate::mapping::{Configuration, Headers, Mapping, Previous};
 use crate::packets::{Assembler, Completed, Continuity};
 use crate::page::{CAPTURE_SCAN_LIMIT, MAX_PAGE, Page, PageHeader, PageReader, SEEK_PROBE_LIMIT};
 use crate::queue::Queue;
-use crate::seek::{Bisection, Landing, Offer, Output};
+use crate::seek::{Approach, Bisection, Landing, Offer, Output};
 use crate::timing::{Clock, PageClock, Slot};
 use crate::track::{HeaderState, Packet, Track};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -322,12 +322,7 @@ impl Reader {
                     };
                     match self.pages.probe(&mut self.input, work, cancel, probe.end) {
                         Ok(Step::Ready(page)) => {
-                            let serial = page.header.serial;
-                            let known = self.streams.iter().any(|s| s.serial == serial)
-                                || self.tracks.iter().any(|track| {
-                                    track.link as usize == self.link && track.serial == serial
-                                });
-                            bisection.page(probe, &page, known, self.input.position());
+                            bisection.page(probe, &page, self.input.position());
                             continue;
                         }
                         Ok(Step::End(_)) | Err(CAPTURE_SCAN_LIMIT | SEEK_PROBE_LIMIT) => {
@@ -673,7 +668,7 @@ impl Reader {
             && previous.position == track.position
         {
             landing.retarget(index, track)?;
-            landing.followed = true;
+            landing.approach = Approach::Followed;
         }
         self.pending.push(Event::Other(ReaderEvent::Track(index)))
     }
@@ -759,10 +754,10 @@ impl Reader {
             // A landing followed into this link searches it after its first media page.
             if delivered
                 && let Some(landing) = self.landing.as_mut()
-                && landing.followed
+                && landing.approach == Approach::Followed
                 && landing.track == index
             {
-                landing.followed = false;
+                landing.approach = Approach::Direct;
                 again = true;
             }
         }

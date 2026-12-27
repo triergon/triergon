@@ -10,11 +10,11 @@ by bisection.
 ```rust
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{PacketInfo, TrackInfo};
-use triergon_ogg::{BlockingReader, Limits};
+use triergon_ogg::{BlockingReader, Limits, page};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let mut file = Vec::new();
-# triergon_ogg::page::write_page(2, 0, 1, 0, &[4], b"head", &mut file);
+# page::write_page(page::BEGIN_OF_STREAM, 0, 1, 0, &[4], b"head", &mut file);
 let cancel = AtomicBool::new(false);
 let mut reader = BlockingReader::open(file.as_slice(), Limits::default())?;
 for track in reader.tracks() {
@@ -41,6 +41,7 @@ headers included, with a caller-supplied packet size limit.
 - **Pages**: capture-pattern search, CRC check, resynchronisation. A page with a bad
   CRC, garbage between pages and a trailing partial page are skipped and reported as
   `ReaderEvent::Resync`; a sequence gap drops the packet it broke (`ReaderEvent::Lost`).
+  A page of a serial number no stream of the link began is ignored without an event.
   `page::write_page` writes a page.
 - **Packets**: any length across any number of pages, empty packets and 255-multiple
   lengths. A packet inside one page shares that page's backing bytes. Split pages
@@ -64,13 +65,12 @@ headers included, with a caller-supplied packet size limit.
   and as many more as its `extra_headers` says). A packet that is not the header its
   mapping requires there (an Opus comment header too short for its comment list, RFC
   7845 section 5.2) makes the stream invalid: its track keeps the identification and
-  `Track::header_error`, stays unconfigured and delivers no packets. Other mappings are
-  `CodecId::Other`; their packets carry no time.
-  The FLAC identification packet carries a 34-byte STREAMINFO body. An invalid
-  identification extent leaves the track's configuration empty and records a
-  header error. A later FLAC metadata header must occupy one packet with its
-  exact declared body length, or the track stays unconfigured.
-  Vorbis chapter comments stay in the track's comment list.
+  `Track::header_error`, stays unconfigured and delivers no packets. So do Speex extra
+  headers past `Limits::opening_bytes`, a FLAC metadata block that does not fill its
+  packet exactly, and a second STREAMINFO. An invalid identification header leaves the
+  configuration empty and records the error. Where a FLAC block marked last contradicts
+  the header count, the headers end at the first packet that is no metadata block.
+  Other mappings are `CodecId::Other`; their packets carry no time.
 
 ## Timing
 
@@ -84,10 +84,13 @@ identification header's KFGSHIFT into the frame count up to the last keyframe an
 frames since (Theora I appendix A.2.3; bitstreams before 3.2.1 count from 0). The last
 page is timed forwards; for Vorbis, Opus and Speex the samples its granule position
 leaves out are the last packets' `Trim::end`, and samples before time zero (Opus
-pre-skip, a start offset) are `Trim::start`. Every audio packet is a random-access
+pre-skip, a start offset) are `Trim::start`. An Opus stream whose first audio page
+states fewer samples than its packets hold is read as such a start offset, although RFC
+7845 section 4.5 has a demuxer reject it. Every audio packet is a random-access
 point; of Theora, the intra frames. The native view leaves DTS absent.
 `Track::end` holds the last granule position, found by reading at most
-`Limits::end_scan_bytes` at the end of a seekable source of known length.
+`Limits::end_scan_bytes` at the end of a seekable source of known length; in a chained
+source whose later link reuses the serial number it can be that link's.
 
 `compat::clock::reader`, `open` and `open_seekable` also compute FFmpeg's clock
 (skip samples, discard padding and FFmpeg's Vorbis durations).
@@ -104,7 +107,11 @@ seek lands in the link holding it, on the track at the requested track's positio
 that link, following into links reading has not reached yet. Seekable sources of known
 length are bisected by granule position within that link, each probe reading at most
 `Limits::seek_probe_bytes`. A page must fit entirely inside the probe to guide the
-search. A zero limit skips bisection. A Theora target between keyframes triggers a
+search. A zero limit skips bisection. Before reading has reached the next link, a
+search can probe past the end of its own. It recognises a later link by its first pages,
+its header pages or page sequence numbers that start again; a longer link that reuses
+the serial number, which RFC 3533 wants unique, can still be taken for the one before
+it. A Theora target between keyframes triggers a
 second search for its keyframe. Other sources are read again from the start
 (`SeekMethod::Restart`). The receipt sets `replays_from_start` when delivery
 starts at the first media packet. Blocking seeks preserve format events for

@@ -19,6 +19,10 @@
 //! of bytes at each step, and reads forward from it; a Theora target that is not a
 //! keyframe bisects again for the keyframe its page's granule positions name (Theora I
 //! appendix A.2.3). Otherwise it reads the source again from its start.
+//!
+//! Until reading has reached the next link, a bisection may probe past the end of its
+//! own. A later link shows by a first page, by the granule position 0 of its header
+//! pages, or by a page sequence number that does not rise.
 use crate::mapping::Timeline;
 use crate::page::{MAX_PAGE, Page};
 use crate::queue::Queue;
@@ -42,18 +46,20 @@ pub(crate) struct Bisection {
     /// A page start delivery may resume from: the link start, or a page whose granule
     /// position is at most the goal.
     lo: u64,
+    /// The sequence number of the page at `lo`, once a probe found it.
+    sequence: Option<u32>,
     /// No page at or after this offset is early enough.
     hi: u64,
     probe: Option<ProbeWindow>,
     probe_limit: u64,
-    pub scanned: u64,
+    pub(crate) scanned: u64,
 }
 
 /// The source range that one probe may read.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ProbeWindow {
-    pub start: u64,
-    pub end: u64,
+    pub(crate) start: u64,
+    pub(crate) end: u64,
 }
 
 impl ProbeWindow {
@@ -82,6 +88,7 @@ impl Bisection {
             goal,
             data,
             lo: start,
+            sequence: None,
             hi: end,
             probe: None,
             probe_limit,
@@ -114,17 +121,23 @@ impl Bisection {
         self.probe
     }
 
-    /// A page read while probing; `known` says whether its serial belongs to the link.
-    pub(crate) fn page(&mut self, probe: ProbeWindow, page: &Page, known: bool, position: u64) {
+    /// A page read while probing, which starts after the link's headers.
+    pub(crate) fn page(&mut self, probe: ProbeWindow, page: &Page, position: u64) {
         let header = &page.header;
-        if page.offset >= self.hi || (header.begin_of_stream() && !known) {
+        // Every first page of a link comes before its other pages (RFC 3533 section 4).
+        if page.offset >= self.hi || header.begin_of_stream() {
             self.exhausted(probe, position);
         } else if header.serial == self.serial
-            && page.offset >= self.data
             && let Some(granule) = header.granule_position()
         {
-            if self.timeline.ticks(granule) <= self.goal {
+            // The sequence starts again in a later link that reuses the serial, and its
+            // header pages state granule position 0. A page of this link that states it
+            // is no better a start than the link's own.
+            if granule == 0 || self.sequence.is_some_and(|lo| header.sequence <= lo) {
+                self.hi = probe.start;
+            } else if self.timeline.ticks(granule) <= self.goal {
                 self.lo = page.offset;
+                self.sequence = Some(header.sequence);
             } else {
                 self.hi = probe.start;
             }
@@ -150,29 +163,35 @@ pub(crate) type Output = Event<Packet, crate::ReaderEvent>;
 /// Skips packets until the landing of a seek and then announces it.
 #[derive(Debug)]
 pub(crate) struct Landing {
-    pub track: usize,
-    pub requested: Time,
-    pub policy: SeekPolicy,
+    pub(crate) track: usize,
+    pub(crate) requested: Time,
+    pub(crate) policy: SeekPolicy,
     /// Packets ending at or before this tick are not needed.
-    pub threshold: i64,
-    primes: bool,
+    pub(crate) threshold: i64,
     /// The track's timeline and link offset, for the keyframes its granule positions
     /// name.
     timeline: Timeline,
     offset: i64,
     /// Where the last keyframe of the track seen starts, for mappings with keyframes.
     keyframe: Option<i64>,
-    /// The threshold was moved back to the keyframe the target needs.
-    rewound: bool,
-    /// The landing moved to a chain link being read: search it once the track's first
-    /// page of media is.
-    pub followed: bool,
-    pub method: SeekMethod,
-    pub scanned: u64,
-    pub replays_from_start: bool,
+    pub(crate) approach: Approach,
+    pub(crate) method: SeekMethod,
+    pub(crate) scanned: u64,
+    pub(crate) replays_from_start: bool,
     time_base: TimeBase,
     held: Option<Packet>,
     last_end: Option<i64>,
+}
+
+/// How a landing's current target track was reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Approach {
+    Direct,
+    /// The landing moved to a chain link being read: search it once the track's first
+    /// page of media is.
+    Followed,
+    /// The threshold was moved back to the keyframe the target needs.
+    Rewound,
 }
 
 /// What offering a packet did.
@@ -201,12 +220,10 @@ impl Landing {
             requested,
             policy,
             threshold: 0,
-            primes: false,
             timeline: *track.timeline(),
             offset: 0,
             keyframe: None,
-            rewound: false,
-            followed: false,
+            approach: Approach::Direct,
             method,
             scanned: 0,
             replays_from_start: false,
@@ -231,11 +248,10 @@ impl Landing {
             .to_i64_ticks(track.time_base, Rounding::Floor)?;
         self.track = index;
         self.threshold = target.saturating_sub(preroll);
-        self.primes = timeline.primes();
         self.timeline = timeline;
         self.offset = track.offset;
         self.keyframe = None;
-        self.rewound = false;
+        self.approach = Approach::Direct;
         self.time_base = track.time_base;
         self.held = None;
         self.last_end = None;
@@ -267,7 +283,7 @@ impl Landing {
         }
         if end.is_none_or(|end| end <= self.threshold) {
             self.last_end = end.or(self.last_end);
-            if self.primes {
+            if self.timeline.primes() {
                 self.replays_from_start &= self.held.is_none();
                 self.held = Some(packet);
             } else {
@@ -276,12 +292,12 @@ impl Landing {
             return Ok(Offer::Skipped);
         }
         if keyframes
-            && !self.rewound
+            && self.approach != Approach::Rewound
             && packet.random_access != RandomAccess::Sync
             && let Some(keyframe) = self.keyframe
         {
             // Packets ending at or before the keyframe's start are not needed.
-            self.rewound = true;
+            self.approach = Approach::Rewound;
             self.threshold = keyframe;
             self.last_end = None;
             return Ok(Offer::Rewind);

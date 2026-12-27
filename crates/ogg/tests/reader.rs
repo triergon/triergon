@@ -11,8 +11,8 @@ use triergon_core::{
 };
 use triergon_framing::{flac, vorbis::VorbisHeaders};
 use triergon_ogg::compat::clock::{self, ReferenceTiming, packet_timing};
-use triergon_ogg::page::{BEGIN_OF_STREAM, CONTINUED, END_OF_STREAM, write_page};
-use triergon_ogg::{Limits, Packet, PageHeader, Reader, ReaderEvent};
+use triergon_ogg::page::{BEGIN_OF_STREAM, CONTINUED, END_OF_STREAM, PageHeader, write_page};
+use triergon_ogg::{Limits, Packet, Reader, ReaderEvent};
 
 /// Lays out packets on pages the way an Ogg muxer does.
 struct Muxer {
@@ -1112,6 +1112,46 @@ fn chained_seeks_land_in_the_link_holding_the_target() {
                 "{case}: lands at {pts}"
             );
             assert_eq!(receipt.landing, Time::new(i128::from(pts), 48_000).unwrap());
+        }
+    }
+}
+
+#[test]
+fn a_seek_stays_in_its_link_when_the_next_reuses_the_serial() {
+    // Links of different lengths, each longer than several probes.
+    let link = |packets: usize, out: &mut Vec<u8>| {
+        let mut muxer = Muxer::new(7);
+        muxer.packet(&opus_head(312), 0, out);
+        muxer.flush(false, out);
+        muxer.packet(b"OpusTags\0\0\0\0\0\0\0\0", 0, out);
+        muxer.flush(false, out);
+        for n in 0..packets {
+            muxer.packet(&opus_packet(n, 1200), 960 * (n as i64 + 1), out);
+            if n % 5 == 4 || n + 1 == packets {
+                muxer.flush(n + 1 == packets, out);
+            }
+        }
+    };
+    for (first, second) in [(1000, 1000), (1000, 400), (1000, 900)] {
+        let mut file = Vec::new();
+        link(first, &mut file);
+        link(second, &mut file);
+        let (_, linear, _) = read_with(&file, 1 << 16, 1 << 20, true, Limits::default());
+        let linear = summary(&linear);
+        for at in [3, first / 3, first / 2, first - 7, first - 1] {
+            let target = 960 * at as i64 - 312;
+            let (receipt, packets) = seek_after(
+                &file,
+                true,
+                Some(30),
+                0,
+                Time::new(i128::from(target), 48_000).unwrap(),
+                SeekPolicy::PreviousRandomAccess,
+            );
+            let case = format!("{first} {second} {at}");
+            assert_eq!(packets.len(), linear.len() - at, "{case}");
+            assert_eq!(packets[0], linear[at], "{case}");
+            assert_eq!(receipt.method, SeekMethod::BoundedScan, "{case}");
         }
     }
 }

@@ -22,7 +22,6 @@ mod timing;
 mod track;
 
 pub use blocking::BlockingReader;
-pub use page::PageHeader;
 pub use reader::{Limits, Reader, ReaderEvent};
 pub use track::{Packet, Track};
 
@@ -98,7 +97,7 @@ pub fn read_packets(
 
 #[cfg(test)]
 mod tests {
-    use super::page::{BEGIN_OF_STREAM, CONTINUED, END_OF_STREAM, write_page};
+    use super::page::{BEGIN_OF_STREAM, CONTINUED, END_OF_STREAM, PageHeader, write_page};
     use super::*;
 
     #[test]
