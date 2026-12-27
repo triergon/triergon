@@ -240,8 +240,8 @@ calls (`depth`, default 16) and the points of one outline (`points`, default
 full work before scanning and return `Policy("font work")` if the count
 overflows. Character-map validation and mapping iteration bound their walks
 by the available work. Format ceilings (48 or 513 operands, 96
-stems, 16 nested subroutine calls in CFF, 64 nested composites, 32 nested calls
-of TrueType functions) and malformed data are `Error::Invalid`, as are sizes
+stems, 16 nested subroutine calls in CFF and 64 in CFF2, 64 nested composites,
+32 nested calls of TrueType functions) and malformed data are `Error::Invalid`, as are sizes
 beyond 65535 pixels per em. Unsupported files and features are
 `Error::Unsupported`. A scaled coordinate beyond `i32` is `Error::Overflow` in an
 unhinted or CFF load. A font program that fails, or runs out of its work, fails

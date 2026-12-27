@@ -329,7 +329,7 @@ impl Outlines {
         };
         let axes = sfnt::fvar_axes(bytes, tables.fvar);
         let cff = Cff::parse(bytes, table, version, units_per_em, axes, budget, work)?;
-        let count = u16::try_from(cff.glyph_count()).map_err(|_| Error::Overflow)?;
+        let count = cff.glyph_count();
         Ok((Self::Cff(Box::new(cff)), count))
     }
 }

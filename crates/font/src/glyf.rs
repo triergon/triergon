@@ -316,9 +316,7 @@ impl Glyf {
         if contours > 0 {
             r.skip(2 * contours.unsigned_abs() as usize)?;
         } else {
-            if depth >= MAX_COMPONENT_DEPTH.min(cx.limits.depth) {
-                return Err(Error::Policy("glyph nesting depth"));
-            }
+            check_depth(cx, depth)?;
             let instructed = loop {
                 charge(work, 1)?;
                 let c = component(&mut r)?;
@@ -381,12 +379,7 @@ impl Glyf {
             )?;
         } else {
             // FreeType reads every negative count as a composite.
-            if depth >= MAX_COMPONENT_DEPTH {
-                return Err(Error::Invalid("composite glyphs nest too deeply"));
-            }
-            if depth >= cx.limits.depth {
-                return Err(Error::Policy("glyph nesting depth"));
-            }
+            check_depth(cx, depth)?;
             if let Some(own) =
                 self.composite(cx, &mut r, scale, outline, work, hint, depth, metrics)?
             {
@@ -449,6 +442,18 @@ impl Glyf {
             }
         }
     }
+}
+
+/// Refuses a composite nested in `depth` others: beyond the reader's own
+/// ceiling as malformed, beyond the caller's as over its limit.
+fn check_depth(cx: &Context<'_>, depth: u32) -> Result<()> {
+    if depth >= MAX_COMPONENT_DEPTH {
+        return Err(Error::Invalid("composite glyphs nest too deeply"));
+    }
+    if depth >= cx.limits.depth {
+        return Err(Error::Policy("glyph nesting depth"));
+    }
+    Ok(())
 }
 
 /// Transforms and moves the component points from `base` on: by its offset,

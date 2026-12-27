@@ -1,6 +1,6 @@
 mod support;
 
-use support::{bytes, cff_tables, cjk_tables, collection, font, truetype_tables};
+use support::{bytes, cff_tables, cjk_tables, collection, composite, font, glyf, truetype_tables};
 use triergon_core::{Budget, Bytes, Error, WorkBudget};
 use triergon_font::compat::libass::{self, FaceInfo, Request, select};
 use triergon_font::{
@@ -441,6 +441,34 @@ fn collections_select_faces_and_matching_scores_styles() {
         ..request("Test Sans", 0, 0)
     };
     assert_eq!(select(&faces[3..], &needs_c), None);
+}
+
+#[test]
+fn a_glyph_nested_in_itself_fails_its_outline_and_its_advance_alike() {
+    let mut tables = truetype_tables(400, 0, "Test Sans", "Regular");
+    let endless = composite(&[(0, 0, 0, 0, None)]);
+    let (glyf, loca) = glyf(&[endless, Vec::new(), Vec::new(), Vec::new()]);
+    for (tag, table) in &mut tables {
+        match &*tag {
+            b"glyf" => table.clone_from(&glyf),
+            b"loca" => table.clone_from(&loca),
+            _ => {}
+        }
+    }
+    let (budget, bytes) = bytes(&font(b"\0\x01\0\0", &tables));
+    for (depth, error) in [
+        (16, Error::Policy("glyph nesting depth")),
+        (100, Error::Invalid("composite glyphs nest too deeply")),
+    ] {
+        let limits = Limits {
+            depth,
+            ..Limits::default()
+        };
+        let font = Font::new(bytes.clone(), 0, &budget, limits).unwrap();
+        assert_eq!(load(&font, 0, &budget).unwrap_err(), error);
+        let sized = libass::at_size(&font, 1280).unwrap();
+        assert_eq!(sized.default_advance(GlyphId(0)), Err(error));
+    }
 }
 
 #[test]

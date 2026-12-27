@@ -209,7 +209,7 @@ pub(crate) struct Cff {
     global: Index,
     font_dicts: BudgetVec<FontDict>,
     keying: Keying,
-    glyph_count: u32,
+    glyph_count: u16,
     /// The units per em of the Top DICT's normalised FontMatrix; Font DICTs
     /// with other units per em scale their glyphs by the ratio.
     units_per_em: i64,
@@ -287,7 +287,7 @@ impl Cff {
                 .ok_or(Error::Invalid("CFF without CharStrings"))?,
         )?;
         cff.charstrings = Index::parse(&mut charstrings, version)?;
-        cff.glyph_count = cff.charstrings.len().min(u32::from(u16::MAX));
+        cff.glyph_count = u16::try_from(cff.charstrings.len()).unwrap_or(u16::MAX);
         if cff.glyph_count == 0 {
             return Err(Error::Invalid("CFF without glyphs"));
         }
@@ -398,7 +398,7 @@ impl Cff {
         }
     }
 
-    pub(crate) const fn glyph_count(&self) -> u32 {
+    pub(crate) const fn glyph_count(&self) -> u16 {
         self.glyph_count
     }
 
@@ -570,7 +570,7 @@ impl Cff {
         let (format, needed) = match format {
             0 => (
                 FdSelectFormat::PerGlyph,
-                Some(1 + self.glyph_count as usize),
+                Some(1 + usize::from(self.glyph_count)),
             ),
             3 => (
                 FdSelectFormat::Ranges,
@@ -759,12 +759,12 @@ impl Cff {
     /// 2) or a predefined one, which must cover the glyphs.
     fn read_charset(
         sids: &mut BudgetVec<u16>,
-        glyph_count: u32,
+        glyph_count: u16,
         table: &[u8],
         offset: usize,
         work: &mut WorkBudget,
     ) -> Result<()> {
-        let count = usize::try_from(glyph_count).map_err(|_| Error::Overflow)?;
+        let count = usize::from(glyph_count);
         charge(work, count)?;
         sids.try_reserve_exact(count)?;
         let predefined: Option<&[u16]> = match offset {
@@ -1293,8 +1293,12 @@ mod tests {
     /// The unhinted points of glyph 1, `glyph` run as a CFF2 charstring
     /// over a variation store of one region that weighs one.
     fn cff2_points(glyph: &str) -> Result<Vec<(i32, i32)>> {
-        let table = table(glyph, Vec::new());
-        let mut cff = parsed(&table)?;
+        cff2_table_points(&table(glyph, Vec::new()), &Limits::default())
+    }
+
+    /// As [`cff2_points`], of a whole CFF table and within `limits`.
+    fn cff2_table_points(table: &[u8], limits: &Limits) -> Result<Vec<(i32, i32)>> {
+        let mut cff = parsed(table)?;
         let (budget, mut work) = (Budget::new(1 << 20).unwrap(), WorkBudget::new(1 << 20));
         let mut store = VariationStore::new(&budget, 0);
         store
@@ -1308,19 +1312,43 @@ mod tests {
         };
         let mut outline = Outline::new(&budget);
         let scale = Scale { x: TWO, y: TWO };
-        cff.load(
-            &table,
-            GlyphId(1),
-            scale,
-            &mut outline,
-            &Limits::default(),
-            &mut work,
-        )?;
+        cff.load(table, GlyphId(1), scale, &mut outline, limits, &mut work)?;
         Ok(outline
             .points()
             .iter()
             .map(|p| (p.point.x, p.point.y))
             .collect())
+    }
+
+    #[test]
+    fn cff2_subroutines_stop_at_the_callers_depth_and_at_64_calls() {
+        // Global subroutine 0, numbered -107 with the bias, calls itself.
+        let table = CffProgram {
+            glyphs: vec![charstring("endchar"), charstring("-107 callgsubr")],
+            global: vec![charstring("-107 callgsubr")],
+            local: Vec::new(),
+            charset: None,
+            strings: Vec::new(),
+            encoding: None,
+            matrix: None,
+            nominal_width: 0,
+            private: Vec::new(),
+        }
+        .build();
+        let nested = |depth| {
+            let limits = Limits {
+                depth,
+                ..Limits::default()
+            };
+            cff2_table_points(&table, &limits)
+        };
+        let limited = Err(Error::Policy("charstring subroutine depth"));
+        assert_eq!(nested(Limits::default().depth), limited);
+        assert_eq!(nested(63), limited);
+        assert_eq!(
+            nested(u32::MAX),
+            Err(Error::Invalid("charstring subroutines nest too deeply"))
+        );
     }
 
     #[test]

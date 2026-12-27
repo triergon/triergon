@@ -21,8 +21,8 @@
 //! - **Stack.** 48 operands in CFF and 513 in CFF2, with 32 transient slots;
 //!   one operand more fails the glyph.
 //! - **Subroutines.** Numbers are biased by the INDEX's count (TN 5177 4.7).
-//!   CFF nests 16 calls, local and global together, where TN 5177 states 10;
-//!   both versions also stop at the face's `Limits::depth`.
+//!   CFF nests 16 calls, local and global together, where TN 5177 states 10,
+//!   and CFF2 64; both also stop at the face's `Limits::depth`.
 //! - **Work.** Each operator and operand costs a unit of the caller's
 //!   `WorkBudget`; no fixed count of operations ends a glyph.
 //! - **End.** A charstring that runs out of bytes ends as `endchar` would, a
@@ -58,6 +58,9 @@ use triergon_core::{Error, Result, WorkBudget};
 /// Nested subroutine calls allowed, as many as FreeType allows. TN 5177
 /// Appendix B states 10, but real fonts nest deeper and FreeType renders them.
 const MAX_SUBR_DEPTH: u32 = 16;
+/// Nested subroutine calls a CFF2 charstring may make, whatever
+/// `Limits::depth` allows, as each takes a frame of the thread's stack.
+const MAX_CFF2_SUBR_DEPTH: u32 = 64;
 /// TN 5177 Appendix B: transient slots.
 const TRANSIENT_SLOTS: usize = 32;
 const ZERO: Number = Number::ZERO;
@@ -336,16 +339,11 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         builder: C,
         observer: O,
     ) -> Self {
-        let depth = match cff.version() {
-            Version::Cff1 => MAX_SUBR_DEPTH,
-            Version::Cff2 => u32::MAX,
-        }
-        .min(limits.depth);
         Self {
             cff,
             table,
             work,
-            depth,
+            depth: limits.depth,
             scaling,
             builder,
             observer,
@@ -698,15 +696,18 @@ impl<'a, C: Contours, O: Observe> Run<'a, C, O> {
         let number =
             u32::try_from(biased).map_err(|_| Error::Invalid("charstring subroutine number"))?;
         let subr = subrs.get(self.table, number)?;
-        let nested = depth.checked_add(1).ok_or(Error::Overflow)?;
-        if nested > self.depth {
-            return Err(if nested > MAX_SUBR_DEPTH {
-                Error::Invalid("charstring subroutines nest too deeply")
-            } else {
-                Error::Policy("charstring subroutine depth")
-            });
+        let ceiling = if CFF2 {
+            MAX_CFF2_SUBR_DEPTH
+        } else {
+            MAX_SUBR_DEPTH
+        };
+        if depth >= ceiling {
+            return Err(Error::Invalid("charstring subroutines nest too deeply"));
         }
-        Ok(match self.run::<N, CFF2>(subr, nested, s)? {
+        if depth >= self.depth {
+            return Err(Error::Policy("charstring subroutine depth"));
+        }
+        Ok(match self.run::<N, CFF2>(subr, depth + 1, s)? {
             Flow::End => Flow::End,
             Flow::Continue | Flow::Return => Flow::Continue,
         })
