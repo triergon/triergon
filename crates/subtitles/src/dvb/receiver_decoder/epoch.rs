@@ -77,22 +77,42 @@ impl Region {
     }
 }
 
+/// A vector's length and capacity.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Extent {
+    pub(super) len: usize,
+    pub(super) capacity: usize,
+}
+
+impl Extent {
+    pub(super) fn of<T>(vec: &BudgetVec<T>) -> Self {
+        Self {
+            len: vec.len(),
+            capacity: vec.capacity(),
+        }
+    }
+
+    /// A vector allocated for exactly `len` elements.
+    pub(super) fn exact(len: usize) -> Self {
+        Self { len, capacity: len }
+    }
+}
+
 /// The vectors an epoch holds, for [`memory`](super::memory) to plan a
-/// packet's allocations against: each one's length and capacity.
+/// packet's allocations against.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Holdings {
-    pub(super) region_slots: (usize, usize),
-    pub(super) clut_slots: (usize, usize),
+    pub(super) regions: Extent,
+    pub(super) cluts: Extent,
     pub(super) object_set: bool,
 }
 
-/// One region's allocations: its pixel count and capacity, and its object
-/// placements' count and capacity, and the bound of its pixel values.
+/// One region's allocations: its pixels and its object placements.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RegionHoldings {
     pub(super) id: u8,
-    pub(super) pixels: (usize, usize),
-    pub(super) objects: (usize, usize),
+    pub(super) pixels: Extent,
+    pub(super) objects: Extent,
     /// Every pixel value is below this.
     pub(super) values: usize,
 }
@@ -209,8 +229,8 @@ impl Epoch {
 
     pub(super) fn holdings(&self) -> Holdings {
         Holdings {
-            region_slots: (self.regions.len(), self.regions.capacity()),
-            clut_slots: (self.cluts.len(), self.cluts.capacity()),
+            regions: Extent::of(&self.regions),
+            cluts: Extent::of(&self.cluts),
             object_set: !self.objects.words.is_empty(),
         }
     }
@@ -218,8 +238,8 @@ impl Epoch {
     pub(super) fn region_holdings(&self) -> impl Iterator<Item = RegionHoldings> + '_ {
         self.regions.iter().map(|region| RegionHoldings {
             id: region.id,
-            pixels: (region.pixels.len(), region.pixels.capacity()),
-            objects: (region.objects.len(), region.objects.capacity()),
+            pixels: Extent::of(&region.pixels),
+            objects: Extent::of(&region.objects),
             values: region.values,
         })
     }
