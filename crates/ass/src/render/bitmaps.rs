@@ -131,13 +131,6 @@ impl CacheKey for RunKey {
     }
 }
 
-#[cfg(test)]
-impl RunKey {
-    fn view_of(effects: EffectsKey, glyphs: &[GlyphRef]) -> RunView<'_> {
-        RunView { effects, glyphs }
-    }
-}
-
 #[derive(Debug)]
 struct Drawn {
     bitmaps: GlyphBitmaps<SharedBitmap>,
@@ -483,7 +476,7 @@ mod tests {
     use triergon_raster::Vector;
     use triergon_raster::compat::libass::{Border, Effects, FrameScale, Shadow};
 
-    use super::{CacheKey, EffectsKey, GlyphRef, RunKey};
+    use super::{CacheKey, EffectsKey, GlyphRef, RunKey, RunView};
 
     fn glyph(border_origin: i32) -> GlyphRef {
         GlyphRef {
@@ -535,7 +528,10 @@ mod tests {
             },
         ];
         let glyphs = [glyph(0)];
-        let key = |effects: &Effects, glyphs| RunKey::view_of(effects.key(&frame), glyphs);
+        let key = |effects: &Effects, glyphs| RunView {
+            effects: effects.key(&frame),
+            glyphs,
+        };
         for variant in &variants {
             assert!(!RunKey::same(&key(&plain, &glyphs), &key(variant, &glyphs)));
         }

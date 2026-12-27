@@ -20,10 +20,15 @@ pub(crate) fn until_nul(s: &[u8]) -> &[u8] {
     s.iter().position(|&c| c == 0).map_or(s, |end| &s[..end])
 }
 
+/// `s` from its first byte that `skipped` does not hold for.
+pub(crate) fn skip_while(s: &[u8], skipped: impl Fn(u8) -> bool) -> &[u8] {
+    let start = s.iter().position(|&c| !skipped(c)).unwrap_or(s.len());
+    &s[start..]
+}
+
 /// `s` without leading spaces and tabs.
 pub(crate) fn trim_start(s: &[u8]) -> &[u8] {
-    let start = s.iter().position(|&c| !is_blank(c)).unwrap_or(s.len());
-    &s[start..]
+    skip_while(s, is_blank)
 }
 
 /// `s` without trailing spaces and tabs.

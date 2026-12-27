@@ -8,7 +8,7 @@
 //! nothing converted).
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
-use crate::scan::{is_space, starts_with_ignore_case, trim_start};
+use crate::scan::{is_space, skip_while, starts_with_ignore_case, trim_start};
 
 fn take_sign(s: &[u8], at: &mut usize) -> bool {
     let sign = s.get(*at);
@@ -242,11 +242,7 @@ pub(crate) fn scanf_int(s: &[u8]) -> Option<(i32, usize)> {
 /// The `[&H]` prefix of override colour and alpha arguments: any run of `&`
 /// and uppercase `H`, then `strtoll` in base 16, clamped to `i32`.
 pub(crate) fn hex_tag_value(s: &[u8]) -> i32 {
-    let start = s
-        .iter()
-        .position(|&c| c != b'&' && c != b'H')
-        .unwrap_or(s.len());
-    strtoi32(&s[start..], 16).0
+    strtoi32(skip_while(s, |c| c == b'&' || c == b'H'), 16).0
 }
 
 /// Truncation toward zero, with x86's result, `i32::MIN`, for NaN and values

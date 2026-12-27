@@ -1,4 +1,4 @@
-//! The script model and libass's line-oriented reader for it.
+//! The script model and what a player does with it.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 mod event;
@@ -6,6 +6,7 @@ mod fonts;
 mod info;
 mod overrides;
 mod read_order;
+mod reader;
 mod style;
 
 pub use event::Event;
@@ -22,36 +23,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Charged, Error, Result, WorkBudget};
 
 use crate::number::header_int;
-use crate::scan::{next_token, starts_with_ignore_case, trim_start, until_nul};
-use crate::strings::Strings;
+use crate::scan::{next_token, skip_while, until_nul};
 use crate::{Limits, charge};
 use fonts::PendingFont;
-use info::{Header, Headers};
+use info::Headers;
 use read_order::ReadOrder;
-use style::Field;
+use reader::{Section, work_prefix};
 
 /// Script identities also key embedded font registration.
 static SCRIPTS: AtomicU64 = AtomicU64::new(1);
-
-const ASS_STYLE_FORMAT: &[u8] = b"Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, \
-OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, \
-BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding";
-const ASS_EVENT_FORMAT: &[u8] =
-    b"Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text";
-const SSA_STYLE_FORMAT: &[u8] = b"Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, \
-TertiaryColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, \
-MarginR, MarginV, AlphaLevel, Encoding";
-const SSA_EVENT_FORMAT: &[u8] =
-    b"Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Section {
-    None,
-    Info,
-    Styles,
-    Events,
-    Fonts,
-}
 
 /// How a script is read.
 #[derive(Clone, Copy, Debug, Default)]
@@ -99,6 +79,10 @@ impl Drop for Script {
 }
 
 impl Script {
+    /// The error of [`Script::parse`] for a script that declares no script
+    /// type, for which libass returns no track.
+    pub const NO_SCRIPT_TYPE: Error = Error::Invalid("no script type");
+
     /// An empty script for a stream (`ass_new_track`): libass's default style
     /// and nothing else. Feed it with [`Script::process_codec_private`] and
     /// [`Script::process_chunk`].
@@ -143,8 +127,7 @@ impl Script {
     ///
     /// # Errors
     ///
-    /// `Invalid` for a script that declares no script type, for which libass
-    /// returns no track; `Policy` past a [`Limits`] bound; `Limit` or
+    /// [`Script::NO_SCRIPT_TYPE`] for a script that declares none; `Policy` past a [`Limits`] bound; `Limit` or
     /// `Backpressure` when the budget is exhausted.
     pub fn parse(budget: &Budget, data: &[u8], options: &Options<'_>) -> Result<Self> {
         let mut script = Self::new(budget, options)?;
@@ -154,7 +137,7 @@ impl Script {
             event.read_order = i32::try_from(i).unwrap_or(i32::MAX);
         }
         if script.info.script_type == ScriptType::Unknown {
-            return Err(Error::Invalid("no script type"));
+            return Err(Self::NO_SCRIPT_TYPE);
         }
         script.apply_overrides(&mut work)?;
         Ok(script)
@@ -352,8 +335,7 @@ impl Script {
     /// name, else the default style. (`\r` takes only an exact name, and
     /// otherwise returns to the event's style.)
     pub fn lookup_style(&self, name: &[u8]) -> usize {
-        let start = name.iter().position(|&c| c != b'*').unwrap_or(name.len());
-        let name = &name[start..];
+        let name = skip_while(name, |c| c == b'*');
         let name: &[u8] = if name.eq_ignore_ascii_case(b"Default") {
             b"Default"
         } else {
@@ -371,218 +353,6 @@ impl Script {
             let item = self.overrides.as_slice()[i].clone();
             self.apply_override(&item, work)?;
         }
-        Ok(())
-    }
-
-    /// Lines split at CR and LF, with byte order marks skipped at line
-    /// starts, then any pending embedded font decoded.
-    fn process_text(&mut self, text: &[u8], work: &mut WorkBudget) -> Result<()> {
-        let mut rest = text;
-        loop {
-            match rest {
-                [] | [0, ..] => break,
-                [b'\r' | b'\n', tail @ ..] => {
-                    charge(work, 1)?;
-                    rest = tail;
-                }
-                [0xef, 0xbb, 0xbf, tail @ ..] => {
-                    charge(work, 3)?;
-                    rest = tail;
-                }
-                _ => {
-                    let prefix = work_prefix(rest, work);
-                    let end = prefix
-                        .iter()
-                        .position(|&c| matches!(c, 0 | b'\r' | b'\n'))
-                        .unwrap_or(prefix.len());
-                    charge(work, end + 1)?;
-                    self.process_line(&prefix[..end], work)?;
-                    if !matches!(rest.get(end), Some(b'\r' | b'\n')) {
-                        break;
-                    }
-                    rest = &rest[end + 1..];
-                }
-            }
-        }
-        self.decode_font()
-    }
-
-    fn process_line(&mut self, line: &[u8], work: &mut WorkBudget) -> Result<()> {
-        let line = trim_start(line);
-        let header = |name: &[u8]| starts_with_ignore_case(line, name);
-        if header(b"[Script Info]") {
-            self.section = Section::Info;
-        } else if header(b"[V4 Styles]") {
-            self.section = Section::Styles;
-            self.info.script_type = ScriptType::Ssa;
-        } else if header(b"[V4+ Styles]") {
-            self.section = Section::Styles;
-            self.info.script_type = ScriptType::Ass;
-        } else if header(b"[Events]") {
-            self.section = Section::Events;
-        } else if header(b"[Fonts]") {
-            self.section = Section::Fonts;
-        } else {
-            match self.section {
-                Section::Info => self.info_line(line),
-                Section::Styles => self.styles_line(line, work)?,
-                Section::Events => self.events_line(line, work)?,
-                Section::Fonts => self.fonts_line(line)?,
-                Section::None => {}
-            }
-        }
-        Ok(())
-    }
-
-    fn info_line(&mut self, line: &[u8]) {
-        if line.starts_with(b"; Script generated by FFmpeg/Lavc") {
-            self.headers.insert(Header::Ffmpeg);
-        } else if let Some(header) = self.info.read_line(line) {
-            self.headers.insert(header);
-        }
-    }
-
-    fn styles_line(&mut self, line: &[u8], work: &mut WorkBudget) -> Result<()> {
-        if let Some(format) = line.strip_prefix(b"Format:") {
-            let format = trim_start(format);
-            self.style_format = Some(Bytes::copy_from_slice(&self.budget, format)?);
-            let standard = match self.info.script_type {
-                ScriptType::Ass => ASS_STYLE_FORMAT,
-                _ => SSA_STYLE_FORMAT,
-            };
-            self.custom_format_compatibility(format, standard);
-        } else if let Some(style) = line.strip_prefix(b"Style:") {
-            self.style_line(trim_start(style), work)?;
-        }
-        Ok(())
-    }
-
-    fn style_line(&mut self, line: &[u8], work: &mut WorkBudget) -> Result<()> {
-        if self.styles.len() >= self.limits.styles {
-            return Err(Error::Policy("ass styles"));
-        }
-        // Without a format line, an ancient script: the dialect's standard one.
-        let format = if let Some(format) = &self.style_format {
-            format.clone()
-        } else {
-            let format = match self.info.script_type {
-                ScriptType::Ssa => SSA_STYLE_FORMAT,
-                _ => ASS_STYLE_FORMAT,
-            };
-            let format = Bytes::copy_from_slice(&self.budget, format)?;
-            self.style_format = Some(format.clone());
-            format
-        };
-        let ssa = self.info.script_type == ScriptType::Ssa;
-        let ass = self.info.script_type == ScriptType::Ass;
-        let mut style = Style::empty(&self.budget, b"", b"")?;
-        style.scale_x = 100.0;
-        style.scale_y = 100.0;
-        let (mut name, mut font_name) = (None, None);
-        let mut ssa_alpha = 0;
-        let (mut names, mut values) = (&format[..], line);
-        while let Some(field) = next_token(&mut names, true) {
-            let Some(token) = next_token(&mut values, false) else {
-                break;
-            };
-            charge(work, 1)?;
-            match Field::named(field) {
-                Some(Field::Name) => {
-                    let start = token.iter().position(|&c| c != b'*').unwrap_or(token.len());
-                    name = Some(&token[start..]);
-                }
-                Some(Field::FontName) => font_name = Some(token),
-                Some(Field::AlphaLevel) => ssa_alpha = header_int(token),
-                Some(Field::Colour(ColourSlot::Back)) => {
-                    style.assign(Field::Colour(ColourSlot::Back), token);
-                    // SSA's back colour is its outline colour too.
-                    if ssa {
-                        style.colours.outline = style.colours.back;
-                    }
-                }
-                Some(Field::Alignment) => {
-                    let value = header_int(token);
-                    style.alignment = if ass {
-                        Alignment::from_numpad(value)
-                    } else {
-                        // VSFilter reads SSA's 8 and 4 as 3 and 11.
-                        Alignment::from_bits(match value {
-                            8 => 3,
-                            4 => 11,
-                            value => value,
-                        })
-                    };
-                }
-                Some(Field::Blur | Field::Justify) | None => {}
-                Some(field) => style.assign(field, token),
-            }
-        }
-        if ssa {
-            style.set_alpha(ssa_alpha, 0x80);
-        }
-        style.finish_line();
-        let name = match name {
-            Some(name) if !name.is_empty() => name,
-            _ => b"Default",
-        };
-        style.set_names(Strings::new(
-            &self.budget,
-            [Some(name), Some(font_name.unwrap_or(b"Arial"))],
-        )?);
-        let is_default = style.name() == b"Default";
-        self.styles.try_push(style)?;
-        if is_default {
-            self.default_style = self.styles.len() - 1;
-        }
-        Ok(())
-    }
-
-    /// A format line other than the standard one makes
-    /// `ScaledBorderAndShadow` default to yes.
-    fn custom_format_compatibility(&mut self, format: &[u8], standard: &[u8]) {
-        if !self.headers.contains(Header::ScaledBorderAndShadow) && !same_format(format, standard) {
-            self.info.scaled_border_and_shadow = true;
-        }
-    }
-
-    fn events_line(&mut self, line: &[u8], work: &mut WorkBudget) -> Result<()> {
-        if let Some(format) = line.strip_prefix(b"Format:") {
-            let format = trim_start(format);
-            self.event_format = Some(Bytes::copy_from_slice(&self.budget, format)?);
-            let standard = match self.info.script_type {
-                ScriptType::Ass => ASS_EVENT_FORMAT,
-                _ => SSA_EVENT_FORMAT,
-            };
-            self.custom_format_compatibility(format, standard);
-            if self.is_legacy_ffmpeg() {
-                self.info.scaled_border_and_shadow = true;
-            }
-        } else if let Some(dialogue) = line.strip_prefix(b"Dialogue:") {
-            if self.event_format.is_none() {
-                self.event_format_fallback()?;
-            }
-            if let Some(event) = self.event_tail(trim_start(dialogue), 0, work)? {
-                self.push_event(event)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Subtitles FFmpeg converted before it wrote `ScaledBorderAndShadow`,
-    /// which expect it to be yes.
-    fn is_legacy_ffmpeg(&self) -> bool {
-        self.headers.is_legacy_ffmpeg()
-            && self.styles.len() == 2
-            && self.styles.as_slice()[1].name().starts_with(b"Default")
-    }
-
-    fn event_format_fallback(&mut self) -> Result<()> {
-        self.section = Section::Events;
-        let format = match self.info.script_type {
-            ScriptType::Ssa => SSA_EVENT_FORMAT,
-            _ => ASS_EVENT_FORMAT,
-        };
-        self.event_format = Some(Bytes::copy_from_slice(&self.budget, format)?);
         Ok(())
     }
 
@@ -610,33 +380,9 @@ impl Script {
     }
 }
 
-/// The input a scan can read, with one extra byte to distinguish a
-/// terminator from a line or packet that exceeds the remaining work.
-fn work_prefix<'a>(text: &'a [u8], work: &WorkBudget) -> &'a [u8] {
-    let remaining = usize::try_from(work.remaining()).unwrap_or(usize::MAX);
-    &text[..text.len().min(remaining.saturating_add(1))]
-}
-
-/// Whether two format lines name the same fields, ignoring ASCII case and
-/// blanks around them, with `Actor` read as `Name`.
-fn same_format(mut a: &[u8], mut b: &[u8]) -> bool {
-    loop {
-        match (format_field(&mut a), format_field(&mut b)) {
-            (Some(x), Some(y)) if x.eq_ignore_ascii_case(y) => {}
-            (None, None) => return true,
-            _ => return false,
-        }
-    }
-}
-
-fn format_field<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
-    let token = next_token(rest, true)?;
-    Some(if token == b"Actor" { b"Name" } else { token })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Options, Script, same_format};
+    use super::{Options, Script};
     use triergon_core::Budget;
 
     fn script_with(set_limits: impl FnOnce(&mut crate::Limits)) -> (Budget, Script) {
@@ -645,14 +391,6 @@ mod tests {
         set_limits(&mut options.limits);
         let script = Script::new(&budget, &options).unwrap();
         (budget, script)
-    }
-
-    #[test]
-    fn format_lines_compare_by_field() {
-        assert!(same_format(b"Layer,  start ,End", b"Layer, Start, End"));
-        assert!(same_format(b"Actor, Text,", b"Name, Text"));
-        assert!(!same_format(b"actor, Text", b"Name, Text"));
-        assert!(!same_format(b"Layer, Start", b"Layer, Start, End"));
     }
 
     #[test]

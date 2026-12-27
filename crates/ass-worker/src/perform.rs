@@ -7,7 +7,7 @@ use triergon_ass::{
     Context, Drawing, Glyph, Karaoke, KaraokeGlyph, Placement, Script, ScriptType, ScrollDirection,
     Style, Syllables, Symbol, WrapStyle, YCbCrMatrix,
 };
-use triergon_core::{Budget, Error};
+use triergon_core::Budget;
 use triergon_raster::Outline;
 
 use crate::fixture::Command;
@@ -160,7 +160,7 @@ pub fn parse(
 ) -> Result<Option<Script>> {
     match Script::parse(budget, data, options) {
         Ok(script) => Ok(Some(script)),
-        Err(Error::Invalid("no script type")) => Ok(None),
+        Err(Script::NO_SCRIPT_TYPE) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }

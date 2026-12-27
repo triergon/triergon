@@ -2,7 +2,7 @@
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use crate::number::{header_bool, header_int, strtod};
-use crate::scan::{is_space, trim_end, trim_start};
+use crate::scan::{is_space, skip_while, trim_end, trim_start};
 
 /// The script dialect, from `ScriptType` or the styles section header.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -188,10 +188,7 @@ impl Info {
             b"Kerning" => Header::Kerning,
             b"YCbCr Matrix" => Header::ColourMatrix,
             b"Language" => {
-                let value = &value[value
-                    .iter()
-                    .position(|&c| !is_space(c))
-                    .unwrap_or(value.len())..];
+                let value = skip_while(value, is_space);
                 let mut bytes = [0; 2];
                 let n = value.len().min(2);
                 bytes[..n].copy_from_slice(&value[..n]);
