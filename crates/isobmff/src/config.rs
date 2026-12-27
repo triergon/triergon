@@ -10,6 +10,7 @@ use crate::{
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Bytes, Error, Result, WorkBudget};
 
+mod colour;
 mod dts;
 mod entry;
 pub use dts::DtsCoreDescription;

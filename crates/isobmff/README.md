@@ -256,9 +256,11 @@ Limits of the reader:
   `Track::edits`. `compat::mov` gives FFmpeg's edited packets.
 - `TrackInfo` describes the first sample entry; `Packet::sample` names each
   sample's entry and `Track::descriptions` keeps them all.
-- Colour, chapters and other metadata have no typed field (`colour`,
-  `default_track` and `forced` are `None`); read them through `Track::descriptions`
-  and `Reader::movie_box`.
+- `Track::colour` reports the `colr` (`nclx`, `nclc`), `mdcv` and `clli` boxes of the
+  first sample entry; `config::EntryConfiguration::colour` does so for any `vide`
+  entry. ICC profiles are not read. Chapters and other metadata have no typed field
+  (`default_track` and `forced` are `None`); read them through
+  `Track::descriptions` and `Reader::movie_box`.
 - External data references and media outside an `mdat` are refused; only a `url `
   entry flagged self-contained counts as this file. An empty `traf` fails the open.
 - A fragment without `tfdt` starts where its track's preceding samples end: the
