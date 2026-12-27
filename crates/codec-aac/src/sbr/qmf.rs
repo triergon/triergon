@@ -1,7 +1,6 @@
 //! SBR QMF banks: 32-band complex analysis and 64-band complex synthesis.
 //!
-//! Analysis and synthesis use the following modulation equations. The mute-payload
-//! probe in `harness/codecs/aac/tools/qmffit.py` checks both equations.
+//! Analysis and synthesis use the following modulation equations.
 //!
 //! - analysis: x = 320 input samples, newest first; u\[n\] = sum_{j<5} x\[n + 64j\]
 //!   c\[2(n + 64j)\]; X(k) = sum_{n<64} 2 u\[n\] exp(i pi (k + 1/2)(2n - 1/2) / 64), k < 32;
@@ -29,9 +28,7 @@ use triergon_codec::{Budget, BudgetVec, Error};
 /// ETSI TS 101 980 V1.1.1 Annex I Table I.1 read in reverse order, c[n] = c_DRM[639 - n]
 /// (so c[0] = 0). The DRM table lists the same 640 magnitudes as the ISO/IEC 14496-3
 /// QMF window but in the opposite orientation; the two orientations differ in sign at the four
-/// segment boundaries n = 128, 256, 384, 512 and are not interchangeable. The reversed order
-/// reproduces the FFmpeg 9.0.2 binary's pure-QMF output to 9.5e-8; the forward order with
-/// c[0] = 0 is wrong at every odd output position.
+/// segment boundaries n = 128, 256, 384, 512 and are not interchangeable.
 fn window(n: usize) -> f64 {
     QMF_WINDOW[639 - n]
 }
