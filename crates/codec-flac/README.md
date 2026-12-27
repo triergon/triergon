@@ -1,8 +1,8 @@
 # triergon-codec-flac
 
 FLAC decoder written from RFC 9639. It decodes one frame per access unit to planar `f32`
-in FFmpeg's channel order (the [triergon-codec](../codec/README.md) `AudioDecoder`
-contract), or to the lossless integer samples. It depends on
+in the triergon-codec [channel order](../codec/README.md#channel-order), or to the
+lossless integer samples. It depends on
 [triergon-codec](../codec/README.md), [triergon-bitstream](../bitstream/README.md) and
 [triergon-framing](../framing/README.md) (STREAMINFO and frame headers).
 
@@ -50,9 +50,6 @@ channel counts that change between frames.
   32-bit samples to `f32`). `decode_integer` returns the samples themselves in
   an `IntegerFrame`. Its getters report the sample rate, layout, sample width and
   sample count for the stored planes.
-- Rice residuals share a cache refill across several samples. The decoder checks
-  the frame bit limit after each partition and rejects a partition whose final
-  code crosses it.
 - LPC prediction accumulates in 32 bits when RFC 9639 section 9.2.5's bound
   (sample bits + coefficient precision + log2 order <= 32) allows it, else in 64 bits;
   fixed predictors always use 32-bit arithmetic, which is exact modulo 2^32.
@@ -63,10 +60,10 @@ channel counts that change between frames.
   first frame's) is refused as `Unsupported`. Negative LPC shifts (RFC 9639
   section 9.2.6), a STREAMINFO maximum block size below 16, a block above the stream
   or format maximum, a predictor order above the first residual partition, wasted
-  bits not below the sample size, nonzero frame footer padding and a frame missing
-  any byte of its CRC-16 are `Invalid`.
-  For files with an empty first Rice partition, the decoder still consumes
-  its parameter and returns the warm-up samples and any later residuals.
+  bits not below the sample size, a residual of magnitude 2^31 or more (RFC 9639
+  section 9.2.7.3), a residual that runs past the end of the frame, nonzero frame footer
+  padding and a frame missing any byte of its CRC-16 are `Invalid`. An empty first Rice
+  partition, which older encoders write, is accepted.
 - Layout: FFmpeg's FLAC defaults (mono, stereo, 3.0, quad, 5.0(side), 5.1(side), 6.1,
   7.1; the five- and six-channel surround pair is side left/right where RFC 9639 says
   back/surround). A `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` Vorbis comment in the

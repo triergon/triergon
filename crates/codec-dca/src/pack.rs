@@ -20,7 +20,7 @@ pub enum Packing {
 }
 
 impl Packing {
-    /// Detect the packing from the first bytes of a frame.
+    /// Detects the packing from the first bytes of a frame.
     pub fn detect(au: &[u8]) -> Option<Self> {
         if au.len() < 6 {
             return None;

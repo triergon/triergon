@@ -15,10 +15,11 @@ mod layer12;
 mod layer3;
 mod synthesis;
 
-pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
+pub use triergon_codec::{
+    AudioFrame, Budget, ChannelLayout, Concealment, DecodeError, Error, Speaker,
+};
 
-use triergon_codec::SampleFormat;
-use triergon_codec::{AudioDecoder, Charged, Concealment, Decoded, Reservation};
+use triergon_codec::{AudioDecoder, Charged, Decoded, Reservation, SampleFormat};
 use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegLayer};
 
 use compat::ffmpeg::Policy;
@@ -67,9 +68,6 @@ impl Default for Decoder {
 }
 
 impl Decoder {
-    /// Signalled CRCs are reported as unchecked.
-    pub const CRC_POLICY: triergon_codec::CrcPolicy = triergon_codec::CrcPolicy::Ignore;
-
     /// A decoder with a pool of the default limit.
     pub fn new() -> Self {
         #[expect(
@@ -95,7 +93,7 @@ impl Decoder {
         }
     }
 
-    /// Selects the intensity stereo convention for subsequently decoded frames.
+    /// Selects the treatment of reserved codes for subsequently decoded frames.
     #[must_use]
     pub fn with_policy(mut self, policy: Policy) -> Self {
         self.policy = policy;
@@ -104,13 +102,14 @@ impl Decoder {
 
     /// Decodes one MPEG audio frame. The output holds the rate, layout and sample count;
     /// additional header fields are available from framing's `MpegAudioHeader`.
-    /// Replaces `out`; a refusal leaves `samples_per_channel == 0`.
+    /// Replaces `out`; a refusal leaves `samples_per_channel == 0`. The report names what
+    /// was missing, cut short or left unchecked.
     ///
     /// # Errors
     ///
     /// Refuses an invalid or free-format frame and a storage charge the pool cannot cover.
-    pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
-        self.decode_frame(au, out).map(drop)
+    pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Concealment, DecodeError> {
+        self.decode_pcm(au, out).inspect_err(|_| out.clear())
     }
 
     /// Clears the bit reservoir, filter bank and overlap history after a discontinuity.
@@ -122,14 +121,6 @@ impl Decoder {
             }
             state.layer3.reset();
         }
-    }
-
-    fn decode_frame(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Concealment, DecodeError> {
-        self.decode_pcm(au, out).inspect_err(|_| out.clear())
     }
 
     fn decode_pcm(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Concealment, DecodeError> {
@@ -195,7 +186,7 @@ impl AudioDecoder for Decoder {
     fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
         Ok(Decoded {
             downmix: None,
-            concealment: self.decode_frame(au, out)?,
+            concealment: Decoder::decode(self, au, out)?,
         })
     }
 

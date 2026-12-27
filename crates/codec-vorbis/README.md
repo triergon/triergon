@@ -1,12 +1,12 @@
 # triergon-codec-vorbis
 
 Vorbis I decoder written from the Vorbis I specification (Xiph.Org, 2020-07-04 revision
-with the 2015 errata). It decodes one audio packet per access unit to planar `f32` in
-FFmpeg's channel order (the [triergon-codec](../codec/README.md) `AudioDecoder`
-contract). It depends on [triergon-codec](../codec/README.md) (`AudioFrame`, layouts, the
-shared inverse MDCT and window slope, the storage budget),
-[triergon-bitstream](../bitstream/README.md) (`LsbReader`, `LsbWindow`) and
-[triergon-framing](../framing/README.md) (identification header, Xiph lacing).
+with the 2015 errata). It decodes one audio packet per access unit to planar `f32` in the
+triergon-codec [channel order](../codec/README.md#channel-order). It depends on
+[triergon-codec](../codec/README.md) (`AudioFrame`, layouts, the shared inverse MDCT and
+window slope, the storage budget), [triergon-bitstream](../bitstream/README.md)
+(`LsbReader`, `LsbWindow`) and [triergon-framing](../framing/README.md) (identification
+header, Xiph lacing).
 
 ## Usage
 
@@ -35,8 +35,8 @@ fn decode(configuration: &[u8], packets: &[&[u8]]) -> Result<(), DecodeError> {
 trims. In a chained Ogg file each link's headers either continue the decoder (when they
 repeat) or start a new one.
 
-The `AudioDecoder` report marks packets that reach the end of the input while
-reading a floor or residue and still produce a decoded block.
+`decode` returns a `Concealment` report, which marks packets that reach the end of the
+input while reading a floor or residue and still produce a decoded block.
 
 ## Supported
 
@@ -50,7 +50,6 @@ layout holds) at any sample rate.
 
 - `decode` replaces `out` and reports `SampleFormat::Float` for decoded
   samples. A refusal leaves `samples_per_channel == 0`.
-
 - Each packet yields the samples from the centre of the previous block to the centre
   of its own (`previous / 4 + current / 4`); the first packet after construction or
   `reset` primes the overlap and yields none. Without that priming output, a stream's
@@ -69,7 +68,7 @@ layout holds) at any sample rate.
 - Inverse coupling takes the positive branch only for a positive magnitude (Vorbis I
   section 4.3.5). `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` takes that
   branch for either sign of zero as well.
-- Layout: the Vorbis I channel orders mapped to FFmpeg's native layouts (mono, stereo,
+- Layout: the Vorbis I channel orders mapped to the native layouts (mono, stereo,
   3.0, quad, 5.0, 5.1, 6.1, 7.1). Beyond eight channels the planes stay in coded order
   under a layout without positions (`ChannelLayout::mask() == 0`), where FFmpeg reports an
   unspecified order.

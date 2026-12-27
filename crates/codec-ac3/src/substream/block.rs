@@ -36,7 +36,7 @@ impl Substream {
         }
 
         let new_cpl_strategy = self.parse_cpl_use(br, blk, trace)?;
-        let cplinu = self.cplinu;
+        let cplinu = self.coupling.active;
         self.features.coupling |= cplinu;
         if cplinu {
             self.parse_cpl_coords(br, blk, new_cpl_strategy, trace);
@@ -74,10 +74,10 @@ impl Substream {
         let fields = self.frame_fields();
         if fields.block_switches {
             for ch in 0..nfch {
-                self.blksw[ch] = br.bit();
+                self.block_switch[ch] = br.bit();
             }
         } else {
-            self.blksw = [false; 5];
+            self.block_switch = [false; 5];
         }
         if let Some(t) = trace.cur() {
             t.dithflag_insert_bits.push(br.position());
@@ -87,24 +87,24 @@ impl Substream {
                 if let Some(t) = trace.cur() {
                     t.dithflag_bits.push(br.position());
                 }
-                self.dithflag[ch] = br.bit();
+                self.dither_flags[ch] = br.bit();
             }
         } else {
-            self.dithflag = [true; 5];
+            self.dither_flags = [true; 5];
         }
-        self.features.block_switch |= self.blksw[..nfch].iter().any(|&b| b);
-        self.features.dither |= self.dithflag[..nfch].iter().any(|&b| b);
+        self.features.block_switch |= self.block_switch[..nfch].iter().any(|&b| b);
+        self.features.dither |= self.dither_flags[..nfch].iter().any(|&b| b);
     }
 
     /// Dynamic range gain words.
     #[inline(always)]
     fn parse_dynrng(&mut self, br: &mut BitReader<'_>) {
         if br.bit() {
-            self.dynrng[0] = dynrng_gain(br.read(8));
+            self.dynamic_range[0] = dynrng_gain(br.read(8));
             self.features.dynrng = true;
         }
         if self.audio_coding_mode == AudioCodingMode::DualMono && br.bit() {
-            self.dynrng[1] = dynrng_gain(br.read(8));
+            self.dynamic_range[1] = dynrng_gain(br.read(8));
         }
     }
 
@@ -114,23 +114,26 @@ impl Substream {
         let eac3 = self.is_eac3();
         let rematstr = if eac3 { blk == 0 || br.bit() } else { br.bit() };
         if rematstr {
-            self.nrematbd = self.rematrix_bands();
-            for b in 0..self.nrematbd {
-                self.rematflg[b] = br.bit();
+            self.rematrix.bands = self.rematrix_bands();
+            for b in 0..self.rematrix.bands {
+                self.rematrix.flags[b] = br.bit();
             }
         } else if !eac3 && blk == 0 {
-            self.nrematbd = 0;
+            self.rematrix.bands = 0;
         }
-        if self.rematflg[..self.nrematbd].iter().any(|&f| f) {
+        if self.rematrix.flags[..self.rematrix.bands]
+            .iter()
+            .any(|&f| f)
+        {
             self.features.rematrix = true;
         }
     }
 
     fn rematrix_bands(&self) -> usize {
-        if self.cplinu {
-            if self.cplbegf == 0 {
+        if self.coupling.active {
+            if self.coupling.begin_code == 0 {
                 2
-            } else if self.cplbegf < 3 {
+            } else if self.coupling.begin_code < 3 {
                 3
             } else {
                 4

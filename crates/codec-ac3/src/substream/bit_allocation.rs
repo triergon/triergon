@@ -72,8 +72,8 @@ impl Substream {
         }
         rerun_all = self.parse_snr_offsets(br, blk, cplinu, rerun_all)?;
         if cplinu {
-            let cplleake = if eac3 && self.firstcplleak {
-                self.firstcplleak = false;
+            let cplleake = if eac3 && self.coupling.first_leak {
+                self.coupling.first_leak = false;
                 true
             } else {
                 br.bit()
@@ -122,11 +122,12 @@ impl Substream {
             }
         } else {
             if self.snr_offsets == SnrOffsets::Frame {
-                if blk == 0 || self.allocation.coarse_offset != self.frmcsnroffst {
+                if blk == 0 || self.allocation.coarse_offset != self.allocation.frame_coarse_offset
+                {
                     rerun_all = rerun_all.max(BaRerun::Bap);
                 }
-                self.allocation.coarse_offset = self.frmcsnroffst;
-                let f = self.frmfsnroffst;
+                self.allocation.coarse_offset = self.allocation.frame_coarse_offset;
+                let f = self.allocation.frame_fine_offset;
                 for v in &mut self.allocation.fine_offset {
                     if *v != f {
                         rerun_all = rerun_all.max(BaRerun::Bap);
@@ -237,7 +238,7 @@ impl Substream {
             if self.aht[ch] == Aht::Ready {
                 continue;
             }
-            let (start, end) = (self.strtmant[ch], self.endmant[ch]);
+            let (start, end) = (self.start_bin[ch], self.end_bin[ch]);
             if start >= end || end > 253 {
                 // E.g. reused exponents that were never transmitted (corrupt stream).
                 self.ba_rerun[ch] = BaRerun::Psd;
@@ -251,13 +252,13 @@ impl Substream {
             }
             let cache = &mut self.ba_cache[ch];
             if level >= BaRerun::Psd {
-                bitalloc::stage_psd(&self.exps[ch], start, end, cache);
+                bitalloc::stage_psd(&self.exponents[ch], start, end, cache);
             }
             if level >= BaRerun::Mask {
                 let p = MaskParams {
                     start,
                     end,
-                    fscod: self.hth_idx,
+                    fscod: self.threshold_column,
                     rate_shift: self.rate_shift,
                     params: self.allocation.params,
                     fgain: FASTGAIN[self.allocation.fast_gain[ch] as usize],

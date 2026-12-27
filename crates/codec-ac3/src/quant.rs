@@ -5,7 +5,7 @@
 /// zero. Mantissas are kept in this form so that the exponent shift (7.3.2/7.3.3,
 /// "mantissa >> exponent") is an arithmetic shift, as the specification writes it.
 /// Codes outside the quantizer (which a conforming encoder never emits) are evaluated
-/// with the same formula, as FFmpeg 9.0.2 does (observed on corrupted data).
+/// with the same formula, as the reference does (observed on corrupted data).
 #[inline]
 const fn sym_level_q23(levels: i32, code: i32) -> i32 {
     (((2 * code - (levels - 1)) as i64 * (1 << 23)) / levels as i64) as i32
@@ -29,7 +29,7 @@ pub(crate) static GROUP_TABLES: GroupTables = GroupTables {
     b5: ungrouped::<16>(15),
 };
 
-/// Expand each group code into its quantizer digits, most significant first.
+/// Expands each group code into its quantizer digits, most significant first.
 const fn grouped<const CODES: usize, const DIGITS: usize>(levels: i32) -> [[i32; DIGITS]; CODES] {
     let mut rows = [[0; DIGITS]; CODES];
     let mut code = 0;

@@ -69,7 +69,7 @@ impl<const TAPS: usize> Qmf<TAPS> {
         }
     }
 
-    /// Synthesize one block: `input` holds `n` subband samples, `out` receives `n` PCM
+    /// Synthesizes one block: `input` holds `n` subband samples, `out` receives `n` PCM
     /// samples.
     #[inline]
     pub(crate) fn synth<const N: usize, const HALF: usize>(

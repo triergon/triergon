@@ -32,8 +32,8 @@ decoder its own pool and `Decoder::new_in` charges a caller's `Budget`; framing'
 container), read through the `triergon` facade, to interleaved f32le: the decoder's whole
 output, without container trims. `--reset-at N` resets the decoder before access unit N.
 
-The `AudioDecoder` report marks truncated frames, missing Layer III reservoir
-data and unchecked CRCs.
+`decode` returns a `Concealment` report that marks truncated frames, missing or discarded
+Layer III data, and CRCs, which the decoder does not check.
 
 ## Supported
 
@@ -66,22 +66,23 @@ Not supported: free-format frames (bit rate index 0), refused as
   applies: FFmpeg skips `encoder_delay + 529` samples at the start and
   `encoder_padding - 529` at the end. A Xing, Info or VBRI frame at the start of a
   file is the reader's to drop, as FFmpeg's demuxer does.
-- The decoder uses `CrcPolicy::Ignore`. Signalled CRCs are reported as unchecked.
 - Bit reservoir: a granule whose data starts before the first byte the stream
   supplied (at the start, or after `reset`) decodes as silence; the rest of the frame
   decodes normally. A frame whose side information FFmpeg refuses (`big_values` above
   288, block type 0 with window switching) is `DecodeError::Invalid` but its main
   data still joins the reservoir.
-  Under the specification policy, scalefactors and big-value pairs that cross the
-  granule's declared bit extent are discarded. The decoder uses an empty spectrum
-  for the affected channel and reports `Concealment::DATA_MISSING`.
 - A frame cut short decodes as if the missing bytes were zero; bytes after a frame are
-  ignored. The reserved emphasis value is accepted. Layer I allocation 15 is
-  refused under the specification policy. The reference policy reads it as 16 bits. The mixed-block flag of a start or stop block gives
-  its two lowest subbands the normal window. In the intensity stereo of the low
-  sampling frequencies, the largest value of a coded position disables intensity
-  coding for that band. `Decoder::with_policy(compat::ffmpeg::Policy::Reference)`
-  decodes that value as intensity coded.
+  ignored. The reserved emphasis value is accepted. The mixed-block flag of a start or
+  stop block gives its two lowest subbands the normal window.
+- By default the reserved codes of the standards carry no signal. Layer I allocation 15 is
+  `DecodeError::Invalid`. A Layer III channel whose scalefactors and big values cross the
+  granule's declared bit extent, or whose big values select the reserved table 4 or 14,
+  gets an empty spectrum and `Concealment::DATA_MISSING`. In the intensity stereo of the
+  low sampling frequencies, the largest value of a coded position disables intensity
+  coding for that band.
+  `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` instead reads allocation 15 as
+  16 bits, keeps spectra that cross the extent, decodes the reserved tables as zeros and
+  applies the reserved intensity position.
 - The decoder charges its `Budget` (`Limits::live_storage_bytes`, 1 MiB by default)
   for its state, fixed in size and built with the first frame (about 22 KiB: synthesis
   history, overlap, the reservoir and scratch), and for the output frame before it
@@ -89,9 +90,7 @@ Not supported: free-format frames (bit rate index 0), refused as
   `DecodeError::Budget`, leaves the frame empty, and the decoder stays usable. The
   Huffman lookups and the `|x|^(4/3)` and transform tables (about 62 KiB) are built
   once per process.
-- An invalid header returns `DecodeError::Invalid`. The decoder can zero-extend a cut
-  frame and emits silence for Layer III granules whose main data is unavailable.
-  `reset` drops the reservoir, overlap and synthesis history, and retains scalefactors
+- An invalid header returns `DecodeError::Invalid`. `reset` drops the reservoir, overlap and synthesis history, and retains scalefactors
   that a subsequent granule may reuse (`scfsi`).
 
 ## Conformance
