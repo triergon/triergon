@@ -335,36 +335,28 @@ impl TransportFaultRecovery {
             Descriptors::new(descriptors.elementary)
                 .any(|entry| entry.is_ok_and(|view| tags.contains(&view.tag)))
         };
-        let registered = match stream.stream_type {
-            stream_type::H264 => Some(RegisteredCarriage::Avc),
-            stream_type::HEVC => Some(RegisteredCarriage::Hevc),
-            stream_type::AAC_ADTS => Some(RegisteredCarriage::AacAdts),
-            stream_type::AAC_LATM => Some(RegisteredCarriage::AacLatm),
-            _ => None,
-        };
         // DVB subtitles need the declared namespace and a subtitling descriptor; AC-3
         // and E-AC-3 a DVB tag or their ATSC stream type. Nothing else is inferred.
-        let dvb_subtitles = stream.stream_type == stream_type::PES_PRIVATE_DATA
-            && matches!(map.descriptor_namespace, DescriptorNamespace::Dvb)
-            && has_tag(&[descriptor_tag::DVB_SUBTITLING]);
-        let private_audio = matches!(
-            stream.stream_type,
-            stream_type::ATSC_AC3 | stream_type::ATSC_EAC3
-        ) || (stream.stream_type == stream_type::PES_PRIVATE_DATA
-            && !dvb_subtitles
-            && has_tag(&[descriptor_tag::DVB_AC3, descriptor_tag::DVB_EAC3]));
-        let carriage = if let Some(carriage) = registered {
-            Carriage::Registered(carriage)
-        } else if dvb_subtitles {
-            Carriage::DvbSubtitles
-        } else if private_audio {
-            Carriage::PrivateAudio(PrivateAudioCarriage::from_observed_pmt(
-                stream.stream_type,
-                descriptors,
-                limits,
-            )?)
-        } else {
-            return Err(unrouted);
+        let dvb = matches!(map.descriptor_namespace, DescriptorNamespace::Dvb);
+        let carriage = match stream.stream_type {
+            stream_type::PES_PRIVATE_DATA if dvb && has_tag(&[descriptor_tag::DVB_SUBTITLING]) => {
+                Carriage::DvbSubtitles
+            }
+            stream_type::PES_PRIVATE_DATA
+                if !has_tag(&[descriptor_tag::DVB_AC3, descriptor_tag::DVB_EAC3]) =>
+            {
+                return Err(unrouted);
+            }
+            stream_type::PES_PRIVATE_DATA | stream_type::ATSC_AC3 | stream_type::ATSC_EAC3 => {
+                Carriage::PrivateAudio(PrivateAudioCarriage::from_observed_pmt(
+                    stream.stream_type,
+                    descriptors,
+                    limits,
+                )?)
+            }
+            registered => Carriage::Registered(
+                RegisteredCarriage::from_stream_type(registered).ok_or(unrouted)?,
+            ),
         };
         let (observer, _) = DemuxObserver::for_program_entry(
             input,
@@ -565,10 +557,7 @@ pub(crate) fn video_timing_hint(packet: &TransportPacket) -> bool {
         && (body[7] >> 6 == 1
             || (body[7] >> 6 == 2
                 && body.len() >= 14
-                && (body[9] >> 4 != 2
-                    || body[9] & 1 == 0
-                    || body[11] & 1 == 0
-                    || body[13] & 1 == 0)))
+                && (body[9] >> 4 != 2 || !crate::pes::timestamp_markers(&body[9..14]))))
 }
 
 /// Whether the transport `fault` is the only fault of its fully checked TS188 carrier.

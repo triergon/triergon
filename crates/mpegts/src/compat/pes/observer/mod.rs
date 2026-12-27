@@ -91,6 +91,14 @@ impl RegisteredCarriage {
         self.signature().1
     }
 
+    /// The carriage of a PMT entry with `stream_type`, when that type alone names one.
+    #[inline]
+    pub(crate) fn from_stream_type(stream_type: u8) -> Option<Self> {
+        [Self::Avc, Self::Hevc, Self::AacAdts, Self::AacLatm]
+            .into_iter()
+            .find(|carriage| carriage.stream_type() == stream_type)
+    }
+
     fn signature(self) -> (u8, u8) {
         match self {
             Self::Avc => (stream_type::H264, stream_id::VIDEO_FIRST),

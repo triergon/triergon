@@ -89,30 +89,7 @@ impl PacketCompletion {
     ///
     /// Fails with `Invalid` for program 0 or invalid `limits`.
     pub fn new(budget: Budget, limits: ParseLimits, program: u16) -> Result<Self> {
-        if program == 0 {
-            return Err(Error::Invalid("packet completion selected program"));
-        }
-        limits.validate()?;
-        Ok(Self {
-            carriers: BudgetVec::new(&budget),
-            pat_facts: 0,
-            routes: BudgetVec::new(&budget),
-            diagnostics: 0,
-            budget,
-            limits,
-            program,
-            format: PacketFormat::Ts188,
-            source: None,
-            origin: None,
-            next_offset: 0,
-            last_context: None,
-            no_media_blocker: None,
-            fault: None,
-            physical_end: None,
-            source_finished: None,
-            confirmation: None,
-            pat_pid_seen: false,
-        })
+        Self::new_for_format(budget, limits, program, PacketFormat::Ts188)
     }
     #[cfg(test)]
     fn confirmation(&self) -> Option<NoMediaConfirmation> {
@@ -126,9 +103,30 @@ impl PacketCompletion {
         program: u16,
         format: PacketFormat,
     ) -> Result<Self> {
-        let mut value = Self::new(budget, limits, program)?;
-        value.format = format;
-        Ok(value)
+        if program == 0 {
+            return Err(Error::Invalid("packet completion selected program"));
+        }
+        limits.validate()?;
+        Ok(Self {
+            carriers: BudgetVec::new(&budget),
+            pat_facts: 0,
+            routes: BudgetVec::new(&budget),
+            diagnostics: 0,
+            budget,
+            limits,
+            program,
+            format,
+            source: None,
+            origin: None,
+            next_offset: 0,
+            last_context: None,
+            no_media_blocker: None,
+            fault: None,
+            physical_end: None,
+            source_finished: None,
+            confirmation: None,
+            pat_pid_seen: false,
+        })
     }
     #[cfg(test)]
     fn empty_refusal(&self) -> Option<Error> {

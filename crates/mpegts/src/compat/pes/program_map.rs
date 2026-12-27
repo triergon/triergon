@@ -68,8 +68,6 @@ impl DemuxObserver {
         let segment = audio == ProgramAudio::Segment;
         let carriage = match requested {
             Carriage::AudioFromPmt => match stream.stream_type {
-                stream_type::AAC_ADTS => Carriage::Registered(RegisteredCarriage::AacAdts),
-                stream_type::AAC_LATM => Carriage::Registered(RegisteredCarriage::AacLatm),
                 stream_type::PES_PRIVATE_DATA
                     if !segment
                         && !matches!(map.descriptor_namespace, DescriptorNamespace::Dvb) =>
@@ -93,7 +91,11 @@ impl DemuxObserver {
                         )?
                     })
                 }
-                _ => return Err(CARRIAGE_MISMATCH),
+                other => Carriage::Registered(
+                    RegisteredCarriage::from_stream_type(other)
+                        .filter(|carriage| carriage.stream_id() == stream_id::AUDIO_FIRST)
+                        .ok_or(CARRIAGE_MISMATCH)?,
+                ),
             },
             fixed => fixed,
         };

@@ -88,6 +88,8 @@ pub mod pes;
 
 pub mod stream;
 
+mod unframed;
+
 pub mod input;
 
 use std::sync::atomic::{AtomicBool, Ordering};

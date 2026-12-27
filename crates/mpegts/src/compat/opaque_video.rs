@@ -10,6 +10,7 @@ use super::pes::{
     DemuxBoundary, DemuxPacket, DemuxPayloadKind, DemuxSpan, RecoveredPes, SourceContext,
     TransportFaultRecovery,
 };
+use super::unframed::{SpanScan, UnframedRun};
 use crate::pes::{FINITE_SURPLUS, FORBIDDEN_TIME_FLAGS, TIMESTAMP_MARKERS};
 use crate::psi::{DescriptorNamespace, ProgramMap, stream_type};
 use crate::stream::{
@@ -132,46 +133,12 @@ fn spans(packet: &RecoveredPes) -> &[DemuxSpan] {
     }
 }
 
+/// An observation being read into the run before it is retained.
 #[derive(Debug)]
 struct Scan {
     packet: RecoveredPes,
-    span: usize,
-    offset: usize,
+    spans: SpanScan,
     retain_work: u64,
-}
-
-impl Scan {
-    fn poll(
-        &mut self,
-        zeros: &mut u8,
-        length: &mut usize,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<bool> {
-        while let Some(span) = spans(&self.packet).get(self.span) {
-            check_cancel(cancel)?;
-            let bytes = span.as_ref();
-            if self.offset == bytes.len() {
-                self.span += 1;
-                self.offset = 0;
-                continue;
-            }
-            let count = work.take((bytes.len() - self.offset) as u64) as usize;
-            if count == 0 {
-                return Ok(false);
-            }
-            let end = self.offset + count;
-            for &byte in &bytes[self.offset..end] {
-                if byte == 1 && *zeros == 2 {
-                    return Err(Error::Unsupported("recovery contains Annex-B video"));
-                }
-                *zeros = if byte == 0 { (*zeros + 1).min(2) } else { 0 };
-            }
-            self.offset = end;
-            *length = length.checked_add(count).ok_or(Error::Overflow)?;
-        }
-        Ok(true)
-    }
 }
 
 #[derive(Debug)]
@@ -226,7 +193,7 @@ pub struct OpaqueRecovery {
     end: SourceEnd,
     observations: BudgetVec<RecoveredPes>,
     bytes: usize,
-    zeros: u8,
+    run: UnframedRun,
 }
 
 impl OpaqueRecovery {
@@ -273,7 +240,7 @@ impl OpaqueRecovery {
             fault_count: 0,
             end: SourceEnd::Open,
             bytes: 0,
-            zeros: 0,
+            run: UnframedRun::default(),
         })
     }
 
@@ -372,8 +339,7 @@ impl OpaqueRecovery {
                                     .map_err(|_| Error::Overflow)?;
                             self.phase = Phase::Scan(Scan {
                                 packet,
-                                span: 0,
-                                offset: 0,
+                                spans: SpanScan::default(),
                                 retain_work,
                             });
                         }
@@ -394,14 +360,23 @@ impl OpaqueRecovery {
                     }
                 }
                 Phase::Scan(scan) => {
-                    if !scan.poll(&mut self.zeros, &mut self.bytes, work, cancel)? {
+                    let framed = Error::Unsupported("recovery contains Annex-B video");
+                    let Some(length) = scan.spans.poll(
+                        spans(&scan.packet),
+                        &mut self.run,
+                        framed,
+                        work,
+                        cancel,
+                    )?
+                    else {
                         return Ok(Step::Yield);
-                    }
+                    };
                     scan.retain_work -= work.take(scan.retain_work);
                     if scan.retain_work != 0 {
                         return Ok(Step::Yield);
                     }
                     check_cancel(cancel)?;
+                    self.bytes = self.bytes.checked_add(length).ok_or(Error::Overflow)?;
                     match std::mem::replace(&mut self.phase, Phase::Drain) {
                         Phase::Scan(scan) => self
                             .observations

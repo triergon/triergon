@@ -2,8 +2,8 @@ use crate::compat::pes::{
     DemuxClock, DemuxObserver, DemuxPacket, DemuxScope, DemuxTimeView, PesFaultPolicy,
     RecoveredPes, RegisteredCarriage, SourceContext, TransportFaultRecovery,
 };
+use crate::compat::unframed::{SpanScan, UnframedRun};
 use crate::pes::stream_id;
-use crate::psi::stream_type;
 use crate::reader::SourceEvent;
 use crate::stream::{FaultKind, TraceEvent, TransportStream};
 use crate::transport::{ContinuityOutcome, TransportPacket};
@@ -77,6 +77,7 @@ impl ContinuityResidue {
     }
 }
 
+#[derive(Clone)]
 struct Carrier {
     packet: TransportPacket,
     context: SourceContext,
@@ -277,11 +278,9 @@ impl Proof {
                 let [stream] = map.streams.as_slice() else {
                     return Err(UNOBSERVED);
                 };
-                let carriage = match stream.stream_type {
-                    stream_type::H264 => RegisteredCarriage::Avc,
-                    stream_type::HEVC => RegisteredCarriage::Hevc,
-                    _ => return Err(UNOBSERVED),
-                };
+                let carriage = RegisteredCarriage::from_stream_type(stream.stream_type)
+                    .filter(|carriage| carriage.stream_id() == stream_id::VIDEO_FIRST)
+                    .ok_or(UNOBSERVED)?;
                 let source = source.ok_or(UNOBSERVED)?;
                 if self.program != Some(map.header.extension) || source.clock_is_quarantined() {
                     return Err(UNOBSERVED);
@@ -347,7 +346,7 @@ impl Proof {
             Progress::Idle => return Err(UNOBSERVED),
             Progress::Finished => (),
         }
-        if !run.nonzero {
+        if !run.run.nonzero {
             return Err(UNOBSERVED);
         }
         let first = run.chunks.as_slice().first().ok_or(UNOBSERVED)?;
@@ -510,18 +509,15 @@ impl Route {
         {
             return Err(UNOBSERVED);
         }
-        self.last = Some(LastCarrier {
-            carrier: Carrier {
-                packet: packet.clone(),
-                context,
-            },
-            diagnostic: None,
-            confirmed: false,
-        });
         let carrier = Carrier {
             packet: packet.clone(),
             context,
         };
+        self.last = Some(LastCarrier {
+            carrier: carrier.clone(),
+            diagnostic: None,
+            confirmed: false,
+        });
         if let Some(run) = &mut self.run {
             return run.push(carrier);
         }
@@ -558,9 +554,7 @@ impl Route {
             chunks: BudgetVec::new(pool),
             evidence: BudgetVec::new(pool),
             bytes: 0,
-            zeroes: 0,
-            leading_zeroes: 0,
-            nonzero: false,
+            run: UnframedRun::default(),
             maximum_bytes: limits.video.maximum_access_unit_bytes,
             maximum_chunks: limits.maximum_pes_per_access_unit,
             maximum_padding: limits.video.nal.maximum_padding_bytes.saturating_add(3),
@@ -594,11 +588,11 @@ enum Progress {
     Finished,
 }
 
+/// A packet being read into the run before it is retained.
 struct Scan {
     packet: DemuxPacket,
-    span: usize,
-    offset: usize,
-    seen: usize,
+    spans: SpanScan,
+    /// Payload bytes of the run with this packet.
     end: usize,
 }
 
@@ -610,9 +604,7 @@ struct Run {
     chunks: BudgetVec<DemuxPacket>,
     evidence: BudgetVec<ContinuityEvidence>,
     bytes: usize,
-    zeroes: u8,
-    leading_zeroes: usize,
-    nonzero: bool,
+    run: UnframedRun,
     maximum_bytes: usize,
     maximum_chunks: usize,
     maximum_padding: usize,
@@ -652,9 +644,7 @@ impl Run {
                     }
                     self.scan = Some(Scan {
                         packet,
-                        span: 0,
-                        offset: 0,
-                        seen: 0,
+                        spans: SpanScan::default(),
                         end,
                     });
                 }
@@ -674,49 +664,18 @@ impl Run {
         })
     }
 
+    /// Reads the packet being scanned into the run and retains it, or returns `false` when the
+    /// grant is spent.
     fn scan(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<bool> {
         let scan = self.scan.as_mut().ok_or(UNOBSERVED)?;
-        while let Some(span) = scan.packet.spans.as_slice().get(scan.span) {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
-            let bytes = span.as_ref();
-            if scan.offset == bytes.len() {
-                if !work.try_charge(1) {
-                    return Ok(false);
-                }
-                scan.span += 1;
-                scan.offset = 0;
-                continue;
-            }
-            let count = work.take((bytes.len() - scan.offset).min(4096) as u64) as usize;
-            if count == 0 {
-                return Ok(false);
-            }
-            for &byte in &bytes[scan.offset..scan.offset + count] {
-                if byte == 0 {
-                    self.zeroes = (self.zeroes + 1).min(2);
-                    if !self.nonzero {
-                        self.leading_zeroes += 1;
-                        if self.leading_zeroes > self.maximum_padding {
-                            return Err(UNOBSERVED);
-                        }
-                    }
-                } else {
-                    if byte == 1 && self.zeroes == 2 {
-                        return Err(UNOBSERVED);
-                    }
-                    self.nonzero = true;
-                    self.zeroes = 0;
-                }
-            }
-            scan.offset += count;
-            scan.seen = scan.seen.checked_add(count).ok_or(Error::Overflow)?;
-            if scan.seen > scan.packet.payload_len {
-                return Err(UNOBSERVED);
-            }
-        }
-        if scan.seen != scan.packet.payload_len {
+        let spans = scan.packet.spans.as_slice();
+        let Some(seen) = scan
+            .spans
+            .poll(spans, &mut self.run, UNOBSERVED, work, cancel)?
+        else {
+            return Ok(false);
+        };
+        if seen != scan.packet.payload_len || self.run.leading_zeros > self.maximum_padding {
             return Err(UNOBSERVED);
         }
         if !work.try_charge(1) {
