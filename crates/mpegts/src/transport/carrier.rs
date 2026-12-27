@@ -297,8 +297,8 @@ impl<'a> From<&'a TransportPacket> for TransportObservation<'a> {
 #[derive(Clone, Debug)]
 pub(crate) struct Envelope {
     pub(crate) header: CarrierHeader,
-    pub flags: u8,
-    pub payload_start: usize,
+    pub(crate) flags: u8,
+    pub(crate) payload_start: usize,
     adaptation_end: usize,
     pcr: Option<Pcr>,
     opcr: Option<Pcr>,

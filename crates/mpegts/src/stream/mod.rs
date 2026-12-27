@@ -25,6 +25,7 @@ use crate::psi::SectionAssembler;
 use crate::psi::{DescriptorNamespace, PatCollector, stream_type};
 use crate::transport::{Continuity, TransportFramer};
 use crate::{PacketFormat, ParseLimits, SourceEpochs};
+use std::num::NonZeroU16;
 use std::sync::atomic::AtomicUsize;
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, SourceId, SourceLocation};
 
@@ -119,7 +120,8 @@ pub struct TransportStream {
     // at the normative minimum of two samples before another boundary.
     clock_samples: PcrSamples,
     clock_continuity: Option<Continuity>,
-    program: u16,
+    // `None` until the first complete PAT in discovery mode.
+    program: Option<NonZeroU16>,
     format: PacketFormat,
     discover_program: bool,
     // Specializing the progressive mode adds 82,750 instructions on a PSI pointer overrun.
@@ -135,7 +137,7 @@ pub struct TransportStream {
 // The field order above is load-bearing for the per-carrier loops; a change that moves it
 // shows here first.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<TransportStream>() == 3208 && align_of::<TransportStream>() == 8);
+const _: () = assert!(size_of::<TransportStream>() == 3112 && align_of::<TransportStream>() == 8);
 
 impl TransportStream {
     /// A stream of `format` packets that demultiplexes `program`, with private
@@ -175,7 +177,8 @@ impl TransportStream {
 
     /// Read a TS188 segment with an in-band PAT and PMT. The complete PAT
     /// must identify exactly one media program, excluding the network PID entry.
-    /// Invalid limits fail construction, and a multi-program PAT fails during polling.
+    /// Invalid limits fail construction; a PAT with no, several or a changed media
+    /// program fails [`poll`](Self::poll).
     pub fn new_single_program_segment(
         budget: Budget,
         limits: ParseLimits,
@@ -190,12 +193,12 @@ impl TransportStream {
         )
     }
 
-    /// Count source events suppressed since the last call, for consumers
-    /// that track positions in the full source trace.
     fn pcr_pid(&self) -> Option<u16> {
         self.clock_continuity.as_ref().map(Continuity::pid)
     }
 
+    /// Count source events suppressed since the last call, for consumers
+    /// that track positions in the full source trace.
     pub(crate) fn take_feed_omissions(&mut self) -> u64 {
         // Typing the delivery tag added 3.77% to PSI fault reads even with the constructors inlined.
         self.feed_omissions.as_mut().map_or(0, std::mem::take)
@@ -227,7 +230,7 @@ impl TransportStream {
             budget,
             format,
             limits,
-            program: program.unwrap_or_default(),
+            program: program.and_then(NonZeroU16::new),
             discover_program: program.is_none(),
             feed_omissions: None,
             feed_validated_carriers: false,
@@ -258,7 +261,11 @@ impl TransportStream {
     }
     /// The selected program number, or `None` until the first complete PAT in discovery mode.
     pub fn selected_program(&self) -> Option<u16> {
-        (self.program != 0).then_some(self.program)
+        self.program.map(NonZeroU16::get)
+    }
+    /// The selected program number as events carry it: 0 until it is known.
+    fn program_number(&self) -> u16 {
+        self.selected_program().unwrap_or(0)
     }
     /// The clock and configuration epochs in force at the current position.
     pub fn source_epochs(&self) -> SourceEpochs {

@@ -16,7 +16,7 @@ pub struct ActiveProgram<'a> {
 impl<'a> ActiveProgram<'a> {
     /// The 16-bit program number selected for this transport reader.
     pub fn program_number(self) -> u16 {
-        self.stream.program
+        self.stream.program_number()
     }
     /// The 5-bit version of the accepted PMT section.
     pub fn version(self) -> u8 {

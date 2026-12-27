@@ -77,7 +77,7 @@ impl TransportStream {
                 route.assembler.discard(route.epochs);
             }
             return Ok(Some(TraceEvent::Timeline {
-                program: self.program,
+                program: self.program_number(),
                 clock_epoch: self.clock_epoch,
             }));
         }

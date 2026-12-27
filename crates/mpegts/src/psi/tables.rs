@@ -93,13 +93,13 @@ pub struct PatReader {
 impl PatReader {
     /// A parser of `section`, charging its tables to `budget`.
     ///
-    /// Fails with `Invalid` when the section uses another byte pool, is not a long-form PAT section
+    /// Fails with `ForeignPool` for a section of another byte pool, `Invalid` when it is not a long-form PAT section
     /// with a valid CRC, or has a partial program entry, and with `Policy` when it lists more
     /// programs than `limits` allows. Reserved bits are ignored.
     pub fn new(section: &Section, budget: &Budget, limits: ParseLimits) -> Result<Self> {
         limits.validate()?;
         if !section.bytes().belongs_to(budget) {
-            return Err(Error::Invalid("foreign PAT byte pool"));
+            return Err(Error::ForeignPool);
         }
         let header = header(section, fields::PAT_TABLE_ID)?;
         let length = section.bytes().len();
@@ -273,7 +273,7 @@ impl PmtReader {
     /// A parser of `section` with no descriptor namespace; see
     /// [`new_with_namespace`](Self::new_with_namespace).
     ///
-    /// Fails with `Invalid` when the section uses another byte pool, is not a valid PMT section 0
+    /// Fails with `ForeignPool` for a section of another byte pool, `Invalid` when it is not a valid PMT section 0
     /// of 0 for a nonzero program, or has a program info length beyond the section. Reserved bits
     /// are ignored.
     pub fn new(section: &Section, budget: &Budget, limits: ParseLimits) -> Result<Self> {
@@ -294,7 +294,7 @@ impl PmtReader {
     ) -> Result<Self> {
         limits.validate()?;
         if !section.bytes().belongs_to(budget) {
-            return Err(Error::Invalid("foreign PMT byte pool"));
+            return Err(Error::ForeignPool);
         }
         let header = header(section, fields::PMT_TABLE_ID)?;
         let source = section.bytes().clone();

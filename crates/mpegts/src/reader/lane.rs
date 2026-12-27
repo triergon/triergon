@@ -906,12 +906,19 @@ impl Lane {
                 }
                 Framer::Dvb(reader) => {
                     if self.input.is_some() {
-                        let Some(unit) = reader.step(&self.pieces, work, cancel)? else {
-                            return Ok(LaneStep::Yield);
+                        self.supplied = match reader.step(&self.pieces, work, cancel)? {
+                            dvb::Scan::Yield => return Ok(LaneStep::Yield),
+                            dvb::Scan::Empty { pes_end } => {
+                                self.published = pes_end;
+                                self.retire = self.pieces.len();
+                                pes_end
+                            }
+                            dvb::Scan::Unit(unit) => {
+                                let end = unit.pes_end;
+                                self.start_build(AccessUnit::DvbSubtitle(unit))?;
+                                end
+                            }
                         };
-                        let end = unit.pes_end;
-                        self.start_build(AccessUnit::DvbSubtitle(unit))?;
-                        self.supplied = end;
                         self.input = None;
                         continue;
                     }
