@@ -472,9 +472,7 @@ impl FontIndex {
         }
         let index = self.pages.len();
         let value = u8::try_from(index).map_err(|_| Error::Overflow)?;
-        self.pages
-            .try_push(FontPage { entries: [0; 256] })
-            .map_err(|e| e.error)?;
+        self.pages.try_push(FontPage { entries: [0; 256] })?;
         self.mapping[high] = Some(value);
         Ok(index)
     }

@@ -319,9 +319,7 @@ impl CharsetJob {
                     if !work.try_charge(1) {
                         return Ok(CharsetStatus::Yield);
                     }
-                    self.output
-                        .try_push(self.pending[self.pending_at])
-                        .map_err(|e| e.error)?;
+                    self.output.try_push(self.pending[self.pending_at])?;
                     self.pending_at += 1;
                 }
                 Phase::Encode => {

@@ -157,7 +157,7 @@ impl Decoder {
             .iter()
             .position(|&byte| byte == 0)
             .unwrap_or(text.len());
-        let valid = super::is_ass_utf8!(&text.as_ref()[..end]);
+        let valid = super::is_ass_utf8(&text.as_ref()[..end]);
         Ok(Status::Ready(if valid {
             crate::bound_bytes(end, self.limits.max_decoded_bytes)?;
             Some(Subtitle::at(

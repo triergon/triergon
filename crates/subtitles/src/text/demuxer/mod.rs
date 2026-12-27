@@ -144,7 +144,7 @@ impl Entries {
         if self.entries.len() == self.maximum {
             return Err(Error::Policy("document cue count"));
         }
-        self.entries.try_push(entry).map_err(|error| error.error)
+        Ok(self.entries.try_push(entry)?)
     }
 }
 

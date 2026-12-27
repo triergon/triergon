@@ -129,9 +129,7 @@ impl Boxes {
             };
             // On pressure the exact completed header remains pending. A retry
             // never rereads the prefix or pays for the box twice.
-            self.modifiers
-                .try_push(modifier)
-                .map_err(|failure| failure.error)?;
+            self.modifiers.try_push(modifier)?;
             work.take(1);
             self.at = end;
             self.header_read = 0;

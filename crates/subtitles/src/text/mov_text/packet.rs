@@ -409,5 +409,5 @@ impl PacketJob {
 }
 /// Whether text the reference writes is accepted: UTF-8 without U+FFFE.
 fn is_valid_text(bytes: &[u8]) -> bool {
-    bytes.is_ascii() || crate::text::is_ass_utf8!(bytes)
+    bytes.is_ascii() || crate::text::is_ass_utf8(bytes)
 }

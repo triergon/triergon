@@ -116,14 +116,12 @@ impl SccPackets {
             self.entries.try_reserve_exact(self.entries.len().max(16))?;
         }
         let start = self.data.len();
-        self.entries
-            .try_push(Entry {
-                pts,
-                duration: 0,
-                start,
-                end: start,
-            })
-            .map_err(|rejected| rejected.error)?;
+        self.entries.try_push(Entry {
+            pts,
+            duration: 0,
+            start,
+            end: start,
+        })?;
         Ok(start)
     }
 

@@ -261,12 +261,11 @@ impl Tables {
                     sets.try_push(StSet {
                         start,
                         len: values.len(),
-                    })
-                    .map_err(|rejected| rejected.error)?;
+                    })?;
                 }
                 HevcReferenceSet::LongTermCount(count) => lt_lsbs.try_reserve(count)?,
                 HevcReferenceSet::LongTermLsb(lsb) => {
-                    lt_lsbs.try_push(lsb).map_err(|rejected| rejected.error)?;
+                    lt_lsbs.try_push(lsb)?;
                 }
             }
             Ok(())

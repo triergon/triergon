@@ -281,22 +281,20 @@ fn sample(pool: &Budget, input: &Input, clock: CallerClock) -> Result<Parts> {
     let time_base = [clock.numerator, clock.denominator];
     let mut packets = BudgetVec::new(pool);
     packets.try_reserve_exact(1)?;
-    packets
-        .try_push(Packet {
-            ordinal: 0,
-            stream: 0,
-            data: input.payload.clone(),
-            position_raw: -1,
-            flags: 0,
-            buffer_is_null: false,
-            pts_raw: clock.pts.unwrap_or(i64::MIN),
-            dts_raw: clock.dts.unwrap_or(i64::MIN),
-            duration_raw: clock.duration.unwrap_or(0),
-            packet_time_base: time_base,
-            stream_time_base: time_base,
-            side_data: BudgetVec::new(pool),
-        })
-        .map_err(|error| error.error)?;
+    packets.try_push(Packet {
+        ordinal: 0,
+        stream: 0,
+        data: input.payload.clone(),
+        position_raw: -1,
+        flags: 0,
+        buffer_is_null: false,
+        pts_raw: clock.pts.unwrap_or(i64::MIN),
+        dts_raw: clock.dts.unwrap_or(i64::MIN),
+        duration_raw: clock.duration.unwrap_or(0),
+        packet_time_base: time_base,
+        stream_time_base: time_base,
+        side_data: BudgetVec::new(pool),
+    })?;
     Ok(Parts {
         format: None,
         stream: Some(Stream::new(

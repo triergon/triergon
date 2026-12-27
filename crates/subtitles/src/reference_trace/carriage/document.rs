@@ -102,12 +102,10 @@ impl Document {
         let mut side_data = BudgetVec::new(&self.pool);
         for (side_data_type, bytes) in [(16, &cue.identifier), (17, &cue.settings)] {
             if let Some(bytes) = bytes {
-                side_data
-                    .try_push(SideData {
-                        side_data_type,
-                        bytes: bytes.clone(),
-                    })
-                    .map_err(|error| error.error)?;
+                side_data.try_push(SideData {
+                    side_data_type,
+                    bytes: bytes.clone(),
+                })?;
             }
         }
         let position = match self.syntax {
@@ -128,7 +126,7 @@ impl Document {
             stream_time_base: [1, 1000],
             side_data,
         };
-        self.packets.try_push(packet).map_err(|error| error.error)
+        Ok(self.packets.try_push(packet)?)
     }
 
     /// The position of a SubRip cue whose timing line starts at `offset` in
@@ -149,13 +147,11 @@ impl Document {
         let mut progress = BudgetVec::new(&self.pool);
         let opens = self.syntax == Syntax::WebVtt || subrip_opens(self.reader.source().as_ref());
         if !opens {
-            progress
-                .try_push(Progress {
-                    kind: ProgressKind::FormatOpen,
-                    ordinal: None,
-                    returned: Some(INVALID_DATA),
-                })
-                .map_err(|error| error.error)?;
+            progress.try_push(Progress {
+                kind: ProgressKind::FormatOpen,
+                ordinal: None,
+                returned: Some(INVALID_DATA),
+            })?;
             return Ok(Parts {
                 format: None,
                 stream: None,
@@ -181,13 +177,11 @@ impl Document {
                 .map(u32::try_from)
                 .transpose()
                 .map_err(|_| Error::Overflow)?;
-            progress
-                .try_push(Progress {
-                    kind,
-                    ordinal,
-                    returned,
-                })
-                .map_err(|error| error.error)?;
+            progress.try_push(Progress {
+                kind,
+                ordinal,
+                returned,
+            })?;
         }
         let (name, codec_id, codec_name) = match self.syntax {
             Syntax::SubRip => ("srt", 94225, "subrip"),

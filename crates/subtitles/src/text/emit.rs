@@ -2,7 +2,7 @@
 //! exactly the counted size, or shared with the payload when it is UTF-8.
 use super::{
     Cue, Encoding, Field, Input, Limits, Modifier,
-    unicode::{Cursor, Poll, Resolved, Scalar},
+    unicode::{Cursor, Poll, Resolved},
 };
 use crate::cancelled;
 use std::{ops::Range, sync::atomic::AtomicBool};
@@ -74,12 +74,17 @@ enum Text {
 struct Transcode {
     cursor: Cursor,
     output: BudgetVec<u8>,
-    /// Whether the output's storage is reserved.
-    reserved: bool,
-    /// A decoded character not yet written.
-    pending: Option<Scalar>,
-    /// Whether every character is written.
-    encoded: bool,
+    step: Step,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// Reserving the output's storage.
+    Reserve,
+    Decode,
+    /// Writing a decoded character.
+    Write(char),
+    Freeze,
 }
 
 #[derive(Debug)]
@@ -96,9 +101,7 @@ impl Emitter {
             Some(encoding) => Text::Transcode(Transcode {
                 cursor: Cursor::new(plan.span.decode.clone(), encoding),
                 output: BudgetVec::new(pool),
-                reserved: false,
-                pending: None,
-                encoded: false,
+                step: Step::Reserve,
             }),
         };
         Self { plan, text }
@@ -177,52 +180,52 @@ impl Transcode {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<Bytes>> {
-        if !self.reserved {
-            if work.remaining() == 0 {
-                return Ok(None);
-            }
-            self.output.try_reserve_exact(length)?;
-            work.take(1);
-            self.reserved = true;
-        }
-        while !self.encoded {
+        loop {
             cancelled(cancel)?;
-            if let Some(scalar) = self.pending {
-                if !work.try_charge(1) {
-                    return Ok(None);
+            match self.step {
+                Step::Reserve => {
+                    if work.remaining() == 0 {
+                        return Ok(None);
+                    }
+                    self.output.try_reserve_exact(length)?;
+                    work.take(1);
+                    self.step = Step::Decode;
                 }
-                let mut encoded = [0_u8; 4];
-                let encoded = scalar.value.encode_utf8(&mut encoded).as_bytes();
-                self.output
-                    .extend_reserved(encoded)
-                    .map_err(|_| Error::Internal("decoded text longer than counted"))?;
-                self.pending = None;
-                continue;
-            }
-            match self.cursor.poll(input.payload.as_ref(), work, cancel)? {
-                Poll::Yield => return Ok(None),
-                Poll::Ready(scalar) => self.pending = Some(scalar),
-                Poll::End => {
-                    if self.output.len() != length {
+                Step::Decode => match self.cursor.poll(input.payload.as_ref(), work, cancel)? {
+                    Poll::Yield => return Ok(None),
+                    Poll::Ready(scalar) => self.step = Step::Write(scalar.value),
+                    Poll::End if self.output.len() == length => self.step = Step::Freeze,
+                    Poll::End => {
                         return Err(Error::Internal(
                             "decoded text length differs from its count",
                         ));
                     }
-                    self.encoded = true;
+                },
+                Step::Write(character) => {
+                    if !work.try_charge(1) {
+                        return Ok(None);
+                    }
+                    self.output
+                        .extend_reserved(character.encode_utf8(&mut [0; 4]).as_bytes())
+                        .map_err(|_| Error::Internal("decoded text longer than counted"))?;
+                    self.step = Step::Decode;
                 }
-            }
-        }
-        if work.remaining() == 0 {
-            return Ok(None);
-        }
-        match std::mem::replace(&mut self.output, BudgetVec::new(pool)).freeze() {
-            Ok(bytes) => {
-                work.take(1);
-                Ok(Some(bytes))
-            }
-            Err(rejection) => {
-                self.output = rejection.value;
-                Err(rejection.error)
+                Step::Freeze => {
+                    if work.remaining() == 0 {
+                        return Ok(None);
+                    }
+                    return match std::mem::replace(&mut self.output, BudgetVec::new(pool)).freeze()
+                    {
+                        Ok(bytes) => {
+                            work.take(1);
+                            Ok(Some(bytes))
+                        }
+                        Err(rejection) => {
+                            self.output = rejection.value;
+                            Err(rejection.error)
+                        }
+                    };
+                }
             }
         }
     }

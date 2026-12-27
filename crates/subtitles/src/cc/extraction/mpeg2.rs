@@ -230,9 +230,7 @@ impl Decoding {
         if self.stamps.len() == self.stamps.capacity() {
             self.stamps.try_reserve_exact(self.stamps.len().max(16))?;
         }
-        self.stamps
-            .try_push(Stamp { offset, pts })
-            .map_err(|rejected| rejected.error)
+        Ok(self.stamps.try_push(Stamp { offset, pts })?)
     }
 
     /// A sequence header and the sequence extension right after it.
