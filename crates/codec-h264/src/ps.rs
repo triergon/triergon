@@ -210,6 +210,24 @@ fn scaling_list(r: &mut BitReader<'_>, list: &mut [u8]) -> R<bool> {
     Ok(false)
 }
 
+/// One list of a scaling matrix: the coded one, `default` where it says so, and `before`
+/// (the list before it in its chain, if any) where it is absent.
+fn coded_list<const N: usize>(
+    r: &mut BitReader<'_>,
+    default: [u8; N],
+    before: Option<[u8; N]>,
+) -> R<Option<[u8; N]>> {
+    if !r.bit() {
+        return Ok(before);
+    }
+    let mut list = [0; N];
+    Ok(Some(if scaling_list(r, &mut list)? {
+        default
+    } else {
+        list
+    }))
+}
+
 /// The lists of one scaling matrix as coded. `None` is a list that falls back outside the
 /// matrix (Table 7-2): to the default lists in a sequence parameter set (rule A), and to the
 /// lists of the active sequence in a picture parameter set (rule B).
@@ -224,35 +242,18 @@ impl CodedScaling {
     fn parse(r: &mut BitReader<'_>, count: usize) -> R<Self> {
         let mut coded = Self::default();
         for i in 0..count {
-            let present = r.bit();
             if let Some(k) = i.checked_sub(6) {
-                coded.lists8[k] = if present {
-                    let mut list = [0; 64];
-                    let default = [DEFAULT_8X8_INTRA, DEFAULT_8X8_INTER][k % 2];
-                    Some(if scaling_list(r, &mut list)? {
-                        default
-                    } else {
-                        list
-                    })
-                } else if k < 2 {
-                    None
-                } else {
-                    coded.lists8[k - 2]
-                };
+                let before = if k < 2 { None } else { coded.lists8[k - 2] };
+                let default = [DEFAULT_8X8_INTRA, DEFAULT_8X8_INTER][k % 2];
+                coded.lists8[k] = coded_list(r, default, before)?;
             } else {
-                coded.lists4[i] = if present {
-                    let mut list = [0; 16];
-                    let default = [DEFAULT_4X4_INTRA, DEFAULT_4X4_INTER][i / 3];
-                    Some(if scaling_list(r, &mut list)? {
-                        default
-                    } else {
-                        list
-                    })
-                } else if i % 3 == 0 {
+                let before = if i % 3 == 0 {
                     None
                 } else {
                     coded.lists4[i - 1]
                 };
+                let default = [DEFAULT_4X4_INTRA, DEFAULT_4X4_INTER][i / 3];
+                coded.lists4[i] = coded_list(r, default, before)?;
             }
         }
         Ok(coded)
