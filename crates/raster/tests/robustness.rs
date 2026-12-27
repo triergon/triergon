@@ -201,6 +201,37 @@ fn rasteriser_work_follows_the_tiles_filled() {
     );
 }
 
+/// The rasteriser charges a unit per segment of each region it splits or
+/// fills: a long segment is walked again in every tile it crosses.
+#[test]
+fn rasteriser_work_follows_the_segments_in_each_tile() {
+    use triergon_core::{Budget, Error, WorkBudget};
+    use triergon_raster::{Outline, Raster, SegmentKind, Shape, Vector};
+
+    // Lines from the left edge to the right one and back, each crossing every
+    // column of 64 tiles.
+    let (lines, columns) = (512, 64);
+    let budget = Budget::new(1 << 26).unwrap();
+    let mut outline = Outline::new(&budget);
+    for i in 0..lines {
+        let point = Vector::new((i % 2) * columns * 16 * 64, i * 128);
+        outline.push_segment(SegmentKind::Line, &[point]).unwrap();
+    }
+    outline.close_contour();
+    let shape = Shape::from_outlines(outline, Outline::new(&budget));
+    let mut raster = Raster::new(&budget, limits());
+    let mut work = WorkBudget::new(1 << 40);
+    raster.rasterize(&shape, &mut work).unwrap().unwrap();
+    let crossings = (lines * columns) as u64;
+    let spent = work.spent();
+    assert!(spent >= crossings, "{spent} < {crossings}");
+    let mut work = WorkBudget::new(crossings);
+    assert_eq!(
+        raster.rasterize(&shape, &mut work).err(),
+        Some(Error::Policy("raster work"))
+    );
+}
+
 /// Composition charges the sum of a run's glyphs, a unit per 16 pixels of its
 /// rows, before allocating it: a frame's work budget refuses glyphs placed far
 /// apart before their sum takes memory.
