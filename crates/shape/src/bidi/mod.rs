@@ -18,6 +18,9 @@
 //!
 //! [`shape_simple`] is the cursive joining, Arabic presentation forms and
 //! mirroring of libass's simple shaping, between steps 2 and 3.
+//!
+//! Written with the Unicode Consortium's C reference implementation of UAX #9 as
+//! its model (see `THIRD-PARTY.md`).
 
 mod arabic;
 mod class;

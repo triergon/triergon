@@ -2,7 +2,8 @@
 //! installs on the HarfBuzz font of a face at a size, and the rotation
 //! decisions of its glyph metrics cache for `@` fonts.
 //!
-//! Reference: libass 0.17.5, with FreeType 2.15.0 and HarfBuzz 14.6.0.
+//! Reference: libass 0.17.5, with FreeType 2.15.0 and HarfBuzz 14.6.0 (see
+//! `docs/provenance.md`).
 
 mod rotations;
 

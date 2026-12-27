@@ -1,4 +1,6 @@
 //! Rules L1 (for the end of a line) and L2.
+//! Written with the Unicode Consortium's C reference implementation of UAX #9 as
+//! its model (see `THIRD-PARTY.md`).
 
 use super::class::{BidiClass, Level};
 use super::{Limits, charge};

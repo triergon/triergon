@@ -26,6 +26,9 @@
 //!
 //! Where brackets pair within one isolating run sequence, as in every case of
 //! BidiCharacterTest.txt, this is UAX #9's N0.
+//!
+//! Written with the Unicode Consortium's C reference implementation of UAX #9 as
+//! its model (see `THIRD-PARTY.md`).
 
 use super::charge;
 use super::class::{BidiClass, Bracket, Level, fill};

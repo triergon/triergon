@@ -1,4 +1,5 @@
 //! The rotation decisions of libass's glyph metrics cache for `@` fonts.
+//! Follows libass 0.17.5 (see `docs/provenance.md`).
 
 use std::cell::RefCell;
 use std::hash::{BuildHasher, Hash, RandomState};
