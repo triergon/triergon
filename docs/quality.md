@@ -237,9 +237,10 @@ not run on.
 [CI](../.github/workflows/check.yml) runs `lint`, `test` and `variants` as a job each.
 For `parity` one job builds the references and workers, and eight shards (`check parity
 --shard I/8`) each compare a disjoint share of the contracts with them, on x86_64; the
-[gate](#running-the-gates) runs the comparisons on its own targets. Another job tests
-`triergon-framing`, `triergon-isobmff` and `triergon-mpegts` on 32-bit ARMv7 under QEMU,
-because their budget tests pin storage sizes. A pull request that changes only files the
+[gate](#running-the-gates) runs the comparisons on its own targets. Another job checks
+every crate for 32-bit ARMv7, which evaluates the compile-time size bounds, and runs the
+tests of `triergon-framing`, `triergon-isobmff` and `triergon-mpegts`, which pin storage
+sizes, under QEMU. A pull request that changes only files the
 documentation checks read ([tools/ci-scope.py](../tools/ci-scope.py)) runs `cargo xtask
 check docs` instead.
 
