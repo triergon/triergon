@@ -143,8 +143,6 @@ shortening the last packet instead. `compat::clock` reproduces those, and still 
 where FFmpeg:
 
 - prints a negative last duration modulo 2^32;
-- times the first packet after a page that fails its CRC from its own page
-  (`compat::clock` times it from the stream start);
 - times the Vorbis packets of leading pages stating granule position 0 from the next
   page's;
 - reads a chained link that reuses the previous link's serial number as the same stream,

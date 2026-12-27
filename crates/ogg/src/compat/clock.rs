@@ -9,7 +9,8 @@
 //!   short Vorbis block after a long one states a quarter of two short blocks, not its
 //!   overlap with the long block, so that packet starts `(long - short) / 4` late and
 //!   is as much shorter. The first packet after a page that ends a packet takes that
-//!   page's granule position, even when pages were lost between them.
+//!   page's granule position, even when pages were lost between them. The first packet
+//!   of an Opus stream whose first pages were lost is timed from its own page instead.
 //! - The first Vorbis audio packet lasts as long as it states instead of completing no
 //!   samples, so the stream starts before zero.
 //! - The last page is timed forwards from its first packet; the excess over its
@@ -173,7 +174,15 @@ impl ReferenceClock {
                 }
                 self.anchor = None;
             } else if let Some(anchor) = self.anchor.take() {
-                pts = Some(anchor);
+                // The first packet starts later than the headers say when its page does,
+                // as after lost pages (RFC 7845 section 4.5). A later link's first packet
+                // starts where the link before ended: moving it would shift that link.
+                let opening = !self.started && self.chain_end.is_none() && !end_of_stream;
+                let start = granule
+                    .zip(from_here[index])
+                    .filter(|_| opening && matches!(timeline, Timeline::Opus { .. }))
+                    .and_then(|(end, rest)| end.checked_sub(rest));
+                pts = Some(start.map_or(anchor, |start| anchor.max(start)));
                 if end_of_stream && trims {
                     self.last_page = Some((anchor, 0));
                 }

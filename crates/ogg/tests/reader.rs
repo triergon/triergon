@@ -1116,6 +1116,58 @@ fn chained_seeks_land_in_the_link_holding_the_target() {
     }
 }
 
+/// Damage the body of the `index`th page after `start`, so that its CRC fails.
+fn damage_page(file: &mut [u8], start: usize, index: usize) {
+    let mut at = start;
+    for _ in 0..index {
+        at += PageHeader::parse(&file[at..]).unwrap().page_len();
+    }
+    at += PageHeader::parse(&file[at..]).unwrap().header_len();
+    file[at] ^= 1;
+}
+
+/// The compatibility clock's packet times.
+fn reference_times(file: &[u8]) -> Vec<Option<i64>> {
+    let (_, events, error) = read_with(file, 1 << 16, 1 << 20, true, Limits::default());
+    assert_eq!(error, None);
+    packets(&events)
+        .into_iter()
+        .map(|packet| packet_timing(packet).unwrap().pts)
+        .collect()
+}
+
+#[test]
+fn the_compat_clock_starts_at_the_first_opus_page_read() {
+    let mut file = Vec::new();
+    opus_stream(1, 20, 5, 0, &mut file);
+    let whole = reference_times(&file);
+    assert_eq!(whole[0], Some(-312));
+    // The first five packets are lost with their page.
+    damage_page(&mut file, 0, 2);
+    assert_eq!(reference_times(&file), whole[5..]);
+    assert_eq!(whole[5], Some(5 * 960 - 312));
+}
+
+#[test]
+fn the_compat_clock_keeps_a_later_link_in_place_when_its_first_page_is_lost() {
+    let mut file = Vec::new();
+    opus_stream(1, 20, 5, 0, &mut file);
+    let second = file.len();
+    opus_stream(2, 20, 5, 0, &mut file);
+    let whole = reference_times(&file);
+    let end = 20 * 960 - 312;
+    assert_eq!(whole[20], Some(end));
+    damage_page(&mut file, second, 2);
+    let damaged = reference_times(&file);
+    assert_eq!(damaged.len(), 35);
+    assert_eq!(damaged[..20], whole[..20]);
+    // The first packet read follows the link before; from the next page on, every packet
+    // keeps the time it has in the whole file.
+    assert_eq!(damaged[20], Some(end));
+    assert_eq!(damaged[25..], whole[30..]);
+    assert_eq!(whole[30], Some(end + 10 * 960));
+}
+
 #[test]
 fn pages_after_a_header_that_runs_past_the_end_are_read() {
     let mut file = Vec::new();
