@@ -1,6 +1,14 @@
-//! Recovery for an unedited regular track after complete-source range validation fails.
+//! The seek of one track, with recovery for an unedited regular track after
+//! complete-source range validation fails.
 
-use super::{Context, IndexEntry, MAXIMUM_INDEX_SIZE, SeekLanding, SeekLimits, SeekPlan};
+#[cfg(feature = "reference-trace")]
+use super::{IndexCursor, IndexLimits};
+use super::{
+    IndexEntry, MAXIMUM_INDEX_SIZE, SeekLanding, SeekLimits, SeekPlan,
+    track_seek::{Context, IndexSeek},
+};
+#[cfg(feature = "reference-trace")]
+use crate::compat::mov::cursor::PacketCursor;
 use crate::{
     BuildStatus, CursorStatus, Next, Sample,
     compat::mov::{
@@ -36,7 +44,7 @@ use triergon_core::{Budget, Error, Result, WorkBudget};
 /// times exact.
 #[derive(Debug)]
 pub struct SeekJob<'a> {
-    validated: super::SeekJob<'a>,
+    validated: IndexSeek<'a>,
     recovery: Option<Box<RecoverySeek<'a>>>,
 }
 
@@ -51,7 +59,7 @@ impl<'a> SeekJob<'a> {
         timestamp: i64,
         limits: SeekLimits,
     ) -> Result<Self> {
-        let validated = super::SeekJob::build(
+        let validated = IndexSeek::build(
             Context {
                 pool: pool.clone(),
                 track,
@@ -72,7 +80,7 @@ impl<'a> SeekJob<'a> {
     /// not ended cleanly or `timestamp` is the null value.
     #[cfg(feature = "reference-trace")]
     pub fn after_drain(
-        checked: &super::PacketCursor<'a>,
+        checked: &PacketCursor<'a>,
         track_id: u32,
         timestamp: i64,
         max_entries: u64,
@@ -83,17 +91,17 @@ impl<'a> SeekJob<'a> {
         let (cursor, track) = checked.fork_index_track(track_id)?;
         let (pool, media, packets) = checked.checked_index_inputs();
         let limits = SeekLimits {
-            index: super::IndexLimits {
+            index: IndexLimits {
                 packets,
                 max_entries,
             },
             ..SeekLimits::default()
         };
         let mut seek = Self::new_complete_source(pool, track, media, timestamp, limits)?;
-        seek.validated.index = super::IndexCursor::from_cursor(
+        seek.validated.index = IndexCursor::from_cursor(
             cursor,
             max_entries,
-            super::IndexCursor::starts_before_sync(track),
+            IndexCursor::starts_before_sync(track),
             false,
         );
         Ok(seek)

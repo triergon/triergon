@@ -71,7 +71,7 @@ pub mod mov {
         pub use super::cursor::RangeSeekJob;
         pub use super::index::{
             GlobalSeekJob, GlobalSeekPlan, IndexCursor, IndexEntry, IndexLimits, SeekCursor,
-            SeekLanding, SeekLimits, SeekPlan, TrackSeekJob as SeekJob,
+            SeekJob, SeekLanding, SeekLimits, SeekPlan,
         };
     }
 
