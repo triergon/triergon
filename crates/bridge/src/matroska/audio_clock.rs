@@ -2,7 +2,7 @@
 use super::{
     Association, FeedCodec, MatroskaFeedPacket, MatroskaFeedPayload, MatroskaTrackFeed,
     check_limit,
-    hevc_dolby::dolby_final_syncframe,
+    dolby::dolby_final_syncframe,
     probe_clock::{MatroskaClockProbe, MatroskaPacketTiming, syncframe_duration_ns},
 };
 use triergon_core::{Budget, Error, Result};

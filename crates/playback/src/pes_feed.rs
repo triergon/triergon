@@ -84,7 +84,7 @@ impl<const PROGRESSIVE: bool> Feed<PROGRESSIVE> {
     ) -> Result<FeedSignal> {
         if event.is_some() {
             return Err(triergon_core::Error::Invalid(
-                "HLS feed event slot occupied",
+                "PES feed event slot occupied",
             ));
         }
         self.0

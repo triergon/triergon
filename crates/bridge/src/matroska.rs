@@ -2,7 +2,8 @@
 
 mod audio_clock;
 mod discovery;
-mod hevc_dolby;
+mod dolby;
+mod hevc_clock;
 pub mod hevc_startup;
 mod probe_clock;
 mod superseded_aac;
@@ -13,8 +14,9 @@ pub use discovery::{
     MatroskaDiscoveryCutoff, MatroskaDiscoveryLimits, MatroskaDiscoveryStep, MatroskaReplayPrefix,
     MatroskaStartupSource,
 };
-use hevc_dolby::{DolbyCodec, DolbyJob};
-pub use hevc_dolby::{MatroskaDolbyLimits, MatroskaHevcClock};
+pub use dolby::MatroskaDolbyLimits;
+use dolby::{DolbyCodec, DolbyJob};
+pub use hevc_clock::MatroskaHevcClock;
 pub use probe_clock::{
     MatroskaClock, MatroskaClockPrefix, MatroskaClockProbe, MatroskaPacketTiming,
 };
@@ -534,11 +536,7 @@ impl MatroskaFeedPacket<'_> {
         let MatroskaFeedPayload::Dolby { family, raw } = self.payload else {
             return Ok(None);
         };
-        Ok(hevc_dolby::dolby_duration_ns(
-            family,
-            raw,
-            timing.scale_ns.get(),
-        ))
+        Ok(dolby::dolby_duration_ns(family, raw, timing.scale_ns.get()))
     }
 }
 
