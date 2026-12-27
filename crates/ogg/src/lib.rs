@@ -12,6 +12,7 @@
 
 mod blocking;
 pub mod compat;
+mod headers;
 mod mapping;
 mod packets;
 pub mod page;

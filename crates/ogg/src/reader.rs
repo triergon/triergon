@@ -1,6 +1,7 @@
 //! The resumable Ogg reader.
 use crate::compat::clock::{ReferenceClock, ReferenceLink};
-use crate::mapping::{Configuration, Headers, Mapping, Previous};
+use crate::headers::{Configuration, Headers};
+use crate::mapping::{Mapping, Previous};
 use crate::packets::{Assembler, Completed, Continuity};
 use crate::page::{CAPTURE_SCAN_LIMIT, MAX_PAGE, Page, PageHeader, PageReader, SEEK_PROBE_LIMIT};
 use crate::queue::Queue;

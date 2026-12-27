@@ -1,6 +1,7 @@
 //! Tracks and packets, and their neutral views.
 use crate::compat::clock::{ReferenceLink, ReferenceTiming};
-use crate::mapping::{Configuration, Headers, Mapping, Rate, Timeline};
+use crate::headers::{Configuration, Headers, Rate};
+use crate::mapping::{Mapping, Timeline};
 use triergon_core::container::{
     CodecId, MediaKind, PacketInfo, RandomAccess, TrackId, TrackInfo, Trim,
 };
