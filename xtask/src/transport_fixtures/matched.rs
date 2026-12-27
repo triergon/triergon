@@ -412,11 +412,7 @@ fn silence(header: [u8; 4], length: usize) -> Vec<u8> {
 fn manifest(root: &Path, feature: &str, cases: Vec<Value>) -> R<()> {
     json::write(
         &root.join(format!("harness/features/{feature}/corpus.json")),
-        &Value::object([
-            ("schema", Value::int(1)),
-            ("directory", Value::str(".")),
-            ("cases", Value::Array(cases)),
-        ]),
+        &crate::fixtures::Rows::from(cases).manifest("."),
     )
 }
 

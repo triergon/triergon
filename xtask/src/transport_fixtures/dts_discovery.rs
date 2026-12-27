@@ -226,11 +226,7 @@ fn generate(root: &Path, fate: &Path, reference: Option<&Path>) -> R<()> {
             ("expected", Value::Object(expected)),
         ]));
     }
-    let manifest = Value::object([
-        ("schema", Value::int(1)),
-        ("directory", Value::str(".")),
-        ("cases", Value::Array(rows)),
-    ]);
+    let manifest = crate::fixtures::Rows::from(rows).manifest(".");
     if let Some(previous) = previous {
         if previous != manifest {
             return Err("generated discovery inputs differ from their pins".into());

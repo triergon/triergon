@@ -188,11 +188,7 @@ pub fn generate(paths: &Paths, reference: Option<&Path>) -> R<String> {
     if rows.len() != 10 {
         return Err("expected ten E-AC-3 cases".into());
     }
-    let manifest = Value::object([
-        ("schema", Value::int(1)),
-        ("directory", Value::str(".")),
-        ("cases", Value::Array(rows)),
-    ]);
+    let manifest = crate::fixtures::Rows::from(rows).manifest(".");
     if previous.as_ref().is_some_and(|old| old != &manifest) {
         return Err("E-AC-3 authored inputs differ from pinned manifest".into());
     }

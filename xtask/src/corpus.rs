@@ -737,11 +737,7 @@ fn mp4_range(paths: &Paths) -> Result<String, String> {
     let count = cases.len();
     paths.manifest(
         "features/mp4-range/corpus.json",
-        &Value::object([
-            ("schema", Value::int(1)),
-            ("directory", Value::str(".research/mp4-range-fixtures")),
-            ("cases", Value::Array(cases)),
-        ]),
+        &crate::fixtures::Rows::from(cases).manifest(".research/mp4-range-fixtures"),
     )?;
     Ok(format!("MP4 range corpus: {count} playback comparisons"))
 }
