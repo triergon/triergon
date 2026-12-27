@@ -41,10 +41,9 @@
 //! - **Format 2.** A single byte maps through the first subheader, and only
 //!   when its key is zero; a two-byte code through its high byte's
 //!   subheader, which may not be the first. Codes above 0xFFFF are unmapped.
-//! - **Format 8.** The groups are searched linearly; the `is32` bitmap is
-//!   not read.
-//! - **Formats 12 and 13.** A binary search over the groups ([`bsearch`]); a
-//!   format 12 glyph that overflows 32 bits is unmapped.
+//! - **Formats 8, 12 and 13.** A binary search over the groups
+//!   ([`bsearch`]); a format 8 or 12 glyph that overflows 32 bits is
+//!   unmapped. Format 8's `is32` bitmap is not read.
 //! - **Iteration.** [`Charmap::mappings`] documents its order, which for
 //!   formats 2, 4 and 8 is the walk from each code to the next mapped one.
 //! - **Variation sequences.** [`VariationSequences::variant`] documents the
@@ -588,7 +587,7 @@ impl Subtable {
                 let count = u32::from(u16_at(table, 8)?);
                 trimmed(table, 10, first, count, code)
             }
-            CmapFormat::Mixed => Some(mixed(table, code)),
+            CmapFormat::Mixed => groups(mixed_groups(table)?, code, true),
             CmapFormat::TrimmedArray => {
                 trimmed(table, 20, u32_at(table, 12)?, u32_at(table, 16)?, code)
             }
@@ -604,17 +603,20 @@ impl Subtable {
         table: &[u8],
         code: u32,
         glyph_count: u32,
-        state: &mut SegmentState,
+        resume: &mut Resume,
         steps: &mut Visits,
     ) -> Option<(u32, u32)> {
         match self.format {
             CmapFormat::HighByte => high_byte_next(table, code, steps),
             CmapFormat::SegmentDelta => {
-                let (code, glyph) =
-                    SegmentDelta::new(table, self.order, glyph_count).char_next(state, code, steps);
+                let (code, glyph) = SegmentDelta::new(table, self.order, glyph_count).char_next(
+                    &mut resume.segment,
+                    code,
+                    steps,
+                );
                 (glyph != 0).then_some((code, glyph))
             }
-            CmapFormat::Mixed => mixed_next(table, code, glyph_count, steps),
+            CmapFormat::Mixed => mixed_next(table, code, glyph_count, &mut resume.group, steps),
             _ => None,
         }
     }
@@ -757,7 +759,7 @@ impl<'f> Charmap<'f> {
     fn next_mapping(
         &self,
         code: u32,
-        state: &mut SegmentState,
+        resume: &mut Resume,
         steps: &mut Visits,
     ) -> Option<(u32, u32)> {
         match self.source {
@@ -765,7 +767,7 @@ impl<'f> Charmap<'f> {
                 subtable.table(self.data),
                 code,
                 self.glyph_count,
-                state,
+                resume,
                 steps,
             ),
             Source::Names(map) => match map.char_next(code) {
@@ -805,18 +807,24 @@ impl<'f> Charmap<'f> {
     /// the charmaps that are not subtables, code 0 when it maps and then each
     /// next mapped code in turn, as FreeType enumerates a charmap; for the
     /// other formats, by range or group in subtable order and by code within
-    /// each, where codes above U+10FFFF are not visited. Each code visited or step taken costs one unit of
-    /// the face's work limit; when it runs out the iterator yields
-    /// `Error::Policy` once and ends.
+    /// each, where codes above U+10FFFF are not visited. Each code visited or
+    /// step taken costs one unit of the face's work limit; when it runs out
+    /// the iterator yields `Error::Policy` once and ends.
     pub fn mappings(&self) -> Mappings<'f> {
         Mappings {
             charmap: *self,
-            range: 0,
-            next: None,
-            stepped: None,
-            segments: SegmentState::default(),
+            walk: if self.steps() {
+                Walk::Steps {
+                    last: None,
+                    resume: Resume::default(),
+                }
+            } else {
+                Walk::Ranges {
+                    range: 0,
+                    codes: None,
+                }
+            },
             work: WorkBudget::new(self.work),
-            done: false,
         }
     }
 }
@@ -825,89 +833,121 @@ impl<'f> Charmap<'f> {
 #[derive(Debug)]
 pub struct Mappings<'f> {
     charmap: Charmap<'f>,
-    range: usize,
-    /// The next code and the last code of the current range.
-    next: Option<(u32, u32)>,
-    /// Stepping through the charmap: the last code given.
-    stepped: Option<u32>,
-    /// Where format 4's stepping continues from.
-    segments: SegmentState,
+    walk: Walk,
     work: WorkBudget,
-    done: bool,
 }
 
-impl Mappings<'_> {
-    /// Code 0 when it maps, then each next code whose glyph is below the
-    /// glyph count.
-    fn step(&mut self) -> Option<Result<(u32, GlyphId)>> {
-        let charmap = self.charmap;
-        let mut code = match self.stepped {
-            None => {
-                self.stepped = Some(0);
-                if let Some(glyph) = charmap.glyph(0) {
-                    return Some(Ok((0, glyph)));
-                }
-                0
-            }
-            Some(code) => code,
-        };
-        loop {
-            let mut steps = Visits::new(&self.work);
-            let next = steps
-                .spend(1)
-                .and_then(|()| charmap.next_mapping(code, &mut self.segments, &mut steps));
-            if let Err(error) = steps.settle(&mut self.work) {
-                self.done = true;
-                return Some(Err(error));
-            }
-            let Some((next, glyph)) = next else {
-                self.done = true;
-                return None;
-            };
-            code = next;
-            if let Some(glyph) = charmap.valid(glyph) {
-                self.stepped = Some(code);
-                return Some(Ok((code, glyph)));
-            }
-        }
-    }
+/// How far the walk over a charmap's mappings has come.
+#[derive(Debug)]
+enum Walk {
+    /// Through the codes of each range the subtable lists.
+    Ranges {
+        /// The next range.
+        range: usize,
+        /// The next code and the last code of the current range.
+        codes: Option<(u32, u32)>,
+    },
+    /// From each mapped code to the next.
+    Steps {
+        /// The last code given, or 0 once it is known not to map.
+        last: Option<u32>,
+        resume: Resume,
+    },
+    Done,
+}
+
+/// Where stepping from the last code given goes on, so that a step does not
+/// pass over the records before it again.
+#[derive(Debug, Default)]
+struct Resume {
+    /// Format 4's segment.
+    segment: SegmentState,
+    /// Format 8's group.
+    group: usize,
 }
 
 impl Iterator for Mappings<'_> {
     type Item = Result<(u32, GlyphId)>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.charmap.steps() {
-            return if self.done { None } else { self.step() };
-        }
-        let Source::Table(subtable) = self.charmap.source else {
-            return None;
+        let mapping = match &mut self.walk {
+            Walk::Ranges { range, codes } => {
+                next_in_ranges(&self.charmap, range, codes, &mut self.work)
+            }
+            Walk::Steps { last, resume } => next_step(&self.charmap, last, resume, &mut self.work),
+            Walk::Done => return None,
         };
-        let table = subtable.table(self.charmap.data);
-        while !self.done {
-            let Some((code, last)) = self.next else {
-                let Some((first, last)) = subtable.code_range(table, self.range) else {
-                    self.done = true;
-                    break;
-                };
-                self.range += 1;
-                if first > MAX_CODE {
-                    self.done = true;
-                    break;
-                }
-                self.next = Some((first, last.min(MAX_CODE)));
-                continue;
-            };
-            self.next = (code < last).then_some((code + 1, last));
-            if !self.work.try_charge(1) {
-                self.done = true;
-                return Some(Err(Error::Policy("font work")));
-            }
-            if let Some(glyph) = self.charmap.glyph(code) {
-                return Some(Ok((code, glyph)));
-            }
+        if !matches!(mapping, Some(Ok(_))) {
+            self.walk = Walk::Done;
         }
-        None
+        mapping
+    }
+}
+
+/// The next mapped code of the ranges from `range` on, after what is left of
+/// the current one, `codes`.
+fn next_in_ranges(
+    charmap: &Charmap<'_>,
+    range: &mut usize,
+    codes: &mut Option<(u32, u32)>,
+    work: &mut WorkBudget,
+) -> Option<Result<(u32, GlyphId)>> {
+    let Source::Table(subtable) = charmap.source else {
+        return None;
+    };
+    let table = subtable.table(charmap.data);
+    loop {
+        let Some((code, last)) = *codes else {
+            let (first, last) = subtable.code_range(table, *range)?;
+            *range += 1;
+            if first > MAX_CODE {
+                return None;
+            }
+            *codes = Some((first, last.min(MAX_CODE)));
+            continue;
+        };
+        *codes = (code < last).then_some((code + 1, last));
+        if !work.try_charge(1) {
+            return Some(Err(Error::Policy("font work")));
+        }
+        if let Some(glyph) = charmap.glyph(code) {
+            return Some(Ok((code, glyph)));
+        }
+    }
+}
+
+/// Code 0 when it maps, then each next code whose glyph is below the glyph
+/// count.
+fn next_step(
+    charmap: &Charmap<'_>,
+    last: &mut Option<u32>,
+    resume: &mut Resume,
+    work: &mut WorkBudget,
+) -> Option<Result<(u32, GlyphId)>> {
+    let mut code = match *last {
+        Some(code) => code,
+        None => {
+            *last = Some(0);
+            if let Some(glyph) = charmap.glyph(0) {
+                return Some(Ok((0, glyph)));
+            }
+            0
+        }
+    };
+    loop {
+        let mut steps = Visits::new(work);
+        let next = steps
+            .spend(1)
+            .and_then(|()| charmap.next_mapping(code, resume, &mut steps));
+        if let Err(error) = steps.settle(work) {
+            return Some(Err(error));
+        }
+        let (next, glyph) = next?;
+        code = next;
+        if let Some(glyph) = charmap.valid(glyph) {
+            *last = Some(code);
+            return Some(Ok((code, glyph)));
+        }
     }
 }
 
@@ -1540,16 +1580,18 @@ fn high_byte(table: &[u8], code: u32) -> u16 {
 }
 
 /// Format 2: the first mapped code after `code` and its glyph, by a walk
-/// through the subheaders.
+/// through the subheaders. A subheader that lists low bytes past 0xFF maps
+/// none there: they are not codes of its high byte.
 fn high_byte_next(table: &[u8], code: u32, steps: &mut Visits) -> Option<(u32, u32)> {
     let mut code = code.checked_add(1)?;
     while code < 0x1_0000 {
         steps.spend(1)?;
         if let Some(sub) = high_byte_subheader(table, code) {
             let header = HighByteHeader::at(table, sub);
-            let (start, count) = (header.first, header.count);
+            let start = header.first;
+            let end = (start + header.count).min(0x100);
             let low = code & 0xff;
-            if low >= start + count && code <= 0xff {
+            if low >= end && code <= 0xff {
                 code = 0x100;
                 continue;
             }
@@ -1559,23 +1601,17 @@ fn high_byte_next(table: &[u8], code: u32, steps: &mut Visits) -> Option<(u32, u
                     return None;
                 }
             } else {
-                let (low, mut position) = if low < start {
-                    (start, 0)
-                } else {
-                    (low, low - start)
-                };
-                code = (code & !0xff) + low;
-                while position < count {
+                for low in low.max(start)..end {
                     steps.spend(1)?;
-                    let glyph = header.glyph(table, position);
+                    let glyph = header.glyph(table, low - start);
                     if glyph != 0 {
-                        return Some((code, u32::from(glyph)));
+                        return Some(((code & !0xff) + low, u32::from(glyph)));
                     }
-                    position += 1;
-                    code += 1;
                 }
-                if count != 0 {
-                    code -= 1;
+                if code <= 0xff {
+                    // The first subheader has no more single-byte codes.
+                    code = 0x100;
+                    continue;
                 }
             }
         }
@@ -1588,61 +1624,48 @@ fn high_byte_next(table: &[u8], code: u32, steps: &mut Visits) -> Option<(u32, u
     None
 }
 
-/// The groups of a format 8 subtable: start, end and first glyph.
-fn mixed_groups(table: &[u8]) -> impl Iterator<Item = (u32, u32, u32)> + '_ {
-    let count = u32_at(table, 8204).unwrap_or(0) as usize;
-    (0..count).map_while(move |g| {
-        let at = 8208 + 12 * g;
-        Some((
-            u32_at(table, at)?,
-            u32_at(table, at + 4)?,
-            u32_at(table, at + 8)?,
-        ))
-    })
+/// A format 8 subtable from where its group count and groups lie as in
+/// format 12: past the 8192 bytes of its `is32` bitmap.
+fn mixed_groups(table: &[u8]) -> Option<&[u8]> {
+    table.get(8192..)
 }
 
-/// Format 8: the glyph of `code`, zero for none, by a linear search of the
-/// groups.
-fn mixed(table: &[u8], code: u32) -> u32 {
-    for (start, end, first) in mixed_groups(table) {
-        if code < start {
-            break;
-        }
-        if code <= end {
-            return first.checked_add(code - start).unwrap_or(0);
-        }
-    }
-    0
-}
-
-/// Format 8: the first mapped code after `code` and its glyph. A group whose
-/// glyphs would overflow, or whose next glyph is at or above the glyph count,
-/// is passed over for the next one from the same code.
-fn mixed_next(table: &[u8], code: u32, glyph_count: u32, steps: &mut Visits) -> Option<(u32, u32)> {
+/// Format 8: the first mapped code after `code` and its glyph, from group
+/// `next` on, which it leaves at the group of that code: the groups ascend,
+/// so none before it holds a later one. A group whose glyphs would overflow,
+/// or whose next glyph is at or above the glyph count, is passed over for
+/// the next one from the same code.
+fn mixed_next(
+    table: &[u8],
+    code: u32,
+    glyph_count: u32,
+    next: &mut usize,
+    steps: &mut Visits,
+) -> Option<(u32, u32)> {
     let mut code = code.checked_add(1)?;
-    for (start, end, first) in mixed_groups(table) {
+    let table = mixed_groups(table)?;
+    let count = u32_at(table, 12)? as usize;
+    while *next < count {
         steps.spend(1)?;
+        let at = 16 + 12 * *next;
+        let (start, end) = (u32_at(table, at)?, u32_at(table, at + 4)?);
+        let first = u32_at(table, at + 8)?;
         code = code.max(start);
         while code <= end {
             steps.spend(1)?;
-            let Some(glyph) = first.checked_add(code - start) else {
-                break;
-            };
-            if glyph == 0 {
-                code = code.checked_add(1)?;
-                continue;
+            match first.checked_add(code - start) {
+                Some(0) => code = code.checked_add(1)?,
+                Some(glyph) if glyph < glyph_count => return Some((code, glyph)),
+                _ => break,
             }
-            if glyph >= glyph_count {
-                break;
-            }
-            return Some((code, glyph));
         }
+        *next += 1;
     }
     None
 }
 
-/// Formats 12 and 13: binary search over sorted groups. Format 12 groups map to
-/// consecutive glyphs, format 13 groups to one.
+/// Formats 8, 12 and 13: binary search over sorted groups. Format 13 groups
+/// map to one glyph, the `consecutive` ones to consecutive glyphs.
 fn groups(table: &[u8], code: u32, consecutive: bool) -> Option<u32> {
     let count = usize::try_from(u32_at(table, 12)?).ok()?;
     let word = |at: usize| u32_at(table, at).unwrap_or(0);
@@ -1696,7 +1719,7 @@ mod tests {
             offset: 0,
             len: data.len(),
         };
-        let subtables = parse(data, table, &budget, &mut WorkBudget::new(100)).unwrap();
+        let subtables = parse(data, table, &budget, &mut WorkBudget::new(10_000)).unwrap();
         subtables
             .list
             .as_slice()
@@ -1810,25 +1833,89 @@ mod tests {
         );
         // Format 8: the first step reads 30 groups whose glyphs are past the
         // glyph count before the one that maps.
-        let mut mixed = words(&[8, 0]);
         let groups: Vec<(u32, u32, u32)> = (0..30)
             .map(|i| (0x100 + 2 * i, 0x100 + 2 * i, 1000))
             .chain([(0x200, 0x200, 5)])
             .collect();
-        mixed.extend((8208 + 12 * groups.len() as u32).to_be_bytes());
-        mixed.extend([0; 4]);
-        mixed.extend([0; 8192]);
-        mixed.extend((groups.len() as u32).to_be_bytes());
-        for (start, end, glyph) in &groups {
-            for v in [start, end, glyph] {
-                mixed.extend(v.to_be_bytes());
-            }
-        }
-        let data = cmap(&mixed);
+        let data = cmap(&mixed(&groups));
         let all: Vec<_> = charmaps(&data, 100, u64::MAX)[0].mappings().collect();
         assert_eq!(all, [Ok((0x200, GlyphId(5)))]);
         let limited: Vec<_> = charmaps(&data, 100, 20)[0].mappings().collect();
         assert_eq!(limited, [Err(Error::Policy("font work"))]);
+    }
+
+    /// A format 8 subtable of (first, last, glyph) groups.
+    fn mixed(groups: &[(u32, u32, u32)]) -> Vec<u8> {
+        let mut subtable = words(&[8, 0]);
+        subtable.extend((8208 + 12 * groups.len() as u32).to_be_bytes());
+        subtable.extend([0; 4 + 8192]);
+        subtable.extend((groups.len() as u32).to_be_bytes());
+        for v in groups
+            .iter()
+            .flat_map(|&(first, last, glyph)| [first, last, glyph])
+        {
+            subtable.extend(v.to_be_bytes());
+        }
+        subtable
+    }
+
+    #[test]
+    fn format_8_groups_are_each_read_once_in_a_walk() {
+        // Glyph 0, a glyph past the count and an overflowing one end or skip
+        // parts of their groups.
+        let mut groups: Vec<_> = (0..300).map(|i| (4 * i, 4 * i + 1, 1 + i)).collect();
+        groups.extend([
+            (0x1000, 0x1001, 0),
+            (0x1002, 0x1005, 998),
+            (0x1_0000, 0x1_0002, u32::MAX - 1),
+            (0x1_f600, 0x1_f600, 9),
+        ]);
+        let data = cmap(&mixed(&groups));
+        // Each of the 604 steps costs a unit, the group it goes on in, a next
+        // group at most and their codes; from the first group on it would
+        // be 150 groups on average.
+        let charmap = charmaps(&data, 1000, 604 * 5)[0];
+        let pairs: Vec<_> = charmap.mappings().map(Result::unwrap).collect();
+        let mapped: Vec<_> = (0..=0x1_ffff)
+            .filter_map(|code| Some((code, charmap.glyph(code)?)))
+            .collect();
+        assert_eq!(pairs, mapped);
+        assert_eq!(pairs.len(), 604);
+        assert_eq!(
+            pairs[600..],
+            [
+                (0x1001, GlyphId(1)),
+                (0x1002, GlyphId(998)),
+                (0x1003, GlyphId(999)),
+                (0x1_f600, GlyphId(9)),
+            ]
+        );
+    }
+
+    #[test]
+    fn format_2_steps_only_to_codes_of_the_high_byte() {
+        // High bytes 1 and 2 have a subheader each: the first lists low bytes
+        // 0xFE to 0x101, of which only two are bytes and the last of those has
+        // no glyph, the second low byte 0.
+        let mut keys = [0; 256];
+        (keys[1], keys[2]) = (8, 16);
+        let mut subtable = words(&[2, 0, 0]);
+        subtable.extend(words(&keys));
+        // The glyph arrays follow the three subheaders, at 542 and 550; each
+        // offset counts from its own word, at 532 and 540.
+        subtable.extend(words(&[0, 0, 0, 0]));
+        subtable.extend(words(&[0xfe, 4, 0, 10]));
+        subtable.extend(words(&[0, 1, 0, 10]));
+        subtable.extend(words(&[1, 0, 3, 4, 5]));
+        let length = subtable.len() as u16;
+        subtable[2..4].copy_from_slice(&length.to_be_bytes());
+        let data = cmap(&subtable);
+        let charmap = charmaps(&data, 10, u64::MAX)[0];
+        let pairs: Vec<_> = charmap.mappings().map(Result::unwrap).collect();
+        assert_eq!(pairs, [(0x1fe, GlyphId(1)), (0x200, GlyphId(5))]);
+        for (code, glyph) in pairs {
+            assert_eq!(charmap.glyph(code), Some(glyph));
+        }
     }
 
     #[test]
