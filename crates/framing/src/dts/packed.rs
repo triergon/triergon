@@ -99,48 +99,38 @@ impl DtsPackedPayload {
     }
 }
 
-/// Payload bits of a record of words, moved one at a time from the current source word
-/// into the current output byte.
-#[derive(Default)]
-struct Bits {
-    /// Payload bits taken so far.
-    position: usize,
-    next_word: usize,
-    word: u16,
-    word_bits: u8,
-    partial: u8,
-    partial_bits: u8,
-}
-
-enum Phase {
-    Reserve,
-    Bits,
-    Byte,
-    Freeze,
-}
+/// The most source words one check for cancellation covers.
+const MAXIMUM_WORDS: usize = 4096;
 
 enum State {
-    Unpacking {
-        output: BudgetVec<u8>,
-        bits: Bits,
-        phase: Phase,
+    /// Reserving the storage of a record of words.
+    Reserve(Bytes),
+    /// Moving the payload bits of `raw` into `output`.
+    Words {
         raw: Bytes,
+        output: BudgetVec<u8>,
+        /// Offset in `raw` of the next word.
+        next: usize,
+        /// The bits taken and not yet stored, in the low `pending_bits` bits: fewer
+        /// than eight.
+        pending: u32,
+        pending_bits: u32,
     },
-    Ready(DtsPackedPayload),
+    /// A canonical record, which is its own payload.
+    Canonical(Bytes),
     Complete,
     Failed(Error),
 }
 
 /// Unpacks one complete record the caller owns, stored in a known
 /// [`DtsPacking`], into a [`DtsPackedPayload`], step by step. A canonical record
-/// is returned as it is, sharing its bytes. A record of words is unpacked bit by
-/// bit into storage allocated once, at its final size, before the first bit is
-/// written.
+/// is returned as it is, sharing its bytes. A record of words is unpacked into storage
+/// allocated once, at its final size, before the first bit is written.
 ///
-/// Every payload bit and every storage byte costs one unit of work; allocating,
-/// completing and returning the storage cost a few more. After `Backpressure`
-/// or `Allocation` the job keeps its record and progress and may be stepped
-/// again; any other error is returned again by every later step.
+/// Every source word costs one unit of work, and so do allocating the storage and
+/// returning the payload. After `Backpressure` or `Allocation` the job keeps its record
+/// and progress and may be stepped again; any other error is returned again by every
+/// later step.
 pub struct DtsPackedPayloadJob {
     identity: DtsSourceIdentity,
     packing: DtsPacking,
@@ -149,16 +139,16 @@ pub struct DtsPackedPayloadJob {
 }
 impl std::fmt::Debug for DtsPackedPayloadJob {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (position, failure) = match &self.state {
-            State::Unpacking { bits, .. } => (bits.position, None),
-            State::Ready(_) | State::Complete => (self.valid_bits, None),
-            State::Failed(error) => (0, Some(*error)),
+        let (next_word, failure) = match &self.state {
+            State::Words { next, .. } => (Some(*next), None),
+            State::Failed(error) => (None, Some(*error)),
+            State::Reserve(_) | State::Canonical(_) | State::Complete => (None, None),
         };
         f.debug_struct("DtsPackedPayloadJob")
             .field("identity", &self.identity)
             .field("packing", &self.packing)
             .field("valid_bits", &self.valid_bits)
-            .field("position", &position)
+            .field("next_word", &next_word)
             .field("failure", &failure)
             .finish_non_exhaustive()
     }
@@ -192,13 +182,7 @@ impl DtsPackedPayloadJob {
             .checked_add(u64::try_from(raw.len()).map_err(|_| Error::Overflow)?)
             .ok_or(Error::Overflow)?;
         let state = if packing == DtsPacking::CanonicalBe {
-            State::Ready(DtsPackedPayload {
-                storage: raw.clone(),
-                raw,
-                identity,
-                packing,
-                valid_bits,
-            })
+            State::Canonical(raw)
         } else {
             let minimum = raw
                 .retained_storage_bytes()
@@ -207,12 +191,7 @@ impl DtsPackedPayloadJob {
                 .and_then(|v| v.checked_add(Budget::control_storage_bytes()))
                 .ok_or(Error::Overflow)?;
             check_limit(minimum, pool.limit())?;
-            State::Unpacking {
-                output: BudgetVec::new(pool),
-                bits: Bits::default(),
-                phase: Phase::Reserve,
-                raw,
-            }
+            State::Reserve(raw)
         };
         Ok(Self {
             identity,
@@ -253,76 +232,72 @@ impl DtsPackedPayloadJob {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            let (output, bits, phase, raw) = match &mut self.state {
-                State::Unpacking {
-                    output,
-                    bits,
-                    phase,
-                    raw,
-                } => (output, bits, phase, raw),
-                State::Ready(payload) => {
-                    if !work.try_charge(1) {
-                        return Ok(BuildStep::Yield);
-                    }
-                    let payload = payload.clone();
-                    self.state = State::Complete;
-                    return Ok(BuildStep::Ready(payload));
-                }
+            let (raw, storage) = match &mut self.state {
                 State::Complete => return Ok(BuildStep::Complete),
                 &mut State::Failed(error) => return Err(error),
-            };
-            if !work.try_charge(1) {
-                return Ok(BuildStep::Yield);
-            }
-            match phase {
-                Phase::Reserve => {
+                _ if work.remaining() == 0 => return Ok(BuildStep::Yield),
+                State::Reserve(raw) => {
+                    work.take(1);
+                    let mut output = BudgetVec::new(raw.budget());
                     output.try_reserve_exact(self.valid_bits.div_ceil(8))?;
-                    *phase = Phase::Bits;
-                }
-                Phase::Bits if bits.position == self.valid_bits => {
-                    *phase = if bits.partial_bits == 0 {
-                        Phase::Freeze
-                    } else {
-                        bits.partial <<= 8 - bits.partial_bits;
-                        Phase::Byte
-                    };
-                }
-                Phase::Bits => {
-                    if bits.word_bits == 0 {
-                        let end = bits.next_word + 2;
-                        let pair = raw.get(bits.next_word..end).ok_or(Error::Truncated)?;
-                        bits.word_bits = self.packing.word_payload_bits() as u8;
-                        bits.word = self.packing.word_order().word([pair[0], pair[1]])
-                            << (16 - bits.word_bits);
-                        bits.next_word = end;
-                    }
-                    bits.partial = (bits.partial << 1) | (bits.word >> 15) as u8;
-                    bits.word <<= 1;
-                    bits.word_bits -= 1;
-                    bits.partial_bits += 1;
-                    bits.position += 1;
-                    if bits.partial_bits == 8 {
-                        *phase = Phase::Byte;
-                    }
-                }
-                Phase::Byte => {
-                    output.extend_reserved(std::slice::from_ref(&bits.partial))?;
-                    bits.partial = 0;
-                    bits.partial_bits = 0;
-                    *phase = Phase::Bits;
-                }
-                Phase::Freeze => {
-                    debug_assert_eq!(output.len(), self.valid_bits.div_ceil(8));
-                    let storage = freeze_whole(output)?;
-                    self.state = State::Ready(DtsPackedPayload {
+                    self.state = State::Words {
                         raw: raw.clone(),
-                        storage,
-                        identity: self.identity,
-                        packing: self.packing,
-                        valid_bits: self.valid_bits,
-                    });
+                        output,
+                        next: 0,
+                        pending: 0,
+                        pending_bits: 0,
+                    };
+                    continue;
                 }
-            }
+                State::Words {
+                    raw,
+                    output,
+                    next,
+                    pending,
+                    pending_bits,
+                } if *next < raw.len() => {
+                    let words = ((raw.len() - *next) / 2).min(MAXIMUM_WORDS);
+                    let end = *next + 2 * work.take(words as u64) as usize;
+                    let width = self.packing.word_payload_bits() as u32;
+                    for pair in raw[*next..end].chunks_exact(2) {
+                        let word = self.packing.word_order().word([pair[0], pair[1]]);
+                        *pending = (*pending << width) | (u32::from(word) & ((1 << width) - 1));
+                        *pending_bits += width;
+                        while *pending_bits >= 8 {
+                            *pending_bits -= 8;
+                            output.extend_reserved(&[(*pending >> *pending_bits) as u8])?;
+                        }
+                    }
+                    *next = end;
+                    continue;
+                }
+                State::Words {
+                    raw,
+                    output,
+                    pending,
+                    pending_bits,
+                    ..
+                } => {
+                    work.take(1);
+                    if *pending_bits != 0 {
+                        output.extend_reserved(&[(*pending << (8 - *pending_bits)) as u8])?;
+                        *pending_bits = 0;
+                    }
+                    (raw.clone(), freeze_whole(output)?)
+                }
+                State::Canonical(raw) => {
+                    work.take(1);
+                    (raw.clone(), raw.clone())
+                }
+            };
+            self.state = State::Complete;
+            return Ok(BuildStep::Ready(DtsPackedPayload {
+                raw,
+                storage,
+                identity: self.identity,
+                packing: self.packing,
+                valid_bits: self.valid_bits,
+            }));
         }
     }
 }

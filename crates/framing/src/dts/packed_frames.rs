@@ -215,10 +215,6 @@ enum Stage {
         buffer: BudgetVec<u8>,
         phase: Body,
     },
-    Frozen {
-        header: FrameHeader,
-        raw: Bytes,
-    },
     Unpack {
         header: FrameHeader,
         job: DtsPackedPayloadJob,
@@ -521,33 +517,26 @@ impl DtsPackedFrameReader {
                         if self.interval.is_some_and(|first| first != buffer.len()) {
                             return Err(Error::Unsupported("DTS14 changing source-sync intervals"));
                         }
-                        self.state.stage = Stage::Frozen {
+                        let job = DtsPackedPayloadJob::new(
+                            &self.pool,
+                            DtsSourceIdentity {
+                                source: self.state.input.source(),
+                                generation: self.state.input.generation(),
+                                offset: self.offset,
+                            },
+                            freeze_whole(buffer)?,
+                            self.framing.packing(),
+                            DtsPackedLimits {
+                                maximum_source_bytes: self.limits.maximum_source_frame_bytes,
+                                maximum_storage_bytes: self.limits.maximum_storage_bytes,
+                            },
+                        )?;
+                        self.state.stage = Stage::Unpack {
                             header: *header,
-                            raw: freeze_whole(buffer)?,
+                            job,
                         };
                     }
                 },
-                Stage::Frozen { header, raw } => {
-                    work.take(1);
-                    let job = DtsPackedPayloadJob::new(
-                        &self.pool,
-                        DtsSourceIdentity {
-                            source: self.state.input.source(),
-                            generation: self.state.input.generation(),
-                            offset: self.offset,
-                        },
-                        raw.clone(),
-                        self.framing.packing(),
-                        DtsPackedLimits {
-                            maximum_source_bytes: self.limits.maximum_source_frame_bytes,
-                            maximum_storage_bytes: self.limits.maximum_storage_bytes,
-                        },
-                    )?;
-                    self.state.stage = Stage::Unpack {
-                        header: *header,
-                        job,
-                    };
-                }
                 Stage::Unpack { header, job } => {
                     let BuildStep::Ready(payload) = job.step(work, cancel)? else {
                         return Ok(Step::Yield);

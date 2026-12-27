@@ -116,8 +116,6 @@ enum Packet {
         extent: Extent,
         step: BodyStep,
     },
-    /// The packet's bytes, which start with the sync pattern and are unpacked next.
-    Frozen { raw: Bytes },
     /// Unpacking the packet's 14-bit words.
     Unpack {
         raw: Bytes,
@@ -139,41 +137,18 @@ enum Extent {
     Known(usize),
 }
 
-/// Moving the first `count` lookahead bytes into the packet, `at` of them so far.
-#[derive(Clone, Copy)]
-struct Append {
-    at: usize,
-    count: usize,
-}
-
 /// The steps of reading a packet's bytes.
 enum BodyStep {
     /// Reading the six bytes after the packet so far into the lookahead.
     Scan,
     /// Deciding whether the lookahead starts the next packet.
     Check,
-    /// Moving lookahead bytes into the packet.
-    Append(Append),
-    /// Moving the packet into the larger storage `next`, then appending on.
-    Grow {
-        append: Append,
-        next: BudgetVec<u8>,
-        step: GrowStep,
-    },
+    /// Moving this many bytes from the lookahead into the packet.
+    Append(usize),
+    /// Moving the packet into the larger storage `next`, then appending `count` bytes.
+    Grow { count: usize, next: BudgetVec<u8> },
     /// The packet's bytes are complete.
     Freeze,
-}
-
-/// The steps of moving a packet into larger storage.
-#[derive(Clone, Copy)]
-enum GrowStep {
-    Reserve,
-    /// Copying the packet, `copied` bytes of it so far.
-    Copy {
-        copied: usize,
-    },
-    /// Replacing the packet's storage with the larger one.
-    Swap,
 }
 
 /// Cuts a 14-bit DTS stream into packets at its sync pattern: the 16-bit words
@@ -190,8 +165,8 @@ enum GrowStep {
 /// Bytes read so far become a packet only when [`finish`](Self::finish) declares the
 /// end of the source, never after [`fail`](Self::fail). Every packet owns its bytes,
 /// whatever becomes of the reader or of the input windows. Complete frames of the
-/// same stream come from [`DtsPackedFrameReader`](crate::dts::DtsPackedFrameReader); the two
-/// readers are independent. With the `reference-trace` feature,
+/// same stream come from [`DtsPackedFrameReader`](crate::dts::DtsPackedFrameReader);
+/// the two readers are independent. With the `reference-trace` feature,
 /// `reference_trace::dts` pairs these packets with the clock and byte positions of
 /// FFmpeg's `dca` parser.
 pub struct Dts14CarrierReader {
@@ -344,8 +319,7 @@ impl Dts14CarrierReader {
     /// for a sync pattern that follows opaque bytes, that follows a packet whose header
     /// gives no length of whole words, or that first comes after the frame's end, and
     /// [`Error::Policy`] when the packet count is too high; [`Error::Limit`] when a
-    /// packet or the pool's size is
-    /// exceeded.
+    /// packet or the pool's size is exceeded.
     pub fn step(
         &mut self,
         work: &mut WorkBudget,
@@ -403,10 +377,7 @@ impl Dts14CarrierReader {
                                 *step = if self.look_len == 0 {
                                     BodyStep::Freeze
                                 } else {
-                                    BodyStep::Append(Append {
-                                        at: 0,
-                                        count: self.look_len,
-                                    })
+                                    BodyStep::Append(self.look_len)
                                 };
                             }
                         }
@@ -415,73 +386,53 @@ impl Dts14CarrierReader {
                         work.take(1);
                         *step = check_boundary(buffer, &self.look, self.order, extent)?;
                     }
-                    BodyStep::Append(append) => {
+                    &mut BodyStep::Append(count) => {
                         work.take(1);
-                        let Append { at, count } = *append;
-                        if at < count {
-                            if buffer.len() >= self.limits.maximum_packet_bytes {
-                                return Err(Error::Limit {
-                                    requested: buffer.len() + 1,
-                                    maximum: self.limits.maximum_packet_bytes,
-                                });
-                            }
-                            if buffer.len() == buffer.capacity() {
-                                *step = BodyStep::Grow {
-                                    append: *append,
-                                    next: BudgetVec::new(&self.pool),
-                                    step: GrowStep::Reserve,
-                                };
-                                continue;
-                            }
-                            buffer.try_push(self.look[at]).map_err(|e| e.error)?;
-                            append.at += 1;
-                        } else {
-                            self.look.copy_within(count..self.look_len, 0);
-                            self.look_len -= count;
-                            *step = if self.source_end.is_some() {
-                                BodyStep::Freeze
-                            } else {
-                                BodyStep::Scan
-                            };
+                        let length = buffer.len() + count;
+                        let maximum = self.limits.maximum_packet_bytes;
+                        if length > maximum {
+                            // The first byte past the limit is the one refused.
+                            return Err(Error::Limit {
+                                requested: maximum + 1,
+                                maximum,
+                            });
                         }
+                        if length > buffer.capacity() {
+                            // Only empty storage grows: no copied bytes move inside an
+                            // allocation or any one uncharged operation.
+                            let target = buffer
+                                .capacity()
+                                .checked_mul(2)
+                                .ok_or(Error::Overflow)?
+                                .min(maximum);
+                            let minimum = buffer
+                                .capacity()
+                                .checked_add(target)
+                                .and_then(|n| n.checked_add(Budget::control_storage_bytes()))
+                                .ok_or(Error::Overflow)?;
+                            check_limit(minimum, self.pool.limit())?;
+                            let mut next = BudgetVec::new(&self.pool);
+                            next.try_reserve_exact(target)?;
+                            *step = BodyStep::Grow { count, next };
+                            continue;
+                        }
+                        buffer.extend_reserved(&self.look[..count])?;
+                        self.look.copy_within(count..self.look_len, 0);
+                        self.look_len -= count;
+                        *step = if self.source_end.is_some() {
+                            BodyStep::Freeze
+                        } else {
+                            BodyStep::Scan
+                        };
                     }
-                    BodyStep::Grow {
-                        append,
-                        next,
-                        step: grow,
-                    } => {
-                        work.take(1);
-                        match *grow {
-                            GrowStep::Reserve => {
-                                let target = buffer
-                                    .capacity()
-                                    .checked_mul(2)
-                                    .ok_or(Error::Overflow)?
-                                    .min(self.limits.maximum_packet_bytes);
-                                let minimum = buffer
-                                    .capacity()
-                                    .checked_add(target)
-                                    .and_then(|n| n.checked_add(Budget::control_storage_bytes()))
-                                    .ok_or(Error::Overflow)?;
-                                check_limit(minimum, self.pool.limit())?;
-                                // Only empty storage grows: no copied bytes move inside
-                                // an allocation or any one uncharged operation.
-                                next.try_reserve_exact(target)?;
-                                *grow = GrowStep::Copy { copied: 0 };
-                            }
-                            GrowStep::Copy { copied } => {
-                                if copied == buffer.len() {
-                                    *grow = GrowStep::Swap;
-                                } else {
-                                    next.extend_reserved(&buffer[copied..copied + 1])?;
-                                    *grow = GrowStep::Copy { copied: copied + 1 };
-                                }
-                            }
-                            GrowStep::Swap => {
-                                let append = *append;
-                                *buffer = std::mem::replace(next, BudgetVec::new(&self.pool));
-                                *step = BodyStep::Append(append);
-                            }
+                    BodyStep::Grow { count, next } => {
+                        let copied = next.len();
+                        let end = copied + work.take((buffer.len() - copied) as u64) as usize;
+                        next.extend_reserved(&buffer[copied..end])?;
+                        if end == buffer.len() {
+                            let count = *count;
+                            *buffer = std::mem::replace(next, BudgetVec::new(&self.pool));
+                            *step = BodyStep::Append(count);
                         }
                     }
                     BodyStep::Freeze => {
@@ -499,26 +450,20 @@ impl Dts14CarrierReader {
                         if raw.len() < 6 || !conventional_sync(raw.as_ref(), self.order) {
                             return self.publish(raw, None, Dts14CarrierSyntax::OpaqueCarrier);
                         }
-                        self.reader.stage = Packet::Frozen { raw };
+                        // The whole words; a last byte the source ends inside stays raw.
+                        let unpacker = DtsPackedPayloadJob::new(
+                            &self.pool,
+                            self.identity(),
+                            raw.slice(0..raw.len() - raw.len() % 2)?,
+                            DtsPacking::Words14(self.order),
+                            DtsPackedLimits {
+                                maximum_source_bytes: self.limits.maximum_packet_bytes,
+                                maximum_storage_bytes: self.limits.maximum_packet_bytes,
+                            },
+                        )?;
+                        self.reader.stage = Packet::Unpack { raw, unpacker };
                     }
                 },
-                Packet::Frozen { raw } => {
-                    work.take(1);
-                    let raw = raw.clone();
-                    // The whole words; a last byte the source ends inside stays raw.
-                    let words = raw.slice(0..raw.len() - raw.len() % 2)?;
-                    let unpacker = DtsPackedPayloadJob::new(
-                        &self.pool,
-                        self.identity(),
-                        words,
-                        DtsPacking::Words14(self.order),
-                        DtsPackedLimits {
-                            maximum_source_bytes: self.limits.maximum_packet_bytes,
-                            maximum_storage_bytes: self.limits.maximum_packet_bytes,
-                        },
-                    )?;
-                    self.reader.stage = Packet::Unpack { raw, unpacker };
-                }
                 Packet::Unpack { raw, unpacker } => {
                     let BuildStep::Ready(p) = unpacker.step(work, cancel)? else {
                         return Ok(Step::Yield);
@@ -552,10 +497,7 @@ impl Dts14CarrierReader {
         if self.look_len == 0 {
             BodyStep::Scan
         } else {
-            BodyStep::Append(Append {
-                at: 0,
-                count: self.look_len,
-            })
+            BodyStep::Append(self.look_len)
         }
     }
     /// Returns the ready packet and moves on to the next one.
@@ -614,7 +556,7 @@ fn check_boundary(
     if matches!(extent, Extent::Unprobed) && packet.len() >= 18 {
         *extent = probe_extent(packet, order)?;
     }
-    let append = BodyStep::Append(Append { at: 0, count: 2 });
+    let append = BodyStep::Append(2);
     if packet.len() < 6 || !conventional_sync(lookahead, order) {
         return Ok(append);
     }
