@@ -3,8 +3,8 @@
 //! caller names the layout; nothing is inferred and no inherited style is
 //! guessed.
 use super::{
-    Encoding, Modifier,
-    unicode::{Cursor, Poll, Probe, Resolved},
+    Modifier,
+    unicode::{Cursor, Poll, Probe, Resolved, Selector},
 };
 use crate::cancelled;
 use std::{ops::Range, sync::atomic::AtomicBool};
@@ -494,7 +494,7 @@ impl Children {
                         }
                         let name = self.at..name_end;
                         let decoder = if unicode_font_names {
-                            Name::Probe(Probe::new(name.clone(), Encoding::Tx3gInBand))
+                            Name::Probe(Probe::new(name.clone(), Selector::Tx3g))
                         } else {
                             Name::Scalars(Cursor::new(name.clone(), Resolved::UTF8))
                         };

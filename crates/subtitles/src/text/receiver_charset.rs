@@ -5,7 +5,8 @@
 //! operation does not render ASS or reproduce decoder return codes, and its
 //! labels hold for that repertoire only.
 use super::charset::{
-    Charset, CharsetJob, CharsetStatus, ConvertedText, multibyte::MultibyteCharset as M,
+    Charset, CharsetJob, CharsetStatus, ConvertedText, MAX_LABEL_BYTES,
+    multibyte::MultibyteCharset as M,
 };
 use super::{Cue, Encoding, Extractor, Format, Input, Limits, Status};
 use crate::cancelled;
@@ -45,7 +46,7 @@ pub fn receiver_charset(label: &[u8]) -> Result<Charset> {
 
 /// [`receiver_charset`] for every label but euc-kr.
 fn other_receiver_charset(label: &[u8]) -> Result<Charset> {
-    crate::bound_bytes(label.len(), 256)?;
+    crate::bound_bytes(label.len(), MAX_LABEL_BYTES)?;
     let is = |name: &[u8]| label.eq_ignore_ascii_case(name);
     let profile = if is(b"gbk") || is(b"cp936") || is(b"windows-936") {
         Profile::Gbk.multibyte()
@@ -228,11 +229,7 @@ impl AssPacketJob {
                     }
                 },
                 State::Packet(source, step) => {
-                    let label = Label {
-                        pool: &self.pool,
-                        limits: self.limits,
-                    };
-                    match step.advance(source, label, work, cancel)? {
+                    match step.advance(source, &self.pool, self.limits, work, cancel)? {
                         Some(outcome) => break outcome,
                         None => return Ok(PacketStatus::Yield),
                     }
@@ -260,20 +257,14 @@ impl AssPacketJob {
     }
 }
 
-/// What a packet's conversion may use.
-#[derive(Clone, Copy)]
-struct Label<'a> {
-    pool: &'a Budget,
-    limits: Limits,
-}
-
 impl Step {
     /// Advances the conversion of `source`; the outcome once it has ended,
     /// `None` when `work` runs out first.
     fn advance(
         &mut self,
         source: &Cue,
-        label: Label<'_>,
+        pool: &Budget,
+        limits: Limits,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<Outcome>> {
@@ -292,11 +283,11 @@ impl Step {
                         result => result?,
                     };
                     *self = Self::Convert(CharsetJob::new(
-                        label.pool,
+                        pool,
                         &source.input.payload,
                         source.input.charset_label.as_ref(),
                         charset,
-                        label.limits,
+                        limits,
                     )?);
                 }
                 Self::Convert(converter) => match converter.poll(work, cancel) {

@@ -2,8 +2,8 @@
 //! with no detection and no replacement characters. The source bytes and
 //! the declared label are kept beside the result.
 use super::{
-    Encoding, Limits,
-    unicode::{Cursor, Outside, Poll, Probe},
+    Limits,
+    unicode::{Cursor, Outside, Poll, Probe, Resolved, Selector},
 };
 use crate::cancelled;
 use std::{ops::Range, sync::atomic::AtomicBool};
@@ -12,6 +12,9 @@ pub mod multibyte;
 mod tables;
 
 use multibyte::MultibyteCharset;
+
+/// The longest label matched, in bytes.
+pub(super) const MAX_LABEL_BYTES: usize = 256;
 
 /// A charset to convert from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,7 +50,7 @@ impl Charset {
     /// labels select ASCII, ISO-8859-1 or the Microsoft code-page tables
     /// directly; undefined bytes are refused.
     pub fn from_label(label: &[u8]) -> Result<Self> {
-        crate::bound_bytes(label.len(), 256)?;
+        crate::bound_bytes(label.len(), MAX_LABEL_BYTES)?;
         for (name, value) in [
             ("utf-8", Self::Utf8),
             ("utf8", Self::Utf8),
@@ -71,17 +74,17 @@ impl Charset {
     /// The reader of `range` in this charset, before any of it is read.
     fn reader(self, range: Range<usize>) -> Reader {
         let encoding = match self {
-            Self::Utf8 => Encoding::Utf8,
-            Self::Utf16Bom => Encoding::Utf16Bom,
-            Self::Utf16Be => Encoding::Utf16Be,
-            Self::Utf16Le => Encoding::Utf16Le,
-            Self::Multibyte(profile) => Encoding::Multibyte(profile),
+            Self::Utf16Bom => return Reader::Probe(Probe::new(range, Selector::Utf16Bom)),
+            Self::Utf8 => Resolved::UTF8,
+            Self::Utf16Be => Resolved::UTF16_BE,
+            Self::Utf16Le => Resolved::UTF16_LE,
+            Self::Multibyte(profile) => Resolved::Multibyte(profile),
             Self::Ascii => return Reader::Table(Table::Ascii, range.start),
             Self::Latin1 => return Reader::Table(Table::Latin1, range.start),
             Self::Windows1251 => return Reader::Table(Table::Windows1251, range.start),
             Self::Windows1252 => return Reader::Table(Table::Windows1252, range.start),
         };
-        Reader::Probe(Probe::new(range, encoding))
+        Reader::Scalars(Cursor::new(range, encoding))
     }
 }
 
@@ -111,8 +114,7 @@ impl Table {
 enum Reader {
     /// A single-byte charset and the offset of its next byte.
     Table(Table, usize),
-    /// A Unicode or multibyte charset whose leading bytes have not chosen
-    /// its encoding yet.
+    /// UTF-16 whose byte-order mark is not read yet.
     Probe(Probe),
     /// The scalar decoder of the chosen encoding.
     Scalars(Cursor),
