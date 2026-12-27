@@ -193,12 +193,9 @@ impl AvcPictures {
             nal_ref_idc,
         } = header
         else {
-            return Err(Error::Invalid("AVC picture requires AVC NAL"));
+            return Err(Error::Internal("AVC picture requires AVC NAL"));
         };
-        if NalHeader::parse(Codec::Avc, nal)? != header {
-            return Err(Error::Invalid("AVC picture NAL header mismatch"));
-        }
-        let payload = &nal[1..];
+        let payload = nal.get(1..).ok_or(Error::Truncated)?;
         match nal_unit_type {
             1 | 5 => {
                 let idr = nal_unit_type == 5;
