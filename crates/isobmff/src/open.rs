@@ -1078,9 +1078,6 @@ impl MovieOpen {
                                 return Ok(OpenStep::Yield);
                             }
                             if h.kind == *b"mdat" {
-                                if data.media.len() >= data.limits.roots {
-                                    return Err(Error::Policy("media boxes"));
-                                }
                                 if matches!(data.mode, OpenMode::Progressive) && data.moov.is_none()
                                 {
                                     return Err(Error::Unsupported(
@@ -1280,9 +1277,6 @@ impl OpenData {
     }
 
     fn accept_metadata(&mut self, raw: &BoxView) -> Result<BoxHeader> {
-        if self.roots.len() >= self.limits.roots {
-            return Err(Error::Policy("root boxes"));
-        }
         let brand = match &raw.header().kind {
             b"moov" if self.moov.is_some() => {
                 return Err(Error::Invalid("duplicate structural movie box"));
