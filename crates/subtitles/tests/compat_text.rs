@@ -456,10 +456,12 @@ fn utf16_subrip_retries_conversion_work_after_pool_refusal() {
             Ok(document::Status::Yield)
         ));
         let hold = pool.reserve(pool.available()).unwrap();
+        let mut refused = WorkBudget::new(1);
         assert!(matches!(
-            reader.poll(&mut WorkBudget::new(1), &cancel),
+            reader.poll(&mut refused, &cancel),
             Err(Error::Backpressure { .. })
         ));
+        assert_eq!(refused.spent(), 0, "conversion retry at {converted}");
         drop(hold);
         let mut work = WorkBudget::new(256);
         let document::Status::Ready(cue) = reader.poll(&mut work, &cancel).unwrap() else {
