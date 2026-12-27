@@ -6,7 +6,7 @@ use crate::{
     nal::Codec,
 };
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Result, WorkBudget};
+use triergon_core::{Error, Result, WorkBudget};
 
 /// Holds one bounded record. A random-access feed uses its SPS and PPS arrays.
 #[derive(Debug)]
@@ -18,11 +18,17 @@ pub struct AvcAnnexBConfig {
 impl AvcAnnexBConfig {
     /// Prepares `record` for [`AvcAnnexBJob`]: samples have NAL length fields of the
     /// width it declares, and an IDR access unit starts with its SPS and PPS NAL units.
-    /// Fails when the Annex B size of those parameter sets overflows `usize`.
+    /// Fails when a NAL unit is not of the type its array holds, or the Annex B size
+    /// of the SPS and PPS overflows `usize`.
     pub fn new(record: AvcConfiguration) -> Result<Self> {
         let mut parameter_bytes = 0usize;
-        for nal in record.nals().filter(parameter_set) {
-            parameter_bytes = add_nal_bytes(parameter_bytes, nal.source_bytes().len())?;
+        for nal in record.nals() {
+            if !nal.type_matches_array() {
+                return Err(Error::Invalid("avcC parameter-set declaration"));
+            }
+            if parameter_set(&nal) {
+                parameter_bytes = add_nal_bytes(parameter_bytes, nal.source_bytes().len())?;
+            }
         }
         Ok(Self {
             record,

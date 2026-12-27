@@ -48,6 +48,18 @@ pub enum AvcConfigArrayKind {
     SequenceExtension,
 }
 
+impl AvcConfigArrayKind {
+    /// The `nal_unit_type` of the NAL units the array holds: 7, 8 or 13 (ISO/IEC
+    /// 14496-15 §5.3.3.1).
+    pub const fn nal_unit_type(self) -> u8 {
+        match self {
+            Self::Sequence => super::SPS,
+            Self::Picture => super::PPS,
+            Self::SequenceExtension => 13,
+        }
+    }
+}
+
 /// The fixed fields of an `avcC` record as stored, reserved bits included: its
 /// first six bytes and, when the record has the high-profile extension, the four
 /// bytes that open it. [`AvcConfigParser`] reads the extension exactly when
@@ -914,10 +926,16 @@ impl<'a> AvcConfigNal<'a> {
     pub const fn array_kind(&self) -> AvcConfigArrayKind {
         self.descriptor.kind
     }
-    /// The NAL unit's header: its `nal_ref_idc` and `nal_unit_type`, which the
-    /// array it is in does not constrain.
+    /// The NAL unit's header: its `nal_ref_idc` and `nal_unit_type` as stored. The
+    /// parser does not compare the type with the array; see
+    /// [`Self::type_matches_array`].
     pub const fn header(&self) -> NalHeader {
         self.descriptor.header
+    }
+    /// Whether the `nal_unit_type` of [`Self::header`] is the
+    /// [`AvcConfigArrayKind::nal_unit_type`] of the array that holds the NAL unit.
+    pub const fn type_matches_array(&self) -> bool {
+        self.descriptor.header.nal_unit_type() == self.descriptor.kind.nal_unit_type()
     }
 }
 

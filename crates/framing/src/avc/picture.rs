@@ -6,7 +6,7 @@
 //! caller; `AvcPictures` compares pictures for access-unit boundaries.
 use super::prefix::AvcVuiTiming;
 use crate::nal::syntax::{SyntaxError, skip_avc_scaling_matrix};
-use crate::nal::{Codec, NalHeader, skip_vui_to_timing};
+use crate::nal::{Codec, NalHeader, syntax::skip_vui_to_timing};
 use triergon_bitstream::{BitError, BitSource};
 use triergon_core::{Error, Result};
 
@@ -193,12 +193,9 @@ impl AvcPictures {
             nal_ref_idc,
         } = header
         else {
-            return Err(Error::Invalid("AVC picture requires AVC NAL"));
+            return Err(Error::Internal("AVC picture requires AVC NAL"));
         };
-        if NalHeader::parse(Codec::Avc, nal)? != header {
-            return Err(Error::Invalid("AVC picture NAL header mismatch"));
-        }
-        let payload = &nal[1..];
+        let payload = nal.get(1..).ok_or(Error::Truncated)?;
         match nal_unit_type {
             1 | 5 => {
                 let idr = nal_unit_type == 5;
@@ -233,18 +230,21 @@ impl AvcPictures {
     }
 
     fn slice(&self, payload: &[u8], idr: bool, reference: bool) -> Result<Picture> {
-        let pps_id = slice_pps_id(payload, AvcReading::Strict)?;
-        let pps = self.pps[usize::from(pps_id)].ok_or(Error::Invalid("AVC slice has no PPS"))?;
-        let sps =
-            self.sps[usize::from(pps.sps_id)].ok_or(Error::Invalid("AVC slice has no SPS"))?;
-        let header = read_slice_header(
+        let AvcSlice { header, sps, .. } = read_slice(
             payload,
             reference,
             idr,
-            &sps,
-            &pps,
             AvcReading::Strict,
             AvcSliceDepth::Order,
+            |pps_id| {
+                let pps = self.pps[usize::from(pps_id)]
+                    .as_ref()
+                    .ok_or(Error::Invalid("AVC slice has no PPS"))?;
+                let sps = self.sps[usize::from(pps.sps_id)]
+                    .as_ref()
+                    .ok_or(Error::Invalid("AVC slice has no SPS"))?;
+                Ok((sps, pps))
+            },
         )?;
         if header.redundant_pic_cnt != 0 {
             return Err(Error::Unsupported("AVC redundant coded picture"));
@@ -262,7 +262,7 @@ impl AvcPictures {
         };
         Ok(Picture {
             frame_num: header.frame_num,
-            pps_id,
+            pps_id: header.pps_id,
             field: match header.bottom_field {
                 None => Field::Frame,
                 Some(false) => Field::Top,
@@ -518,11 +518,10 @@ fn hrd<const RASTER: bool>(bits: &mut Rbsp<'_, RASTER>) -> Result<bool> {
 
 /// Reads a PPS payload (after the NAL header). Fails when the PPS is cut short, a field
 /// is out of range, or it has slice groups (flexible macroblock ordering, which is not
-/// read).
+/// read). A strict reading also refuses the reserved `weighted_bipred_idc` 3.
 pub fn read_pps(payload: &[u8], reading: AvcReading) -> Result<AvcPps> {
     let mut bits = Rbsp::<false>::new(payload, reading);
-    let id = bits.unsigned(255)? as u8;
-    let sps_id = bits.unsigned(31)? as u8;
+    let (id, sps_id) = pps_ids(&mut bits)?;
     bits.flag()?; // entropy_coding_mode_flag
     let bottom_field_pic_order_in_frame_present = bits.flag()?;
     if bits.unsigned(7)? != 0 {
@@ -532,6 +531,9 @@ pub fn read_pps(payload: &[u8], reading: AvcReading) -> Result<AvcPps> {
     let l1 = bits.unsigned(31)? + 1;
     let weighted_pred = bits.flag()?;
     let weighted_bipred_idc = bits.fixed(2)? as u8;
+    if weighted_bipred_idc == 3 && matches!(reading, AvcReading::Strict) {
+        return Err(Error::Invalid("AVC weighted_bipred_idc"));
+    }
     bits.signed()?; // pic_init_qp_minus26
     bits.signed()?; // pic_init_qs_minus26
     bits.signed()?; // chroma_qp_index_offset
@@ -548,18 +550,66 @@ pub fn read_pps(payload: &[u8], reading: AvcReading) -> Result<AvcPps> {
     })
 }
 
+/// `pic_parameter_set_id` and `seq_parameter_set_id`, which open a PPS (7.3.2.2).
+pub(super) fn pps_ids<const RASTER: bool>(bits: &mut Rbsp<'_, RASTER>) -> Result<(u8, u8)> {
+    Ok((bits.unsigned(255)? as u8, bits.unsigned(31)? as u8))
+}
+
+/// `first_mb_in_slice`, `slice_type % 5` and `pic_parameter_set_id`, which open a
+/// slice header (7.3.3).
+pub(super) fn slice_start<const RASTER: bool>(
+    bits: &mut Rbsp<'_, RASTER>,
+) -> Result<(u32, u8, u8)> {
+    let first_mb = bits.unsigned(u32::MAX)?;
+    let slice_type = (bits.unsigned(9)? % 5) as u8;
+    Ok((first_mb, slice_type, bits.unsigned(255)? as u8))
+}
+
 /// The `pic_parameter_set_id` of a slice payload (after the NAL header). Fails when the
 /// header is cut short or a field is out of range.
 pub fn slice_pps_id(payload: &[u8], reading: AvcReading) -> Result<u8> {
-    let mut bits = Rbsp::<false>::new(payload, reading);
-    bits.unsigned(u32::MAX)?; // first_mb_in_slice
-    bits.unsigned(9)?; // slice_type
-    Ok(bits.unsigned(255)? as u8)
+    Ok(slice_start(&mut Rbsp::<false>::new(payload, reading))?.2)
+}
+
+/// A slice header with the parameter sets it was read against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AvcSlice<'a> {
+    /// The header's fields.
+    pub header: AvcSliceHeader,
+    /// The SPS the PPS names.
+    pub sps: &'a AvcSps,
+    /// The PPS the slice names.
+    pub pps: &'a AvcPps,
 }
 
 /// Reads a slice header payload (after the NAL header) of a picture with the given
-/// `nal_ref_idc != 0` and IDR flag, through `depth`. Fails when the header is cut short
-/// or a field is out of range, including coded widths outside 4 to 16 in `sps`.
+/// `nal_ref_idc != 0` and IDR flag, through `depth`, against the parameter sets it
+/// names: `sets` is given the slice's `pic_parameter_set_id` once and returns that PPS
+/// and the SPS it names, or the error to fail with.
+///
+/// Fails when the header is cut short or a field is out of range, including coded
+/// widths outside 4 to 16 in the SPS, and when the PPS returned is not the one the
+/// slice names or does not name the SPS returned.
+pub fn read_slice<'a>(
+    payload: &[u8],
+    reference: bool,
+    idr: bool,
+    reading: AvcReading,
+    depth: AvcSliceDepth,
+    sets: impl FnOnce(u8) -> Result<(&'a AvcSps, &'a AvcPps)>,
+) -> Result<AvcSlice<'a>> {
+    let mut bits = Rbsp::<false>::new(payload, reading);
+    let (_, slice_type, pps_id) = slice_start(&mut bits)?;
+    let (sps, pps) = sets(pps_id)?;
+    if pps_id != pps.id || pps.sps_id != sps.id {
+        return Err(Error::Invalid("AVC slice parameter-set identifier"));
+    }
+    let header = slice_fields(&mut bits, slice_type, reference, idr, sps, pps, depth)?;
+    Ok(AvcSlice { header, sps, pps })
+}
+
+/// As [`read_slice`], against a PPS and SPS the caller already holds. Fails as it does
+/// when the slice does not name `pps` or `pps` does not name `sps`.
 pub fn read_slice_header(
     payload: &[u8],
     reference: bool,
@@ -569,10 +619,20 @@ pub fn read_slice_header(
     reading: AvcReading,
     depth: AvcSliceDepth,
 ) -> Result<AvcSliceHeader> {
-    let mut bits = Rbsp::<false>::new(payload, reading);
-    bits.unsigned(u32::MAX)?; // first_mb_in_slice
-    let slice_type = (bits.unsigned(9)? % 5) as u8;
-    let pps_id = bits.unsigned(255)? as u8;
+    read_slice(payload, reference, idr, reading, depth, |_| Ok((sps, pps)))
+        .map(|slice| slice.header)
+}
+
+/// The slice header after `pic_parameter_set_id`, which named `pps`.
+fn slice_fields(
+    bits: &mut Rbsp<'_>,
+    slice_type: u8,
+    reference: bool,
+    idr: bool,
+    sps: &AvcSps,
+    pps: &AvcPps,
+    depth: AvcSliceDepth,
+) -> Result<AvcSliceHeader> {
     if sps.separate_colour_plane && bits.fixed(2)? > 2 {
         return Err(Error::Invalid("AVC colour_plane_id"));
     }
@@ -592,7 +652,7 @@ pub fn read_slice_header(
     };
     let mut header = AvcSliceHeader {
         slice_type,
-        pps_id,
+        pps_id: pps.id,
         frame_num,
         bottom_field,
         idr_pic_id,
@@ -628,7 +688,7 @@ pub fn read_slice_header(
         header.redundant_pic_cnt = bits.unsigned(127)?;
     }
     if depth == AvcSliceDepth::Marking {
-        read_marking(&mut bits, &mut header, reference, idr, sps, pps)?;
+        read_marking(bits, &mut header, reference, idr, sps, pps)?;
     }
     Ok(header)
 }
@@ -1052,6 +1112,96 @@ mod tests {
                 Err(Error::Invalid("AVC pic_order_cnt_lsb width"))
             );
         }
+    }
+
+    #[test]
+    fn slice_headers_refuse_parameter_sets_the_slice_does_not_name() {
+        let syntax = Syntax {
+            order: OrderMode::Lsb { bits: 4 },
+            frame_only: true,
+            separate_colour_plane: false,
+            redundant: false,
+        };
+        let tracker = configured(syntax);
+        let sps = tracker.sps[0].unwrap();
+        let pps = tracker.pps[0].unwrap();
+        // The payload names PPS 0: three one-bit Exp-Golomb zeroes open it.
+        let read = |sps: AvcSps, pps: AvcPps| {
+            read_slice_header(
+                &[0xff; 8],
+                false,
+                false,
+                &sps,
+                &pps,
+                AvcReading::Strict,
+                AvcSliceDepth::Order,
+            )
+        };
+        assert!(read(sps, pps).is_ok());
+        let refused = Err(Error::Invalid("AVC slice parameter-set identifier"));
+        assert_eq!(read(sps, tracker.pps[255].unwrap()), refused);
+        assert_eq!(read(AvcSps { id: 1, ..sps }, pps), refused);
+    }
+
+    #[test]
+    fn a_slice_is_read_against_the_sets_its_identifier_selects() {
+        let syntax = Syntax {
+            order: OrderMode::Lsb { bits: 4 },
+            frame_only: true,
+            separate_colour_plane: false,
+            redundant: false,
+        };
+        let tracker = configured(syntax);
+        let (sps, pps) = (tracker.sps[0].unwrap(), tracker.pps[0].unwrap());
+        let read = |sets: Result<(&AvcSps, &AvcPps)>| {
+            let mut asked = None;
+            let slice = read_slice(
+                &[0xff; 8],
+                false,
+                false,
+                AvcReading::Strict,
+                AvcSliceDepth::Order,
+                |id| {
+                    asked = Some(id);
+                    sets
+                },
+            );
+            (asked, slice.map(|slice| slice.header))
+        };
+        let direct = read_slice_header(
+            &[0xff; 8],
+            false,
+            false,
+            &sps,
+            &pps,
+            AvcReading::Strict,
+            AvcSliceDepth::Order,
+        );
+        assert_eq!(read(Ok((&sps, &pps))), (Some(0), direct));
+        let missing = Error::Invalid("AVC slice has no PPS");
+        assert_eq!(read(Err(missing)), (Some(0), Err(missing)));
+    }
+
+    #[test]
+    fn a_strict_picture_parameter_set_refuses_the_reserved_bipred_mode() {
+        let mut b = Bits::default();
+        b.ue(0);
+        b.ue(0);
+        b.fixed(0, 2);
+        for _ in 0..3 {
+            b.ue(0);
+        }
+        b.fixed(0b011, 3); // weighted_pred_flag 0, weighted_bipred_idc 3
+        for _ in 0..3 {
+            b.se(0);
+        }
+        b.fixed(0, 3);
+        let nal = b.nal(0x68);
+        assert_eq!(
+            read_pps(&nal[1..], AvcReading::Strict),
+            Err(Error::Invalid("AVC weighted_bipred_idc"))
+        );
+        assert!(read_pps(&nal[1..], AvcReading::Lenient).is_ok());
     }
 
     #[test]

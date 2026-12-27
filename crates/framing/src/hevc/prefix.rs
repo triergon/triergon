@@ -6,7 +6,7 @@
 //! Each reader takes the payload after the two-byte NAL header and checks
 //! emulation prevention in the bytes it reads.
 
-use crate::nal::{Codec, skip_hevc_profile_tier_level, skip_vui_to_timing};
+use crate::nal::{Codec, skip_hevc_profile_tier_level, syntax::skip_vui_to_timing};
 use triergon_bitstream::{BitError, BitSource};
 use triergon_core::{Error, Result};
 
@@ -267,9 +267,10 @@ fn sps_before_vui<const LENIENT: bool, const SET_CAPACITY: usize>(
                 return Err(Error::Invalid("HEVC decoded picture buffer size"));
             }
         } else {
+            // H.265 §7.4.3.2.1 bounds the reorder count by the buffer size.
             max_references = bits.bounded(15)?;
-            reorder = bits.ue()?;
-            latency = bits.ue()?;
+            reorder = bits.bounded(max_references)?;
+            latency = bits.bounded(u32::MAX - 1)?;
         }
     }
     for _ in 0..6 {
@@ -327,10 +328,10 @@ fn skip_scaling_lists<const LENIENT: bool>(bits: &mut Rbsp<'_>) -> Result<()> {
         for matrix in 0..matrices {
             if bits.flag()? {
                 if size_id > 1 {
-                    bits.scaling_delta::<LENIENT>()?;
+                    bits.scaling_field::<LENIENT>(-7, 247)?; // scaling_list_dc_coef_minus8
                 }
                 for _ in 0..if size_id == 0 { 16 } else { 64 } {
-                    bits.scaling_delta::<LENIENT>()?;
+                    bits.scaling_field::<LENIENT>(-128, 127)?; // scaling_list_delta_coef
                 }
             } else if LENIENT {
                 bits.ue()?;
@@ -578,14 +579,20 @@ fn pps_ids(bits: &mut Rbsp<'_>) -> Result<(u8, u8)> {
     Ok((bits.id(63)?, bits.id(15)?))
 }
 
-/// Checks the syntax of a single-layer parameter-set chain further than its
-/// identifiers: the VPS through its trailing bits, the SPS through its VUI timing and
-/// the PPS through its extension flags. Fails when a payload is cut short or a field is
-/// out of range, and `Unsupported` for a VPS with more than one layer or layer set.
+/// Checks a single-layer parameter-set chain: the VPS through its trailing bits, the
+/// SPS through its VUI timing, the PPS through its extension flags, and that the PPS
+/// names the SPS and the SPS the VPS. Fails when a payload is cut short, a field is out
+/// of range or an identifier names another set, and `Unsupported` for a VPS with more
+/// than one layer or layer set.
 pub fn check_parameter_sets(vps: &[u8], sps: &[u8], pps: &[u8]) -> Result<()> {
     check_vps(vps)?;
     read_sps_timing(sps)?;
-    check_pps_prefix(pps)
+    check_pps_prefix(pps)?;
+    let named = read_sps_prefix(sps)?;
+    if read_vps_id(vps)? != named.vps_id || read_pps_ids(pps)?.1 != named.id {
+        return Err(Error::Invalid("HEVC parameter-set reference"));
+    }
+    Ok(())
 }
 
 /// H.265 §7.3.2.3.1 through the base PPS syntax and extension flags.
@@ -644,7 +651,7 @@ fn check_pps_prefix(payload: &[u8]) -> Result<()> {
 pub fn read_slice_prefix(payload: &[u8], nal_type: u8) -> Result<(bool, u8)> {
     let mut bits = Rbsp::new(payload);
     let first = bits.flag()?;
-    if (16..=23).contains(&nal_type) {
+    if super::is_irap(nal_type) {
         bits.fixed(1)?; // no_output_of_prior_pics_flag
     }
     Ok((first, bits.id(63)?))
@@ -695,11 +702,22 @@ impl<'a> Rbsp<'a> {
         Ok(value)
     }
 
-    fn scaling_delta<const LENIENT: bool>(&mut self) -> Result<()> {
+    /// Skips a signed scaling-list field. The strict reading refuses a value outside
+    /// `minimum..=maximum` (H.265 §7.4.5).
+    fn scaling_field<const LENIENT: bool>(&mut self, minimum: i64, maximum: i64) -> Result<()> {
         if LENIENT {
             self.0.se().map_err(rbsp_error)?;
+            return Ok(());
+        }
+        // Code 2k - 1 is k and code 2k is -k (H.265 §9.2.2).
+        let code = i64::from(self.ue()?);
+        let value = if code & 1 == 1 {
+            (code + 1) / 2
         } else {
-            self.ue()?;
+            -(code / 2)
+        };
+        if value < minimum || value > maximum {
+            return Err(Error::Invalid("HEVC scaling list coefficient"));
         }
         Ok(())
     }
@@ -756,6 +774,73 @@ mod tests {
         assert_eq!(
             short_term_set::<true>(&mut bits, &mut second, 1, 2, 0, |_| Some(&first)),
             Err(Error::Invalid("HEVC reference picture set size"))
+        );
+    }
+
+    #[test]
+    fn a_chain_is_refused_when_an_identifier_names_another_set() {
+        let vps = [
+            0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03,
+            0x00, 0x00, 0x03, 0x00, 0x1e, 0xba, 0x02, 0x40,
+        ];
+        let sps = [
+            0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03,
+            0x00, 0x1e, 0xa0, 0x20, 0x83, 0x16, 0x5b, 0xa4, 0xa4, 0xc2, 0xf0, 0x16, 0x80, 0x80,
+            0x00, 0x00, 0x03, 0x00, 0x80, 0x00, 0x00, 0x0c, 0x04,
+        ];
+        let pps = [0xc0, 0x73, 0xc0, 0x89];
+        assert_eq!(check_parameter_sets(&vps, &sps, &pps), Ok(()));
+
+        let refused = Err(Error::Invalid("HEVC parameter-set reference"));
+        let mut other_vps = vps;
+        other_vps[0] = 0x1c; // vps_video_parameter_set_id 1
+        assert_eq!(check_parameter_sets(&other_vps, &sps, &pps), refused);
+        // The same PPS with pps_seq_parameter_set_id 1.
+        let other_sps = [0xa0, 0x1c, 0xf0, 0x22, 0x40];
+        assert_eq!(read_pps_ids(&other_sps), Ok((0, 1)));
+        assert_eq!(check_parameter_sets(&vps, &sps, &other_sps), refused);
+    }
+
+    #[test]
+    fn a_strict_sps_refuses_a_reorder_count_above_its_buffer_size() {
+        let sps = HevcSpsPrefix {
+            id: 0,
+            vps_id: 0,
+            max_sub_layers_minus1: 0,
+            separate_colour_plane: false,
+            width: 16,
+            height: 16,
+        };
+        // Bit depths and order count width 0, ordering info present, then
+        // sps_max_dec_pic_buffering_minus1 0 and sps_max_num_reorder_pics 1.
+        let mut bytes = [0xff; 16];
+        bytes[0] = 0xfa;
+        let read = sps_before_vui::<false, 78>(&mut Rbsp::new(&bytes), sps, |_| Ok(()));
+        assert_eq!(
+            read.err(),
+            Some(Error::Invalid("HEVC configuration field out of range"))
+        );
+    }
+
+    #[test]
+    fn a_strict_scaling_list_refuses_coefficients_outside_their_ranges() {
+        // One bit selects an explicit 4x4 list; its first delta follows.
+        let list = |code: &[u8]| {
+            let mut bytes = [0xff; 40];
+            bytes[..code.len()].copy_from_slice(code);
+            bytes
+        };
+        // 1, then ue 256 (se -128): 0000 0000 1 0000 0001.
+        let lowest = list(&[0x80, 0x40, 0x7f]);
+        // 1, then ue 257 (se 129): 0000 0000 1 0000 0010.
+        let above = list(&[0x80, 0x40, 0xbf]);
+        let skip = |bytes: &[u8]| skip_scaling_lists::<false>(&mut Rbsp::new(bytes));
+        let refused = Err(Error::Invalid("HEVC scaling list coefficient"));
+        assert_ne!(skip(&lowest), refused);
+        assert_eq!(skip(&above), refused);
+        assert_ne!(
+            skip_scaling_lists::<true>(&mut Rbsp(triergon_bitstream::Rbsp::lenient(&above))),
+            refused
         );
     }
 

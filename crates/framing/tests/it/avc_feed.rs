@@ -16,6 +16,12 @@ const LIMITS: AvcAnnexBLimits = AvcAnnexBLimits {
 };
 
 fn avc_config(width: u8) -> AvcAnnexBConfig {
+    avc_record(width, [0x67, 0x68]).unwrap()
+}
+
+/// A Baseline record with one two-byte NAL unit in each of its SPS and PPS arrays,
+/// whose header bytes are `headers`.
+fn avc_record(width: u8, headers: [u8; 2]) -> triergon_core::Result<AvcAnnexBConfig> {
     let pool = Budget::new(4096).unwrap();
     let raw = [
         1,
@@ -26,12 +32,12 @@ fn avc_config(width: u8) -> AvcAnnexBConfig {
         0xe1,
         0,
         2,
-        0x67,
+        headers[0],
         42,
         1,
         0,
         2,
-        0x68,
+        headers[1],
         43,
     ];
     let mut parser = AvcConfigParser::new(
@@ -55,7 +61,18 @@ fn avc_config(width: u8) -> AvcAnnexBConfig {
     else {
         panic!("expected complete AVC configuration");
     };
-    AvcAnnexBConfig::new(record).unwrap()
+    AvcAnnexBConfig::new(record)
+}
+
+#[test]
+fn a_record_is_refused_when_an_array_holds_another_nal_type() {
+    // An IDR slice in the SPS array, an SEI in the PPS array, and the two sets swapped.
+    for headers in [[0x65, 0x68], [0x67, 0x06], [0x68, 0x67]] {
+        assert_eq!(
+            avc_record(4, headers).err(),
+            Some(Error::Invalid("avcC parameter-set declaration"))
+        );
+    }
 }
 
 #[test]

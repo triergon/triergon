@@ -167,16 +167,41 @@ impl DeclaredConfiguration {
     }
 }
 
+/// A declared NAL unit: its array, its place in it, and the index of the first view
+/// of that array.
+#[derive(Clone, Copy)]
+struct At {
+    array: usize,
+    nal: usize,
+    first_view: usize,
+}
+
 #[derive(Clone, Copy)]
 enum Phase {
-    Count,
+    /// Checks array `index`, which starts at or after `previous_end`.
+    Count {
+        index: usize,
+        previous_end: usize,
+    },
     ReserveArrays,
     ReserveNals,
-    StartArray,
-    StartNal,
-    Length,
-    PublishNal,
-    PublishArray,
+    StartArray(usize),
+    /// Checks the ranges of a NAL unit, which start at or after `previous_end`.
+    StartNal {
+        at: At,
+        previous_end: usize,
+    },
+    /// Reads the length field byte at `position` into `value`.
+    Length {
+        at: At,
+        position: usize,
+        value: u32,
+    },
+    PublishNal(At),
+    PublishArray {
+        array: usize,
+        first_view: usize,
+    },
     Finish,
 }
 
@@ -204,15 +229,7 @@ pub struct DeclaredConfigParser<'a> {
     limits: DeclaredConfigLimits,
     state: State,
     phase: Phase,
-    count_index: usize,
     total_nals: usize,
-    previous_array_end: usize,
-    array_index: usize,
-    nal_index: usize,
-    array_nal_start: usize,
-    previous_nal_end: usize,
-    field_position: usize,
-    field_value: u32,
 }
 
 impl std::fmt::Debug for DeclaredConfigParser<'_> {
@@ -275,16 +292,11 @@ impl<'a> DeclaredConfigParser<'a> {
                 arrays: BudgetVec::new(pool),
                 nals: BudgetVec::new(pool),
             },
-            phase: Phase::Count,
-            count_index: 0,
+            phase: Phase::Count {
+                index: 0,
+                previous_end: 0,
+            },
             total_nals: 0,
-            previous_array_end: 0,
-            array_index: 0,
-            nal_index: 0,
-            array_nal_start: 0,
-            previous_nal_end: 0,
-            field_position: 0,
-            field_value: 0,
         })
     }
 
@@ -336,13 +348,15 @@ impl<'a> DeclaredConfigParser<'a> {
                 return Ok(BuildStep::Yield);
             }
             match self.phase {
-                Phase::Count => {
-                    if self.count_index == self.declarations.len() {
+                Phase::Count {
+                    index,
+                    previous_end,
+                } => {
+                    let Some(array) = self.declarations.get(index) else {
                         self.phase = Phase::ReserveArrays;
                         continue;
-                    }
-                    let array = &self.declarations[self.count_index];
-                    check_range(&array.raw_range, self.previous_array_end, raw.len())?;
+                    };
+                    check_range(&array.raw_range, previous_end, raw.len())?;
                     let type_maximum = match self.codec {
                         Codec::Avc => 31,
                         Codec::Hevc => 63,
@@ -359,8 +373,10 @@ impl<'a> DeclaredConfigParser<'a> {
                         self.limits.maximum_nals,
                         "declared configuration NAL unit count",
                     )?;
-                    self.previous_array_end = array.raw_range.end;
-                    self.count_index += 1;
+                    self.phase = Phase::Count {
+                        index: index + 1,
+                        previous_end: array.raw_range.end,
+                    };
                 }
                 Phase::ReserveArrays => {
                     arrays.try_reserve_exact(self.declarations.len())?;
@@ -368,30 +384,31 @@ impl<'a> DeclaredConfigParser<'a> {
                 }
                 Phase::ReserveNals => {
                     nals.try_reserve_exact(self.total_nals)?;
-                    self.phase = Phase::StartArray;
+                    self.phase = Phase::StartArray(0);
                 }
-                Phase::StartArray => {
-                    if self.array_index == self.declarations.len() {
-                        self.phase = Phase::Finish;
-                    } else {
-                        self.array_nal_start = nals.len();
-                        self.nal_index = 0;
-                        self.previous_nal_end = self.declarations[self.array_index].raw_range.start;
-                        self.phase = Phase::StartNal;
-                    }
+                Phase::StartArray(array) => {
+                    self.phase = match self.declarations.get(array) {
+                        None => Phase::Finish,
+                        Some(declared) => Phase::StartNal {
+                            at: At {
+                                array,
+                                nal: 0,
+                                first_view: nals.len(),
+                            },
+                            previous_end: declared.raw_range.start,
+                        },
+                    };
                 }
-                Phase::StartNal => {
-                    let array = &self.declarations[self.array_index];
-                    if self.nal_index == array.nals.len() {
-                        self.phase = Phase::PublishArray;
+                Phase::StartNal { at, previous_end } => {
+                    let array = &self.declarations[at.array];
+                    let Some(nal) = array.nals.get(at.nal) else {
+                        self.phase = Phase::PublishArray {
+                            array: at.array,
+                            first_view: at.first_view,
+                        };
                         continue;
-                    }
-                    let nal = &array.nals[self.nal_index];
-                    check_range(
-                        &nal.length_field,
-                        self.previous_nal_end,
-                        array.raw_range.end,
-                    )?;
+                    };
+                    check_range(&nal.length_field, previous_end, array.raw_range.end)?;
                     check_range(&nal.payload, nal.length_field.end, array.raw_range.end)?;
                     let width = nal.length_field.len();
                     if !(1..=4).contains(&width) || nal.payload.start != nal.length_field.end {
@@ -401,28 +418,35 @@ impl<'a> DeclaredConfigParser<'a> {
                         return Err(Error::Truncated);
                     }
                     check_limit(nal.payload.len(), self.limits.maximum_nal_bytes)?;
-                    self.field_position = nal.length_field.start;
-                    self.field_value = 0;
-                    self.phase = Phase::Length;
+                    self.phase = Phase::Length {
+                        at,
+                        position: nal.length_field.start,
+                        value: 0,
+                    };
                 }
-                Phase::Length => {
-                    let nal = &self.declarations[self.array_index].nals[self.nal_index];
-                    if self.field_position == nal.length_field.end {
-                        if usize::try_from(self.field_value).map_err(|_| Error::Overflow)?
-                            != nal.payload.len()
+                Phase::Length {
+                    at,
+                    position,
+                    value,
+                } => {
+                    let nal = &self.declarations[at.array].nals[at.nal];
+                    self.phase = if position == nal.length_field.end {
+                        if usize::try_from(value).map_err(|_| Error::Overflow)? != nal.payload.len()
                         {
                             return Err(Error::Invalid("declared NAL length mismatch"));
                         }
-                        self.phase = Phase::PublishNal;
+                        Phase::PublishNal(at)
                     } else {
-                        self.field_value =
-                            (self.field_value << 8) | u32::from(raw.as_ref()[self.field_position]);
-                        self.field_position += 1;
-                    }
+                        Phase::Length {
+                            at,
+                            position: position + 1,
+                            value: (value << 8) | u32::from(raw.as_ref()[position]),
+                        }
+                    };
                 }
-                Phase::PublishNal => {
-                    let array = &self.declarations[self.array_index];
-                    let nal = &array.nals[self.nal_index];
+                Phase::PublishNal(at) => {
+                    let array = &self.declarations[at.array];
+                    let nal = &array.nals[at.nal];
                     let bytes = raw.slice(nal.payload.clone())?;
                     let header = NalHeader::parse(self.codec, bytes.as_ref())?;
                     let view = DeclaredConfigNalView {
@@ -433,22 +457,25 @@ impl<'a> DeclaredConfigParser<'a> {
                         mismatch: header.nal_unit_type() != array.nal_unit_type,
                     };
                     nals.try_push(view).map_err(|error| error.error)?;
-                    self.previous_nal_end = nal.payload.end;
-                    self.nal_index += 1;
-                    self.phase = Phase::StartNal;
+                    self.phase = Phase::StartNal {
+                        at: At {
+                            nal: at.nal + 1,
+                            ..at
+                        },
+                        previous_end: nal.payload.end,
+                    };
                 }
-                Phase::PublishArray => {
-                    let array = &self.declarations[self.array_index];
+                Phase::PublishArray { array, first_view } => {
+                    let declared = &self.declarations[array];
                     let view = DeclaredConfigArrayView {
-                        bytes: raw.slice(array.raw_range.clone())?,
-                        range: array.raw_range.clone(),
-                        nal_indices: self.array_nal_start..nals.len(),
-                        declared_type: array.nal_unit_type,
-                        declared_completeness: array.completeness,
+                        bytes: raw.slice(declared.raw_range.clone())?,
+                        range: declared.raw_range.clone(),
+                        nal_indices: first_view..nals.len(),
+                        declared_type: declared.nal_unit_type,
+                        declared_completeness: declared.completeness,
                     };
                     arrays.try_push(view).map_err(|error| error.error)?;
-                    self.array_index += 1;
-                    self.phase = Phase::StartArray;
+                    self.phase = Phase::StartArray(array + 1);
                 }
                 Phase::Finish => {
                     let configuration = DeclaredConfiguration {
