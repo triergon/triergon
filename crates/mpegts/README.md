@@ -287,11 +287,6 @@ Construction-14 DTS-HD seeking also accepts a complete core and aligned XLL
 asset with static mode-zero navigation and component mask `0x201`. The core
 must have clear predictor history and the XLL recovery header must validate.
 
-The picture seek corpus includes an AVC to HEVC change on one TS188 PID.
-Playback preroll retains the in-band HEVC parameter sets and emits all
-twelve pictures through EOF. The [case](../../harness/features/mpegts-previous-picture/corpus.json)
-records its clocks, source positions and packet digest.
-
 ### Opt-in policies
 
 | `ReaderConfig` field | Non-default choice |
@@ -409,7 +404,9 @@ assert_eq!(out.len() % 188, 0);
 `ParseLimits` (transport) defaults: section bytes 4096 (3–4096), PES bytes 16 MiB,
 source spans 4096, programs 64, streams 64, descriptors 256.
 The PAT collector retains at most two current versions at once. A third
-replaces the older unfinished one. Configured count bounds return
+replaces the older unfinished one. A padding-stream PES (stream ID 0xBE) on an
+elementary PID is skipped. A new PMT version keeps the continuity counter of an
+unchanged PCR PID. Configured count bounds return
 `Error::Policy`. Byte bounds return `Error::Limit`, with the requested and maximum byte counts.
 A section length beyond H.222.0's own bound (1021 bytes for PAT and PMT, 4093 for other
 sections) is `Error::Invalid`; `section_bytes` set below that bound returns `Limit`.
@@ -539,49 +536,3 @@ The full public range of base and extension fields fits in that count.
 
 The comparison catalogue reports configured counts of programs, streams,
 descriptors and retained source records as `Policy`.
-
-## Verification
-
-The [original-input controls](../../harness/fate/README.md) check source
-program discovery events, PMT replacement, encoded clocks, PES payload ranges
-and diagnostics for unaligned input.
-
-Integration tests use independently authored streams in `tests/data/` (listed in
-`tests/data/manifest.json`). The DTS seek inputs are authored with
-`cargo xtask fixture transport-dts-seek --record REFERENCE`. The comparison
-contracts are `harness/features/mpegts-*/contract.json`; results are in
-[docs/status.md](../../docs/status.md).
-
-- The [PSI comparison](../../harness/features/ts-psi-readers/contract.json) checks
-  current table versions, program membership, language flags and DVB services on
-  TS188 and M2TS192.
-- The [PES assembler comparison](../../harness/features/ts-pes-assembler/contract.json)
-  checks retained partial headers against transport payload bytes and compares
-  the assembled packets, timestamps and payload with the demux reference.
-- The [observer comparison](../../harness/features/ts-observer-forms/contract.json)
-  checks each owned and borrowed span against its input carrier and checks the
-  source context and ordering returned by the compact cursor.
-- The [catalogue comparison](../../harness/features/ts-catalogue/contract.json)
-  checks retained section and carrier bytes and the source evidence for each
-  PSI compatibility policy alongside the strict program and stream rows.
-- The [recovery comparison](../../harness/features/ts-recovery-trace/contract.json)
-  checks selected PAT associations and PMT bindings, encoded and diagnostic header
-  fields, timestamp intervals and the recovered packet clocks.
-- The [continuity reader comparison](../../harness/features/ts-reader-container/contract.json)
-  checks the pending request, closure, physical source end and residue evidence
-  alongside the packet result.
-- The [source polling comparison](../../harness/features/ts-source-poll/contract.json)
-  checks the five poll forms against original PSI, continuity counters, null
-  carriers, selected PCR clock boundaries and physical entity ends.
-- The [reader view comparison](../../harness/features/ts-reader-views/contract.json)
-  checks track signalling against PMT carrier bytes and reconstructs the reported
-  opaque or incomplete elementary ranges from the retained PES payload.
-- The [fault and completion comparison](../../harness/features/ts-fault-facts/contract.json)
-  checks physical ends, discarded carrier syntax and recovered source spans
-  alongside the paired packet and terminal results.
-- The [mux read-back comparison](../../harness/features/ts-mux-readback/contract.json)
-  checks the table cadence, continuity, PCR and PES headers, stuffing and coded
-  picture bytes on the original transport stream before the reference demuxes it.
-
-The [six-block ATSC E-AC-3 contract](../../harness/eac3-proof.md) describes the
-comparison of grouped packets, their source clocks and their payloads.
