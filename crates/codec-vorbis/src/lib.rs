@@ -28,10 +28,10 @@ mod test_bits;
 use triergon_bitstream::LsbReader;
 use triergon_codec::SampleFormat;
 use triergon_codec::mdct::Imdct;
-use triergon_codec::{
-    AudioDecoder, BudgetVec, Concealment, Decoded, Reservation, native_order, vorbis_order,
+use triergon_codec::{AudioDecoder, BudgetVec, Decoded, Reservation, native_order, vorbis_order};
+pub use triergon_codec::{
+    AudioFrame, Budget, ChannelLayout, Concealment, DecodeError, Error, Speaker,
 };
-pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
 use triergon_framing::vorbis::{VorbisHeaders, VorbisIdentification};
 
 use compat::ffmpeg::Policy;
@@ -85,7 +85,7 @@ enum ChannelFloor {
 /// Each audio packet yields the samples from the centre of the previous block to the
 /// centre of its own, `previous / 4 + current / 4` per channel; the first packet after
 /// construction or [`Decoder::reset`] only primes the overlap and yields none.
-/// Planes follow FFmpeg's native channel order.
+/// Planes follow the `triergon-codec` channel order.
 #[derive(Debug)]
 pub struct Decoder {
     sample_rate: u32,
@@ -111,9 +111,6 @@ pub struct Decoder {
     output: Reservation,
     policy: Policy,
 }
-
-/// Scale of the inverse MDCT that gives output at full scale 1.0.
-const IMDCT_SCALE: f64 = 1.0;
 
 impl Decoder {
     /// A decoder for `configuration`, the identification, comment and setup headers
@@ -187,9 +184,10 @@ impl Decoder {
         let setup = Setup::parse(setup, channels, blocksizes, budget)?;
 
         let half = blocksizes[1] / 2;
+        // Unit scale puts the output at full scale 1.0.
         let imdct = [
-            Imdct::new(blocksizes[0], IMDCT_SCALE, budget)?,
-            Imdct::new(blocksizes[1], IMDCT_SCALE, budget)?,
+            Imdct::new(blocksizes[0], 1.0, budget)?,
+            Imdct::new(blocksizes[1], 1.0, budget)?,
         ];
         let interleaves = setup.residues.iter().any(residue::Residue::interleaves);
         let classes = setup
@@ -248,8 +246,8 @@ impl Decoder {
     /// # Errors
     ///
     /// Refuses an invalid audio packet or a storage charge the pool cannot cover.
-    pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
-        self.decode_packet(au, out).map(drop)
+    pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Concealment, DecodeError> {
+        self.decode_packet(au, out).inspect_err(|_| out.clear())
     }
 
     fn decode_packet(
@@ -258,7 +256,7 @@ impl Decoder {
         out: &mut AudioFrame,
     ) -> Result<Concealment, DecodeError> {
         let r = &mut LsbReader::new(au);
-        let mode = self.read_mode(r).inspect_err(|_| out.clear())?;
+        let mode = self.read_mode(r)?;
         let block = mode.block;
         let half = self.blocksizes[block] / 2;
         let Decoder {
@@ -272,11 +270,10 @@ impl Decoder {
         let floors_read = decode_floors(setup, mapping, r, floors);
         if r.overrun() && self.policy == Policy::Specification {
             floors.fill(ChannelFloor::Unused);
-            self.synthesize(block, 0, out)
-                .inspect_err(|_| out.clear())?;
+            self.synthesize(block, 0, out)?;
             return Ok(Concealment::INPUT_TRUNCATED);
         }
-        floors_read.inspect_err(|_| out.clear())?;
+        floors_read?;
         // Spectral lines past `coded` are zero in every channel until the transform.
         let mut residue_start = *r;
         let mut coded = decode_residues::<true>(setup, mapping, r, half, floors, spectra, scratch);
@@ -296,9 +293,9 @@ impl Decoder {
         }
         for step in mapping.coupling.iter().rev() {
             let channels = [usize::from(step.magnitude), usize::from(step.angle)];
+            // Setup refuses a step that couples a channel with itself.
             let Some([magnitude, angle]) = spectra.disjoint_mut(channels) else {
-                out.clear();
-                return Err(DecodeError::Invalid("coupling channels"));
+                continue;
             };
             let (magnitude, angle) = (&mut magnitude[..coded], &mut angle[..coded]);
             match self.policy {
@@ -306,8 +303,7 @@ impl Decoder {
                 Policy::Reference => decouple::<true>(magnitude, angle),
             }
         }
-        self.synthesize(block, coded, out)
-            .inspect_err(|_| out.clear())?;
+        self.synthesize(block, coded, out)?;
         Ok(if exhausted {
             Concealment::INPUT_TRUNCATED
         } else {
@@ -506,7 +502,7 @@ fn decode_residues<const ZERO_EXTEND: bool>(
     coded_lines
 }
 
-/// FFmpeg's layout for `channels` coded channels and the output plane of each: the
+/// The layout for `channels` coded channels and the output plane of each: the
 /// Vorbis order mapped to native order up to 8 channels; beyond that, coded order
 /// without positions.
 fn output_layout(channels: usize) -> Option<(ChannelLayout, [u8; ChannelLayout::CAPACITY])> {
@@ -523,7 +519,7 @@ impl AudioDecoder for Decoder {
     fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
         Ok(Decoded {
             downmix: None,
-            concealment: self.decode_packet(au, out)?,
+            concealment: Decoder::decode(self, au, out)?,
         })
     }
 
