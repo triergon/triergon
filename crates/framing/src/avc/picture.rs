@@ -518,7 +518,7 @@ fn hrd<const RASTER: bool>(bits: &mut Rbsp<'_, RASTER>) -> Result<bool> {
 
 /// Reads a PPS payload (after the NAL header). Fails when the PPS is cut short, a field
 /// is out of range, or it has slice groups (flexible macroblock ordering, which is not
-/// read).
+/// read). A strict reading also refuses the reserved `weighted_bipred_idc` 3.
 pub fn read_pps(payload: &[u8], reading: AvcReading) -> Result<AvcPps> {
     let mut bits = Rbsp::<false>::new(payload, reading);
     let id = bits.unsigned(255)? as u8;
@@ -532,6 +532,9 @@ pub fn read_pps(payload: &[u8], reading: AvcReading) -> Result<AvcPps> {
     let l1 = bits.unsigned(31)? + 1;
     let weighted_pred = bits.flag()?;
     let weighted_bipred_idc = bits.fixed(2)? as u8;
+    if weighted_bipred_idc == 3 && matches!(reading, AvcReading::Strict) {
+        return Err(Error::Invalid("AVC weighted_bipred_idc"));
+    }
     bits.signed()?; // pic_init_qp_minus26
     bits.signed()?; // pic_init_qs_minus26
     bits.signed()?; // chroma_qp_index_offset
@@ -559,7 +562,8 @@ pub fn slice_pps_id(payload: &[u8], reading: AvcReading) -> Result<u8> {
 
 /// Reads a slice header payload (after the NAL header) of a picture with the given
 /// `nal_ref_idc != 0` and IDR flag, through `depth`. Fails when the header is cut short
-/// or a field is out of range, including coded widths outside 4 to 16 in `sps`.
+/// or a field is out of range, including coded widths outside 4 to 16 in `sps`, and when
+/// the slice does not name `pps` or `pps` does not name `sps`.
 pub fn read_slice_header(
     payload: &[u8],
     reference: bool,
@@ -573,6 +577,9 @@ pub fn read_slice_header(
     bits.unsigned(u32::MAX)?; // first_mb_in_slice
     let slice_type = (bits.unsigned(9)? % 5) as u8;
     let pps_id = bits.unsigned(255)? as u8;
+    if pps_id != pps.id || pps.sps_id != sps.id {
+        return Err(Error::Invalid("AVC slice parameter-set identifier"));
+    }
     if sps.separate_colour_plane && bits.fixed(2)? > 2 {
         return Err(Error::Invalid("AVC colour_plane_id"));
     }
@@ -1052,6 +1059,57 @@ mod tests {
                 Err(Error::Invalid("AVC pic_order_cnt_lsb width"))
             );
         }
+    }
+
+    #[test]
+    fn slice_headers_refuse_parameter_sets_the_slice_does_not_name() {
+        let syntax = Syntax {
+            order: OrderMode::Lsb { bits: 4 },
+            frame_only: true,
+            separate_colour_plane: false,
+            redundant: false,
+        };
+        let tracker = configured(syntax);
+        let sps = tracker.sps[0].unwrap();
+        let pps = tracker.pps[0].unwrap();
+        // The payload names PPS 0: three one-bit Exp-Golomb zeroes open it.
+        let read = |sps: AvcSps, pps: AvcPps| {
+            read_slice_header(
+                &[0xff; 8],
+                false,
+                false,
+                &sps,
+                &pps,
+                AvcReading::Strict,
+                AvcSliceDepth::Order,
+            )
+        };
+        assert!(read(sps, pps).is_ok());
+        let refused = Err(Error::Invalid("AVC slice parameter-set identifier"));
+        assert_eq!(read(sps, tracker.pps[255].unwrap()), refused);
+        assert_eq!(read(AvcSps { id: 1, ..sps }, pps), refused);
+    }
+
+    #[test]
+    fn a_strict_picture_parameter_set_refuses_the_reserved_bipred_mode() {
+        let mut b = Bits::default();
+        b.ue(0);
+        b.ue(0);
+        b.fixed(0, 2);
+        for _ in 0..3 {
+            b.ue(0);
+        }
+        b.fixed(0b011, 3); // weighted_pred_flag 0, weighted_bipred_idc 3
+        for _ in 0..3 {
+            b.se(0);
+        }
+        b.fixed(0, 3);
+        let nal = b.nal(0x68);
+        assert_eq!(
+            read_pps(&nal[1..], AvcReading::Strict),
+            Err(Error::Invalid("AVC weighted_bipred_idc"))
+        );
+        assert!(read_pps(&nal[1..], AvcReading::Lenient).is_ok());
     }
 
     #[test]
