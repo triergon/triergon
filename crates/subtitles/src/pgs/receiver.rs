@@ -151,7 +151,8 @@ pub enum Refusal {
     ObjectLength,
 }
 
-/// One presented rectangle.
+/// One presented rectangle. It may extend past the right and bottom edges of
+/// the canvas, so clip it when drawing.
 #[derive(Debug)]
 pub struct Rect {
     /// The composition object it presents.
@@ -280,17 +281,12 @@ impl State {
     /// The decoded packet, leaving the decoder idle; `None`, changing
     /// nothing, unless a packet is decoded.
     fn take_ready(&mut self) -> Option<Packet> {
-        if !matches!(
-            self,
-            State::Packet(Packet {
-                step: Step::Ready,
-                ..
-            })
-        ) {
-            return None;
-        }
         match std::mem::replace(self, State::Idle) {
-            State::Packet(packet) => Some(packet),
+            State::Packet(
+                packet @ Packet {
+                    step: Step::Ready, ..
+                },
+            ) => Some(packet),
             state => {
                 *self = state;
                 None
