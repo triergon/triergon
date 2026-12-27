@@ -4,7 +4,8 @@ use crate::decimal::decimal;
 use crate::text_buffer::TextBuffer;
 use triergon_core::Result;
 
-pub(super) type Out = TextBuffer<true>;
+/// The text of an event.
+pub(super) type Out = TextBuffer<1024>;
 
 impl Out {
     pub(super) fn str(&mut self, text: &str) -> Result<()> {
