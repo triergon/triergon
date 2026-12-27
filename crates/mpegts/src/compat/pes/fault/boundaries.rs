@@ -290,7 +290,7 @@ impl TransportFaultRecovery {
         self.hold_terminal_diagnostic(&observed.event, &observed.origin, context)
     }
 
-    pub(super) fn hold_terminal_diagnostic(
+    pub(in crate::compat) fn hold_terminal_diagnostic(
         &mut self,
         event: &TraceEvent,
         origin: &TraceOrigin,

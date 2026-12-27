@@ -88,6 +88,7 @@ pub mod pes;
 
 pub mod stream;
 
+pub(crate) mod carrier;
 mod unframed;
 
 pub mod input;

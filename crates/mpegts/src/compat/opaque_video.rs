@@ -7,15 +7,13 @@
 use super::check_cancel;
 use super::input::{check_token, confirm_end};
 use super::pes::{
-    DemuxBoundary, DemuxPacket, DemuxPayloadKind, DemuxSpan, RecoveredPes, SourceContext,
-    TransportFaultRecovery,
+    DemuxBoundary, DemuxPacket, DemuxPayloadKind, DemuxSpan, RecoveredPes, SelectedProgramRecovery,
+    SourceContext,
 };
 use super::unframed::{SpanScan, UnframedRun};
 use crate::pes::{FINITE_SURPLUS, FORBIDDEN_TIME_FLAGS, TIMESTAMP_MARKERS};
-use crate::psi::{DescriptorNamespace, ProgramMap, stream_type};
-use crate::stream::{
-    FaultKind, MediaEntityEnd, ObservedTrace, TraceEvent, TraceFault, TransportStream,
-};
+use crate::psi::{DescriptorNamespace, stream_type};
+use crate::stream::{FaultKind, MediaEntityEnd, TraceEvent, TraceFault, TransportStream};
 use crate::transport::{
     OPCR_WITHOUT_PCR, PCR_ENCODING, SCRAMBLED_PAYLOAD, SYNC_BYTE, TRANSPORT_ERROR_INDICATOR,
 };
@@ -24,6 +22,8 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, BudgetVec, Error, InputCursor, InputToken, Result, SourceLocation, Step, WorkBudget,
 };
+
+const BOUNDARY: Error = Error::Unsupported("opaque recovery source boundary");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Proof {
@@ -178,13 +178,11 @@ enum SourceEnd {
 #[derive(Debug)]
 pub struct OpaqueRecovery {
     source: TransportStream,
-    observer: Option<TransportFaultRecovery>,
+    program: SelectedProgramRecovery,
     budget: Budget,
     token: InputToken,
     position: u64,
     trigger: RecoveryTrigger,
-    program: u16,
-    limits: ParseLimits,
     phase: Phase,
     fault: Option<Error>,
     ordinal: u64,
@@ -225,14 +223,12 @@ impl OpaqueRecovery {
         source.share_input();
         Ok(Self {
             source,
-            observer: None,
+            program: SelectedProgramRecovery::new(program, limits)?,
             observations: BudgetVec::new(&budget),
             budget,
             token: input.token(),
             position: input.position(),
             trigger,
-            program,
-            limits,
             phase: Phase::Read,
             fault: None,
             ordinal: 0,
@@ -314,16 +310,12 @@ impl OpaqueRecovery {
                         return Ok(Step::Yield);
                     }
                     self.phase = match std::mem::replace(&mut self.phase, Phase::Read) {
-                        Phase::Route(event, context) => self.route(event, context, input)?,
+                        Phase::Route(event, context) => self.route(&event, context, input)?,
                         other => other,
                     };
                 }
                 Phase::Drain => {
-                    let Some(observer) = self.observer.as_mut() else {
-                        self.phase = Phase::Read;
-                        continue;
-                    };
-                    match observer.poll(work, cancel)? {
+                    match self.program.poll(work, cancel)? {
                         AssemblyStep::Output(packet) => {
                             self.check_observation(&packet)?;
                             let len = self.observations.len();
@@ -396,35 +388,32 @@ impl OpaqueRecovery {
                     let SourceEnd::Physical(end) = &self.end else {
                         return Err(Error::Internal("opaque source End missing"));
                     };
-                    if let Some(observer) = self.observer.as_mut()
-                        && observer.awaiting_terminal_completion()
-                        && !observer.seal_terminal_end(end, input, work, cancel)?
-                    {
+                    if !self.program.seal_terminal_end(end, input, work, cancel)? {
                         return Ok(Step::Yield);
                     }
                     self.source.end_of_source()?;
                     self.phase = Phase::Read;
                 }
                 Phase::Finish(context) => {
-                    let observer = self.observer.as_mut().ok_or(Error::Unsupported(
-                        "opaque recovery requires a selected AVC stream",
-                    ))?;
-                    if observer.awaiting_terminal_completion() {
-                        let finished = self.source.source_finished(input)?;
-                        if !observer
-                            .confirm_terminal_finished(&finished, *context, input, work, cancel)?
-                        {
-                            return Ok(Step::Yield);
-                        }
+                    let context = *context;
+                    let source = &self.source;
+                    if !self.program.confirm_terminal_finished(
+                        context,
+                        input,
+                        work,
+                        cancel,
+                        |input| source.source_finished(input),
+                    )? {
+                        return Ok(Step::Yield);
                     }
                     if self.trigger.proof == Proof::FinalCarrier
-                        && !observer.terminal_confirmation().is_some_and(|proof| {
+                        && !self.program.terminal_confirmation().is_some_and(|proof| {
                             RecoveryTrigger::from_fault(proof.source_fault()) == Some(self.trigger)
                         })
                     {
                         return Err(Error::Unsupported("opaque final carrier is unconfirmed"));
                     }
-                    observer.end_of_source()?;
+                    self.program.end_of_source()?;
                     let SourceEnd::Physical(end) =
                         std::mem::replace(&mut self.end, SourceEnd::Open)
                     else {
@@ -432,7 +421,7 @@ impl OpaqueRecovery {
                     };
                     self.end = SourceEnd::Confirmed {
                         end,
-                        finished: *context,
+                        finished: context,
                     };
                     self.phase = Phase::Drain;
                 }
@@ -450,89 +439,48 @@ impl OpaqueRecovery {
         }
     }
 
+    /// Checks one source event against the trigger and hands it to the program's recovery.
     fn route(
         &mut self,
-        event: TraceEvent,
+        event: &TraceEvent,
         context: SourceContext,
         input: &InputCursor,
     ) -> Result<Phase> {
-        if self.source.clock_is_quarantined()
-            || self.observer.as_ref().is_some_and(|observer| {
-                observer.scope().epochs != context.epochs
-                    || (observer.awaiting_terminal_completion()
-                        && !matches!(event, TraceEvent::Finished))
-            })
-        {
-            return Err(Error::Unsupported("opaque recovery source boundary"));
-        }
         match event {
+            _ if self.source.clock_is_quarantined() => return Err(BOUNDARY),
+            TraceEvent::Timeline { .. } | TraceEvent::Discontinuity { .. } => return Err(BOUNDARY),
             TraceEvent::ProgramMap {
                 map, active: true, ..
-            } => {
-                if self.observer.is_some() {
-                    return Err(Error::Unsupported(
-                        "opaque recovery requires one source map",
-                    ));
-                }
-                self.observer = Some(self.bind_observer(&map, input, context)?);
+            } if !matches!(map.streams.as_slice(), [stream] if stream.stream_type == stream_type::H264) =>
+            {
+                return Err(Error::Unsupported(
+                    "opaque recovery requires one AVC stream",
+                ));
             }
-            TraceEvent::Transport(packet) => {
-                if let Some(observer) = self.observer.as_mut()
-                    && packet.pid == observer.scope().pid
-                {
-                    observer
-                        .push(packet, context)
-                        .map_err(|failure| failure.error)?;
-                }
-            }
-            TraceEvent::Diagnostic(fault) => self.route_fault(fault, context, input)?,
-            TraceEvent::Finished => {
-                if !matches!(self.end, SourceEnd::Physical(_)) || self.diagnostic.is_none() {
-                    return Err(Error::Unsupported("opaque source Finished without proof"));
-                }
-                return Ok(Phase::Finish(context));
-            }
-            TraceEvent::Timeline { .. } | TraceEvent::Discontinuity { .. } => {
-                return Err(Error::Unsupported("opaque recovery source boundary"));
-            }
-            TraceEvent::Continuity { .. } | TraceEvent::Pes(_) => return Ok(Phase::Read),
+            TraceEvent::Diagnostic(fault) => self.admit_fault(fault, context)?,
             _ => {}
         }
-        Ok(Phase::Drain)
-    }
-
-    fn bind_observer(
-        &self,
-        map: &ProgramMap,
-        input: &InputCursor,
-        context: SourceContext,
-    ) -> Result<TransportFaultRecovery> {
-        let [stream] = map.streams.as_slice() else {
-            return Err(Error::Unsupported(
-                "opaque recovery requires one AVC stream",
-            ));
-        };
-        if map.header.extension != self.program || stream.stream_type != stream_type::H264 {
-            return Err(Error::Unsupported("opaque recovery requires selected AVC"));
+        let source = &self.source;
+        self.program
+            .observe(input, event, context, false, |observer| {
+                observer.hold_terminal_diagnostic(event, &source.trace_origin(input)?, context)
+            })?;
+        match event {
+            TraceEvent::Finished
+                if !matches!(self.end, SourceEnd::Physical(_)) || self.diagnostic.is_none() =>
+            {
+                Err(Error::Unsupported("opaque source Finished without proof"))
+            }
+            TraceEvent::Finished => Ok(Phase::Finish(context)),
+            TraceEvent::Continuity { .. } | TraceEvent::Pes(_) => Ok(Phase::Read),
+            _ => Ok(Phase::Drain),
         }
-        TransportFaultRecovery::for_selected_program(
-            input,
-            self.program,
-            map,
-            context.epochs,
-            self.limits,
-        )
     }
 
-    fn route_fault(
-        &mut self,
-        fault: TraceFault,
-        context: SourceContext,
-        input: &InputCursor,
-    ) -> Result<()> {
-        let Some(observed) = RecoveryTrigger::from_fault(&fault) else {
-            return Err(Error::Unsupported("opaque recovery source diagnostic"));
-        };
+    /// Counts a fault that reproduces the trigger; after the first, only a packet fault repeats.
+    fn admit_fault(&mut self, fault: &TraceFault, context: SourceContext) -> Result<()> {
+        let observed = RecoveryTrigger::from_fault(fault)
+            .ok_or(Error::Unsupported("opaque recovery source diagnostic"))?;
         let matches = if self.diagnostic.is_none() {
             observed == self.trigger
         } else {
@@ -543,30 +491,13 @@ impl OpaqueRecovery {
         if !matches {
             return Err(Error::Unsupported("opaque recovery diagnostic mismatch"));
         }
-        let observer = self.observer.as_mut().ok_or(Error::Unsupported(
-            "opaque recovery requires a selected AVC stream",
-        ))?;
-        if observer.awaiting_source_fault() {
-            observer.confirm_source_fault(&fault, context)?;
-        } else if fault.rejected.is_some()
-            && matches!(fault.error, Error::Invalid(PCR_ENCODING | OPCR_WITHOUT_PCR))
-        {
-            observer
-                .push_rejected_fault(fault.clone(), context)
-                .map_err(|failure| failure.error)?;
-        } else if observed.proof == Proof::FinalCarrier {
-            let observed = ObservedTrace {
-                event: TraceEvent::Diagnostic(fault.clone()),
-                origin: self.source.trace_origin(input)?,
-            };
-            observer.hold_terminal_transport(&observed, context)?;
-        } else if observed.proof == Proof::PacketFault {
+        if !self.program.is_bound() {
             return Err(Error::Unsupported(
-                "opaque recovery has no matching packet fault",
+                "opaque recovery requires a selected AVC stream",
             ));
         }
         if self.diagnostic.is_none() {
-            self.diagnostic = Some((fault, context));
+            self.diagnostic = Some((fault.clone(), context));
         }
         self.fault_count = self.fault_count.checked_add(1).ok_or(Error::Overflow)?;
         Ok(())

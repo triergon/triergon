@@ -2,14 +2,14 @@
 //! original carriers retained.
 use super::*;
 use crate::AssemblyStep;
-use crate::compat::pes::observer::{DemuxObserver, SourceContext};
+use crate::compat::carrier::{ObservedCarrier, confirm_packet, confirm_section};
+use crate::compat::pes::SourceContext;
 use crate::psi::{DESCRIPTOR_LENGTH, PMT_PROGRAM_IDENTITY, fields};
 use crate::psi::{
     Descriptors, PatReader, PmtReader, Section, SectionAssembler, SectionHeader, TableStep,
 };
 use crate::stream::{FaultKind, TraceFault};
-use crate::transport::carrier::{TS_PAYLOAD_START, TS188_BYTES};
-use crate::transport::{CarrierHeader, TransportPacket, pid};
+use crate::transport::{TransportPacket, pid};
 
 /// A PSI table the demuxer accepts and the source view refuses or defers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,15 +163,10 @@ impl PsiCompatibilityEvidence {
             .map(|c| (&c.packet, c.context))
     }
 }
-#[derive(Clone, Debug)]
-struct Carrier {
-    packet: TransportPacket,
-    context: SourceContext,
-}
 #[derive(Debug)]
 struct SectionInput {
     section: Section,
-    carriers: BudgetVec<Carrier>,
+    carriers: BudgetVec<ObservedCarrier>,
     context: SourceContext,
 }
 #[derive(Clone, Copy, Debug)]
@@ -186,7 +181,7 @@ struct PartialPatRoute {
 #[derive(Debug)]
 pub(super) struct CompatibilityState {
     policies: PsiCompatibilityPolicies,
-    history: BudgetVec<Carrier>,
+    history: BudgetVec<ObservedCarrier>,
     evidence: BudgetVec<PsiCompatibilityEvidence>,
     pending_source: Option<SectionInput>,
     route: Option<PartialPatRoute>,
@@ -228,76 +223,11 @@ fn common_header(section: &Section, id: u8, budget: &Budget) -> Result<SectionHe
             "PSI compatibility source section identity/CRC",
         ))
 }
-fn validate_carrier(
-    packet: &TransportPacket,
-    context: SourceContext,
-    source: SourceId,
-    budget: &Budget,
-    format: PacketFormat,
-) -> Result<()> {
-    if !packet.source.belongs_to(budget) {
-        return Err(Error::ForeignPool);
-    }
-    DemuxObserver::transport_bounds(packet)?;
-    let full = packet.source.as_ref();
-    let prefix = format.prefix_bytes();
-    if full.len() != format.bytes()
-        || packet.prefix.as_ref().map(Bytes::as_ref) != (prefix != 0).then_some(&full[..prefix])
-    {
-        return Err(Error::Invalid("PSI compatibility declared carrier format"));
-    }
-    let raw = &full[prefix..];
-    let header = CarrierHeader::parse(raw)?;
-    if header.pid != packet.pid
-        || header.pusi != packet.payload_unit_start
-        || header.cc != packet.continuity_counter
-        || header.tei
-        || header.scrambling != 0
-        || packet.source_id != Some(source)
-        || !packet.source_offset.is_multiple_of(format.bytes() as u64)
-        || context.byte_run_epoch.is_some()
-        || packet.transport_error
-        || packet.scrambling != 0
-    {
-        return Err(Error::Invalid("PSI compatibility actual carrier identity"));
-    }
-    if header.afc == 0 {
-        return Err(Error::Invalid("PSI compatibility reserved carrier control"));
-    }
-    let start = if header.afc & 2 != 0 {
-        TS_PAYLOAD_START + 1 + usize::from(raw[4])
-    } else {
-        TS_PAYLOAD_START
-    };
-    if start > TS188_BYTES {
-        return Err(Error::Invalid("PSI compatibility carrier payload start"));
-    }
-    if header.afc & 1 != 0 {
-        let body = packet
-            .payload
-            .as_ref()
-            .ok_or(Error::Invalid("PSI compatibility payload missing"))?;
-        if packet.payload_source_offset
-            != packet
-                .source_offset
-                .checked_add((prefix + start) as u64)
-                .ok_or(Error::Overflow)?
-            || body.as_ref() != &raw[start..]
-        {
-            return Err(Error::Invalid(
-                "PSI compatibility original payload mismatch",
-            ));
-        }
-    } else if packet.payload.is_some() {
-        return Err(Error::Invalid("PSI compatibility unexpected payload"));
-    }
-    Ok(())
-}
 impl SectionInput {
     fn capture(
         section: &Section,
         context: SourceContext,
-        history: &[Carrier],
+        history: &[ObservedCarrier],
         demux_only: bool,
         budget: &Budget,
         cancel: &AtomicBool,
@@ -311,74 +241,16 @@ impl SectionInput {
             return Err(Error::Unsupported("PSI compatibility source range shape"));
         }
         let mut carriers = BudgetVec::new(budget);
-        let mut cursor = 0usize;
-        let mut bytes = 0usize;
-        let mut previous_end = None;
-        let mut copied_index = None;
-        for r in section.source_ranges() {
-            check_cancel(cancel)?;
-            let end = r.end()?;
-            if r.bytes == 0 || previous_end.is_some_and(|old| old > r.offset) {
-                return Err(Error::Invalid("PSI compatibility nonphysical range order"));
-            }
-            previous_end = Some(end);
-            while let Some(c) = history.get(cursor) {
-                check_cancel(cancel)?;
-                if c.packet
-                    .source_offset
-                    .checked_add(c.packet.source.len() as u64)
-                    .ok_or(Error::Overflow)?
-                    <= r.offset
-                {
-                    cursor += 1;
-                } else {
-                    break;
-                }
-            }
-            let c = history.get(cursor).ok_or(Error::Invalid(
-                "PSI compatibility actual carrier unavailable",
-            ))?;
-            if c.packet.pid != section.pid()
-                || c.packet.source_id != Some(r.entity)
-                || c.context.epochs != context.epochs
-                || c.context.source_event_ordinal > context.source_event_ordinal
+        confirm_section(section, history, cancel, |carrier| {
+            if carrier.context.epochs != context.epochs
+                || carrier.context.source_event_ordinal > context.source_event_ordinal
             {
                 return Err(Error::Invalid(
                     "PSI compatibility section/carrier context mismatch",
                 ));
             }
-            let payload = c.packet.payload.as_ref().ok_or(Error::Invalid(
-                "PSI compatibility carrier has no section payload",
-            ))?;
-            let payload_end = c
-                .packet
-                .payload_source_offset
-                .checked_add(payload.len() as u64)
-                .ok_or(Error::Overflow)?;
-            if r.offset < c.packet.payload_source_offset || end > payload_end {
-                return Err(Error::Invalid(
-                    "PSI compatibility range outside actual payload",
-                ));
-            }
-            let begin = usize::try_from(r.offset - c.packet.payload_source_offset)
-                .map_err(|_| Error::Overflow)?;
-            let output_end = bytes.checked_add(r.bytes).ok_or(Error::Overflow)?;
-            if section.bytes().as_ref().get(bytes..output_end)
-                != payload.as_ref().get(begin..begin + r.bytes)
-            {
-                return Err(Error::Invalid(
-                    "PSI compatibility literal section bytes differ",
-                ));
-            }
-            bytes = output_end;
-            if copied_index != Some(cursor) {
-                carriers.try_push(c.clone()).map_err(|e| e.error)?;
-                copied_index = Some(cursor);
-            }
-        }
-        if bytes != section.bytes().len() {
-            return Err(Error::Invalid("PSI compatibility exact range accounting"));
-        }
+            carriers.try_push(carrier.clone()).map_err(|e| e.error)
+        })?;
         let last = carriers
             .as_slice()
             .last()
@@ -841,7 +713,15 @@ impl Catalogue {
         inner: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<()> {
-        validate_carrier(packet, context, source, &self.budget, self.format)?;
+        confirm_packet(packet, source, self.format, &self.budget, inner, cancel)?;
+        if !packet
+            .source_offset
+            .is_multiple_of(self.format.bytes() as u64)
+        {
+            return Err(Error::Invalid(
+                "PSI compatibility carrier off the packet grid",
+            ));
+        }
         let is_psi = packet.pid == pid::PAT
             || self
                 .programs
@@ -864,7 +744,7 @@ impl Catalogue {
             ));
         }
         s.history
-            .try_push(Carrier {
+            .try_push(ObservedCarrier {
                 packet: packet.clone(),
                 context,
             })

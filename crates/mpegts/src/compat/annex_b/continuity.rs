@@ -1,3 +1,4 @@
+use crate::compat::carrier::ObservedCarrier;
 use crate::compat::pes::{
     DemuxClock, DemuxObserver, DemuxPacket, DemuxScope, DemuxTimeView, PesFaultPolicy,
     RecoveredPes, RegisteredCarriage, SourceContext, TransportFaultRecovery,
@@ -77,14 +78,8 @@ impl ContinuityResidue {
     }
 }
 
-#[derive(Clone)]
-struct Carrier {
-    packet: TransportPacket,
-    context: SourceContext,
-}
-
 struct LastCarrier {
-    carrier: Carrier,
+    carrier: ObservedCarrier,
     diagnostic: Option<Error>,
     confirmed: bool,
 }
@@ -94,7 +89,7 @@ struct Route {
     pcr_pid: u16,
     carriage: RegisteredCarriage,
     token: InputToken,
-    history: [Option<Carrier>; HISTORY],
+    history: [Option<ObservedCarrier>; HISTORY],
     used: usize,
     replay: usize,
     last: Option<LastCarrier>,
@@ -509,7 +504,7 @@ impl Route {
         {
             return Err(UNOBSERVED);
         }
-        let carrier = Carrier {
+        let carrier = ObservedCarrier {
             packet: packet.clone(),
             context,
         };
@@ -611,7 +606,7 @@ struct Run {
 }
 
 impl Run {
-    fn push(&mut self, carrier: Carrier) -> Result<()> {
+    fn push(&mut self, carrier: ObservedCarrier) -> Result<()> {
         self.observer
             .push(carrier.packet, carrier.context)
             .map_err(|error| error.error)?;
