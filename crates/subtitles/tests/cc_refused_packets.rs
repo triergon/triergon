@@ -44,6 +44,7 @@ fn extract(
             } else {
                 assert!(outcome.is_err());
             }
+            assert_eq!(work.spent(), 0);
             collect(&mut extractor);
         }
         assert_eq!(

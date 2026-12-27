@@ -703,6 +703,45 @@ fn output_pressure_yields_then_resumes_identical_utf16_cue() {
     check_event(&event, &case.events[0], &original);
 }
 
+/// The work spent on the cue of `payload` and how many allocations were
+/// refused, each `refusals` times before the pool had room for it.
+fn work_spent(payload: &[u8], refusals: usize) -> (u64, usize) {
+    let pool = Budget::new(8192).unwrap();
+    let mut input = input_for(&pool, named("tx3g-basic"));
+    input.payload = Bytes::copy_from_slice(&pool, payload).unwrap();
+    let mut parser = Extractor::new(&pool, Limits::default(), input.generation);
+    parser.provide(input).unwrap();
+    let mut work = WorkBudget::new(4096);
+    let mut held = (refusals > 0).then(|| pool.reserve(pool.available()).unwrap());
+    let mut refused = 0;
+    loop {
+        match parser.step(&mut work, &AtomicBool::new(false)).unwrap() {
+            Status::Backpressure(pressure) => {
+                for _ in 1..refusals {
+                    let again = parser.step(&mut work, &AtomicBool::new(false)).unwrap();
+                    assert!(matches!(again, Status::Backpressure(_)), "{again:?}");
+                }
+                refused += 1;
+                drop(held.take());
+                held = Some(pool.reserve(pool.available() - pressure.requested).unwrap());
+            }
+            Status::Ready(_) => return (work.spent(), refused),
+            other => panic!("expected a cue, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_refused_allocation_is_paid_for_once() {
+    // UTF-16 text, then two boxes.
+    let payload = b"\0\x06\xfe\xff\0A\0B\0\0\0\x08abcd\0\0\0\x09abcde";
+    let (expected, _) = work_spent(payload, 0);
+    let (spent, refused) = work_spent(payload, 3);
+    assert_eq!(spent, expected);
+    // The boxes, the text's storage and its freezing.
+    assert_eq!(refused, 3);
+}
+
 #[test]
 fn cancellation_during_utf16_work_resumes_without_skipping_scalar() {
     let pool = Budget::new(8192).unwrap();

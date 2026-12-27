@@ -130,9 +130,6 @@ impl Emitter {
                 if !work.try_charge(1) {
                     return Ok(None);
                 }
-                if span.text.len() != length {
-                    return Err(Error::Invalid("UTF-8 span length disagrees with count"));
-                }
                 self.text = Text::Decoded(input.payload.slice(span.text.clone())?);
             }
             Text::Transcode(transcode) => {
@@ -181,10 +178,11 @@ impl Transcode {
         cancel: &AtomicBool,
     ) -> Result<Option<Bytes>> {
         if !self.reserved {
-            if !work.try_charge(1) {
+            if work.remaining() == 0 {
                 return Ok(None);
             }
             self.output.try_reserve_exact(length)?;
+            work.take(1);
             self.reserved = true;
         }
         while !self.encoded {
@@ -195,15 +193,9 @@ impl Transcode {
                 }
                 let mut encoded = [0_u8; 4];
                 let encoded = scalar.value.encode_utf8(&mut encoded).as_bytes();
-                let after = self
-                    .output
-                    .len()
-                    .checked_add(encoded.len())
-                    .ok_or(Error::Overflow)?;
-                if after > length {
-                    return Err(Error::Invalid("decoded text exceeded exact count"));
-                }
-                self.output.try_extend_from_slice(encoded)?;
+                self.output
+                    .extend_reserved(encoded)
+                    .map_err(|_| Error::Internal("decoded text longer than counted"))?;
                 self.pending = None;
                 continue;
             }
@@ -212,17 +204,22 @@ impl Transcode {
                 Poll::Ready(scalar) => self.pending = Some(scalar),
                 Poll::End => {
                     if self.output.len() != length {
-                        return Err(Error::Invalid("decoded text fell short of exact count"));
+                        return Err(Error::Internal(
+                            "decoded text length differs from its count",
+                        ));
                     }
                     self.encoded = true;
                 }
             }
         }
-        if !work.try_charge(1) {
+        if work.remaining() == 0 {
             return Ok(None);
         }
         match std::mem::replace(&mut self.output, BudgetVec::new(pool)).freeze() {
-            Ok(bytes) => Ok(Some(bytes)),
+            Ok(bytes) => {
+                work.take(1);
+                Ok(Some(bytes))
+            }
             Err(rejection) => {
                 self.output = rejection.value;
                 Err(rejection.error)

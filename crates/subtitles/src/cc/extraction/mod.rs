@@ -220,14 +220,17 @@ impl CaptionExtractor {
     ///
     /// # Errors
     ///
-    /// When the pool cannot hold the parameter sets.
+    /// When the pool cannot hold the parameter sets. The record remains
+    /// unapplied and no work is spent.
     pub fn configure(&mut self, record: &[u8], work: &mut WorkBudget) -> Result<InputProgress> {
-        if !work.try_charge(record.len() as u64) {
+        let cost = record.len() as u64;
+        if work.remaining() < cost {
             return Ok(InputProgress::Yield);
         }
         if let Decode::Nal(decode) = &mut self.decode {
             decode.configure(record)?;
         }
+        work.take(cost);
         Ok(InputProgress::Accepted)
     }
 
@@ -235,19 +238,22 @@ impl CaptionExtractor {
     ///
     /// # Errors
     ///
-    /// When the pool cannot hold the frames. The input remains unapplied.
+    /// When the pool cannot hold the frames. The input remains unapplied and
+    /// no work is spent.
     pub fn push(
         &mut self,
         packet: VideoPacket<'_>,
         work: &mut WorkBudget,
     ) -> Result<InputProgress> {
-        if !work.try_charge(packet.data.len() as u64) {
+        let cost = packet.data.len() as u64;
+        if work.remaining() < cost {
             return Ok(InputProgress::Yield);
         }
         match &mut self.decode {
             Decode::Mpeg2(decode) => decode.push(packet.data, packet.pts, &mut self.output),
             Decode::Nal(decode) => decode.push(packet, &mut self.output),
         }?;
+        work.take(cost);
         Ok(InputProgress::Accepted)
     }
 
