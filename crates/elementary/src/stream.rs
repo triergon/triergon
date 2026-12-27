@@ -122,7 +122,9 @@ impl Packet {
         &self.data
     }
     /// `false` for the last packet when the input ended inside its frame, or when it
-    /// holds trailing bytes that do not start a frame.
+    /// holds trailing bytes that do not start a frame. A FLAC or free-format MPEG audio
+    /// frame does not state its length: it counts as cut short only when it has no room
+    /// for the smallest frame its header allows.
     pub fn is_complete(&self) -> bool {
         self.complete
     }

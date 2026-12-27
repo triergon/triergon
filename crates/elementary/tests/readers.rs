@@ -603,6 +603,22 @@ fn a_flac_seek_reads_from_earlier_when_a_point_misstates_its_sample() {
 }
 
 #[test]
+fn a_flac_tail_without_room_for_a_frame_is_incomplete() {
+    let whole: Vec<u8> = (0..3).flat_map(|i| flac_frame(i, 300)).collect();
+    let header = flac_header(3, 12);
+    // A frame needs a subframe byte and its CRC-16 after the header.
+    for (extra, complete) in [(0, false), (2, false), (3, true)] {
+        let mut file = flac_head(4 * 4096, &[]);
+        file.extend_from_slice(&whole);
+        file.extend_from_slice(&header);
+        file.extend(vec![0; extra]);
+        let reading = invariant::<Flac>(&file);
+        assert_eq!(reading.packets.len(), 4);
+        assert_eq!(reading.packets[3].complete, complete, "{extra} bytes");
+    }
+}
+
+#[test]
 fn an_mpeg_audio_seek_ignores_an_information_frame_the_length_contradicts() {
     // The information frame describes the first 20 of 200 frames.
     let audio = mp3_stream(200);

@@ -978,7 +978,11 @@ impl<F: Format> Reader<F> {
                 return framed(view_len, false, After::End);
             }
             if end == view_len && at_end {
-                return framed(end, true, After::End);
+                let complete = match self.format.length(&frame.header) {
+                    Length::Known(_) => true,
+                    Length::Search { minimum } => end - cut.frame >= minimum,
+                };
+                return framed(end, complete, After::End);
             }
             let mut decision =
                 trailing(&self.input.view()[end..], self.remaining_after(end), at_end);
