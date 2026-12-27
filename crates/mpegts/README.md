@@ -166,7 +166,8 @@ every stream.
   PES, or one to four extension substreams without a core, checking substream
   order, extents and header CRC; asset payloads stay opaque.
 - **DVB subtitles**: one finite, aligned PES with PTS is one unit; the wrapper and
-  end marker are validated, segments are not decoded.
+  end marker are validated, segments are not decoded. A PES with no segment
+  before its end marker is read and yields no unit.
 
 Other streams emit `ReaderEvent::Unsupported`; their PMTs and PES remain source events.
 

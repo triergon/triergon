@@ -14,6 +14,17 @@ pub(super) struct Reader {
     pending: Option<Envelope>,
 }
 
+/// The outcome of one [`Reader::step`].
+pub(super) enum Scan {
+    /// `work` is spent.
+    Yield,
+    /// The PES carries no segment before its end marker; `pes_end` is its elementary end.
+    Empty {
+        pes_end: u64,
+    },
+    Unit(DvbSubtitleUnit),
+}
+
 impl Reader {
     pub(super) fn new(policy: DvbSubtitleTailPolicy) -> Self {
         Self {
@@ -27,7 +38,7 @@ impl Reader {
         pieces: &BudgetVec<Piece>,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<Option<DvbSubtitleUnit>> {
+    ) -> Result<Scan> {
         let piece = pieces
             .as_slice()
             .last()
@@ -37,7 +48,7 @@ impl Reader {
             envelope
         } else {
             if !work.try_charge(1) {
-                return Ok(None);
+                return Ok(Scan::Yield);
             }
             if pes.header.stream_id != stream_id::PRIVATE_STREAM_1
                 || pes.header.declared_packet_length == 0
@@ -49,7 +60,13 @@ impl Reader {
             self.pending.insert(Envelope::new())
         };
         if !envelope.scan(pes, self.policy, work, cancel)? {
-            return Ok(None);
+            return Ok(Scan::Yield);
+        }
+        if envelope.segments == 0 {
+            self.pending = None;
+            return Ok(Scan::Empty {
+                pes_end: piece.range.end,
+            });
         }
         let Some(bytes) = envelope.output.step::<{ WRAPPER.len() }>(
             pes,
@@ -59,7 +76,7 @@ impl Reader {
             cancel,
         )?
         else {
-            return Ok(None);
+            return Ok(Scan::Yield);
         };
         let unit = DvbSubtitleUnit {
             bytes,
@@ -70,7 +87,7 @@ impl Reader {
             truncated: envelope.truncated,
         };
         self.pending = None;
-        Ok(Some(unit))
+        Ok(Scan::Unit(unit))
     }
 }
 
@@ -199,9 +216,7 @@ impl Envelope {
                     };
                     match part[0] {
                         SEGMENT_SYNC => self.phase = Phase::Header,
-                        END_MARKER
-                            if self.segments != 0 && self.cursor.position == pes.payload_len =>
-                        {
+                        END_MARKER if self.cursor.position == pes.payload_len => {
                             self.phase = Phase::Done;
                         }
                         _ => return Err(Error::Invalid("DVB subtitle segment or end marker")),
