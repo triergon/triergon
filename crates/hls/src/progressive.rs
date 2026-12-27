@@ -47,7 +47,7 @@ pub enum TsProgressiveUnit {
 }
 
 /// One step of a [`TsProgressiveReader`], with each completed access unit.
-pub type TsProgressiveStep = crate::ReaderStep<TsProgressiveUnit>;
+pub type TsProgressiveStep = crate::UnitStep<TsProgressiveUnit>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Turn {

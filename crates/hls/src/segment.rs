@@ -278,7 +278,7 @@ impl<'a> Iterator for FeedUnits<'a> {
 impl ExactSizeIterator for FeedUnits<'_> {}
 
 /// One step of a segment reader. `Ready(())` signals that the segment can be taken.
-pub type HlsSegmentProgress = crate::ReaderStep<(), std::convert::Infallible>;
+pub type HlsSegmentProgress = crate::UnitStep<(), std::convert::Infallible>;
 
 #[derive(Clone, Copy, Debug)]
 enum Turn {

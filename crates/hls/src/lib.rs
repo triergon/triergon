@@ -57,7 +57,7 @@ impl Life {
 
 /// Progress of a source reader, with output `T` and completion payload `E`.
 #[derive(Debug)]
-pub enum ReaderStep<T, E = ()> {
+pub enum UnitStep<T, E = ()> {
     /// The work budget ran out. Advance again with more work.
     Yield,
     /// A source request is pending. Provide the reply or advance again.

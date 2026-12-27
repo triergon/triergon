@@ -33,7 +33,7 @@ let cancel = AtomicBool::new(false);
 let work = || WorkBudget::new(4096);
 
 let mut probe = Probe::new(&pool, id, caps, 4096, source)?;
-while !matches!(probe.advance(&mut work(), &cancel)?, ProbeProgress::Selected(_)) {}
+while !matches!(probe.advance(&mut work(), &cancel)?, ProbeProgress::Detected(_)) {}
 let selected = probe.finish()?;
 let (engine, source) = match selected.format {
     Format::Matroska => {

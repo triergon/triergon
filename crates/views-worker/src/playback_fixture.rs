@@ -14,7 +14,7 @@ pub(crate) fn select<S: Source>(
 ) -> Result<Format> {
     loop {
         match probe.advance(&mut WorkBudget::new(grant), cancel)? {
-            ProbeProgress::Selected(format) => return Ok(format),
+            ProbeProgress::Detected(format) => return Ok(format),
             ProbeProgress::NeedInput(_) | ProbeProgress::Yield => {}
         }
     }
