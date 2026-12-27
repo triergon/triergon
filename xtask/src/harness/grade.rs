@@ -3,7 +3,6 @@
 //! evaluator checks the raw samples and the original kernel proof.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use super::acceptance::acceptance_iter;

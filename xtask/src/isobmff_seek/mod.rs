@@ -12,7 +12,6 @@
 mod fixtures;
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::harness::worker::Finished;
@@ -492,6 +491,7 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))

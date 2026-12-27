@@ -1,7 +1,6 @@
 //! Progressive AVC/AAC TS188 sessions through the standard comparison harness.
 
 use std::ffi::OsString;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::harness::report::{self, Options};

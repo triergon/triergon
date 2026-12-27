@@ -1,5 +1,6 @@
 use super::*;
 use crate::harness::comparison::reference_record;
+use std::fs;
 
 #[test]
 fn an_unmeasured_isobmff_output_must_match_as_an_output() {
