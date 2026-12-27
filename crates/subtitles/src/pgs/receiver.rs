@@ -6,6 +6,7 @@
 //! feeds changes, so a pressure error can be retried without repeating work.
 //! The output is what the reference presents, named as such: the receiver
 //! never publishes guessed pixels, colours or clocks.
+mod planes;
 mod rle;
 mod state;
 
@@ -13,12 +14,11 @@ use super::CompositionObject;
 use super::segment::{COMPOSITION, END, OBJECT, PALETTE};
 use crate::work_credit::WorkCredit;
 use crate::{bound_bytes, cancelled};
+use planes::Planes;
 use state::{PaletteWords, Receiver, Reference};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use triergon_core::{
-    Budget, BudgetVec, Bytes, BytesWriter, Error, Refused, Result, TimeBase, WorkBudget,
-};
+use triergon_core::{Budget, BudgetVec, Bytes, Error, Refused, Result, TimeBase, WorkBudget};
 
 /// A packet's timestamps in its known stream time base. The receiver
 /// preserves DTS with the packet; display timing uses only PTS.
@@ -342,13 +342,6 @@ impl Bitmap {
     }
 }
 
-/// Whether a rectangle's reference names an object the receiver has.
-#[derive(Clone, Copy)]
-enum Placement {
-    Object,
-    Missing,
-}
-
 /// What placing a display's rectangles needs besides the rectangles.
 #[derive(Debug)]
 struct Drawing {
@@ -367,22 +360,6 @@ struct Drawing {
 struct Raster {
     reference: Reference,
     object: usize,
-}
-
-/// Plane storage. A display writes the last display's buffer again in place
-/// once the caller has released its rectangles, so its pages stay resident:
-/// each decoded rectangle's pixels in turn, sliced into the rectangles when the
-/// display is stored. Otherwise each plane is its own allocation, and the
-/// largest becomes the next display's buffer.
-#[derive(Debug)]
-enum Planes {
-    None,
-    /// The last display's buffer.
-    Kept(Bytes),
-    /// The buffer a display writes, and where its next plane starts.
-    Writing(BytesWriter, usize),
-    /// A display's largest plane so far, each in its own allocation.
-    Fresh(Bytes),
 }
 
 /// What the decoder keeps from packet to packet: its bounds, the stream state
@@ -420,15 +397,7 @@ impl Decoder {
     pub fn new(pool: &Budget, options: Options, limits: Limits) -> Result<Self> {
         limits.validate()?;
         Ok(Self {
-            core: Core {
-                budget: pool.clone(),
-                limits,
-                options,
-                receiver: Receiver::new(pool),
-                credit: WorkCredit::default(),
-                spent: 0,
-                planes: Planes::None,
-            },
+            core: Core::new(pool, limits, options),
             state: State::Idle,
         })
     }
@@ -495,7 +464,7 @@ impl Decoder {
 
     fn poison(&mut self, error: Error) -> Error {
         self.core.receiver = Receiver::new(&self.core.budget);
-        self.core.planes = Planes::None;
+        self.core.planes = Planes::default();
         self.state = State::Failed(error);
         error
     }
@@ -629,17 +598,26 @@ impl Decoder {
         ) {
             return Err(Error::Invalid("PGS decoder reset while a packet is active"));
         }
-        let core = &mut self.core;
-        core.planes = Planes::None;
-        core.receiver = Receiver::new(&core.budget);
-        core.spent = 0;
-        core.credit.clear();
+        let core = &self.core;
+        self.core = Core::new(&core.budget, core.limits, core.options);
         self.state = State::Idle;
         Ok(())
     }
 }
 
 impl Core {
+    fn new(budget: &Budget, limits: Limits, options: Options) -> Self {
+        Self {
+            budget: budget.clone(),
+            limits,
+            options,
+            receiver: Receiver::new(budget),
+            credit: WorkCredit::default(),
+            spent: 0,
+            planes: Planes::default(),
+        }
+    }
+
     /// Checks a packet before it is taken.
     fn admit(&self, packet: &Bytes) -> Result<()> {
         if !packet.belongs_to(&self.budget) {
@@ -758,7 +736,7 @@ impl Core {
             if !self.pay(work, cancel, 1)? {
                 return Ok(false);
             }
-            self.store(subtitle)?;
+            self.planes.store(&mut subtitle.rectangles)?;
             *drawing = None;
             packet.step = Step::Segment;
             return Ok(true);
@@ -809,7 +787,7 @@ impl Core {
     }
 
     /// Places `reference`: a missing object is an empty rectangle at the
-    /// origin, an object without data an empty one at its position with no
+    /// origin without a forced flag, an object without data an empty one at its position with no
     /// row width; an object with data is decoded next, within the pixel
     /// limits for one object and for the display.
     fn rectangle(
@@ -826,12 +804,19 @@ impl Core {
         }
         let object = self.receiver.object(reference.object.id);
         let Some((object, found)) = object.filter(|(_, object)| object.has_data()) else {
-            let placement = match object {
-                Some(_) => Placement::Object,
-                None => Placement::Missing,
+            let (reference, forced) = match object {
+                Some(_) => (reference, reference.object.forced()),
+                None => (
+                    Reference {
+                        x: 0,
+                        y: 0,
+                        ..reference
+                    },
+                    false,
+                ),
             };
             let empty = Bitmap::empty(0, raw.slice(0..0)?);
-            self.push_rect(subtitle, draw, reference, placement, empty)?;
+            self.push_rect(subtitle, draw, reference, forced, empty)?;
             return Ok(true);
         };
         let area = usize::from(found.width) * usize::from(found.height);
@@ -868,69 +853,31 @@ impl Core {
             return Ok(false);
         }
         let object = &self.receiver.objects[index];
-        // A rectangle without its own pixels views none of the packet.
-        let empty = || raw.slice(0..0);
-        self.planes = match std::mem::replace(&mut self.planes, Planes::None) {
-            Planes::Kept(kept) => kept
-                .try_into_writer()
-                .map_or(Planes::None, |planes| Planes::Writing(planes, 0)),
-            planes => planes,
-        };
-        let bitmap = if let Planes::Writing(planes, at) = &mut self.planes {
-            let filled =
-                planes.try_write_at(*at, area, |plane| Ok::<_, Error>(object.fill(plane)))?;
-            if filled {
-                *at += area;
-                // Its pixels are sliced from the buffer when the display is stored.
-                Bitmap {
-                    width,
-                    height,
-                    stride: width,
-                    pixels: empty()?,
-                }
-            } else {
-                Bitmap::empty(width, empty()?)
-            }
-        } else {
-            let mut plane = BudgetVec::new(&self.budget);
-            plane.try_resize(area, 0)?;
-            if object.fill(plane.as_mut_slice()) {
-                let pixels = plane.freeze().map_err(|failure| failure.error)?;
-                if !matches!(&self.planes, Planes::Fresh(largest) if largest.len() >= pixels.len())
-                {
-                    self.planes = Planes::Fresh(pixels.clone());
-                }
-                Bitmap {
-                    width,
-                    height,
-                    stride: width,
-                    pixels,
-                }
-            } else {
-                Bitmap::empty(width, empty()?)
-            }
+        let bitmap = match self.planes.decode(object, area, raw, &self.budget)? {
+            Some(pixels) => Bitmap {
+                width,
+                height,
+                stride: width,
+                pixels,
+            },
+            None => Bitmap::empty(width, raw.slice(0..0)?),
         };
         draw.pixels += area;
         draw.raster = None;
-        self.push_rect(subtitle, draw, reference, Placement::Object, bitmap)?;
+        self.push_rect(subtitle, draw, reference, reference.object.forced(), bitmap)?;
         Ok(true)
     }
 
-    /// Appends a rectangle. One for a missing object sits at the origin and
-    /// carries no forced flag; forced-only output still selects its palette
-    /// by the reference's flag.
+    /// Appends a rectangle. Forced-only output selects its palette by the
+    /// reference's flag, which `forced` differs from for a missing object.
     fn push_rect(
         &self,
         subtitle: &mut Subtitle,
         draw: &Drawing,
         reference: Reference,
-        placement: Placement,
+        forced: bool,
         bitmap: Bitmap,
     ) -> Result<()> {
-        let ((x, y), forced) = match placement {
-            Placement::Object => ((reference.x, reference.y), reference.object.forced()),
-            Placement::Missing => ((0, 0), false),
-        };
         let palette = if self.options.forced_only && !reference.object.forced() {
             ReceiverPalette::Hidden
         } else {
@@ -940,8 +887,8 @@ impl Core {
             .rectangles
             .try_push(Rect {
                 reference: reference.object,
-                x,
-                y,
+                x: reference.x,
+                y: reference.y,
                 width: bitmap.width,
                 height: bitmap.height,
                 stride: bitmap.stride,
@@ -950,30 +897,6 @@ impl Core {
                 palette,
             })
             .map_err(|e| e.error)
-    }
-
-    /// Slices the decoded rectangles' pixels from the planes buffer they
-    /// were written to.
-    fn store(&mut self, subtitle: &mut Subtitle) -> Result<()> {
-        match std::mem::replace(&mut self.planes, Planes::None) {
-            Planes::Writing(planes, _) => {
-                // Each decoded rectangle takes the next width * height bytes of
-                // the buffer; the others have no pixels.
-                let planes = planes.finish();
-                let mut at = 0;
-                for rect in subtitle.rectangles.as_mut_slice() {
-                    let area = usize::from(rect.width) * usize::from(rect.height);
-                    if area != 0 {
-                        rect.pixels = planes.slice(at..at + area)?;
-                        at += area;
-                    }
-                }
-                self.planes = Planes::Kept(planes);
-            }
-            Planes::Kept(planes) | Planes::Fresh(planes) => self.planes = Planes::Kept(planes),
-            Planes::None => {}
-        }
-        Ok(())
     }
 }
 
