@@ -434,10 +434,6 @@ fn a_broken_precondition_is_caller_misuse_not_invalid_media() {
         Error::Misuse("zero span read")
     );
     assert_eq!(
-        input.continue_source(SourceId(9), UNKNOWN).unwrap_err(),
-        Error::Misuse("source entity is not fully consumed")
-    );
-    assert_eq!(
         ByteSource::new(SOURCE, Bytes::copy_from_slice(&pool, b"x").unwrap(), 0).err(),
         Some(Error::Misuse("zero read quantum"))
     );

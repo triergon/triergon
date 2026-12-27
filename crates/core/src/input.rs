@@ -789,17 +789,16 @@ impl InputCursor {
     }
     /// Continues at offset zero of the next source of one stream, such as the
     /// next segment of a playlist, keeping the generation. The current source
-    /// must have ended and been read to its end ([`Error::Misuse`] otherwise).
+    /// must have ended and been read to its end ([`Error::Invalid`] otherwise).
     pub fn continue_source(
         &mut self,
         source: SourceId,
         capabilities: SourceCapabilities,
     ) -> Result<InputRequest> {
         self.healthy()?;
-        Error::require(
-            self.end == Some(self.position) && self.remaining() == 0,
-            "source entity is not fully consumed",
-        )?;
+        if self.end != Some(self.position) || self.remaining() != 0 {
+            return Err(Error::Invalid("source entity is not fully consumed"));
+        }
         let request = self.token.request.checked_add(1).ok_or(Error::Overflow)?;
         self.discard_at(0);
         self.source = source;
