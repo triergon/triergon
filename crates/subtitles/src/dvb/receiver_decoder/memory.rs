@@ -3,11 +3,11 @@
 //! the old regions. Object and display segments use the largest possible
 //! allocation when their geometry depends on current regions.
 
+use super::automatic::Census;
 use super::epoch::{
     CLUT_BYTES, Epoch, Extent, Holdings, OBJECT_SET_BYTES, PLACEMENT_BYTES, REGION_BYTES,
     RegionHoldings,
 };
-use super::palette::Census;
 use super::segment::{PageComposition, Placement, RegionComposition, Segments};
 use super::{AutomaticPalette, Decoder, Parsed, Slot, push};
 use triergon_core::{BudgetVec, Result};
@@ -301,7 +301,7 @@ impl Decoder {
                     if self.options.end_from_next {
                         plan.present();
                     }
-                    let starts_epoch = page.state.starts_epoch();
+                    let starts_epoch = page.starts_epoch;
                     if starts_epoch {
                         plan.detach();
                     }

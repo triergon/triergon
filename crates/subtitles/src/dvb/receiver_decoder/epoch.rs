@@ -1,6 +1,7 @@
 //! Regions, CLUTs and objects of the current epoch, and how the region,
 //! CLUT and object segments change them.
-use super::palette::{self, Census, DEFAULT, Tables};
+use super::automatic::{self, Census};
+use super::palette::{self, DEFAULT, Tables};
 use super::pixels::{self, Canvas, Pen};
 use super::segment::{
     ClutDefinition, ObjectCoding, ObjectData, ObjectPlacement, RegionComposition,
@@ -261,7 +262,7 @@ impl Epoch {
         let region = &mut self.regions[index];
         if !region.automatic_current {
             let width = usize::from(region.width);
-            palette::automatic(
+            automatic::palette(
                 region.pixels.as_slice(),
                 width,
                 census,
@@ -373,7 +374,6 @@ impl Epoch {
         if !self.objects.contains(object.id) {
             return 0;
         }
-        let bottom = if bottom.is_empty() { top } else { bottom };
         let mut work = 0;
         for region in self.regions.as_slice() {
             let (width, height) = (u64::from(region.width), u64::from(region.height));
@@ -409,7 +409,6 @@ impl Epoch {
         let ObjectCoding::Pixels { top, bottom } = object.coding else {
             return Ok(Flow::Stop);
         };
-        let bottom = if bottom.is_empty() { top } else { bottom };
         let keep_automatic = self.keep_automatic;
         for region in self.regions.as_mut_slice() {
             let width = usize::from(region.width);

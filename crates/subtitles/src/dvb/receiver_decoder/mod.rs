@@ -15,6 +15,7 @@
 //! 1280 × 1024 pixels, or a segment longer than the packet stops the packet:
 //! the rest of it is not decoded, and the display set is not presented at
 //! its end.
+mod automatic;
 mod epoch;
 mod memory;
 mod options;
@@ -25,9 +26,9 @@ mod segment;
 
 use crate::PacketClock;
 use crate::dvb::Size;
+use automatic::Census;
 use epoch::{Epoch, RegionHoldings};
 use options::Pages;
-use palette::Census;
 use presentation::{Presented, Slot};
 use segment::{
     ClutDefinition, DisplayDefinition, Kind, ObjectData, PageComposition, Placement,
@@ -503,7 +504,7 @@ impl Decoder {
                     if self.options.end_from_next && self.page.version != Some(page.version) =>
                 {
                     let (palettes, pixels) = self.present_work();
-                    palettes + if page.state.starts_epoch() { pixels } else { 0 }
+                    palettes + if page.starts_epoch { pixels } else { 0 }
                 }
                 Parsed::Region(region) => self.epoch.composition_work(region),
                 Parsed::Object(object) => self.epoch.drawing_work(object),
@@ -575,7 +576,7 @@ impl Decoder {
             // The receiver's display time is 32 bits: a negative end wraps.
             self.present(previous, end as u32, previous.is_some())?;
         }
-        let starts_epoch = page.state.starts_epoch();
+        let starts_epoch = page.starts_epoch;
         if starts_epoch {
             self.detach()?;
         }

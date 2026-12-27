@@ -120,28 +120,15 @@ impl DisplayDefinition {
     }
 }
 
-/// A page composition: time-out, version, state and region placements.
+/// A page composition: time-out, version and region placements.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PageComposition<'a> {
     pub(super) timeout: u8,
     pub(super) version: u8,
-    pub(super) state: PageState,
+    /// The page starts a new epoch, discarding regions, CLUTs and objects: an
+    /// acquisition point or a mode change.
+    pub(super) starts_epoch: bool,
     regions: &'a [u8],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PageState {
-    NormalCase,
-    AcquisitionPoint,
-    ModeChange,
-    Reserved,
-}
-
-impl PageState {
-    /// Whether the page starts a new epoch, discarding regions, CLUTs and objects.
-    pub(super) fn starts_epoch(self) -> bool {
-        matches!(self, Self::AcquisitionPoint | Self::ModeChange)
-    }
 }
 
 /// A region's place on the page.
@@ -161,12 +148,7 @@ impl<'a> PageComposition<'a> {
         Self {
             timeout: byte(0),
             version: flags >> 4,
-            state: match (flags >> 2) & 3 {
-                0 => PageState::NormalCase,
-                1 => PageState::AcquisitionPoint,
-                2 => PageState::ModeChange,
-                _ => PageState::Reserved,
-            },
+            starts_epoch: matches!(flags >> 2 & 3, 1 | 2),
             regions: segment.body.get(2..).unwrap_or_default(),
         }
     }
@@ -341,8 +323,8 @@ pub(super) struct ObjectData<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ObjectCoding<'a> {
-    /// Interlaced pixel data: the top field and the bottom one, which repeats
-    /// the top field when empty.
+    /// Interlaced pixel data: the top field and the bottom one, which is the
+    /// top field again when the segment leaves it empty.
     Pixels { top: &'a [u8], bottom: &'a [u8] },
     /// Character codes or another coding method.
     Other,
@@ -361,10 +343,8 @@ impl<'a> ObjectData<'a> {
                 return None;
             }
             let (top, rest) = fields.split_at(top);
-            ObjectCoding::Pixels {
-                top,
-                bottom: &rest[..bottom],
-            }
+            let bottom = if bottom == 0 { top } else { &rest[..bottom] };
+            ObjectCoding::Pixels { top, bottom }
         } else {
             ObjectCoding::Other
         };
