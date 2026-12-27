@@ -166,6 +166,10 @@ struct ScaleSource {
     pps: Option<u32>,
 }
 
+/// The inferred frames made at the end of a frame number gap: twice the largest decoded
+/// picture buffer, so that the buffer ends as it would with every frame of the gap made.
+const INFERRED_FRAMES_KEPT: u32 = 32;
+
 /// One decoder's reusable LevelScale tables (8.5.12 and 8.5.13).
 #[derive(Debug)]
 struct LevelScale {
@@ -838,9 +842,22 @@ impl Decoder {
         }
         self.close_pending_field();
         let mut unused = (prev + 1) % max;
-        let mut guard = 0;
-        while unused != sh.frame_num && guard < max {
-            guard += 1;
+        let mut missing = (sh.frame_num + max - unused) % max;
+        // The sliding window drops an inferred frame again once as many follow it as the
+        // buffer holds, so the frames before the last ones only step the frame numbers.
+        while missing > INFERRED_FRAMES_KEPT {
+            if self.poc_state.prev_frame_num > unused {
+                self.poc_state.prev_frame_num_offset = self
+                    .poc_state
+                    .prev_frame_num_offset
+                    .wrapping_add(max as i32);
+            }
+            self.poc_state.prev_frame_num = unused;
+            self.poc_state.prev_ref_frame_num = unused;
+            unused = (unused + 1) % max;
+            missing -= 1;
+        }
+        for _ in 0..missing {
             let mut fs = self.alloc_store(sps)?;
             let mbs = sps.pic_width_in_mbs as usize * sps.frame_height_in_mbs() as usize;
             if let Err(error) = self

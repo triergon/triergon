@@ -137,3 +137,36 @@ fn random_headers_after_valid_parameter_sets() {
         feed(&[&SPS, &PPS, &nal]);
     }
 }
+
+#[test]
+fn a_frame_number_gap_wider_than_the_buffer_decodes_on() {
+    // Baseline, one macroblock, 16-bit frame numbers with gaps allowed, one reference frame.
+    let sps = [0x67, 66, 0, 30, 0x8d, 0x6b, 0xe4];
+    // An IDR picture of one I_PCM macroblock.
+    let mut idr = vec![0x65, 0x88, 0x80, 0x00, 0x48, 0x68];
+    idr.extend([0x80; 385]);
+    // A skipped P picture with frame_num 60000, then one with frame_num 60001.
+    let far = [0x41, 0x9b, 0xd4, 0xc0, 0x2a];
+    let next = [0x41, 0x9b, 0xd4, 0xc2, 0x2a];
+    let mut decoder = Decoder::new();
+    let mut pictures = Vec::new();
+    let mut samples = |decoder: &mut Decoder| {
+        while let Some(picture) = decoder.receive() {
+            let mut raw = Vec::new();
+            for plane in &picture.planes {
+                plane.write_raw(&mut raw);
+            }
+            pictures.push(raw);
+        }
+    };
+    for nal in [&sps[..], &PPS, &idr, &far, &next] {
+        assert_eq!(decoder.send_nal(nal, None), Ok(()));
+        samples(&mut decoder);
+    }
+    decoder.flush();
+    samples(&mut decoder);
+    // The second picture copies the frame inferred before it, and the third the second.
+    assert_eq!(pictures.len(), 3);
+    assert_eq!(pictures[0], [0x80; 384]);
+    assert_eq!(pictures[1], pictures[2]);
+}
