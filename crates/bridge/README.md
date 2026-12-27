@@ -10,6 +10,7 @@ subtitle receivers.
 | MP4 packets | `aac::AacBridge` (MP4 AAC as ADTS, bound to one plan's track and configuration revision), `av1::Av1Bridge` (MP4 `av01` and `dav1`, Matroska `V_AV1`, as low-overhead temporal units) |
 | Matroska feeds | `matroska::MatroskaFeedSetup` (AVC and HEVC Annex B, AAC ADTS, AC-3 and E-AC-3), `MatroskaDiscovery`, `MatroskaCompactDiscovery`, `MatroskaVideoSeekGate` |
 | Matroska clocks | `MatroskaTrackFeed::{demux_avc_clock, demux_hevc_clock, demux_audio_clock_probe}`. Audio prefix probes are `MatroskaClockProbe`s. |
+| HEVC startup | `matroska::hevc_startup`: the one active VPS, SPS and PPS chain of a configuration record (`startup_chain`) and the class of each sample NAL (`startup_nal`: a slice, or AUD, filler data and SEI; `Unsupported` for any other NAL, `Truncated` for an incomplete slice) |
 | Subtitles | `subtitles::text::TextBridge`, `subtitles::caption::CaptionBridge`, `subtitles::bitmap::{PgsBridge, DvdReceiver}`, `subtitles::matroska::{MatroskaBitmapTrack, MatroskaBitmapClockProbe}`, `subtitles::mp4_dvd::{Mp4DvdSetup, Mp4DvdTrack}`, `subtitles::ts::{dvb::DvbTsBridge, pgs::PgsTsTrack, teletext::TeletextTsBridge}` |
 
 ## Access units

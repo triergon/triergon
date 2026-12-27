@@ -3,6 +3,7 @@
 mod audio_clock;
 mod discovery;
 mod hevc_dolby;
+pub mod hevc_startup;
 mod probe_clock;
 mod superseded_aac;
 mod video_clock;
