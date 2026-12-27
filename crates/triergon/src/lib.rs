@@ -18,6 +18,8 @@
     feature = "elementary"
 ))]
 mod any;
+#[cfg(feature = "codecs")]
+mod feed;
 mod probe;
 
 #[cfg(any(
@@ -27,10 +29,9 @@ mod probe;
     feature = "ogg",
     feature = "elementary"
 ))]
-pub use any::{
-    AnyOther, AnyPacket, AnyReader, Replayed, open_blocking as open_seekable,
-    open_sequential as open,
-};
+pub use any::{AnyOther, AnyPacket, AnyReader, Replayed, open, open_seekable};
+#[cfg(feature = "codecs")]
+pub use feed::TrackFeed;
 pub use probe::{Probed, SourceFormat, probe, probe_whole};
 pub use triergon_core::blocking::Blocking;
 pub use triergon_core::container::{

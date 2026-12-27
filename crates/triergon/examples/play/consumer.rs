@@ -1,23 +1,12 @@
-use std::{fs::File, io::Read, path::Path, sync::atomic::AtomicBool};
+use std::{fs::File, io::Read, path::Path};
 use triergon::{
-    AnyReader, Budget, BudgetVec, ContainerReader, Error, PacketInfo, Result, TrackInfo,
-    access::{AccessUnitLimits, AccessUnits},
-    open_seekable,
+    AnyReader, Budget, BudgetVec, Error, TrackFeed, open_seekable,
     render::ass::{Fonts, Frame, Options, Renderer, Script, Settings, Size, Timestamp},
-    run_build,
-    session::{
-        AudioSession, Canvas, PcmBlock, Published, QueueLimits, SessionState, VideoSession,
-        audio_codec, audio_configuration, audio_decoder_in, video_codec, video_decoder_in,
-    },
+    session::{AudioSession, Canvas, PcmBlock, Published, QueueLimits, SessionState, VideoSession},
 };
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 360;
-
-fn framer(pool: &Budget, track: &dyn TrackInfo, cancel: &AtomicBool) -> Result<AccessUnits> {
-    let mut setup = AccessUnits::for_track(pool, track, AccessUnitLimits::default())?;
-    run_build(|work| setup.step(work, cancel))?.ok_or(Error::Invalid("missing track framer"))
-}
 
 pub(super) enum Presented<'a> {
     Picture(&'a Published),
@@ -45,7 +34,7 @@ fn decode(
     pool: &Budget,
     media: &Path,
     present: &mut impl FnMut(Presented<'_>),
-) -> std::result::Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut source = open_seekable(File::open(media)?, pool)?;
     if !matches!(source.reader(), AnyReader::Matroska(_)) {
         return Err(Error::Unsupported("unexpected playback container").into());
@@ -55,51 +44,22 @@ fn decode(
         Canvas::new(WIDTH as usize, HEIGHT as usize).ok_or(Error::Invalid("example canvas"))?;
     let mut video = VideoSession::with_canvas(QueueLimits::VIDEO, canvas);
     let mut audio = AudioSession::new(QueueLimits::AUDIO);
-    let cancel = AtomicBool::new(false);
+    // The track list is complete once the first packet arrives.
     let mut packet = source
         .next_packet()?
         .ok_or(Error::Invalid("no media packets"))?;
     let reader = source.reader();
-    let mut tracks = (0..reader.track_count()).filter_map(|index| reader.track(index));
-    let (track, codec) = tracks
-        .clone()
-        .find_map(|track| video_codec(track.codec()).map(|codec| (track, codec)))
+    let mut video_feed = TrackFeed::first_video(pool, reader, &mut video)?
         .ok_or(Error::Unsupported("no decodable video track"))?;
-    let video_id = track.id();
-    let mut video_units = framer(pool, track, &cancel)?;
-    video.load(Some(video_decoder_in(codec, pool)));
-    let mut audio_units = if let Some((track, codec)) =
-        tracks.find_map(|track| audio_codec(track.codec()).map(|codec| (track, codec)))
-    {
-        let mut config = BudgetVec::new(pool);
-        audio_configuration(codec, track.configuration(), &mut config)?;
-        audio.load(Some(audio_decoder_in(codec, &config, pool)?));
-        Some((track.id(), framer(pool, track, &cancel)?))
-    } else {
-        None
-    };
+    let mut audio_feed = TrackFeed::first_audio(pool, reader, &mut audio)?;
 
     loop {
-        let is_video = packet.track() == video_id;
-        let units = if is_video {
-            Some(&mut video_units)
-        } else {
-            audio_units
-                .as_mut()
-                .filter(|(id, _)| *id == packet.track())
-                .map(|(_, units)| units)
-        };
-        if let Some(units) = units {
-            let mut job = units.packet(&packet)?;
-            let unit = run_build(|work| job.step(work, &cancel))?
-                .ok_or(Error::Invalid("missing access unit"))?;
-            if is_video {
-                video.feed_packet(&unit)?;
-                present_video(&mut video, present);
-            } else {
-                audio.feed_packet(&unit)?;
-                present_audio(&mut audio, present);
-            }
+        if video_feed.feed(&packet, &mut video)? {
+            present_video(&mut video, present);
+        } else if let Some(feed) = &mut audio_feed
+            && feed.feed(&packet, &mut audio)?
+        {
+            present_audio(&mut audio, present);
         }
         let Some(next) = source.next_packet()? else {
             break;
@@ -126,7 +86,7 @@ pub(super) fn play(
     subtitles: &Path,
     times: &[i64],
     mut present: impl FnMut(Presented<'_>),
-) -> std::result::Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let pool = Budget::new(128 << 20)?;
     decode(&pool, media, &mut present)?;
     let options = Options {

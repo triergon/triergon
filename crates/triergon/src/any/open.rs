@@ -15,7 +15,7 @@ use triergon_core::{Budget, Error, Reservation, Result, SourceCapabilities};
 ///
 /// Returns an error if reading or seeking fails, no format the facade opens starts the
 /// source ([`Error::Unsupported`]), or reader construction fails ([`AnyReader::open`]).
-pub fn open_blocking<S: Read + Seek>(
+pub fn open_seekable<S: Read + Seek>(
     mut source: S,
     pool: &Budget,
 ) -> Result<Blocking<AnyReader, S>> {
@@ -33,10 +33,7 @@ pub fn open_blocking<S: Read + Seek>(
 /// or the prefix selects no enabled reader. What a reader cannot read without going
 /// back, such as an ISO BMFF file whose media precedes its movie box, fails when it
 /// is reached.
-pub fn open_sequential<S: Read>(
-    mut source: S,
-    pool: &Budget,
-) -> Result<Blocking<AnyReader, Replayed<S>>> {
+pub fn open<S: Read>(mut source: S, pool: &Budget) -> Result<Blocking<AnyReader, Replayed<S>>> {
     let mut prefix = ProbeBuffer::new(pool);
     let format = prefix.identify_pipe(&mut source)?;
     let capabilities = SourceCapabilities {
