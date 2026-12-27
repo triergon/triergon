@@ -47,8 +47,8 @@ pub(crate) struct Located {
     half: Option<usize>,
 }
 
-pub(crate) enum AdtsBlock {}
-pub(crate) enum RawBlock {}
+enum AdtsBlock {}
+enum RawBlock {}
 
 impl Framing for AdtsBlock {
     const RAW: bool = false;
@@ -389,7 +389,7 @@ impl Configuration {
 pub(crate) struct Core {
     configuration: Option<Configuration>,
     slots: Vec<Slot>,
-    pub(crate) layout: ChannelLayout,
+    layout: ChannelLayout,
     pub(crate) elements: Vec<Charged<Box<ElementState>>>,
     pub(crate) fb: Filterbank,
     pub(crate) random: u32,
@@ -406,13 +406,13 @@ pub(crate) struct Core {
     /// Charge of the output frame the last access unit sized.
     output_charge: Reservation,
     /// Leading output samples per channel still to discard.
-    pub(crate) skip_samples: usize,
-    pub(crate) extension_policy: ExtensionPolicy,
-    pub(crate) priming_policy: crate::compat::ffmpeg::priming::Policy,
-    pub(crate) policy: Policy,
-    pub(crate) decode_info: DecodeInfo,
+    skip_samples: usize,
+    extension_policy: ExtensionPolicy,
+    priming_policy: crate::compat::ffmpeg::priming::Policy,
+    policy: Policy,
+    decode_info: DecodeInfo,
     /// Whether no frame has been output since the last (re)configuration.
-    pub(crate) first_frame: bool,
+    first_frame: bool,
 }
 
 impl Core {
@@ -770,6 +770,131 @@ impl Core {
             .position(|e| e.kind == s.kind && e.tag == s.tag)
     }
 
+    pub(crate) fn set_policy(&mut self, policy: Policy) {
+        self.policy = policy;
+    }
+
+    /// Selects the priming policy and forgets a discard still pending under the old one.
+    pub(crate) fn set_priming_policy(&mut self, policy: crate::compat::ffmpeg::priming::Policy) {
+        self.priming_policy = policy;
+        self.skip_samples = 0;
+    }
+
+    pub(crate) fn set_extension_policy(&mut self, policy: ExtensionPolicy) {
+        self.extension_policy = policy;
+        for element in &mut self.elements {
+            if let Some(sbr) = &mut element.sbr {
+                sbr.set_policy(policy);
+            }
+        }
+    }
+
+    pub(crate) fn decode_info(&self) -> DecodeInfo {
+        self.decode_info
+    }
+
+    /// Decodes one ADTS frame, header included, into `out`.
+    pub(crate) fn decode_adts(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<()> {
+        self.decode_with::<AdtsBlock>(out, |core, out| core.adts_frame(au, out))
+    }
+
+    /// Decodes the single raw data block of a container sample into `out`.
+    pub(crate) fn decode_raw(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<()> {
+        self.decode_with::<RawBlock>(out, |core, out| {
+            if au.len() > crate::RawLcDecoder::MAX_ACCESS_UNIT_BYTES {
+                return Err(DecodeError::Policy("raw AAC access unit"));
+            }
+            core.decode_blocks::<RawBlock>(au, 1, false, out)
+        })
+    }
+
+    /// Runs `decode`; a refusal empties `out` and restores the delay and noise state.
+    fn decode_with<F: Framing>(
+        &mut self,
+        out: &mut AudioFrame,
+        decode: impl FnOnce(&mut Self, &mut AudioFrame) -> Result<()>,
+    ) -> Result<()> {
+        if F::RAW {
+            // The raw decoder overwrites the entire reserved frame on success.
+            out.samples_per_channel = 0;
+        } else {
+            out.clear();
+        }
+        let (random, skip_samples) = (self.random, self.skip_samples);
+        let coupling_elements = self.cce.len();
+        let result = decode(self, out);
+        if result.is_err() {
+            self.decode_info = DecodeInfo::default();
+            self.random = random;
+            self.skip_samples = skip_samples;
+            if F::RAW {
+                self.cce.truncate(coupling_elements);
+            }
+            out.clear();
+        }
+        result
+    }
+
+    fn adts_frame(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<()> {
+        self.decode_info = DecodeInfo::default();
+        let h = crate::AdtsHeader::parse(au)?;
+        if au.len() < h.frame_length {
+            return Err(DecodeError::Truncated);
+        }
+        self.configure(
+            ObjectType::from_code(h.profile + 1)?,
+            h.frequency_index,
+            h.channel_config,
+            FixedLayout::Adts(self.policy),
+        )?;
+        if !h.protection_absent {
+            self.decode_info.insert(DecodeInfo::CHECKSUM_UNVERIFIED);
+        }
+        self.decode_blocks::<AdtsBlock>(
+            &au[h.header_len()..h.frame_length],
+            h.raw_data_blocks,
+            !h.protection_absent && h.raw_data_blocks > 1,
+            out,
+        )
+    }
+
+    fn decode_blocks<F: Framing>(
+        &mut self,
+        payload: &[u8],
+        blocks: u8,
+        per_block_crc: bool,
+        out: &mut AudioFrame,
+    ) -> Result<()> {
+        let mut br = CachedBitReader::new(payload);
+        self.reserve_output::<F>(out, usize::from(blocks))?;
+        for block in 0..blocks {
+            let start = br.position();
+            self.decode_block::<F>(
+                &mut br,
+                start,
+                out,
+                usize::from(blocks - block),
+                per_block_crc,
+            )?;
+            if !F::RAW {
+                self.emit_planes(out)?;
+            }
+        }
+        if self.skip_samples > 0 {
+            let samples = out.planes.first().map_or(0, Vec::len);
+            let skip = self.skip_samples.min(samples);
+            for plane in &mut out.planes {
+                plane.drain(..skip);
+            }
+            self.skip_samples -= skip;
+        }
+        self.first_frame = false;
+        out.sample_rate = self.output_rate();
+        out.layout = self.layout;
+        out.samples_per_channel = out.planes.first().map_or(0, Vec::len);
+        Ok(())
+    }
+
     /// The element an ADTS block's SCE, CPE or LFE decodes into: the one its channel
     /// configuration or program lists for it, or in reference mode a recovered layout.
     fn locate_adts(
@@ -844,7 +969,7 @@ impl Core {
 
     /// Decode one raw_data_block() of the `blocks` (this one included) the access unit has
     /// left; `out` gets room for an in-band reconfiguration before it applies.
-    pub(crate) fn decode_block<F: Framing>(
+    fn decode_block<F: Framing>(
         &mut self,
         br: &mut CachedBitReader<'_>,
         block_start: usize,
@@ -1191,11 +1316,7 @@ impl Core {
     /// decoded. `emit_planes` grows the frame again only when the access unit reconfigures
     /// the decoder in band (a PCE, a CPE in a mono stream, the start of SBR or PS), which
     /// creates state when it appears.
-    pub(crate) fn reserve_output<F: Framing>(
-        &mut self,
-        out: &mut AudioFrame,
-        blocks: usize,
-    ) -> Result<()> {
+    fn reserve_output<F: Framing>(&mut self, out: &mut AudioFrame, blocks: usize) -> Result<()> {
         let (channels, len) = (self.layout.channels(), blocks * self.frame_len());
         if F::RAW {
             // Charge caller-provided capacity before advancing signal history.
@@ -1211,7 +1332,7 @@ impl Core {
 
     /// Append this block's output (frame_len samples per plane) in layout order; planes
     /// without a decoded element stay silent.
-    pub(crate) fn emit_planes(&mut self, out: &mut AudioFrame) -> Result<()> {
+    fn emit_planes(&mut self, out: &mut AudioFrame) -> Result<()> {
         let flen = self.frame_len();
         let channels = self.layout.channels();
         if out.planes.len() != channels {

@@ -51,7 +51,6 @@ use triergon_bitstream::CachedBitReader;
 use triergon_codec::{AudioDecoder, Decoded};
 
 use compat::ffmpeg::Policy;
-use decoder::{AdtsBlock, Framing, RawBlock};
 
 /// Storage limits of one decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +115,7 @@ impl Decoder {
     #[must_use]
     pub fn with_policy(mut self, policy: Policy) -> Self {
         use compat::ffmpeg::{extensions, priming};
-        self.core.policy = policy;
+        self.core.set_policy(policy);
         let (priming, extensions) = match policy {
             Policy::Specification => (priming::Policy::Container, extensions::Policy::Conceal),
             Policy::Reference => (
@@ -132,20 +131,14 @@ impl Decoder {
     /// The policy persists across discontinuities.
     #[must_use]
     pub fn with_priming_policy(mut self, policy: compat::ffmpeg::priming::Policy) -> Self {
-        self.core.priming_policy = policy;
-        self.core.skip_samples = 0;
+        self.core.set_priming_policy(policy);
         self
     }
 
     /// Selects recovery for damaged SBR and Parametric Stereo extensions.
     #[must_use]
     pub fn with_extension_policy(mut self, policy: compat::ffmpeg::extensions::Policy) -> Self {
-        self.core.extension_policy = policy;
-        for element in &mut self.core.elements {
-            if let Some(sbr) = &mut element.sbr {
-                sbr.set_policy(policy);
-            }
-        }
+        self.core.set_extension_policy(policy);
         self
     }
 
@@ -158,13 +151,13 @@ impl Decoder {
     /// Refuses malformed, truncated or unsupported input and storage charges the pool
     /// cannot cover. The decoder stays usable for the next frame.
     pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
-        decode_with::<AdtsBlock>(&mut self.core, out, |core, out| decode_adts(core, au, out))
+        self.core.decode_adts(au, out)
     }
 
     /// Conditions from the last successful ADTS access unit. A refusal or reset
     /// clears the report. It combines the conditions across all raw data blocks.
     pub fn decode_info(&self) -> DecodeInfo {
-        self.core.decode_info
+        self.core.decode_info()
     }
 
     /// Resets overlap, prediction, PNS and SBR/PS signal history after a discontinuity.
@@ -313,12 +306,7 @@ impl RawLcDecoder {
     /// Refuses malformed or unsupported raw blocks and blocks exceeding the byte or
     /// storage limits.
     pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
-        decode_with::<RawBlock>(&mut self.core, out, |core, out| {
-            if au.len() > Self::MAX_ACCESS_UNIT_BYTES {
-                return Err(DecodeError::Policy("raw AAC access unit"));
-            }
-            decode_blocks::<RawBlock>(core, au, 1, false, out)
-        })
+        self.core.decode_raw(au, out)
     }
 
     /// Reset overlap, prediction and PNS signal history after a discontinuity.
@@ -338,96 +326,4 @@ impl AudioDecoder for RawLcDecoder {
     fn reset(&mut self) {
         RawLcDecoder::reset(self);
     }
-}
-
-fn decode_with<F: Framing>(
-    core: &mut decoder::Core,
-    out: &mut AudioFrame,
-    decode: impl FnOnce(&mut decoder::Core, &mut AudioFrame) -> Result<(), DecodeError>,
-) -> Result<(), DecodeError> {
-    if F::RAW {
-        // The raw decoder overwrites the entire reserved frame on success.
-        out.samples_per_channel = 0;
-    } else {
-        out.clear();
-    }
-    // Restore delay and random state on a refused access unit.
-    let (random, skip_samples) = (core.random, core.skip_samples);
-    let coupling_elements = core.cce.len();
-    let result = decode(core, out);
-    if result.is_err() {
-        core.decode_info = DecodeInfo::default();
-        core.random = random;
-        core.skip_samples = skip_samples;
-        if F::RAW {
-            core.cce.truncate(coupling_elements);
-        }
-        out.clear();
-    }
-    result
-}
-
-fn decode_adts(
-    core: &mut decoder::Core,
-    au: &[u8],
-    out: &mut AudioFrame,
-) -> Result<(), DecodeError> {
-    core.decode_info = DecodeInfo::default();
-    let h = AdtsHeader::parse(au)?;
-    if au.len() < h.frame_length {
-        return Err(DecodeError::Truncated);
-    }
-    core.configure(
-        ics::ObjectType::from_code(h.profile + 1)?,
-        h.frequency_index,
-        h.channel_config,
-        decoder::FixedLayout::Adts(core.policy),
-    )?;
-    if !h.protection_absent {
-        core.decode_info.insert(DecodeInfo::CHECKSUM_UNVERIFIED);
-    }
-    decode_blocks::<AdtsBlock>(
-        core,
-        &au[h.header_len()..h.frame_length],
-        h.raw_data_blocks,
-        !h.protection_absent && h.raw_data_blocks > 1,
-        out,
-    )
-}
-
-fn decode_blocks<F: Framing>(
-    core: &mut decoder::Core,
-    payload: &[u8],
-    blocks: u8,
-    per_block_crc: bool,
-    out: &mut AudioFrame,
-) -> Result<(), DecodeError> {
-    let mut br = CachedBitReader::new(payload);
-    core.reserve_output::<F>(out, usize::from(blocks))?;
-    for block in 0..blocks {
-        let start = br.position();
-        core.decode_block::<F>(
-            &mut br,
-            start,
-            out,
-            usize::from(blocks - block),
-            per_block_crc,
-        )?;
-        if !F::RAW {
-            core.emit_planes(out)?;
-        }
-    }
-    if core.skip_samples > 0 {
-        let samples = out.planes.first().map_or(0, Vec::len);
-        let skip = core.skip_samples.min(samples);
-        for plane in &mut out.planes {
-            plane.drain(..skip);
-        }
-        core.skip_samples -= skip;
-    }
-    core.first_frame = false;
-    out.sample_rate = core.output_rate();
-    out.layout = core.layout;
-    out.samples_per_channel = out.planes.first().map_or(0, Vec::len);
-    Ok(())
 }
