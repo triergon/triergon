@@ -289,14 +289,12 @@ impl Bins for Cabac<'_> {
         } else {
             1
         };
-        let value = if self.bypass() == 1 {
-            -i64::from(abs)
-        } else {
-            i64::from(abs)
-        };
-        i16::try_from(value)
-            .map(i32::from)
-            .map_err(|_| DecodeError::Invalid("MvdLX"))
+        let negative = self.bypass() == 1;
+        if abs > 32767 + u32::from(negative) {
+            return Err(DecodeError::Invalid("MvdLX"));
+        }
+        let value = abs as i32;
+        Ok(if negative { -value } else { value })
     }
 }
 
