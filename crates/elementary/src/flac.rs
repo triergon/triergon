@@ -444,12 +444,4 @@ impl Syntax for Flac {
             },
         }
     }
-
-    fn reset(&mut self) {
-        self.expect = Expect::Marker;
-        self.stream_info = None;
-        self.first = None;
-        self.metadata.clear();
-        self.seek_points.clear();
-    }
 }

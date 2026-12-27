@@ -563,7 +563,7 @@ impl<F: Format> ContainerReader for Reader<F> {
         self.audio_end = None;
         self.seeking = None;
         self.last_seek = None;
-        self.format.reset();
+        self.format = F::new(self.input.cursor().budget(), &self.limits);
         self.input.reset(0)
     }
     #[inline]

@@ -95,8 +95,4 @@ impl Syntax for Ac3 {
             duration: None,
         })
     }
-
-    fn reset(&mut self) {
-        self.first = None;
-    }
 }

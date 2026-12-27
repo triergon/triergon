@@ -104,8 +104,4 @@ impl Syntax for Adts {
             duration: None,
         })
     }
-
-    fn reset(&mut self) {
-        self.first = None;
-    }
 }

@@ -224,8 +224,6 @@ pub(crate) mod sealed {
         fn estimate(&self, _offset: u64, _context: SeekContext, _basis: SeekBasis) -> u64 {
             0
         }
-        /// Forget the stream: the reader starts again.
-        fn reset(&mut self);
     }
 }
 

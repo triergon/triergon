@@ -1,6 +1,5 @@
 //! The packets, track and limits every elementary reader shares.
-use crate::syntax::SeekBasis;
-use crate::syntax::TrackFacts;
+use crate::syntax::{SeekBasis, TrackFacts};
 use triergon_core::container::{
     CodecId, MediaKind, PacketInfo, RandomAccess, SeekReceipt, TrackId, TrackInfo, Trim,
 };

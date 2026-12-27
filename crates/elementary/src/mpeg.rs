@@ -317,12 +317,4 @@ impl Syntax for MpegAudio {
         };
         frame.saturating_mul(spf)
     }
-
-    fn reset(&mut self) {
-        *self = MpegAudio {
-            first: None,
-            info: None,
-            gapless: None,
-        };
-    }
 }
