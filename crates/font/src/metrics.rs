@@ -188,12 +188,12 @@ impl FsSelection {
     }
 
     /// Bit 7, USE_TYPO_METRICS: line spacing comes from the typographic metrics.
-    pub const fn use_typo_metrics(self) -> bool {
+    pub(crate) const fn use_typo_metrics(self) -> bool {
         self.0 & 1 << 7 != 0
     }
 
     /// Bit 8, WWS: the family name already separates weight, width and slope.
-    pub const fn wws(self) -> bool {
+    pub(crate) const fn wws(self) -> bool {
         self.0 & 1 << 8 != 0
     }
 

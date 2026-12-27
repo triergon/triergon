@@ -105,7 +105,7 @@ impl<'a> FaceInfo<'a> {
     /// Whether `name` is the face's full name (Windows ID 4) or PostScript name,
     /// ignoring ASCII case. When exactly one of the two matches, a face with CFF
     /// outlines goes by its PostScript name and any other by its full name.
-    pub fn has_full_name(&self, name: &str) -> bool {
+    fn has_full_name(&self, name: &str) -> bool {
         let full = self
             .windows(NameId::FullName)
             .any(|r| r.eq_ignore_ascii_case(name));

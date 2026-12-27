@@ -602,19 +602,13 @@ impl Font {
         self.names.records(self.data.as_ref())
     }
 
-    /// The preferred record for `name_id`: the last English Windows record
-    /// (Unicode or Symbol encoding), else the first Windows one, unless a
-    /// Macintosh record exists and the Windows one is not English; then the
-    /// last English (or Roman) Macintosh record; then the last
-    /// Unicode-platform record.
-    pub fn preferred_name(&self, name_id: NameId) -> Option<NameRecord<'_>> {
-        self.names.preferred(self.data.as_ref(), name_id)
-    }
-
     /// The family name: the WWS family (ID 21), then the
     /// typographic family (16), then the family (1); a face that sets the
-    /// `fsSelection` WWS bit skips ID 21. Each ID's record is chosen as
-    /// [`Self::preferred_name`] does.
+    /// `fsSelection` WWS bit skips ID 21. Of an ID's records it takes the last
+    /// English Windows one (Unicode or Symbol encoding), else the first
+    /// Windows one, unless a Macintosh record exists and the Windows one is
+    /// not English; then the last English (or Roman) Macintosh one; then the
+    /// last Unicode-platform one.
     pub fn family_name(&self) -> Option<NameRecord<'_>> {
         first_name(self.names, self.data.as_ref(), self.os2, &FAMILY_NAMES)
     }
