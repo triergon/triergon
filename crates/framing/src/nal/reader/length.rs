@@ -90,9 +90,7 @@ impl LengthNalReader {
     }
 
     pub(super) fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        self.input.finish(source, token, || {
-            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget());
-        })
+        self.input.finish(source, token, || self.parser.release())
     }
 
     pub(super) fn fail(
@@ -101,15 +99,12 @@ impl LengthNalReader {
         token: InputToken,
         failure: SourceFailure,
     ) -> Result<()> {
-        self.input.fail(source, token, failure, || {
-            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget());
-        })
+        self.input
+            .fail(source, token, failure, || self.parser.release())
     }
 
     fn stop(&mut self, error: Error) {
-        self.input.stop(error, || {
-            self.parser.buffer = BudgetVec::new(self.parser.buffer.budget());
-        });
+        self.input.stop(error, || self.parser.release());
     }
 
     pub(super) fn step(
@@ -129,6 +124,11 @@ impl LengthNalReader {
 }
 
 impl Parser {
+    /// Gives the partial unit back to the pool.
+    fn release(&mut self) {
+        self.buffer = BudgetVec::new(self.buffer.budget());
+    }
+
     fn step(
         &mut self,
         cursor: &mut InputCursor,
