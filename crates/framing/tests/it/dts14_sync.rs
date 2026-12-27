@@ -5,7 +5,8 @@ use triergon_core::{
     SourceId, Step, WorkBudget,
 };
 use triergon_framing::dts::{
-    Dts14BoundaryEvidence, Dts14SyncFrame, Dts14SyncLimits, Dts14SyncReader, DtsWordOrder,
+    DtsFrameBoundary, DtsFraming, DtsPackedFrame, DtsPackedFrameLimits, DtsPackedFrameReader,
+    DtsPacking, DtsWordOrder, probe_core_header,
 };
 use triergon_harness_protocol::unhex;
 
@@ -33,10 +34,10 @@ fn rows() -> Vec<Vec<&'static str>> {
 fn case(id: &str) -> Vec<&'static str> {
     rows().into_iter().find(|row| row[0] == id).unwrap()
 }
-fn settings() -> Dts14SyncLimits {
-    Dts14SyncLimits {
-        maximum_physical_frame_bytes: 4096,
-        maximum_canonical_frame_bytes: 3584,
+fn settings() -> DtsPackedFrameLimits {
+    DtsPackedFrameLimits {
+        maximum_source_frame_bytes: 4096,
+        maximum_storage_bytes: 3584,
         maximum_frames: 8,
         maximum_input_window: 4096,
     }
@@ -45,22 +46,22 @@ fn reader(
     pool: &Budget,
     length: Option<u64>,
     order: DtsWordOrder,
-    limits: Dts14SyncLimits,
-) -> Dts14SyncReader {
-    Dts14SyncReader::new(
+    limits: DtsPackedFrameLimits,
+) -> DtsPackedFrameReader {
+    DtsPackedFrameReader::new(
         pool,
         SOURCE,
         SourceCapabilities {
             length,
             random_access: true,
         },
-        order,
+        DtsFraming::ConstantWords14(order),
         limits,
     )
     .unwrap()
 }
 fn feed(
-    job: &mut Dts14SyncReader,
+    job: &mut DtsPackedFrameReader,
     pool: &Budget,
     source: &[u8],
     request: InputRequest,
@@ -83,12 +84,12 @@ fn feed(
     }
 }
 fn next(
-    job: &mut Dts14SyncReader,
+    job: &mut DtsPackedFrameReader,
     pool: &Budget,
     source: &[u8],
     chunk: usize,
     quantum: u64,
-) -> Result<Option<Dts14SyncFrame>, Error> {
+) -> Result<Option<DtsPackedFrame>, Error> {
     for _ in 0..1_000_000 {
         match job.step(&mut WorkBudget::new(quantum), &AtomicBool::new(false)) {
             Ok(Step::Ready(frame)) => return Ok(Some(frame)),
@@ -105,12 +106,12 @@ fn next(
     panic!("finite DTS14 source/work driver guard");
 }
 fn collect(
-    job: &mut Dts14SyncReader,
+    job: &mut DtsPackedFrameReader,
     pool: &Budget,
     source: &[u8],
     chunk: usize,
     quantum: u64,
-) -> (Vec<Dts14SyncFrame>, Option<Error>) {
+) -> (Vec<DtsPackedFrame>, Option<Error>) {
     let mut out = Vec::new();
     for _ in 0..16 {
         match next(job, pool, source, chunk, quantum) {
@@ -165,13 +166,13 @@ fn all30_source_cases_preserve_bytes_offsets_boundaries_across_chunk_work_and_eo
                     assert_eq!(frames.len(), physical.len(), "{}", row[0]);
                     for (i, frame) in frames.iter().enumerate() {
                         assert_eq!(
-                            frame.physical_bytes().as_ref(),
+                            frame.source_bytes().as_ref(),
                             unhex(physical[i]),
                             "{}",
                             row[0]
                         );
                         assert_eq!(
-                            frame.canonical_bytes().as_ref(),
+                            frame.storage_bytes().as_ref(),
                             unhex(canonical[i]),
                             "{}",
                             row[0]
@@ -180,30 +181,33 @@ fn all30_source_cases_preserve_bytes_offsets_boundaries_across_chunk_work_and_eo
                         assert_eq!(facts.identity.source, SOURCE);
                         assert_eq!(facts.identity.generation, generation);
                         assert_eq!(facts.identity.offset, offsets[i].parse::<u64>().unwrap());
-                        assert_eq!(facts.word_order, order);
-                        assert_eq!(facts.physical_bytes, frame.physical_bytes().len());
-                        assert_eq!(facts.payload_bytes, frame.canonical_bytes().len());
-                        assert_eq!(facts.payload_bytes, usize::from(facts.header.fsize) + 1);
-                        assert_eq!(facts.header.cpf, u8::from(row[0].contains("cpf1")));
-                        assert_eq!(facts.header.hcrc, row[0].contains("cpf1").then_some(0xbeef));
-                        assert_eq!(facts.header.core_rate_hz, 44100);
-                        assert_eq!(facts.header.coding_window_samples, 1024);
+                        assert_eq!(facts.packing, DtsPacking::Words14(order));
+                        let header = probe_core_header(frame.storage_bytes().as_ref()).unwrap();
+                        assert_eq!(frame.storage_bytes().len(), usize::from(header.fsize) + 1);
+                        assert_eq!(header.cpf, u8::from(row[0].contains("cpf1")));
+                        assert_eq!(header.hcrc, row[0].contains("cpf1").then_some(0xbeef));
+                        assert_eq!(header.core_rate_hz, 44100);
+                        assert_eq!(header.coding_window_samples, 1024);
                         assert_eq!(
-                            facts.skipped_interior_syncs,
+                            facts.skipped_short_syncs,
                             skipped[i].parse::<usize>().unwrap()
                         );
-                        assert_eq!(frame.payload().valid_bits(), facts.payload_bytes * 8);
+                        assert_eq!(facts.source_payload_bits, frame.storage_bytes().len() * 8);
+                        assert_eq!(frame.payload().valid_bits(), facts.source_payload_bits);
                         assert_eq!(frame.payload().alignment_zero_bits(), 0);
                         match facts.boundary {
-                            Dts14BoundaryEvidence::FollowingNormalSync { physical_offset } => {
+                            DtsFrameBoundary::FollowingNormalSync { offset } => {
                                 assert_eq!(boundaries[i], "sync");
                                 assert_eq!(
-                                    physical_offset,
-                                    facts.identity.offset + facts.physical_bytes as u64
+                                    offset,
+                                    facts.identity.offset + frame.source_bytes().len() as u64
                                 );
                             }
-                            Dts14BoundaryEvidence::ExplicitSourceEnd => {
+                            DtsFrameBoundary::ExplicitSourceEnd => {
                                 assert_eq!(boundaries[i], "eof");
+                            }
+                            DtsFrameBoundary::FollowingTerminationSync { .. } => {
+                                panic!("a termination sync ends no exact frame");
                             }
                         }
                     }
@@ -253,11 +257,8 @@ fn entity_eof_is_explicit_and_fsize_does_not_publish_or_crop_a_starved_source() 
                 let request = job.request();
                 job.finish(SOURCE, request.token).unwrap();
                 let frame = next(&mut job, &pool, &raw, 1, 1).unwrap().unwrap();
-                assert_eq!(frame.physical_bytes().as_ref(), raw);
-                assert_eq!(
-                    frame.facts().boundary,
-                    Dts14BoundaryEvidence::ExplicitSourceEnd
-                );
+                assert_eq!(frame.source_bytes().as_ref(), raw);
+                assert_eq!(frame.facts().boundary, DtsFrameBoundary::ExplicitSourceEnd);
                 return;
             }
             other => panic!("source must wait for actual entity completion: {other:?}"),
@@ -274,13 +275,11 @@ fn first_boundary_uses_measured_source_span_and_only_six_bytes_of_sync_lookahead
     let mut job = reader(&pool, None, DtsWordOrder::LittleEndian, settings());
     let frame = next(&mut job, &pool, &raw, 1, 1).unwrap().unwrap();
     assert_eq!(job.position(), 118);
-    assert_eq!(frame.physical_bytes().as_ref(), &raw[..112]);
-    assert_eq!(frame.canonical_bytes().len(), 98);
+    assert_eq!(frame.source_bytes().as_ref(), &raw[..112]);
+    assert_eq!(frame.storage_bytes().len(), 98);
     assert_eq!(
         frame.facts().boundary,
-        Dts14BoundaryEvidence::FollowingNormalSync {
-            physical_offset: 112
-        }
+        DtsFrameBoundary::FollowingNormalSync { offset: 112 }
     );
 }
 
@@ -291,10 +290,10 @@ fn interior_extended_sync_is_preserved_when_its_measured_span_has_wrong_geometry
     let pool = Budget::new(65536).unwrap();
     let mut job = reader(&pool, None, DtsWordOrder::LittleEndian, settings());
     let frame = next(&mut job, &pool, &raw, 2, 1).unwrap().unwrap();
-    assert_eq!(frame.facts().skipped_interior_syncs, 1);
-    assert_eq!(frame.physical_bytes().as_ref(), &raw[..112]);
+    assert_eq!(frame.facts().skipped_short_syncs, 1);
+    assert_eq!(frame.source_bytes().as_ref(), &raw[..112]);
     assert_eq!(
-        &frame.canonical_bytes().as_ref()[21..27],
+        &frame.storage_bytes().as_ref()[21..27],
         unhex("7ffe8001fc00")
     );
 }
@@ -309,13 +308,13 @@ fn artificial_prefix_end_is_retained_and_raw_source_end_is_not_a_native_future_o
     assert!(error.is_none());
     assert_eq!(frames.len(), 4);
     assert_eq!(frames[3].facts().identity.offset, 12288);
-    assert_eq!(frames[3].physical_bytes().len(), 4096);
+    assert_eq!(frames[3].source_bytes().len(), 4096);
     assert_eq!(
         frames[3].facts().boundary,
-        Dts14BoundaryEvidence::ExplicitSourceEnd
+        DtsFrameBoundary::ExplicitSourceEnd
     );
     assert_eq!(
-        frames[3].facts().identity.offset + frames[3].physical_bytes().len() as u64,
+        frames[3].facts().identity.offset + frames[3].source_bytes().len() as u64,
         16384
     );
 }
@@ -334,10 +333,7 @@ fn healthy_reset_invalidates_old_input_tokens_without_relabeling_retained_output
         Err(Error::StaleGeneration { .. })
     ));
     let again = next(&mut job, &pool, &raw, 3, 1).unwrap().unwrap();
-    assert_eq!(
-        first.physical_bytes().as_ref(),
-        again.physical_bytes().as_ref()
-    );
+    assert_eq!(first.source_bytes().as_ref(), again.source_bytes().as_ref());
     assert_ne!(
         first.facts().identity.generation,
         again.facts().identity.generation
@@ -348,7 +344,7 @@ fn healthy_reset_invalidates_old_input_tokens_without_relabeling_retained_output
     job.reset(112).unwrap();
     let later = next(&mut job, &pool, &raw, 1, 1).unwrap().unwrap();
     assert_eq!(later.facts().identity.offset, 112);
-    assert_eq!(later.physical_bytes().as_ref(), &raw[112..224]);
+    assert_eq!(later.source_bytes().as_ref(), &raw[112..224]);
 }
 
 #[test]
@@ -368,7 +364,7 @@ fn zero_work_consumes_and_allocates_nothing_but_quantum_one_finishes() {
         next(&mut job, &pool, &raw, 1, 1)
             .unwrap()
             .unwrap()
-            .physical_bytes()
+            .source_bytes()
             .as_ref(),
         raw
     );
@@ -403,7 +399,7 @@ fn raw_reserve_pressure_retries_without_losing_the_fixed_header_or_source_positi
         next(&mut job, &pool, &raw, 1, 1)
             .unwrap()
             .unwrap()
-            .physical_bytes()
+            .source_bytes()
             .as_ref(),
         raw
     );
@@ -416,7 +412,7 @@ fn raw_freeze_and_canonical_reserve_pressure_preserve_owned_bytes_for_retry() {
         let pool = Budget::new(65536).unwrap();
         let baseline = pool.used();
         let mut limits = settings();
-        limits.maximum_physical_frame_bytes = 256;
+        limits.maximum_source_frame_bytes = 256;
         let mut job = reader(&pool, None, DtsWordOrder::LittleEndian, limits);
         let target = baseline
             + 256
@@ -463,7 +459,7 @@ fn raw_freeze_and_canonical_reserve_pressure_preserve_owned_bytes_for_retry() {
             next(&mut job, &pool, &raw, 1, 1)
                 .unwrap()
                 .unwrap()
-                .physical_bytes()
+                .source_bytes()
                 .as_ref(),
             raw
         );
@@ -539,29 +535,29 @@ fn independent_source_limits_and_pool_impossibility_are_explicit_without_growth(
         let pool = Budget::new(65536).unwrap();
         let mut limits = settings();
         match selector {
-            0 => limits.maximum_physical_frame_bytes = 100,
-            1 => limits.maximum_canonical_frame_bytes = 97,
+            0 => limits.maximum_source_frame_bytes = 100,
+            1 => limits.maximum_storage_bytes = 97,
             2 => limits.maximum_frames = 1,
             _ => limits.maximum_input_window = 1,
         }
         let mut job = reader(&pool, None, DtsWordOrder::LittleEndian, limits);
         let (_, error) = collect(&mut job, &pool, &raw, 4096, 1);
         match selector {
-            2 => assert_eq!(error, Some(Error::Policy("DTS sync frame count"))),
+            2 => assert_eq!(error, Some(Error::Policy("DTS packed frame count"))),
             3 => assert_eq!(error, None),
             _ => assert!(matches!(error, Some(Error::Limit { .. }))),
         }
     }
     let pool = Budget::new(256).unwrap();
     assert!(matches!(
-        Dts14SyncReader::new(
+        DtsPackedFrameReader::new(
             &pool,
             SOURCE,
             SourceCapabilities {
                 length: None,
                 random_access: false
             },
-            DtsWordOrder::LittleEndian,
+            DtsFraming::ConstantWords14(DtsWordOrder::LittleEndian),
             settings()
         ),
         Err(Error::Limit { .. })
@@ -570,29 +566,29 @@ fn independent_source_limits_and_pool_impossibility_are_explicit_without_growth(
     let mut limits = settings();
     limits.maximum_frames = 0;
     assert!(matches!(
-        Dts14SyncReader::new(
+        DtsPackedFrameReader::new(
             &pool,
             SOURCE,
             SourceCapabilities {
                 length: None,
                 random_access: false
             },
-            DtsWordOrder::LittleEndian,
+            DtsFraming::ConstantWords14(DtsWordOrder::LittleEndian),
             limits
         ),
         Err(Error::Invalid(_))
     ));
     let mut limits = settings();
-    limits.maximum_physical_frame_bytes = usize::MAX;
+    limits.maximum_source_frame_bytes = usize::MAX;
     assert!(matches!(
-        Dts14SyncReader::new(
+        DtsPackedFrameReader::new(
             &pool,
             SOURCE,
             SourceCapabilities {
                 length: None,
                 random_access: false
             },
-            DtsWordOrder::LittleEndian,
+            DtsFraming::ConstantWords14(DtsWordOrder::LittleEndian),
             limits
         ),
         Err(Error::Overflow)
@@ -624,7 +620,7 @@ fn rejected_foreign_pool_and_source_responses_leave_the_expected_request_usable(
         next(&mut job, &pool, &raw, 1, 1)
             .unwrap()
             .unwrap()
-            .physical_bytes()
+            .source_bytes()
             .as_ref(),
         raw
     );
@@ -642,10 +638,10 @@ fn caller_clones_keep_both_full_owners_charged_after_reader_drop_and_cross_threa
     assert!(
         charged
             >= baseline
-                + frame.physical_bytes().retained_storage_bytes()
-                + frame.canonical_bytes().retained_storage_bytes()
+                + frame.source_bytes().retained_storage_bytes()
+                + frame.storage_bytes().retained_storage_bytes()
     );
-    for i in 0..frame.physical_bytes().len() / 2 {
+    for i in 0..frame.source_bytes().len() / 2 {
         assert_eq!(
             frame.payload().unused_word_high_bits(i),
             Ok(Some((i % 4) as u8))
@@ -655,7 +651,7 @@ fn caller_clones_keep_both_full_owners_charged_after_reader_drop_and_cross_threa
     drop(job);
     assert_eq!(pool.used(), charged);
     std::thread::spawn(move || {
-        assert_eq!(copy.physical_bytes().as_ref(), raw);
+        assert_eq!(copy.source_bytes().as_ref(), raw);
         drop(copy);
     })
     .join()
@@ -672,11 +668,11 @@ fn a_complete_frame_before_half_a_word_is_returned_and_only_the_byte_refused() {
     let mut job = reader(&pool, None, DtsWordOrder::BigEndian, settings());
     let (frames, error) = collect(&mut job, &pool, source, 7, 3);
     assert_eq!(frames.len(), 1);
-    assert_eq!(frames[0].physical_bytes().as_ref(), &good[..112]);
-    assert_eq!(frames[0].canonical_bytes().len(), 98);
+    assert_eq!(frames[0].source_bytes().as_ref(), &good[..112]);
+    assert_eq!(frames[0].storage_bytes().len(), 98);
     assert_eq!(
         frames[0].facts().boundary,
-        Dts14BoundaryEvidence::ExplicitSourceEnd
+        DtsFrameBoundary::ExplicitSourceEnd
     );
     assert_eq!(error, Some(Error::Truncated));
     // Cut inside the frame, the odd byte still refuses the whole span.

@@ -1,12 +1,11 @@
 //! Packets of a raw 14-bit DTS stream as FFmpeg's `dca` parser cuts them, at the byte
 //! pattern of the sync words. A packet starts only at the 16-bit words
 //! `1FFF E800 07Fx`, the two unused high bits of each word included; that is narrower
-//! than the sync of [`Dts14SyncReader`](crate::dts::Dts14SyncReader), which accepts any
-//! value in those bits. The 14-bit unpacking follows ETSI TS 102 114 §5.3.
+//! than the sync of [`DtsPackedFrameReader`](crate::dts::DtsPackedFrameReader), which
+//! accepts any value in those bits. The 14-bit unpacking follows ETSI TS 102 114 §5.3.
 //!
 //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 use crate::dts::reader::ReaderState;
-use crate::dts::sync14::header_payload;
 use crate::dts::{
     DtsCoreHeader, DtsPackedLimits, DtsPackedPayload, DtsPackedPayloadJob, DtsPacking,
     DtsSourceIdentity, DtsWordOrder, probe_core_header,
@@ -191,7 +190,7 @@ enum GrowStep {
 /// Bytes read so far become a packet only when [`finish`](Self::finish) declares the
 /// end of the source, never after [`fail`](Self::fail). Every packet owns its bytes,
 /// whatever becomes of the reader or of the input windows. Complete frames of the
-/// same stream come from [`Dts14SyncReader`](crate::dts::Dts14SyncReader); the two
+/// same stream come from [`DtsPackedFrameReader`](crate::dts::DtsPackedFrameReader); the two
 /// readers are independent. With the `reference-trace` feature,
 /// `reference_trace::dts` pairs these packets with the clock and byte positions of
 /// FFmpeg's `dca` parser.
@@ -637,8 +636,7 @@ fn probe_extent(packet: &[u8], order: DtsWordOrder) -> Result<Extent> {
     if !conventional_sync(packet, order) {
         return Ok(Extent::Unknown);
     }
-    let prefix: [u8; 18] = packet[..18].try_into().map_err(|_| Error::Truncated)?;
-    let bits = header_payload(&prefix, order);
+    let (bits, _) = DtsPacking::Words14(order).header_bits(&packet[..18])?;
     Ok(match probe_core_header(&bits) {
         Ok(header) if header.frame_bytes % 7 == 0 => Extent::Known(
             (header.frame_bytes / 7)

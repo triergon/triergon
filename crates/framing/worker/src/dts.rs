@@ -9,9 +9,9 @@ use triergon_core::{
 use triergon_framing::BuildStep;
 use triergon_framing::compat::dts::{Dts14CarrierLimits, Dts14CarrierReader, Dts14CarrierSyntax};
 use triergon_framing::dts::{
-    self, Dts14SyncLimits, Dts14SyncReader, DtsCoreField, DtsCoreFrameLimits, DtsCoreFrameReader,
-    DtsFrameExtentLimits, DtsHeaderInspector, DtsInspection, DtsInspectionSourceStatus,
-    DtsNormalLimits, DtsNormalSourceReader, DtsPackedBitLocation, DtsPackedHeader, DtsPackedLimits,
+    self, DtsCoreField, DtsCoreFrameLimits, DtsCoreFrameReader, DtsFrameExtentLimits, DtsFraming,
+    DtsHeaderInspector, DtsInspection, DtsInspectionSourceStatus, DtsPackedBitLocation,
+    DtsPackedFrameLimits, DtsPackedFrameReader, DtsPackedHeader, DtsPackedLimits,
     DtsPackedPayloadJob, DtsPacking, DtsSourceIdentity, DtsWordOrder, FieldObservation,
 };
 use triergon_framing::reference_trace::dts::{
@@ -137,10 +137,10 @@ fn pool(input: usize, window: usize) -> Result<Budget> {
     Budget::new(input.saturating_mul(5).saturating_add(window).max(1 << 20)).map_err(error)
 }
 
-fn sync_limits(window: usize) -> Dts14SyncLimits {
-    Dts14SyncLimits {
-        maximum_physical_frame_bytes: 2 * FRAME_BYTES,
-        maximum_canonical_frame_bytes: FRAME_BYTES,
+fn frame_limits(window: usize) -> DtsPackedFrameLimits {
+    DtsPackedFrameLimits {
+        maximum_source_frame_bytes: 2 * FRAME_BYTES,
+        maximum_storage_bytes: FRAME_BYTES,
         maximum_frames: PACKET_BYTES,
         maximum_input_window: window,
     }
@@ -310,14 +310,20 @@ fn packed(
     let pool = pool(input.len(), window)?;
     match reader {
         Reader::Sync14(order) => {
-            let mut reader =
-                Dts14SyncReader::per_frame(&pool, SOURCE, CAPABILITIES, order, sync_limits(window))
-                    .map_err(error)?;
+            let mut reader = DtsPackedFrameReader::new(
+                &pool,
+                SOURCE,
+                CAPABILITIES,
+                DtsFraming::ExactWords14(order),
+                frame_limits(window),
+            )
+            .map_err(error)?;
             drive!(reader, pool, input, window, output, frame => {
                 let facts = frame.facts();
-                packed_packet(&mut output, facts.identity.offset, frame.physical_bytes().as_ref(), facts.header.core_rate_hz, facts.header.coding_window_samples)?;
+                let header = dts::probe_core_header(frame.storage_bytes().as_ref()).map_err(error)?;
+                packed_packet(&mut output, facts.identity.offset, frame.source_bytes().as_ref(), header.core_rate_hz, header.coding_window_samples)?;
                 if let Some(trace) = output.trace.as_mut() {
-                    writeln!(trace, "canonical {} {}", facts.identity.offset, hex(frame.canonical_bytes().as_ref())).map_err(error)?;
+                    writeln!(trace, "canonical {} {}", facts.identity.offset, hex(frame.storage_bytes().as_ref())).map_err(error)?;
                 }
                 // Keep the comparison fold confined to public parser output.
             })
@@ -340,16 +346,14 @@ fn packed(
             })
         }
         Reader::Normal(packing) => {
-            let mut reader = DtsNormalSourceReader::new(
+            let mut reader = DtsPackedFrameReader::new(
                 &pool,
                 SOURCE,
                 CAPABILITIES,
-                packing,
-                DtsNormalLimits {
-                    maximum_source_frame_bytes: 2 * FRAME_BYTES,
+                DtsFraming::NextSync(packing),
+                DtsPackedFrameLimits {
                     maximum_storage_bytes: FRAME_BYTES + 2,
-                    maximum_frames: PACKET_BYTES,
-                    maximum_input_window: window,
+                    ..frame_limits(window)
                 },
             )
             .map_err(error)?;
@@ -418,7 +422,7 @@ fn parser(
         CAPABILITIES,
         order,
         ParserOperationLimits {
-            source: sync_limits(window),
+            source: frame_limits(window),
             parser: carrier_limits(window),
         },
     )
@@ -443,7 +447,7 @@ fn parser(
                             trace,
                             "source {} {}",
                             frame.facts().identity.offset,
-                            frame.physical_bytes().len()
+                            frame.source_bytes().len()
                         )
                         .map_err(error)?;
                     }
@@ -731,16 +735,21 @@ fn sync_canonical(
     let window = 4096;
     let pool = pool(input.len(), window)?;
     let mut output = Output { work, trace };
-    let mut reader =
-        Dts14SyncReader::per_frame(&pool, SOURCE, CAPABILITIES, order, sync_limits(window))
-            .map_err(error)?;
+    let mut reader = DtsPackedFrameReader::new(
+        &pool,
+        SOURCE,
+        CAPABILITIES,
+        DtsFraming::ExactWords14(order),
+        frame_limits(window),
+    )
+    .map_err(error)?;
     drive!(reader, pool, input, window, output, frame => {
         let facts = frame.facts();
-        let data = frame.canonical_bytes().as_ref();
+        let data = frame.storage_bytes().as_ref();
         output.row(
-            &format!("1 frame {} {} {}", facts.identity.offset, facts.physical_bytes, hex(data)),
+            &format!("1 frame {} {} {}", facts.identity.offset, frame.source_bytes().len(), hex(data)),
             1,
-            &[facts.identity.offset, facts.physical_bytes as u64, data.len() as u64],
+            &[facts.identity.offset, frame.source_bytes().len() as u64, data.len() as u64],
             data,
         )?;
     })

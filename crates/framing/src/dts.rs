@@ -8,20 +8,18 @@
 //! | Declared core and extension substream sizes | [`probe_frame_extent`], [`probe_extension_substream_extent`] |
 //! | Every header field with its source bits | [`DtsHeaderInspector`], [`inspect_header_bits`] |
 //! | Packed records as canonical bytes | [`DtsPackedPayloadJob`], [`DtsPacking`] |
-//! | Frames of a packed stream | [`Dts14SyncReader`], [`DtsNormalSourceReader`] |
+//! | Frames of a packed stream | [`DtsPackedFrameReader`], [`DtsFraming`] |
 
 use triergon_core::SourceId;
 
 mod core_frame;
 mod extent;
-mod framed;
 mod inspect;
 mod inspector;
-mod normal;
 mod packed;
+mod packed_frames;
 mod packing;
 pub(crate) mod reader;
-pub(crate) mod sync14;
 
 pub use core_frame::{
     DtsCoreFrame, DtsCoreFrameFacts, DtsCoreFrameLimits, DtsCoreFrameReader, DtsCoreHeader,
@@ -36,15 +34,12 @@ pub use inspect::{
     DtsPackedHeader, FieldObservation, inspect_header_bits,
 };
 pub use inspector::{DtsHeaderInspector, DtsInspection};
-pub use normal::{
-    DtsCarrierTail, DtsExtentRelation, DtsNormalBoundary, DtsNormalFacts, DtsNormalLimits,
-    DtsNormalSourceFrame, DtsNormalSourceReader,
-};
 pub use packed::{DtsPackedLimits, DtsPackedPayload, DtsPackedPayloadJob};
-pub use packing::{DtsPackedBitLocation, DtsPacking, DtsWordOrder};
-pub use sync14::{
-    Dts14BoundaryEvidence, Dts14SyncFacts, Dts14SyncFrame, Dts14SyncLimits, Dts14SyncReader,
+pub use packed_frames::{
+    DtsCarrierTail, DtsExtentRelation, DtsFrameBoundary, DtsFraming, DtsPackedFrame,
+    DtsPackedFrameFacts, DtsPackedFrameLimits, DtsPackedFrameReader,
 };
+pub use packing::{DtsPackedBitLocation, DtsPacking, DtsWordOrder};
 
 /// Where a complete DTS record a caller owns came from. The readers carry it
 /// through to their output unchanged; it is not checked against a transport.

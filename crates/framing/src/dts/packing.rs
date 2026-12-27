@@ -153,16 +153,46 @@ impl DtsPacking {
             msb0_bit: msb0,
         })
     }
-    pub(super) fn frame_sync(self, prefix: &[u8]) -> Result<bool> {
-        if self.payload_bits(prefix.len())? < 38 {
-            return Ok(false);
+    /// The core sync of a frame that starts at `source`: 38 payload bits, `SYNC`, `FTYPE`
+    /// and `SHORT`.
+    pub(super) fn frame_sync(self, source: [u8; 6]) -> Option<FrameSync> {
+        let width = if matches!(self, Self::Words14(_)) {
+            14
+        } else {
+            16
+        };
+        let [a, b, c, d, e, f] = source;
+        let bits = [[a, b], [c, d], [e, f]].into_iter().fold(0, |bits, pair| {
+            (bits << width) | (u64::from(self.word_order().word(pair)) & ((1 << width) - 1))
+        }) >> (3 * width - 38);
+        if bits >> 6 != u64::from(CORE_SYNC) {
+            return None;
         }
-        let mut value = 0_u64;
-        for bit in 0..38 {
-            value = (value << 1) | u64::from(self.bit(prefix, bit)?);
+        match bits & 63 {
+            63 => Some(FrameSync::Normal),
+            0..=30 => Some(FrameSync::Termination),
+            _ => None,
         }
-        Ok(value >> 6 == u64::from(CORE_SYNC) && matches!(value & 63, 0..=30 | 63))
     }
+    /// The first payload bits of `source` as canonical bytes, at most the 120 of the
+    /// longest core header, and how many there are.
+    pub(crate) fn header_bits(self, source: &[u8]) -> Result<([u8; 15], usize)> {
+        let available = self.payload_bits(source.len())?.min(120);
+        let mut header = [0_u8; 15];
+        for bit in 0..available {
+            header[bit / 8] |= self.bit(source, bit)? << (7 - bit % 8);
+        }
+        Ok((header, available))
+    }
+}
+
+/// The two frame types a core sync can start.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FrameSync {
+    /// `FTYPE` 1 with `SHORT` 31.
+    Normal,
+    /// `FTYPE` 0 with `SHORT` 0 to 30.
+    Termination,
 }
 
 /// The place in the packed source of one payload bit. `offset` is a byte offset

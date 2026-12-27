@@ -111,7 +111,7 @@ use triergon_framing::{
     avc::AvcConfigLimits,
     compat::dts::Dts14CarrierLimits,
     compat::nal::NalPacketLimits,
-    dts::{Dts14SyncLimits, DtsCoreFrameLimits, DtsPackedLimits},
+    dts::{DtsCoreFrameLimits, DtsPackedFrameLimits, DtsPackedLimits},
     hevc::HvcConfigLimits,
     nal::{DeclaredConfigLimits, ReaderLimits},
 };
@@ -172,10 +172,10 @@ pub(super) const fn dts14_carrier_limits() -> Dts14CarrierLimits {
     }
 }
 
-pub(super) const fn dts14_sync_limits() -> Dts14SyncLimits {
-    Dts14SyncLimits {
-        maximum_physical_frame_bytes: 4096,
-        maximum_canonical_frame_bytes: 3584,
+pub(super) const fn dts14_sync_limits() -> DtsPackedFrameLimits {
+    DtsPackedFrameLimits {
+        maximum_source_frame_bytes: 4096,
+        maximum_storage_bytes: 3584,
         maximum_frames: 8,
         maximum_input_window: 4096,
     }
@@ -192,9 +192,9 @@ pub(super) const fn dts_core_limits() -> DtsCoreFrameLimits {
 #[cfg(feature = "reference-trace")]
 pub(super) const fn dts_operation_limits() -> ParserOperationLimits {
     ParserOperationLimits {
-        source: Dts14SyncLimits {
-            maximum_physical_frame_bytes: 8192,
-            maximum_canonical_frame_bytes: 7168,
+        source: DtsPackedFrameLimits {
+            maximum_source_frame_bytes: 8192,
+            maximum_storage_bytes: 7168,
             maximum_frames: 32,
             maximum_input_window: 4096,
         },

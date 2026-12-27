@@ -10,10 +10,10 @@
 use crate::compat::dts::{
     Dts14CarrierLimits, Dts14CarrierPacket, Dts14CarrierReader, Dts14CarrierSyntax,
 };
-use crate::dts::sync14::header_payload;
 use crate::dts::{
-    Dts14SyncFrame, Dts14SyncLimits, Dts14SyncReader, DtsCoreHeader, DtsFrameExtentLimits,
-    DtsSourceIdentity, DtsWordOrder, probe_core_header, probe_extension_substream_extent,
+    DtsCoreHeader, DtsFrameExtentLimits, DtsFraming, DtsPackedFrame, DtsPackedFrameLimits,
+    DtsPackedFrameReader, DtsPacking, DtsSourceIdentity, DtsWordOrder, probe_core_header,
+    probe_extension_substream_extent,
 };
 use std::{
     ops::Range,
@@ -28,7 +28,7 @@ use triergon_core::{
 /// own, so a request and its answer name the reader they belong to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParserOperationLane {
-    /// The source-frame reader, a [`Dts14SyncReader::per_frame`].
+    /// The source-frame reader, a [`DtsPackedFrameReader`] of [`DtsFraming::ExactWords14`].
     Source,
     /// The parser-packet reader, a [`Dts14CarrierReader`].
     ParserProjection,
@@ -38,7 +38,7 @@ pub enum ParserOperationLane {
 #[derive(Clone, Copy, Debug)]
 pub struct ParserOperationLimits {
     /// Limits of the source-frame reader.
-    pub source: Dts14SyncLimits,
+    pub source: DtsPackedFrameLimits,
     /// Limits of the parser-packet reader.
     pub parser: Dts14CarrierLimits,
 }
@@ -131,10 +131,8 @@ impl ClockState {
         }
         // A packet whose whole unpacking is refused still has a complete header in
         // its first 18 bytes, which sets the clock.
-        let prefix: [u8; 18] = packet.source_bytes().as_ref()[..18]
-            .try_into()
-            .map_err(|_| Error::Truncated)?;
-        let bits = header_payload(&prefix, self.order);
+        let (bits, _) =
+            DtsPacking::Words14(self.order).header_bits(&packet.source_bytes().as_ref()[..18])?;
         let Ok((header, profile)) = clock_header(bits) else {
             self.unknown = true;
             return Err(Error::Unsupported(
@@ -296,7 +294,7 @@ pub enum ParserOperationTerminal {
 #[derive(Clone, Debug)]
 pub enum ParserOperationEvent {
     /// The next frame of the source-frame reader.
-    SourceFrame(Dts14SyncFrame),
+    SourceFrame(DtsPackedFrame),
     /// The next packet of the parser-packet reader, with the parser's clock.
     ParserPacket(ParserPacket),
     /// A reader stopped with an error, which is a result like any other: the other
@@ -337,7 +335,7 @@ pub enum ParserOperationStep {
     },
 }
 
-/// Runs a [`Dts14SyncReader::per_frame`] and a [`Dts14CarrierReader`] over the same
+/// Runs a [`DtsPackedFrameReader`] of [`DtsFraming::ExactWords14`] and a [`Dts14CarrierReader`] over the same
 /// raw 14-bit DTS entity, in turns, and returns the source frames of the first and
 /// the parser packets of the second as events.
 ///
@@ -351,7 +349,7 @@ pub enum ParserOperationStep {
 /// [`provide`](Self::provide), [`finish`](Self::finish) or [`fail`](Self::fail) for
 /// that lane, and give both readers the same bytes.
 pub struct ParserOperation {
-    source: Lane<Dts14SyncReader>,
+    source: Lane<DtsPackedFrameReader>,
     parser: Lane<Dts14CarrierReader>,
     context: ParserOperationContext,
     turn: ParserOperationLane,
@@ -388,12 +386,12 @@ impl<R> Lane<R> {
 }
 
 enum LaneReader<'a> {
-    Source(&'a mut Dts14SyncReader),
+    Source(&'a mut DtsPackedFrameReader),
     Parser(&'a mut Dts14CarrierReader),
 }
 
 enum LaneOutput {
-    Frame(Dts14SyncFrame),
+    Frame(DtsPackedFrame),
     Packet(Dts14CarrierPacket),
 }
 
@@ -422,7 +420,7 @@ impl std::fmt::Debug for ParserOperation {
 impl ParserOperation {
     /// An operation at offset zero of `source`, whose 16-bit words are in `order`.
     ///
-    /// Fails as [`Dts14SyncReader::per_frame`] and [`Dts14CarrierReader::new`] do for
+    /// Fails as [`DtsPackedFrameReader::new`] and [`Dts14CarrierReader::new`] do for
     /// their limits.
     pub fn new(
         pool: &Budget,
@@ -431,7 +429,8 @@ impl ParserOperation {
         order: DtsWordOrder,
         limits: ParserOperationLimits,
     ) -> Result<Self> {
-        let facts = Dts14SyncReader::per_frame(pool, source, capabilities, order, limits.source)?;
+        let framing = DtsFraming::ExactWords14(order);
+        let facts = DtsPackedFrameReader::new(pool, source, capabilities, framing, limits.source)?;
         let parser = Dts14CarrierReader::new(pool, source, capabilities, order, limits.parser)?;
         let context = ParserOperationContext {
             source,
