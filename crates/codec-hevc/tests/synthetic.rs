@@ -248,3 +248,35 @@ fn a_reference_picture_set_is_bounded_by_the_decoded_picture_buffer() {
         Err(DecodeError::Invalid("num_negative_pics"))
     );
 }
+
+/// A quantisation group cannot be smaller than the SPS's smallest coding block: with
+/// 16x16 CTBs and 8x8 coding blocks diff_cu_qp_delta_depth is at most 1 (7.4.3.3.1).
+#[test]
+fn a_pps_is_checked_against_the_sps_it_refers_to() {
+    let mut b = support::Bits::default();
+    b.ue(0); // pps_pic_parameter_set_id
+    b.ue(0); // pps_seq_parameter_set_id
+    b.put(0, 7); // dependent_slice_segments_enabled .. cabac_init_present
+    b.ue(0); // num_ref_idx_l0_default_active_minus1
+    b.ue(0); // num_ref_idx_l1_default_active_minus1
+    b.ue(0); // init_qp_minus26 (se(v) 0)
+    b.flag(false); // constrained_intra_pred_flag
+    b.flag(false); // transform_skip_enabled_flag
+    b.flag(true); // cu_qp_delta_enabled_flag
+    b.ue(2); // diff_cu_qp_delta_depth
+    b.ue(0); // pps_cb_qp_offset
+    b.ue(0); // pps_cr_qp_offset
+    b.put(0, 10); // pps_slice_chroma_qp_offsets_present .. lists_modification_present
+    b.ue(0); // log2_parallel_merge_level_minus2
+    b.put(0, 2); // slice_segment_header_extension_present, pps_extension_present
+    let mut decoder = Decoder::new();
+    let _ = decoder.send_nal(&bare_nal(33, &sps(64, 64, 8, 2)), None);
+    assert_eq!(
+        decoder.send_nal(&bare_nal(34, &b.align_one()), None),
+        Ok(())
+    );
+    assert_eq!(
+        decoder.send_nal(&bare_nal(19, &idr_slice()), None),
+        Err(DecodeError::Invalid("diff_cu_qp_delta_depth"))
+    );
+}

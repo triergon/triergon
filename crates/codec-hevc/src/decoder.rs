@@ -10,7 +10,7 @@ use crate::ctu::{RefEntry, RefLists, Scratch, SliceDecoder};
 use crate::nal::{self, NalHeader};
 use crate::output::OutInfo;
 use crate::picture::{AnyFrame, ColMotion, ColMv, Frame, FramePool, FrameRef, Pixel};
-use crate::ps::{self, Layout, Pps, Shared, Sps};
+use crate::ps::{self, Active, Layout, Pps, Shared, Sps};
 use crate::slice::{self, SliceHeader, SliceType};
 use crate::state::{PicState, SaoKind, SliceInfo};
 use crate::{DecodeError, Picture, Result};
@@ -80,9 +80,7 @@ struct DpbPic {
 struct CurPic {
     frame: AnyFrame,
     poc: i32,
-    sps: Shared<Sps>,
-    pps: Shared<Pps>,
-    layout: Arc<Layout>,
+    active: Active,
     output: bool,
     pts: Option<i64>,
     prev_sh: Option<SliceHeader>,
@@ -178,7 +176,8 @@ struct Context {
     pool: Arc<FramePool>,
     /// The pool every stream-sized buffer of this decoder is charged to.
     budget: Budget,
-    layout_cache: Option<(Shared<Sps>, Shared<Pps>, Arc<Layout>)>,
+    /// The parameter sets of the last picture started.
+    active: Option<Active>,
     /// The SPS of the pictures decoded since the last discontinuity.
     sequence_sps: Option<Shared<Sps>>,
     prev_tid0_poc: i32,
@@ -291,7 +290,7 @@ impl Context {
         Context {
             sps: (0..ps::MAX_SPS).map(|_| None).collect(),
             pps: (0..ps::MAX_PPS).map(|_| None).collect(),
-            layout_cache: None,
+            active: None,
             sequence_sps: None,
             dpb: DecodedPictures::new(budget),
             out: VecDeque::new(),
@@ -365,11 +364,12 @@ impl Context {
         // set stored since under the same id is for a later picture (7.4.2.4.2).
         let sh = match &self.cur {
             Some(cur) if !first => {
-                if cur.pps.id != pps_id {
+                let Active { sps, pps, .. } = &cur.active;
+                if pps.id != pps_id {
                     return Err(DecodeError::Invalid("PPS changed within a picture"));
                 }
                 let prev = cur.prev_sh.as_ref();
-                slice::parse_slice_header(rbsp, t, h.temporal_id, &cur.sps, &cur.pps, prev)?
+                slice::parse_slice_header(rbsp, t, h.temporal_id, sps, pps, prev)?
             }
             _ => {
                 let pps = self.pps[pps_id as usize]
@@ -406,16 +406,9 @@ impl Context {
         if !sh.dependent_slice_segment {
             cur.prev_sh = Some(sh.clone());
         }
-        let CurPic {
-            sps,
-            pps,
-            layout,
-            frame,
-            poc,
-            ..
-        } = cur;
-        let poc = *poc;
-        match frame {
+        let Active { sps, pps, layout } = &cur.active;
+        let poc = cur.poc;
+        match &mut cur.frame {
             AnyFrame::U8(f) => decode_slice_generic::<u8>(
                 sps,
                 pps,
@@ -460,14 +453,6 @@ impl Context {
     ) -> Result<()> {
         let t = h.nal_unit_type;
         let irap = hevc::is_irap(t);
-        if let Some(tool) = pps.range_ext_tool
-            && sps.profile_idc >= 4
-        {
-            return Err(DecodeError::Unsupported(tool));
-        }
-        if pps.scc_ext && sps.profile_idc >= 9 {
-            return Err(DecodeError::Unsupported("pps_scc_extension (SCC)"));
-        }
         let irap_no_rasl_output = irap && self.entry.suppresses_rasl();
         // Only an IRAP picture with NoRaslOutputFlag 1 activates another SPS (7.4.2.4.2):
         // the stored pictures a later one refers to have this sequence's geometry.
@@ -480,16 +465,17 @@ impl Context {
                 "SPS changed within a coded video sequence",
             ));
         }
-        let layout = match &self.layout_cache {
-            Some((s, p, l)) if Arc::ptr_eq(s, &sps) && Arc::ptr_eq(p, &pps) => l.clone(),
+        let active = match &self.active {
+            Some(a) if Arc::ptr_eq(&a.sps, &sps) && Arc::ptr_eq(&a.pps, &pps) => a.clone(),
             _ => {
                 // Release the previous layout before the new one is charged.
-                self.layout_cache = None;
-                let l = Arc::new(Layout::new(&sps, &pps, &self.budget)?);
-                self.layout_cache = Some((sps.clone(), pps.clone(), l.clone()));
-                l
+                self.active = None;
+                self.active
+                    .insert(Active::new(sps, pps, &self.budget)?)
+                    .clone()
             }
         };
+        let sps = &active.sps;
         let poc = self.picture_order_count(&sps, sh, irap)?;
         let max_lsb = 1i32 << sps.log2_max_poc_lsb;
         let rps = if hevc::is_idr(t) {
@@ -533,13 +519,11 @@ impl Context {
             self.prev_tid0_poc = poc;
         }
         self.entry.picture_started();
-        self.sequence_sps = Some(sps.clone());
+        self.sequence_sps = Some(active.sps.clone());
         self.cur = Some(CurPic {
             frame,
             poc,
-            sps,
-            pps,
-            layout,
+            active,
             output: sh.pic_output_flag,
             pts: self.pending_pts.take(),
             prev_sh: None,
@@ -724,17 +708,16 @@ impl Context {
         let Some(mut cur) = self.cur.take() else {
             return Ok(());
         };
-        let sps = cur.sps.clone();
-        let pps = cur.pps.clone();
+        let Active { sps, pps, layout } = &cur.active;
         // In-loop filters (8.7) for the CTB rows not yet filtered during decoding.
         match &mut cur.frame {
             AnyFrame::U8(f) => {
                 let Scratch { band, saved, .. } = &mut self.scratch8;
-                filter_ready(f, &mut self.st, &sps, &pps, &cur.layout, band, saved, true);
+                filter_ready(f, &mut self.st, sps, pps, layout, band, saved, true);
             }
             AnyFrame::U16(f) => {
                 let Scratch { band, saved, .. } = &mut self.scratch16;
-                filter_ready(f, &mut self.st, &sps, &pps, &cur.layout, band, saved, true);
+                filter_ready(f, &mut self.st, sps, pps, layout, band, saved, true);
             }
         }
         // Collocated motion storage (16x16 granularity): the motion of each block's

@@ -956,6 +956,42 @@ pub(crate) fn parse_pps(rbsp: &[u8]) -> Result<Pps> {
     })
 }
 
+/// A PPS, the SPS it refers to and the picture layout they give: the parameter sets of a
+/// coded picture, checked against each other.
+#[derive(Clone, Debug)]
+pub(crate) struct Active {
+    pub(crate) sps: Shared<Sps>,
+    pub(crate) pps: Shared<Pps>,
+    pub(crate) layout: std::sync::Arc<Layout>,
+}
+
+impl Active {
+    /// Refuses a PPS whose fields are outside the ranges its SPS gives them (7.4.3.3.1)
+    /// or that uses a tool outside the SPS's profile.
+    pub(crate) fn new(sps: Shared<Sps>, pps: Shared<Pps>, budget: &Budget) -> Result<Self> {
+        if let Some(tool) = pps.range_ext_tool
+            && sps.profile_idc >= 4
+        {
+            return Err(DecodeError::Unsupported(tool));
+        }
+        if pps.scc_ext && sps.profile_idc >= 9 {
+            return Err(DecodeError::Unsupported("pps_scc_extension (SCC)"));
+        }
+        let qp_bd_offset = 6 * (sps.bit_depth_luma as i32 - 8);
+        if pps.init_qp < -qp_bd_offset {
+            return Err(DecodeError::Invalid("init_qp_minus26"));
+        }
+        if pps.diff_cu_qp_delta_depth > sps.log2_ctb - sps.log2_min_cb {
+            return Err(DecodeError::Invalid("diff_cu_qp_delta_depth"));
+        }
+        if pps.log2_parallel_merge_level > sps.log2_ctb {
+            return Err(DecodeError::Invalid("log2_parallel_merge_level_minus2"));
+        }
+        let layout = std::sync::Arc::new(Layout::new(&sps, &pps, budget)?);
+        Ok(Active { sps, pps, layout })
+    }
+}
+
 /// Picture-level layout derived from an (SPS, PPS) pair: tile scan conversion (6.5.1) and
 /// z-scan order (6.5.2).
 #[derive(Debug)]
