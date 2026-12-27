@@ -366,7 +366,14 @@ fn mp4_dvd_reaches_the_dvd_receiver() {
     )
     .unwrap();
     let track = loop {
-        if let Some(track) = setup.poll(&mut WorkBudget::new(8)).unwrap() {
+        // A cancelled step reads nothing and can be repeated.
+        assert_eq!(
+            setup
+                .step(&mut WorkBudget::new(8), &AtomicBool::new(true))
+                .err(),
+            Some(Error::Cancelled)
+        );
+        if let Some(track) = setup.step(&mut WorkBudget::new(8), &off()).unwrap() {
             break track;
         }
     };

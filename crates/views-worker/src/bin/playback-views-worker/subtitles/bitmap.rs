@@ -501,7 +501,7 @@ fn mp4_dvd(
             ConfigurationLimits::default(),
         )?;
         let track = loop {
-            if let Some(track) = setup.poll(&mut WorkBudget::new(GRANT))? {
+            if let Some(track) = setup.step(&mut WorkBudget::new(GRANT), &CANCEL)? {
                 break track;
             }
         };
