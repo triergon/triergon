@@ -68,7 +68,11 @@ pub fn read_packets(
                 at += skipped;
                 continue;
             }
-            Examined::Need(_) => break,
+            // No page starts here: it would run past the end of the file.
+            Examined::Need(_) => {
+                at += 1;
+                continue;
+            }
         };
         let page = file.slice(at..at + header.page_len())?;
         let found = streams

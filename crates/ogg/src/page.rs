@@ -306,10 +306,7 @@ impl PageReader {
                 match examine(&self.buffer) {
                     Examined::Garbage(count) => {
                         self.skip(count)?;
-                        let rest = self.buffer.len() - count;
-                        self.buffer.copy_within(count.., 0);
-                        self.buffer.truncate(rest);
-                        self.buffer_offset += count as u64;
+                        self.drop_front(count);
                         continue;
                     }
                     Examined::Page(header) => {
@@ -320,10 +317,7 @@ impl PageReader {
                             // start behind this one.
                             let bytes =
                                 Bytes::copy_from_slice(input.budget(), &self.buffer[..length])?;
-                            let rest = self.buffer.len() - length;
-                            self.buffer.copy_within(length.., 0);
-                            self.buffer.truncate(rest);
-                            self.buffer_offset += length as u64;
+                            self.drop_front(length);
                             bytes
                         } else {
                             let buffer =
@@ -393,12 +387,27 @@ impl PageReader {
                 Step::Yield => return Ok(Step::Yield),
                 Step::Backpressure(never) => match never {},
                 Step::End(location) => {
-                    self.skipped += self.buffer.len() as u64;
-                    self.buffer.clear();
-                    return Ok(Step::End(location));
+                    // What starts here runs past the end, so it is no page; one may still
+                    // follow its capture pattern.
+                    let rest = self.buffer.get(1..).unwrap_or(&[]);
+                    let next = rest.windows(4).position(|window| window == CAPTURE);
+                    let count = next.map_or(self.buffer.len(), |at| at + 1);
+                    self.skipped += count as u64;
+                    self.drop_front(count);
+                    if self.buffer.is_empty() {
+                        return Ok(Step::End(location));
+                    }
                 }
             }
         }
+    }
+
+    /// Drop the first `count` gathered bytes.
+    fn drop_front(&mut self, count: usize) {
+        let rest = self.buffer.len() - count;
+        self.buffer.copy_within(count.., 0);
+        self.buffer.truncate(rest);
+        self.buffer_offset += count as u64;
     }
 
     fn page(&mut self, header: PageHeader, bytes: Bytes, offset: u64) -> Page {

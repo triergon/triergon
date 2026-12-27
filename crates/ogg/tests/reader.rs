@@ -1117,6 +1117,50 @@ fn chained_seeks_land_in_the_link_holding_the_target() {
 }
 
 #[test]
+fn pages_after_a_header_that_runs_past_the_end_are_read() {
+    let mut file = Vec::new();
+    let mut muxer = Muxer::new(1);
+    muxer.packet(&opus_head(312), 0, &mut file);
+    muxer.flush(false, &mut file);
+    muxer.packet(b"OpusTags\0\0\0\0\0\0\0\0", 0, &mut file);
+    muxer.flush(false, &mut file);
+    let mut junk = 0;
+    for n in 0..20 {
+        if n == 12 {
+            // A page header that states the largest body.
+            junk = file.len() as u64;
+            file.extend_from_slice(b"OggS");
+            file.resize(file.len() + 22, 0);
+            file.resize(file.len() + 256, 255);
+        }
+        muxer.packet(&opus_packet(n, 20), 960 * (n as i64 + 1), &mut file);
+        muxer.flush(n == 19, &mut file);
+    }
+    for window in [1, 100, 1 << 16] {
+        for random_access in [true, false] {
+            let (reader, events, error) =
+                read_with(&file, window, 1 << 20, random_access, Limits::default());
+            let case = format!("{window} {random_access}");
+            assert_eq!(error, None, "{case}");
+            assert_eq!(packets(&events).len(), 20, "{case}");
+            let end = random_access.then_some(20 * 960 - 312);
+            assert_eq!(reader.tracks()[0].end(), end, "{case}");
+            let skipped: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Other(ReaderEvent::Resync { offset, bytes }) => Some((*offset, *bytes)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(skipped, [(junk, 282)], "{case}");
+        }
+    }
+    let pool = Budget::new(1 << 20).unwrap();
+    let all = triergon_ogg::read_packets(&pool, &file, 1 << 16).unwrap();
+    assert_eq!(all.len(), 22);
+}
+
+#[test]
 fn a_seek_stays_in_its_link_when_the_next_reuses_the_serial() {
     // Links of different lengths, each longer than several probes.
     let link = |packets: usize, out: &mut Vec<u8>| {
