@@ -617,3 +617,353 @@ pub(super) fn compute_blue_edges(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::hints::{
+        BluePosition, Dimension, Direction, Edge, EdgeFlags, GlyphHints, HintScale, HintScales,
+        PixelPosition, Segment,
+    };
+    use super::super::{Axis, Blue, BlueFlags, Metrics};
+    use super::{compute_blue_edges, compute_edges, compute_segments, link_segments};
+    use crate::outline::{Outline, Point, PointKind};
+    use triergon_core::{Budget, WorkBudget};
+
+    const UNITS_PER_EM: u16 = 2048;
+    const ON: PointKind = PointKind::On;
+    const OFF: PointKind = PointKind::Quadratic;
+    /// One 26.6 unit per font unit.
+    const ONE: i64 = 0x1_0000;
+
+    fn work() -> WorkBudget {
+        WorkBudget::new(1 << 20)
+    }
+
+    /// The hints of `contours` with the segments of vertical stems found.
+    fn segmented(contours: &[&[(i32, i32, PointKind)]]) -> GlyphHints {
+        let budget = Budget::new(1 << 22).unwrap();
+        let mut outline = Outline::new(&budget);
+        outline.begin(usize::MAX);
+        for contour in contours {
+            for &(x, y, kind) in *contour {
+                outline.push_point(Point::new(x, y), kind).unwrap();
+            }
+            outline.end_contour().unwrap();
+        }
+        let mut hints = GlyphHints::new(&budget);
+        let scales = HintScales::new(ONE, ONE);
+        hints
+            .reload(&outline, scales, UNITS_PER_EM, &mut work())
+            .unwrap();
+        compute_segments(&mut hints, Dimension::Horizontal, UNITS_PER_EM, &mut work()).unwrap();
+        hints
+    }
+
+    fn segments(hints: &GlyphHints) -> &[Segment] {
+        hints.axis[Dimension::Horizontal.index()]
+            .segments
+            .as_slice()
+    }
+
+    /// Each segment's direction, first and last point, position and height.
+    fn runs(hints: &GlyphHints) -> Vec<(Direction, usize, usize, i16, i16)> {
+        segments(hints)
+            .iter()
+            .map(|s| (s.dir, s.first, s.last, s.pos, s.height))
+            .collect()
+    }
+
+    #[test]
+    fn a_box_has_a_segment_per_side_and_a_lone_point_one_without_direction() {
+        let hints = segmented(&[
+            &[(0, 0, ON), (300, 0, ON), (300, 900, ON), (0, 900, ON)],
+            &[(150, 400, ON)],
+            &[(160, 400, OFF)],
+        ]);
+        assert_eq!(
+            runs(&hints),
+            [
+                (Direction::Up, 1, 2, 300, 900),
+                (Direction::Down, 3, 0, 0, 900),
+                (Direction::None, 4, 4, 150, 0),
+                (Direction::None, 5, 5, 160, 0),
+            ]
+        );
+        let round: Vec<_> = segments(&hints)
+            .iter()
+            .map(|s| s.flags.contains(EdgeFlags::ROUND))
+            .collect();
+        assert_eq!(round, [false, false, false, true]);
+    }
+
+    #[test]
+    fn a_segment_ending_in_a_control_point_is_round_unless_it_is_long() {
+        // The right side runs from (300, 200) up to a control point; its
+        // on-curve points are `flat` units apart, against a threshold of
+        // 2048 / 14 = 146.
+        let round = |flat: i32| {
+            let hints = segmented(&[&[
+                (0, 0, ON),
+                (300, 200, ON),
+                (300, 200 + flat, ON),
+                (300, 600, OFF),
+                (0, 600, ON),
+            ]]);
+            let right = segments(&hints).iter().find(|s| s.pos == 300);
+            right.unwrap().flags.contains(EdgeFlags::ROUND)
+        };
+        assert!(round(145));
+        assert!(!round(146));
+    }
+
+    #[test]
+    fn a_spike_merges_with_the_segment_it_turns_back_from() {
+        // Up the right side and back down part of it: the longer run up
+        // stays, ending where the way back does. Its height grows by half
+        // of what the outline goes on along it, here nothing.
+        let hints = segmented(&[&[
+            (0, 0, ON),
+            (300, 0, ON),
+            (300, 900, ON),
+            (300, 400, ON),
+            (0, 400, ON),
+        ]]);
+        assert_eq!(
+            runs(&hints),
+            [
+                (Direction::Up, 1, 3, 300, 900),
+                (Direction::Down, 4, 0, 0, 400)
+            ]
+        );
+        // The way back is the longer: it takes the place of the way up.
+        let hints = segmented(&[&[
+            (0, 0, ON),
+            (300, 0, ON),
+            (300, 400, ON),
+            (300, -500, ON),
+            (0, -500, ON),
+        ]]);
+        assert_eq!(
+            runs(&hints)[0],
+            (Direction::Down, 2, 3, 300, 900),
+            "{:?}",
+            runs(&hints)
+        );
+    }
+
+    #[test]
+    fn a_glyph_of_more_than_1001_segments_has_none() {
+        // A comb: two segments a tooth, and one more for each side it is
+        // closed by.
+        let comb = |teeth: i32| {
+            let mut points = Vec::new();
+            for x in (0..teeth).map(|tooth| 50 * tooth) {
+                points.extend([(x, 0, ON), (x, 500, ON), (x + 25, 500, ON), (x + 25, 0, ON)]);
+            }
+            segments(&segmented(&[&points])).len()
+        };
+        assert_eq!(comb(500), 1000);
+        assert_eq!(comb(501), 0);
+    }
+
+    /// The link and serif `link_segments` gives each vertical segment
+    /// `(dir, pos, min_coord, max_coord)`, up being the major direction.
+    fn linked(
+        segments: &[(Direction, i16, i16, i16)],
+        widths: &[i64],
+    ) -> Vec<(Option<usize>, Option<usize>)> {
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut hints = GlyphHints::new(&budget);
+        let dim = Dimension::Horizontal;
+        hints.axis[dim.index()].major_dir = Direction::Up;
+        for &(dir, pos, min_coord, max_coord) in segments {
+            let segment = Segment {
+                dir,
+                pos,
+                min_coord,
+                max_coord,
+                ..Segment::NEW
+            };
+            hints.axis[dim.index()].segments.try_push(segment).unwrap();
+        }
+        link_segments(&mut hints, dim, UNITS_PER_EM, widths, &mut work()).unwrap();
+        self::segments(&hints)
+            .iter()
+            .map(|s| (s.link.map(|link| link.0), s.serif.map(|serif| serif.0)))
+            .collect()
+    }
+
+    #[test]
+    fn segments_link_to_the_partner_of_the_best_score_and_the_loser_is_a_serif() {
+        let (up, down) = (Direction::Up, Direction::Down);
+        // The second up segment is nearer the down one.
+        assert_eq!(
+            linked(
+                &[(up, 100, 0, 500), (up, 300, 0, 500), (down, 400, 0, 500)],
+                &[]
+            ),
+            [(None, Some(1)), (Some(2), None), (Some(1), None)]
+        );
+        // An overlap under 8/2048 em is none, nor is a partner on the wrong
+        // side.
+        assert_eq!(
+            linked(&[(up, 100, 0, 500), (down, 200, 493, 900)], &[]),
+            [(None, None); 2]
+        );
+        assert_eq!(
+            linked(&[(up, 200, 0, 500), (down, 100, 0, 500)], &[]),
+            [(None, None); 2]
+        );
+        // A partner 40 units away over 100 against one 100 away over 800.
+        // The scores are the distance plus 6000 by the overlap: 100 and 107.
+        // With a standard width of 100 neither distance costs anything: 60
+        // and 7.
+        let near_or_long = [(up, 0, 0, 800), (down, 40, 0, 100), (down, 100, 0, 800)];
+        assert_eq!(linked(&near_or_long, &[])[0], (Some(1), None));
+        assert_eq!(linked(&near_or_long, &[100])[0], (Some(2), None));
+    }
+
+    /// The edges of `contours` for a standard width whose edges are 10 units
+    /// or more apart.
+    fn edged(contours: &[&[(i32, i32, PointKind)]]) -> GlyphHints {
+        let mut hints = segmented(contours);
+        let mut axis = Axis::EMPTY;
+        axis.stems.edge_distance_threshold = 10;
+        let dim = Dimension::Horizontal;
+        link_segments(&mut hints, dim, UNITS_PER_EM, &[], &mut work()).unwrap();
+        compute_edges(&mut hints, dim, &axis, false, &mut work()).unwrap();
+        hints
+    }
+
+    #[test]
+    fn near_segments_share_an_edge_and_lone_points_join_one() {
+        // The right side steps 9 units out half way up. A lone point 9
+        // units from the left side joins its edge, one 10 units away does
+        // not.
+        let hints = edged(&[
+            &[
+                (0, 0, ON),
+                (300, 0, ON),
+                (300, 400, ON),
+                (309, 480, ON),
+                (309, 900, ON),
+                (0, 900, ON),
+            ],
+            &[(9, 400, ON)],
+            &[(10, 400, ON)],
+        ]);
+        let edges = hints.axis[Dimension::Horizontal.index()].edges.as_slice();
+        let found: Vec<_> = edges
+            .iter()
+            .map(|e| (e.fpos, e.dir, e.link.map(|link| link.0)))
+            .collect();
+        assert_eq!(
+            found,
+            [(0, Direction::Down, Some(1)), (300, Direction::Up, Some(0))]
+        );
+        let of_segments: Vec<_> = segments(&hints)
+            .iter()
+            .map(|s| (s.pos, s.edge.map(|e| e.0)))
+            .collect();
+        assert_eq!(
+            of_segments,
+            [
+                (300, Some(1)),
+                (309, Some(1)),
+                (0, Some(0)),
+                (9, Some(0)),
+                (10, None)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_segment_under_a_pixel_long_makes_no_edge() {
+        let sides = |height: i32| {
+            let hints = edged(&[&[(0, 0, ON), (300, 0, ON), (300, height, ON), (0, height, ON)]]);
+            hints.axis[Dimension::Horizontal.index()].edges.len()
+        };
+        assert_eq!((sides(63), sides(64)), (0, 2));
+    }
+
+    #[test]
+    fn edges_take_the_nearest_blue_zone_edge_of_their_side() {
+        let budget = Budget::new(1 << 20).unwrap();
+        let position = |org: i64, fit: i64| BluePosition {
+            fit: PixelPosition::from_bits(fit),
+            ..BluePosition::new(org)
+        };
+        let zone = |reference, shoot, flags: BlueFlags| Blue {
+            reference,
+            shoot,
+            flags: flags.union(BlueFlags::ACTIVE),
+            ..Blue::default()
+        };
+        let mut metrics = Metrics {
+            style: 0,
+            units_per_em: UNITS_PER_EM,
+            axis: [Axis::EMPTY; 2],
+            digits_have_same_width: false,
+        };
+        let vertical = &mut metrics.axis[Dimension::Vertical.index()];
+        vertical.scale = HintScale::from_bits(ONE);
+        vertical.blues.push(zone(
+            position(1000, 1024),
+            position(1020, 1056),
+            BlueFlags::TOP,
+        ));
+        vertical
+            .blues
+            .push(zone(position(0, 0), position(-20, -32), BlueFlags::EMPTY));
+        vertical.blues.push(zone(
+            position(500, 512),
+            position(500, 512),
+            BlueFlags::NEUTRAL,
+        ));
+        vertical.blues.push(Blue {
+            flags: BlueFlags::TOP,
+            ..zone(position(700, 704), position(700, 704), BlueFlags::EMPTY)
+        });
+        let (major, minor) = (Direction::Right, Direction::Left);
+        let (flat, round) = (EdgeFlags::EMPTY, EdgeFlags::ROUND);
+        // Half a pixel, 32 units, is the nearest an edge must be.
+        for (fpos, dir, flags, expected) in [
+            (1015, minor, flat, Some(1024)),
+            (1015, minor, round, Some(1056)),
+            (985, minor, round, Some(1024)),
+            (1015, major, flat, None),
+            (1015, minor, EdgeFlags::NO_BLUE, None),
+            (969, minor, flat, Some(1024)),
+            (968, minor, flat, None),
+            (-15, major, round, Some(-32)),
+            (-15, major, flat, Some(0)),
+            (-15, minor, round, None),
+            (510, major, round, Some(512)),
+            (510, minor, round, Some(512)),
+            // The zone is not active.
+            (700, minor, flat, None),
+        ] {
+            let mut hints = GlyphHints::new(&budget);
+            let axis = &mut hints.axis[Dimension::Vertical.index()];
+            axis.major_dir = major;
+            let edge = Edge {
+                fpos,
+                dir,
+                flags,
+                ..Edge::default()
+            };
+            axis.edges.try_push(edge).unwrap();
+            compute_blue_edges(&mut hints, &metrics, &mut work()).unwrap();
+            let edge = hints.axis[Dimension::Vertical.index()].edges[super::EdgeId(0)];
+            assert_eq!(
+                edge.blue_edge.map(PixelPosition::bits),
+                expected,
+                "{fpos} {dir:?} {flags:?}"
+            );
+            assert_eq!(
+                edge.flags.contains(EdgeFlags::NEUTRAL),
+                expected == Some(512)
+            );
+        }
+    }
+}
