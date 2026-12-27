@@ -2,7 +2,7 @@
 //! scale factors and SBR (the Huffman books of ISO/IEC 14496-3 subpart 4).
 //! Parametric Stereo and SBR_F_ENVBAL30 use the tables in `huffman_probed.rs`.
 
-/// ISO/IEC 14496-3 scalefactor Huffman codebook (index = dpcm + 60).
+/// ISO/IEC 14496-3 Table 4.A.1 - scalefactor Huffman codebook (index = dpcm + 60).
 pub(crate) static SCALEFACTOR: [(u32, u8); 121] = word_runs(&[
     WordRun::new(0x3ffe8, 18, 1),
     WordRun::new(0x3ffe6, 18, 2),
@@ -99,7 +99,7 @@ pub(crate) static SCALEFACTOR: [(u32, u8); 121] = word_runs(&[
     WordRun::new(0x7fff3, 19, 1),
 ]);
 
-/// ISO/IEC 14496-3 spectrum Huffman codebook 1.
+/// ISO/IEC 14496-3 Table 4.A.2 - spectrum Huffman codebook 1.
 pub(crate) static SPECTRUM_1: [(u32, u8); 81] = [
     (0x7f8, 11),
     (0x1f1, 9),
@@ -184,7 +184,7 @@ pub(crate) static SPECTRUM_1: [(u32, u8); 81] = [
     (0x7f4, 11),
 ];
 
-/// ISO/IEC 14496-3 spectrum Huffman codebook 2.
+/// ISO/IEC 14496-3 Table 4.A.3 - spectrum Huffman codebook 2.
 pub(crate) static SPECTRUM_2: [(u32, u8); 81] = [
     (0x1f3, 9),
     (0x6f, 7),
@@ -269,7 +269,7 @@ pub(crate) static SPECTRUM_2: [(u32, u8); 81] = [
     (0x1f6, 9),
 ];
 
-/// ISO/IEC 14496-3 spectrum Huffman codebook 3.
+/// ISO/IEC 14496-3 Table 4.A.4 - spectrum Huffman codebook 3.
 pub(crate) static SPECTRUM_3: [(u32, u8); 81] = [
     (0x0, 1),
     (0x9, 4),
@@ -354,7 +354,7 @@ pub(crate) static SPECTRUM_3: [(u32, u8); 81] = [
     (0x7ffa, 15),
 ];
 
-/// ISO/IEC 14496-3 spectrum Huffman codebook 4.
+/// ISO/IEC 14496-3 Table 4.A.5 - spectrum Huffman codebook 4.
 pub(crate) static SPECTRUM_4: [(u32, u8); 81] = [
     (0x7, 4),
     (0x16, 5),
@@ -439,7 +439,7 @@ pub(crate) static SPECTRUM_4: [(u32, u8); 81] = [
     (0x7fc, 11),
 ];
 
-/// ISO/IEC 14496-3 spectrum Huffman codebook 5.
+/// ISO/IEC 14496-3 Table 4.A.6 - spectrum Huffman codebook 5.
 pub(crate) static SPECTRUM_5: [(u32, u8); 81] = [
     (0x1fff, 13),
     (0xff7, 12),
@@ -524,7 +524,7 @@ pub(crate) static SPECTRUM_5: [(u32, u8); 81] = [
     (0x1ffe, 13),
 ];
 
-/// ISO/IEC 14496-3 spectrum Huffman codebook 6.
+/// ISO/IEC 14496-3 Table 4.A.7 - spectrum Huffman codebook 6.
 pub(crate) static SPECTRUM_6: [(u32, u8); 81] = [
     (0x7fe, 11),
     (0x3fd, 10),
@@ -609,7 +609,7 @@ pub(crate) static SPECTRUM_6: [(u32, u8); 81] = [
     (0x7fc, 11),
 ];
 
-/// ISO/IEC 14496-3 spectrum Huffman codebook 7.
+/// ISO/IEC 14496-3 Table 4.A.8 - spectrum Huffman codebook 7.
 pub(crate) static SPECTRUM_7: [(u32, u8); 64] = [
     (0x0, 1),
     (0x5, 3),
@@ -677,7 +677,7 @@ pub(crate) static SPECTRUM_7: [(u32, u8); 64] = [
     (0xfff, 12),
 ];
 
-/// ISO/IEC 14496-3 spectrum Huffman codebook 8.
+/// ISO/IEC 14496-3 Table 4.A.9 - spectrum Huffman codebook 8.
 pub(crate) static SPECTRUM_8: [(u32, u8); 64] = [
     (0xe, 5),
     (0x5, 4),
@@ -745,7 +745,7 @@ pub(crate) static SPECTRUM_8: [(u32, u8); 64] = [
     (0x3ff, 10),
 ];
 
-/// ISO/IEC 14496-3 spectrum Huffman codebook 9.
+/// ISO/IEC 14496-3 Table 4.A.10 - spectrum Huffman codebook 9.
 pub(crate) static SPECTRUM_9: [(u32, u8); 169] = [
     (0x0, 1),
     (0x5, 3),
@@ -918,7 +918,7 @@ pub(crate) static SPECTRUM_9: [(u32, u8); 169] = [
     (0x7fff, 15),
 ];
 
-/// ISO/IEC 14496-3 spectrum Huffman codebook 10.
+/// ISO/IEC 14496-3 Table 4.A.11 - spectrum Huffman codebook 10.
 pub(crate) static SPECTRUM_10: [(u32, u8); 169] = [
     (0x22, 6),
     (0x8, 5),
@@ -1091,7 +1091,7 @@ pub(crate) static SPECTRUM_10: [(u32, u8); 169] = [
     (0xfff, 12),
 ];
 
-/// ISO/IEC 14496-3 spectrum Huffman codebook 11.
+/// ISO/IEC 14496-3 Table 4.A.12 - spectrum Huffman codebook 11.
 pub(crate) static SPECTRUM_11: [(u32, u8); 289] = [
     (0x0, 4),
     (0x6, 5),

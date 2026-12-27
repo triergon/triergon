@@ -1,6 +1,6 @@
-//! AAC Main profile backward-adaptive prediction (ISO/IEC 14496-3 and ISO/IEC
-//! 13818-7): one second-order lattice LMS predictor per spectral line, state kept in 16-bit
-//! (bfloat-like) precision with the rounding modes the standard prescribes.
+//! AAC Main profile backward-adaptive prediction (ISO/IEC 14496-3 4.6.7): one
+//! second-order lattice LMS predictor per spectral line, state kept in 16-bit (bfloat-like)
+//! precision with the rounding modes the standard prescribes.
 
 use crate::ics::{BandType, ChannelData, CoreCfg, WindowSequence};
 use crate::tables::PRED_SFB_MAX;

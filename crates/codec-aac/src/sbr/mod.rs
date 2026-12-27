@@ -1,4 +1,4 @@
-//! Spectral Band Replication (the SBR tool of ISO/IEC 14496-3 subpart 4)
+//! Spectral Band Replication (ISO/IEC 14496-3 subpart 4, 4.6.18)
 //! for one SCE or CPE, including the Parametric Stereo extension (ps.rs).
 
 mod freq;
@@ -1262,7 +1262,7 @@ fn chirp(c: &mut Chan, n_q: usize) -> [f32; 5] {
     bw
 }
 
-/// HF generation: LPC estimation on the low band and patching.
+/// HF generation (4.6.18.6): LPC estimation on the low band and patching.
 fn hf_generate(c: &mut Chan, ft: &FreqTables) {
     let bw = chirp(c, ft.noise_bands());
     let s0 = 2 * c.t_env[0] + T_HFADJ;
@@ -1363,7 +1363,7 @@ fn predictor(sums: &Covariance) -> Prediction {
     }
 }
 
-/// Maps envelope energy, noise and sinusoids to QMF bands.
+/// Maps envelope energy, noise and sinusoids to QMF bands (4.6.18.7.2).
 #[inline]
 fn map_envelopes(
     c: &Chan,
@@ -1407,7 +1407,7 @@ fn map_envelopes(
     }
 }
 
-/// Estimates the energy of the generated HF bands.
+/// Estimates the energy of the generated HF bands (4.6.18.7.3).
 #[inline]
 fn estimate_envelope_energies(
     c: &Chan,
@@ -1448,7 +1448,7 @@ fn estimate_envelope_energies(
     }
 }
 
-/// HF adjustment: mapping, gains, limiter, smoothing, noise and sinusoids.
+/// HF adjustment (4.6.18.7): mapping, gains, limiter, smoothing, noise and sinusoids.
 fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
     let kx = ft.kx;
     let m = ft.m;
@@ -1497,7 +1497,7 @@ fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
     }
 }
 
-/// Apply the limiter and energy boost to one envelope.
+/// Apply the limiter and energy boost to one envelope (4.6.18.7.5).
 #[inline]
 fn limit_gains(
     ft: &FreqTables,
@@ -1543,7 +1543,7 @@ fn limit_gains(
     }
 }
 
-/// Assemble gain, noise and sine components over all envelope time slots.
+/// Assemble gain, noise and sine components over all envelope time slots (4.6.18.7.6).
 fn assemble_high_bands(
     c: &mut Chan,
     ft: &FreqTables,

@@ -1,4 +1,4 @@
-//! SBR frequency band tables (ISO/IEC 14496-3), patch construction
+//! SBR frequency band tables (ISO/IEC 14496-3 4.6.18.3.2), patch construction
 //! and the limiter frequency band table.
 
 use super::Header;

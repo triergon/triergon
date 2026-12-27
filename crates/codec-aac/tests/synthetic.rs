@@ -501,6 +501,22 @@ fn crc_protected_and_multiple_raw_data_blocks() {
 }
 
 #[test]
+fn a_fill_count_that_runs_past_the_block_is_a_fill_overrun() {
+    let mut w = Bw::new();
+    for _ in 0..4 {
+        w.put(6, 3); // ID_FIL
+        w.put(0, 4); // no bytes
+    }
+    w.put(6, 3); // ID_FIL
+    w.put(1, 1); // the only bit of its count inside the block: count 8
+    let mut frame = AudioFrame::default();
+    assert_eq!(
+        Decoder::new().decode(&adts(1, 4, 1, &[w.bytes()], false), &mut frame),
+        Err(DecodeError::Invalid("fill element overrun"))
+    );
+}
+
+#[test]
 fn typed_errors() {
     let mut d = Decoder::new();
     let mut f = AudioFrame::default();

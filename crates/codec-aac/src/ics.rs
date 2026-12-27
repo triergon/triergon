@@ -910,7 +910,7 @@ fn decode_bands(
     Ok(())
 }
 
-/// M/S stereo. `mask[g*MAX_SFB+sfb]`.
+/// M/S stereo (ISO/IEC 14496-3 4.6.8.1). `mask[g*MAX_SFB+sfb]`.
 pub(crate) fn apply_ms(l: &mut ChannelData, r: &mut ChannelData, mask: &[bool]) {
     for group in l.info.groups() {
         for band in group.bands() {
@@ -932,7 +932,7 @@ pub(crate) fn apply_ms(l: &mut ChannelData, r: &mut ChannelData, mask: &[bool]) 
     }
 }
 
-/// Perceptual noise substitution in a channel pair: a band coded as noise in both
+/// Perceptual noise substitution (ISO/IEC 14496-3 4.6.13) in a channel pair: a band coded as noise in both
 /// channels whose M/S flag is set takes the left channel's noise vector at the right
 /// channel's own energy, so the two channels are correlated.
 pub(crate) fn correlate_noise(l: &ChannelData, r: &mut ChannelData, mask: &[bool]) {
@@ -952,7 +952,7 @@ pub(crate) fn correlate_noise(l: &ChannelData, r: &mut ChannelData, mask: &[bool
     }
 }
 
-/// Intensity stereo. `inverted` holds the per-band M/S flags when the element codes
+/// Intensity stereo (ISO/IEC 14496-3 4.6.8.2). `inverted` holds the per-band M/S flags when the element codes
 /// them one by one; only then do they invert a band's sign.
 pub(crate) fn apply_intensity(l: &ChannelData, r: &mut ChannelData, inverted: Option<&[bool]>) {
     for group in r.info.groups() {
@@ -978,7 +978,7 @@ pub(crate) fn apply_intensity(l: &ChannelData, r: &mut ChannelData, inverted: Op
     }
 }
 
-/// TNS synthesis filtering of the channel spectrum.
+/// TNS synthesis filtering (ISO/IEC 14496-3 4.6.9) of the channel spectrum.
 pub(crate) fn apply_tns(ch: &mut ChannelData, cfg: &CoreCfg) {
     if let Some(tns) = &ch.tns {
         tns_filter::<true>(tns, &ch.info, cfg, &mut ch.coef);

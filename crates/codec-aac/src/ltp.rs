@@ -1,4 +1,4 @@
-//! Long term prediction (the LTP tool of ISO/IEC 14496-3).
+//! Long term prediction (ISO/IEC 14496-3 4.6.6).
 //!
 //! The history holds the two previous fully reconstructed output frames followed by the
 //! windowed (not yet overlapped) second half of the last inverse transform. The estimate
