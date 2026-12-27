@@ -2,10 +2,10 @@
 //! [`WorkBudget`].
 //!
 //! Work that can grow faster than the text is charged before it is done: each
-//! lookup's visit of a glyph, each subtable and rule tried, each glyph a match
-//! or a syllable scan looks at, each nested lookup, each glyph a buffer edit
-//! moves or a cluster merge touches, and each link of an attachment chain
-//! followed. The passes that read each glyph of the buffer a fixed number of
+//! lookup's visit of a glyph, each subtable and rule tried or passed over, each
+//! glyph a match or a syllable scan looks at, each record of a nested lookup,
+//! each glyph a buffer edit moves or a cluster merge touches, and each link of
+//! an attachment chain followed. The passes that read each glyph of the buffer a fixed number of
 //! times (properties, masks, metrics, digests) are not all charged; the
 //! buffer's glyph limit bounds them.
 //! Planning charges each feature variation condition evaluated, each language
