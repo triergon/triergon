@@ -1,7 +1,6 @@
 //! Slice header (clause 7.3.3 / 7.4.3), reference list modification (7.3.3.1), prediction
 //! weight table (7.3.3.2) and decoded reference picture marking (7.3.3.3).
 
-use crate::DecodeError;
 use crate::nal::NalHeader;
 use crate::picture::Structure;
 use crate::ps::{PocType, Pps, R, Sps, inval};
@@ -472,6 +471,7 @@ fn read_prediction_weights(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DecodeError;
     use crate::ps::{parse_pps, parse_sps};
 
     #[test]
