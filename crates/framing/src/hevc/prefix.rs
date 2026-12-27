@@ -578,14 +578,20 @@ fn pps_ids(bits: &mut Rbsp<'_>) -> Result<(u8, u8)> {
     Ok((bits.id(63)?, bits.id(15)?))
 }
 
-/// Checks the syntax of a single-layer parameter-set chain further than its
-/// identifiers: the VPS through its trailing bits, the SPS through its VUI timing and
-/// the PPS through its extension flags. Fails when a payload is cut short or a field is
-/// out of range, and `Unsupported` for a VPS with more than one layer or layer set.
+/// Checks a single-layer parameter-set chain: the VPS through its trailing bits, the
+/// SPS through its VUI timing, the PPS through its extension flags, and that the PPS
+/// names the SPS and the SPS the VPS. Fails when a payload is cut short, a field is out
+/// of range or an identifier names another set, and `Unsupported` for a VPS with more
+/// than one layer or layer set.
 pub fn check_parameter_sets(vps: &[u8], sps: &[u8], pps: &[u8]) -> Result<()> {
     check_vps(vps)?;
     read_sps_timing(sps)?;
-    check_pps_prefix(pps)
+    check_pps_prefix(pps)?;
+    let named = read_sps_prefix(sps)?;
+    if read_vps_id(vps)? != named.vps_id || read_pps_ids(pps)?.1 != named.id {
+        return Err(Error::Invalid("HEVC parameter-set reference"));
+    }
+    Ok(())
 }
 
 /// H.265 §7.3.2.3.1 through the base PPS syntax and extension flags.
@@ -757,6 +763,30 @@ mod tests {
             short_term_set::<true>(&mut bits, &mut second, 1, 2, 0, |_| Some(&first)),
             Err(Error::Invalid("HEVC reference picture set size"))
         );
+    }
+
+    #[test]
+    fn a_chain_is_refused_when_an_identifier_names_another_set() {
+        let vps = [
+            0x0c, 0x01, 0xff, 0xff, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03,
+            0x00, 0x00, 0x03, 0x00, 0x1e, 0xba, 0x02, 0x40,
+        ];
+        let sps = [
+            0x01, 0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03,
+            0x00, 0x1e, 0xa0, 0x20, 0x83, 0x16, 0x5b, 0xa4, 0xa4, 0xc2, 0xf0, 0x16, 0x80, 0x80,
+            0x00, 0x00, 0x03, 0x00, 0x80, 0x00, 0x00, 0x0c, 0x04,
+        ];
+        let pps = [0xc0, 0x73, 0xc0, 0x89];
+        assert_eq!(check_parameter_sets(&vps, &sps, &pps), Ok(()));
+
+        let refused = Err(Error::Invalid("HEVC parameter-set reference"));
+        let mut other_vps = vps;
+        other_vps[0] = 0x1c; // vps_video_parameter_set_id 1
+        assert_eq!(check_parameter_sets(&other_vps, &sps, &pps), refused);
+        // The same PPS with pps_seq_parameter_set_id 1.
+        let other_sps = [0xa0, 0x1c, 0xf0, 0x22, 0x40];
+        assert_eq!(read_pps_ids(&other_sps), Ok((0, 1)));
+        assert_eq!(check_parameter_sets(&vps, &sps, &other_sps), refused);
     }
 
     #[test]
