@@ -216,8 +216,8 @@ pub(crate) const CBP_400: [[u8; 2]; 16] = [
 
 /// Clause 6.4.3: luma4x4BlkIdx -> raster 4x4 index (y4 * 4 + x4) inside the macroblock.
 pub(crate) const BLK_TO_RASTER: [u8; 16] = [0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15];
-/// Inverse of BLK_TO_RASTER: raster index -> luma4x4BlkIdx.
-pub(crate) const RASTER_TO_BLK: [u8; 16] = [0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15];
+/// Raster index -> luma4x4BlkIdx: the permutation is its own inverse.
+pub(crate) const RASTER_TO_BLK: [u8; 16] = BLK_TO_RASTER;
 
 /// References used by a prediction partition (Tables 7-14 and 7-18).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

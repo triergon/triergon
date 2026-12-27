@@ -8,7 +8,7 @@ use triergon_codec::SampleAspectRatio;
 
 pub(crate) type R<T> = Result<T, DecodeError>;
 
-fn inval(what: &'static str) -> DecodeError {
+pub(crate) fn inval(what: &'static str) -> DecodeError {
     DecodeError::Invalid(what)
 }
 
@@ -113,7 +113,7 @@ impl PocType {
 
 impl Sps {
     pub(crate) fn frame_height_in_mbs(&self) -> u32 {
-        (2 - self.frame_mbs_only as u32).wrapping_mul(self.pic_height_in_map_units)
+        (2 - self.frame_mbs_only as u32) * self.pic_height_in_map_units
     }
     pub(crate) fn chroma_array_type(&self) -> u32 {
         if self.separate_colour_plane {

@@ -4,7 +4,7 @@
 use crate::DecodeError;
 use crate::nal::NalHeader;
 use crate::picture::Structure;
-use crate::ps::{PocType, Pps, R, Sps};
+use crate::ps::{PocType, Pps, R, Sps, inval};
 use crate::slicedec::WeightTable;
 use triergon_bitstream::BitReader;
 use triergon_framing::avc;
@@ -147,10 +147,6 @@ impl SliceHeader {
     pub(crate) fn is_idr(&self) -> bool {
         self.idr_pic_id.is_some()
     }
-}
-
-fn inval(what: &'static str) -> DecodeError {
-    DecodeError::Invalid(what)
 }
 
 /// The slice header fields before the parameter sets are known.
