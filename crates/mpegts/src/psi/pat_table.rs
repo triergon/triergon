@@ -308,45 +308,37 @@ impl PatCollector {
                 return Ok(TableStep::Done);
             }
             let identity = section.header;
-            let mut matching = None;
-            let mut free = None;
-            for (index, version) in self.versions.iter_mut().enumerate() {
-                match version {
-                    Some(version) => {
-                        if version.header.extension == identity.extension
-                            && version.header.version == identity.version
-                        {
-                            if version.header.last_section_number != identity.last_section_number {
-                                return Err(Error::Invalid("PAT conflicting section count"));
-                            }
-                            matching = Some((index, version));
-                            break;
-                        }
-                    }
-                    None => free = free.or(Some(index)),
+            let same = |version: &Version| {
+                version.header.extension == identity.extension
+                    && version.header.version == identity.version
+            };
+            let found = self
+                .versions
+                .iter()
+                .position(|version| version.as_ref().is_some_and(same))
+                .or_else(|| self.versions.iter().position(Option::is_none));
+            // A new version supersedes an unfinished one. With both slots taken, the
+            // one that is not active gives way; before any table is active the slots
+            // fill in order, so the older one is slot 0.
+            let slot = match (found, self.active) {
+                (Some(slot), _) => slot,
+                (None, Some(active)) => 1 - active,
+                (None, None) => {
+                    self.versions.swap(0, 1);
+                    1
                 }
-            }
-            let (slot, version) = if let Some(matching) = matching {
-                matching
-            } else {
-                // A new version supersedes an unfinished one. With both slots taken, the
-                // one that is not active gives way; before any table is active the slots
-                // fill in order, so the older one is slot 0.
-                let slot = match (free, self.active) {
-                    (Some(free), _) => free,
-                    (None, Some(active)) => 1 - active,
-                    (None, None) => {
-                        self.versions.swap(0, 1);
-                        1
-                    }
-                };
-                let version = self.versions[slot].insert(Version {
+            };
+            let version = match &mut self.versions[slot] {
+                Some(version) if same(version) => version,
+                vacant => vacant.insert(Version {
                     header: identity,
                     sections: BudgetVec::new(&self.budget),
                     program_count: 0,
-                });
-                (slot, version)
+                }),
             };
+            if version.header.last_section_number != identity.last_section_number {
+                return Err(Error::Invalid("PAT conflicting section count"));
+            }
             let section_index = match version
                 .sections
                 .as_slice()
