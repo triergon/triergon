@@ -292,9 +292,7 @@ enum Phase<'a> {
 #[derive(Debug)]
 pub struct PhysicalSampleCursor<'a> {
     slots: BudgetVec<Slot<'a>>,
-    media_extents: Option<&'a [Range<u64>]>,
-    forward_media: Option<ForwardRegularMdat>,
-    deferred_media: bool,
+    bounds: MediaBounds<'a>,
     limits: PhysicalInterleaveLimits,
     phase: Phase<'a>,
     index: usize,
@@ -348,6 +346,30 @@ impl ForwardRegularMdat {
     }
 }
 
+/// What the metadata pass checks sample ranges against.
+#[derive(Clone, Copy, Debug)]
+enum MediaBounds<'a> {
+    /// Nothing: the caller checks a sample's range before reading it.
+    Unchecked,
+    /// Ascending, disjoint `mdat` payload extents.
+    Extents(&'a [Range<u64>]),
+    /// The first `mdat` of a forward-only source, as `media` and as `first`; `deferred`
+    /// once a sample lies after it.
+    Forward {
+        media: &'a [Range<u64>],
+        first: ForwardRegularMdat,
+        deferred: bool,
+    },
+}
+impl<'a> MediaBounds<'a> {
+    fn extents(self) -> Option<&'a [Range<u64>]> {
+        match self {
+            Self::Unchecked => None,
+            Self::Extents(media) | Self::Forward { media, .. } => Some(media),
+        }
+    }
+}
+
 impl<'a> PhysicalSampleCursor<'a> {
     /// A merge that checks the metadata only: the caller checks that samples lie inside
     /// an `mdat` before reading them. Fails as
@@ -395,13 +417,17 @@ impl<'a> PhysicalSampleCursor<'a> {
         if tracks.iter().any(|track| !track.fragments.is_empty()) {
             return Err(Error::Unsupported("forward regular media with fragments"));
         }
-        cursor.forward_media = Some(bounds);
+        cursor.bounds = MediaBounds::Forward {
+            media,
+            first: bounds,
+            deferred: false,
+        };
         Ok(cursor)
     }
     /// Whether the metadata pass found samples after the first `mdat`, whose ranges are
     /// checked only when their `mdat` is read.
     pub fn deferred_media(&self) -> bool {
-        self.deferred_media
+        matches!(self.bounds, MediaBounds::Forward { deferred: true, .. })
     }
     /// A merge with optional `media_extents` and a chosen timing policy; only under
     /// [`TimingRunPolicy::Strict`] is a table with surplus timing runs refused.
@@ -447,9 +473,7 @@ impl<'a> PhysicalSampleCursor<'a> {
         }
         Ok(Self {
             slots,
-            media_extents,
-            forward_media: None,
-            deferred_media: false,
+            bounds: media_extents.map_or(MediaBounds::Unchecked, MediaBounds::Extents),
             limits,
             phase: if let Some(media) = media_extents {
                 Phase::ValidateMedia(media)
@@ -491,7 +515,7 @@ impl<'a> PhysicalSampleCursor<'a> {
             || self.index != self.slots.len()
             || self.layout_error.is_none()
             || self.failed != self.layout_error
-            || self.deferred_media
+            || self.deferred_media()
         {
             return false;
         }
@@ -591,7 +615,7 @@ impl<'a> PhysicalSampleCursor<'a> {
                                 .filter(|_| start <= end)
                                 .ok_or(Error::Invalid("source sample range/ordinal"))?;
                             let sample = SampleOrder { start, ordinal };
-                            self.phase = if let Some(media) = self.media_extents {
+                            self.phase = if let Some(media) = self.bounds.extents() {
                                 Phase::ValidateBounds {
                                     media,
                                     sample,
@@ -628,11 +652,12 @@ impl<'a> PhysicalSampleCursor<'a> {
                         .checked_sub(1)
                         .ok_or(Error::Invalid("sample outside self-contained mdat"))?;
                     let range = sample.start..*end;
-                    if self
-                        .forward_media
-                        .is_some_and(|bounds| bounds.can_defer(&range))
+                    if let MediaBounds::Forward {
+                        first, deferred, ..
+                    } = &mut self.bounds
+                        && first.can_defer(&range)
                     {
-                        self.deferred_media = true;
+                        *deferred = true;
                     } else {
                         require_range_within(&range, media[selected].clone())?;
                     }
@@ -646,7 +671,7 @@ impl<'a> PhysicalSampleCursor<'a> {
                         let error = Error::Unsupported(
                             "physical merge needs nondecreasing per-track source offsets",
                         );
-                        if self.media_extents.is_none() {
+                        if self.bounds.extents().is_none() {
                             return Err(error);
                         }
                         // Continue checking known source bounds in every track.
