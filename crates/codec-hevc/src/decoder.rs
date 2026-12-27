@@ -580,47 +580,28 @@ impl Context {
     /// entries of `rps.st_before`, `rps.st_after` and `rps.lt_curr` were found.
     fn mark_references(&mut self, rps: &Rps, max_lsb: i32) -> [Vec<bool>; 3] {
         let mut keep = vec![false; self.dpb.len()];
-        let find_lt = |dpb: &DecodedPictures<DpbPic>, &(p, msb): &(i32, bool)| {
-            position(dpb, |d| {
-                d.is_reference() && names_long_term(d, p, msb, max_lsb)
-            })
+        let long_term = |d: &View<'_, DpbPic>, &(p, msb): &(i32, bool)| {
+            d.is_reference() && names_long_term(d, p, msb, max_lsb)
         };
-        let lt_curr: Vec<Option<usize>> =
-            rps.lt_curr.iter().map(|e| find_lt(&self.dpb, e)).collect();
-        let lt_foll: Vec<Option<usize>> =
-            rps.lt_foll.iter().map(|e| find_lt(&self.dpb, e)).collect();
-        for &i in lt_curr.iter().chain(&lt_foll).flatten() {
-            keep[i] = true;
-        }
+        let lt_curr = keep_named(&self.dpb, &mut keep, &rps.lt_curr, long_term);
+        keep_named(&self.dpb, &mut keep, &rps.lt_foll, long_term);
         for (keep, mut d) in keep.iter().zip(self.dpb.entries_mut()) {
             if *keep {
                 d.set_marking(None, Marking::LongTerm);
             }
         }
-        let find_st = |dpb: &DecodedPictures<DpbPic>, &p: &i32| {
-            position(dpb, |d| {
-                d.marking(Parity::Top) == Marking::ShortTerm && d.poc() == p
-            })
+        let short_term = |d: &View<'_, DpbPic>, &p: &i32| {
+            d.marking(Parity::Top) == Marking::ShortTerm && d.poc() == p
         };
-        let st_before: Vec<Option<usize>> = rps
-            .st_before
-            .iter()
-            .map(|p| find_st(&self.dpb, p))
-            .collect();
-        let st_after: Vec<Option<usize>> =
-            rps.st_after.iter().map(|p| find_st(&self.dpb, p)).collect();
-        let st_foll: Vec<Option<usize>> =
-            rps.st_foll.iter().map(|p| find_st(&self.dpb, p)).collect();
-        for &i in st_before.iter().chain(&st_after).chain(&st_foll).flatten() {
-            keep[i] = true;
-        }
+        let st_before = keep_named(&self.dpb, &mut keep, &rps.st_before, short_term);
+        let st_after = keep_named(&self.dpb, &mut keep, &rps.st_after, short_term);
+        keep_named(&self.dpb, &mut keep, &rps.st_foll, short_term);
         for (keep, mut d) in keep.iter().zip(self.dpb.entries_mut()) {
             if !*keep {
                 d.set_marking(None, Marking::Unused);
             }
         }
-        let found = |v: Vec<Option<usize>>| v.iter().map(Option::is_some).collect();
-        [found(st_before), found(st_after), found(lt_curr)]
+        [st_before, st_after, lt_curr]
     }
 
     /// A frame for the current picture, from the pool or newly charged, with the SAO band
@@ -660,23 +641,19 @@ impl Context {
         let resolve = |dpb: &DecodedPictures<DpbPic>, p: i32| {
             position(dpb, |d| d.is_reference() && d.poc() == p)
         };
-        let mut st_before = Vec::new();
-        let mut st_after = Vec::new();
+        let mut short_term = |pocs: &[i32], found: &[bool]| {
+            let mut positions = Vec::new();
+            for (&p, &found) in pocs.iter().zip(found) {
+                positions.push(match resolve(&self.dpb, p) {
+                    Some(i) if found => i,
+                    _ => self.generate_missing(sps, p, Marking::ShortTerm, info.clone())?,
+                });
+            }
+            Ok::<_, DecodeError>(positions)
+        };
+        let st_before = short_term(&rps.st_before, st_before_found)?;
+        let st_after = short_term(&rps.st_after, st_after_found)?;
         let mut lt_curr = Vec::new();
-        for (&p, &found) in rps.st_before.iter().zip(st_before_found) {
-            let i = match resolve(&self.dpb, p) {
-                Some(i) if found => i,
-                _ => self.generate_missing(sps, p, Marking::ShortTerm, info.clone())?,
-            };
-            st_before.push(i);
-        }
-        for (&p, &found) in rps.st_after.iter().zip(st_after_found) {
-            let i = match resolve(&self.dpb, p) {
-                Some(i) if found => i,
-                _ => self.generate_missing(sps, p, Marking::ShortTerm, info.clone())?,
-            };
-            st_after.push(i);
-        }
         for (&(p, msb), &found) in rps.lt_curr.iter().zip(lt_curr_found) {
             let stored = if found {
                 position(&self.dpb, |d| {
@@ -959,6 +936,24 @@ fn output(out: &mut VecDeque<Picture>) -> impl FnMut(Leave<'_, DpbPic>) + '_ {
             out.extend(picture.info.picture(poc, &picture.frame, picture.pts));
         }
     }
+}
+
+/// Whether each of `entries` names a stored picture, by `names`; the first such picture
+/// is marked in `keep`.
+fn keep_named<E>(
+    dpb: &DecodedPictures<DpbPic>,
+    keep: &mut [bool],
+    entries: &[E],
+    names: impl Fn(&View<'_, DpbPic>, &E) -> bool,
+) -> Vec<bool> {
+    let mut find = |entry| {
+        let found = position(dpb, |d| names(d, entry));
+        if let Some(i) = found {
+            keep[i] = true;
+        }
+        found.is_some()
+    };
+    entries.iter().map(&mut find).collect()
 }
 
 /// The position of the first stored picture `found` accepts.
