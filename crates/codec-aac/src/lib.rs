@@ -425,7 +425,7 @@ fn decode_blocks<F: Framing>(
         }
         core.skip_samples -= skip;
     }
-    core.frames_out += 1;
+    core.first_frame = false;
     out.sample_rate = core.output_rate();
     out.layout = core.layout;
     out.samples_per_channel = out.planes.first().map_or(0, Vec::len);

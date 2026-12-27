@@ -424,7 +424,6 @@ struct Running {
 
 /// Whether the current block supplied a usable SBR payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 enum Payload {
     Absent,
     Skipped,
@@ -847,9 +846,7 @@ impl Sbr {
                     }
                 } else {
                     // no PS data yet: both outputs carry the mono signal
-                    for i in 0..32 {
-                        stereo.right[i] = self.x[i];
-                    }
+                    stereo.right[..32].copy_from_slice(&self.x[..32]);
                 }
                 for (x, out) in self.x[..32].iter().zip(l.as_chunks_mut::<64>().0) {
                     ch.synthesis.run(qmf, x, 1.0 / 32768.0, out);

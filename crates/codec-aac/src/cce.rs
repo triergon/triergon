@@ -28,7 +28,6 @@ pub(crate) struct Channel {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u8)]
 enum Gains {
     #[default]
     Single,
@@ -59,7 +58,6 @@ impl Target {
 
 /// Where the coupling signal is added to its target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 pub(crate) enum CouplingPoint {
     BeforeTns,
     AfterTns,

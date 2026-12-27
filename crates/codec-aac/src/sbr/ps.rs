@@ -250,7 +250,6 @@ struct Raw {
 
 /// Whether PS has a header and a frame usable for synthesis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 enum Running {
     /// No header has been read.
     Never,
@@ -995,9 +994,7 @@ impl Ps {
     pub(crate) fn apply(&mut self, stereo: &mut Stereo, x: &mut BudgetVec<[Cpx; 64]>) {
         let Stereo { synth, right: x_r } = stereo;
         if self.running != Running::On {
-            for i in 0..SLOTS {
-                x_r[i] = x[i];
-            }
+            x_r[..SLOTS].copy_from_slice(&x[..SLOTS]);
             return;
         }
         // a frame whose configuration differs from that of the frame read before it (or a

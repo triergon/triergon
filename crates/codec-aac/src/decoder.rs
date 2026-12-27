@@ -123,8 +123,8 @@ enum Prediction {
 /// Persistent per-channel state.
 #[derive(Debug)]
 pub(crate) struct ChannelState {
-    pub overlap: [f32; 1024],
-    pub prev_shape: WindowShape,
+    overlap: [f32; 1024],
+    prev_shape: WindowShape,
     prediction: Prediction,
 }
 
@@ -191,7 +191,6 @@ struct Slot {
 
 /// Order of the output planes after resolving the speakers of a program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 enum PlaneOrder {
     Native,
     Program,
@@ -299,7 +298,6 @@ impl ElementState {
 
 /// The implicit extensions that determine the core's output format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 enum ExtensionMode {
     Core,
     Sbr,
@@ -351,8 +349,8 @@ pub(crate) struct Core {
     pub(crate) priming_policy: crate::compat::ffmpeg::priming::Policy,
     pub(crate) policy: Policy,
     pub(crate) decode_info: DecodeInfo,
-    /// Frames output since the last (re)configuration.
-    pub(crate) frames_out: u64,
+    /// Whether no frame has been output since the last (re)configuration.
+    pub(crate) first_frame: bool,
 }
 
 impl Core {
@@ -400,7 +398,7 @@ impl Core {
             priming_policy: crate::compat::ffmpeg::priming::Policy::default(),
             policy: Policy::Specification,
             decode_info: DecodeInfo::default(),
-            frames_out: 0,
+            first_frame: true,
         }
     }
 
@@ -466,7 +464,7 @@ impl Core {
         };
         let elements = self.build_elements(aot, &slots, false, &[])?;
         self.extension = ExtensionMode::Core;
-        self.frames_out = 0;
+        self.first_frame = true;
         self.elements = elements;
         self.configuration = Some(proposed);
         self.plane_order = PlaneOrder::Native;
@@ -976,8 +974,7 @@ impl Core {
         let frequency_index = self.configuration().frequency_index();
         let is_cpe = self.elements[ei].kind == ElementId::Cpe;
         // Implicit SBR in the first frame of a mono stream enables stereo output.
-        let to_stereo =
-            self.frames_out == 0 && !self.ps_active() && !is_cpe && self.slots.len() == 1;
+        let to_stereo = self.first_frame && !self.ps_active() && !is_cpe && self.slots.len() == 1;
         let channels = if to_stereo { 2 } else { self.layout.channels() };
         if !self.sbr_active() {
             if SAMPLE_RATES[frequency_index] > 48000 {
