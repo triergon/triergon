@@ -21,6 +21,16 @@ fn inval(s: &'static str) -> SliceError {
     SliceError::Invalid(s)
 }
 
+/// The syntax element `raw` when it is below `limit`, compared before it is narrowed.
+#[inline(always)]
+fn below<T: TryFrom<u32>>(raw: u32, limit: u32, what: &'static str) -> Result<T, SliceError> {
+    if raw < limit {
+        T::try_from(raw).map_err(|_| inval(what))
+    } else {
+        Err(inval(what))
+    }
+}
+
 /// Parsed macroblock syntax (scratch, reused).
 pub(crate) struct MbData {
     pub(crate) kind: Kind,
@@ -186,7 +196,7 @@ pub(crate) trait Entropy {
     /// selects the predicted mode.
     fn luma_pred_mode(&mut self, d: &mut SliceDecoder<'_>) -> Option<u8>;
     /// intra_chroma_pred_mode, before its range check.
-    fn chroma_pred_mode(&mut self, d: &mut SliceDecoder<'_>) -> u8;
+    fn chroma_pred_mode(&mut self, d: &mut SliceDecoder<'_>) -> u32;
     /// coded_block_pattern of a macroblock that is (`intra`) or is not intra predicted.
     fn coded_block_pattern(
         &mut self,
@@ -204,7 +214,7 @@ pub(crate) trait Entropy {
         x: i32,
         y: i32,
         nref: i32,
-    ) -> i32;
+    ) -> u32;
     /// mvd_lX of the (sub-)partition whose top-left luma sample is (x, y).
     fn mv_difference(&mut self, d: &mut SliceDecoder<'_>, list: usize, x: i32, y: i32) -> [i32; 2];
     /// residual() of the current macroblock (7.3.5.3).
@@ -238,8 +248,8 @@ impl Entropy for Cavlc {
         }
     }
     #[inline(always)]
-    fn chroma_pred_mode(&mut self, d: &mut SliceDecoder<'_>) -> u8 {
-        d.br.ue() as u8
+    fn chroma_pred_mode(&mut self, d: &mut SliceDecoder<'_>) -> u32 {
+        d.br.ue()
     }
     #[inline(always)]
     fn coded_block_pattern(
@@ -265,8 +275,8 @@ impl Entropy for Cavlc {
         d.br.se()
     }
     #[inline(always)]
-    fn ref_index(&mut self, d: &mut SliceDecoder<'_>, _: usize, _: i32, _: i32, nref: i32) -> i32 {
-        te(&mut d.br, (nref - 1) as u32) as i32
+    fn ref_index(&mut self, d: &mut SliceDecoder<'_>, _: usize, _: i32, _: i32, nref: i32) -> u32 {
+        te(&mut d.br, (nref - 1) as u32)
     }
     #[inline(always)]
     fn mv_difference(&mut self, d: &mut SliceDecoder<'_>, _: usize, _: i32, _: i32) -> [i32; 2] {
@@ -307,7 +317,7 @@ impl Entropy for Cabac<'_> {
         self.intra_pred_mode().map(|v| v as u8)
     }
     #[inline(always)]
-    fn chroma_pred_mode(&mut self, d: &mut SliceDecoder<'_>) -> u8 {
+    fn chroma_pred_mode(&mut self, d: &mut SliceDecoder<'_>) -> u32 {
         d.cabac_chroma_mode(self)
     }
     #[inline(always)]
@@ -319,9 +329,9 @@ impl Entropy for Cabac<'_> {
         self.mb_qp_delta(d.prev_qp_delta_nz as usize)
     }
     #[inline(always)]
-    fn ref_index(&mut self, d: &mut SliceDecoder<'_>, list: usize, x: i32, y: i32, _: i32) -> i32 {
+    fn ref_index(&mut self, d: &mut SliceDecoder<'_>, list: usize, x: i32, y: i32, _: i32) -> u32 {
         let inc = d.ref_idx_inc_at(list, x, y);
-        self.ref_idx(inc) as i32
+        self.ref_idx(inc)
     }
     #[inline(always)]
     fn mv_difference(&mut self, d: &mut SliceDecoder<'_>, list: usize, x: i32, y: i32) -> [i32; 2] {
@@ -418,7 +428,7 @@ impl SliceDecoder<'_> {
         c.decision(off::T8X8 + inc) == 1
     }
 
-    fn cabac_chroma_mode(&self, c: &mut Cabac<'_>) -> u8 {
+    fn cabac_chroma_mode(&self, c: &mut Cabac<'_>) -> u32 {
         let ct = |n: Option<usize>| match n {
             Some(n) => {
                 let m = &self.pic.mbs[n];
@@ -427,7 +437,7 @@ impl SliceDecoder<'_> {
             None => 0,
         };
         let inc = ct(self.mb_a()) + ct(self.mb_b());
-        c.intra_chroma_pred_mode(inc) as u8
+        c.intra_chroma_pred_mode(inc)
     }
 
     fn cabac_cbp(&self, c: &mut Cabac<'_>) -> u8 {
@@ -640,11 +650,7 @@ impl SliceDecoder<'_> {
                 }
             }
             if self.s.chroma {
-                let m = e.chroma_pred_mode(self);
-                if m > 3 {
-                    return Err(inval("intra_chroma_pred_mode"));
-                }
-                self.mb.chroma_mode = m;
+                self.mb.chroma_mode = below(e.chroma_pred_mode(self), 4, "intra_chroma_pred_mode")?;
             }
         } else if kind != Kind::BDirect {
             self.parse_ref_mvd_parts(e)?;
@@ -697,12 +703,10 @@ impl SliceDecoder<'_> {
                 } else {
                     0
                 };
-                if r >= nref {
-                    return Err(inval("ref_idx"));
-                }
+                let r = below(r, nref as u32, "ref_idx")?;
                 let r8 = self.part_8x8s(p);
                 for &k in r8 {
-                    self.mb.ref_idx[list][k] = r as i8;
+                    self.mb.ref_idx[list][k] = r;
                 }
             }
         }
@@ -766,10 +770,7 @@ impl SliceDecoder<'_> {
                 } else {
                     0
                 };
-                if r >= nref {
-                    return Err(inval("ref_idx"));
-                }
-                self.mb.ref_idx[list][i] = r as i8;
+                self.mb.ref_idx[list][i] = below(r, nref as u32, "ref_idx")?;
             }
         }
         for list in 0..2 {
@@ -1245,5 +1246,19 @@ fn nc_combine(a: Option<i32>, b: Option<i32>) -> i32 {
         (Some(a), None) => a,
         (None, Some(b)) => b,
         (None, None) => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::below;
+
+    #[test]
+    fn a_syntax_element_is_range_checked_at_its_coded_width() {
+        assert_eq!(below::<i8>(1, 2, "ref_idx").ok(), Some(1));
+        assert_eq!(below::<u8>(3, 4, "intra_chroma_pred_mode").ok(), Some(3));
+        // 256 and 0xffff_ff00 narrow to 0, a legal value of either element.
+        assert!(below::<u8>(256, 4, "intra_chroma_pred_mode").is_err());
+        assert!(below::<i8>(0xffff_ff00, 2, "ref_idx").is_err());
     }
 }
