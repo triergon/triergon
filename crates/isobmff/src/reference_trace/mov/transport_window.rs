@@ -6,7 +6,7 @@ use crate::{
     boxes::{BoxChildren, BoxHeader, BoxView},
     compat::mov::recovery::DescriptionContext,
     fields,
-    reference_trace::mov::raw_video_transport::{EntryRevisit, ModeledInitialRead},
+    reference_trace::mov::modeled_open::{EntryRevisit, ModeledInitialRead},
 };
 use std::{
     ops::Range,
@@ -28,7 +28,7 @@ const LEVEL_3: [[u8; 4]; 3] = [*b"vmhd", *b"dinf", *b"stbl"];
 const LEVEL_4: [[u8; 4]; 6] = [*b"stsd", *b"stts", *b"stsc", *b"stsz", *b"stco", *b"stss"];
 const LEVEL_5: [[u8; 4]; 1] = [*b"raw "];
 
-pub(super) fn expected(level: u8) -> &'static [[u8; 4]] {
+fn expected(level: u8) -> &'static [[u8; 4]] {
     match level {
         0 => &LEVEL_0,
         1 => &LEVEL_1,
@@ -39,7 +39,7 @@ pub(super) fn expected(level: u8) -> &'static [[u8; 4]] {
         _ => &[],
     }
 }
-pub(super) fn next_kind(level: u8) -> [u8; 4] {
+fn next_kind(level: u8) -> [u8; 4] {
     match level {
         0 => *b"trak",
         1 => *b"mdia",
@@ -49,7 +49,7 @@ pub(super) fn next_kind(level: u8) -> [u8; 4] {
         _ => *b"raw ",
     }
 }
-pub(super) fn small_plain(header: &BoxHeader, length: u64, refusal: &'static str) -> Result<()> {
+fn small_plain(header: &BoxHeader, length: u64, refusal: &'static str) -> Result<()> {
     if header.header_size != 8
         || header.size.is_none()
         || header.end()?.is_none_or(|end| end > length)
@@ -85,7 +85,7 @@ pub(super) fn visual_entry(raw: &BoxView, refusal: &'static str) -> Result<()> {
 pub(super) fn initial_read_plan(
     context: DescriptionContext,
     range: Range<u64>,
-    windows: impl ExactSizeIterator<Item = Option<Window>>,
+    windows: &[Window],
 ) -> Option<ModeledInitialRead> {
     let size = range.end.checked_sub(range.start)?;
     if size == 0 || size > 16 * 1024 * 1024 || range.start < context.physical_length {
@@ -97,7 +97,7 @@ pub(super) fn initial_read_plan(
     let possible_windows = u32::try_from(windows.len()).ok()?;
     let (mut least, mut most) = (u64::MAX, 0);
     for window in windows {
-        let end = window?.end;
+        let end = window.end;
         if range.start.checked_sub(end)? > DISCARD_BOUND {
             return None;
         }
@@ -228,11 +228,31 @@ impl Window {
     }
 }
 
+/// Which transport model a file is walked for.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum WalkKind {
+    /// The raw-video model: `mdat` ends the file.
     TerminalMedia,
+    /// The root-walk model: `free` boxes may follow `mdat`.
     AllRoots,
 }
+
+/// A reason that names the model of `$kind`.
+macro_rules! reason {
+    ($kind:expr, $reason:literal) => {
+        match $kind {
+            WalkKind::TerminalMedia => concat!("raw-video transport ", $reason),
+            WalkKind::AllRoots => concat!("root-walk transport ", $reason),
+        }
+    };
+}
+/// The refusal of a file outside what the model of `$kind` accepts.
+macro_rules! refusal {
+    ($kind:expr, $reason:literal) => {
+        Error::Unsupported(reason!($kind, $reason))
+    };
+}
+pub(super) use {reason, refusal};
 
 /// Sees the same raw-video metadata in either transport model.
 pub(super) struct WalkSource<'a> {
@@ -261,15 +281,6 @@ pub(super) enum SourceWalk {
     Ready,
 }
 
-macro_rules! refusal {
-    ($kind:ident, $reason:literal) => {
-        Error::Unsupported(match $kind {
-            WalkKind::TerminalMedia => concat!("raw-video transport ", $reason),
-            WalkKind::AllRoots => concat!("root-walk transport ", $reason),
-        })
-    };
-}
-
 impl SourceWalk {
     pub(super) fn new() -> Self {
         Self::Roots {
@@ -293,10 +304,7 @@ impl SourceWalk {
         if matches!(self, Self::Ready) {
             return Ok(BuildStatus::Ready);
         }
-        let plain = match kind {
-            WalkKind::TerminalMedia => "raw-video transport requires bounded plain source atoms",
-            WalkKind::AllRoots => "root-walk transport requires bounded plain source atoms",
-        };
+        let plain = reason!(kind, "requires bounded plain source atoms");
         let limits = Limits {
             max_boxes: CHILD_LIMIT,
             ..Limits::default()

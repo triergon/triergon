@@ -17,6 +17,7 @@ pub mod mov {
     //! on [`compat::mov`](crate::compat::mov).
 
     pub(crate) mod fragment_open_clock;
+    pub(crate) mod modeled_open;
     pub(crate) mod private_catalogue;
     pub(crate) mod private_diagnostics;
     pub(crate) mod raw_video_transport;
@@ -35,10 +36,8 @@ pub mod mov {
         //! [`DescriptionRecoveryTable`](crate::compat::mov::recovery::DescriptionRecoveryTable),
         //! they let a recovered first packet past the physical end report the
         //! end-of-file FFmpeg reaches ([`ModeledInitialRead`]).
-        pub use super::raw_video_transport::{
-            EntryRevisit, ModeledInitialRead, ModeledOpenState, RawVideoTransportBuilder,
-            RawVideoTransportModel,
-        };
+        pub use super::modeled_open::{EntryRevisit, ModeledInitialRead, ModeledOpenState};
+        pub use super::raw_video_transport::{RawVideoTransportBuilder, RawVideoTransportModel};
         pub use super::root_walk_transport::{
             RootWalkAccess, RootWalkTransportBuilder, RootWalkTransportModel,
         };

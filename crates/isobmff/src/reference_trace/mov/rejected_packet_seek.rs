@@ -14,7 +14,8 @@ use crate::{
     },
     compat::mov::{cursor::PacketLimits, field_recovery::RecoveryTrackHeader},
     reference_trace::mov::{
-        raw_video_transport::ModeledOpenState, root_walk_transport::RootWalkTransportModel,
+        modeled_open::ModeledOpenState, root_walk_transport::RootWalkTransportModel,
+        transport_window::DISCARD_BOUND,
     },
 };
 use std::{
@@ -129,7 +130,10 @@ impl<'a> InitialOperationJob<'a> {
     /// track's boxes are not in `input`'s pool, and with `Error::Unsupported` unless `input`
     /// is random-access with the model's physical length and `table` and `media` are those
     /// the model was built from.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Each argument is one independent part of the operation"
+    )]
     pub fn new(
         table: &'a DescriptionRecoveryTable,
         header: &RecoveryTrackHeader,
@@ -283,7 +287,7 @@ impl<'a> InitialOperationJob<'a> {
                     .source_range
                     .start
                     .checked_sub(open.source_position_max)
-                    .is_some_and(|gap| gap > 32768)
+                    .is_some_and(|gap| gap > DISCARD_BOUND)
         } else {
             false
         };

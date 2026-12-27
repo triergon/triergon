@@ -113,8 +113,7 @@ pub struct DescriptionEvent {
     /// How FFmpeg's buffered reader reaches end of file for the first packet when it starts
     /// past the physical end and the cursor was given a transport model; `None` otherwise.
     #[cfg(feature = "reference-trace")]
-    pub modeled_transport_read:
-        Option<crate::reference_trace::mov::raw_video_transport::ModeledInitialRead>,
+    pub modeled_transport_read: Option<crate::reference_trace::mov::transport::ModeledInitialRead>,
 }
 
 /// Builds a [`DescriptionRecoveryTable`] from an `stbl` box whose `stsc` rows state invalid
@@ -393,8 +392,6 @@ impl DescriptionRecoveryTable {
                 limits,
                 #[cfg(feature = "reference-trace")]
                 transport: None,
-                #[cfg(feature = "reference-trace")]
-                root_walk_transport_model: None,
                 physical_reads,
             }),
             latch: Latched::default(),
@@ -473,15 +470,12 @@ impl DescriptionRecoveryTable {
         header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: PacketLimits,
-        model: &'a crate::reference_trace::mov::root_walk_transport::RootWalkTransportModel,
+        model: &'a crate::reference_trace::mov::transport::RootWalkTransportModel,
     ) -> Result<DescriptionPacketCursor<'a>> {
-        let context = model.context();
-        model.require_binding(self.raw(), pool, context, media)?;
-        let mut cursor = self.physical_packet_cursor(pool, header, media, limits, context)?;
-        if let DescriptionEngine::Direct(direct) = &mut cursor.engine {
-            direct.root_walk_transport_model = Some(model);
-        }
-        Ok(cursor)
+        let open = model.open();
+        open.require_binding(self.raw(), pool, media)?;
+        self.physical_packet_cursor(pool, header, media, limits, open.context)
+            .map(|cursor| cursor.with_transport(open))
     }
     /// FFmpeg's index over the events of
     /// [`root_walk_packet_cursor`](Self::root_walk_packet_cursor), for trace comparison.
@@ -492,7 +486,7 @@ impl DescriptionRecoveryTable {
         header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: IndexLimits,
-        model: &'a crate::reference_trace::mov::root_walk_transport::RootWalkTransportModel,
+        model: &'a crate::reference_trace::mov::transport::RootWalkTransportModel,
     ) -> Result<DescriptionIndexCursor<'a>> {
         let inner = self.root_walk_packet_cursor(pool, header, media, limits.packets, model)?;
         Ok(DescriptionIndexCursor::new(inner, limits.max_entries))
@@ -509,15 +503,12 @@ impl DescriptionRecoveryTable {
         header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: PacketLimits,
-        model: &'a crate::reference_trace::mov::raw_video_transport::RawVideoTransportModel,
+        model: &'a crate::reference_trace::mov::transport::RawVideoTransportModel,
     ) -> Result<DescriptionPacketCursor<'a>> {
-        let context = model.context();
-        model.require_binding(self.raw(), pool, context, media)?;
-        let mut cursor = self.description_packet_cursor(pool, header, media, limits, context)?;
-        if let DescriptionEngine::Direct(direct) = &mut cursor.engine {
-            direct.transport = Some(model);
-        }
-        Ok(cursor)
+        let open = model.open();
+        open.require_binding(self.raw(), pool, media)?;
+        self.description_packet_cursor(pool, header, media, limits, open.context)
+            .map(|cursor| cursor.with_transport(open))
     }
     /// As [`description_index_cursor`](Self::description_index_cursor), with the context of
     /// a raw-video transport model, for trace comparison.
@@ -528,7 +519,7 @@ impl DescriptionRecoveryTable {
         header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: IndexLimits,
-        model: &'a crate::reference_trace::mov::raw_video_transport::RawVideoTransportModel,
+        model: &'a crate::reference_trace::mov::transport::RawVideoTransportModel,
     ) -> Result<DescriptionIndexCursor<'a>> {
         let inner = self.description_packet_cursor_with_transport(
             pool,
@@ -578,10 +569,7 @@ struct Direct<'a> {
     context: DescriptionContext,
     limits: PacketLimits,
     #[cfg(feature = "reference-trace")]
-    transport: Option<&'a crate::reference_trace::mov::raw_video_transport::RawVideoTransportModel>,
-    #[cfg(feature = "reference-trace")]
-    root_walk_transport_model:
-        Option<&'a crate::reference_trace::mov::root_walk_transport::RootWalkTransportModel>,
+    transport: Option<&'a crate::reference_trace::mov::modeled_open::ModeledOpen>,
     physical_reads: bool,
 }
 impl Direct<'_> {
@@ -653,11 +641,7 @@ impl Direct<'_> {
         #[cfg(feature = "reference-trace")]
         let modeled_transport_read = if !suppressed && !self.state.demux_started {
             self.transport
-                .and_then(|model| model.initial_read_plan(projected.source_range.clone()))
-                .or_else(|| {
-                    self.root_walk_transport_model
-                        .and_then(|model| model.initial_read_plan(projected.source_range.clone()))
-                })
+                .and_then(|open| open.initial_read_plan(projected.source_range.clone()))
         } else {
             None
         };
@@ -737,6 +721,19 @@ enum DescriptionEngine<'a> {
 pub struct DescriptionPacketCursor<'a> {
     engine: DescriptionEngine<'a>,
     latch: Latched<DescriptionEvent>,
+}
+#[cfg(feature = "reference-trace")]
+impl<'a> DescriptionPacketCursor<'a> {
+    /// The cursor with its first packet read in the buffer states of `open`.
+    fn with_transport(
+        mut self,
+        open: &'a crate::reference_trace::mov::modeled_open::ModeledOpen,
+    ) -> Self {
+        if let DescriptionEngine::Direct(direct) = &mut self.engine {
+            direct.transport = Some(open);
+        }
+        self
+    }
 }
 impl DescriptionPacketCursor<'_> {
     /// Advances to the next event; take it with [`take_event`](Self::take_event). A
