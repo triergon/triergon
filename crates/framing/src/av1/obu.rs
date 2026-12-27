@@ -1,7 +1,7 @@
 //! Open bitstream units of AV1 v1.0.0 with Errata 1 (§5.3): headers, sizes and
 //! payload spans. Payloads stay unread: no operating point is selected, no
 //! trailing bits are removed and no frame is assembled.
-use crate::{ReaderInput, freeze_started, retryable, started};
+use crate::{ReaderInput, freeze_whole, retryable};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
@@ -242,18 +242,41 @@ impl Av1Obu {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Bytes of the longest OBU prefix: the header, its extension and the size field.
+const MAXIMUM_PREFIX: usize = 10;
+
+#[derive(Debug)]
 enum Phase {
+    /// Reading the first header byte of the next OBU.
     Header,
+    /// Reading the extension byte.
     Extension,
-    Size,
-    Resolve,
+    /// Reading the size field, whose first `width` bytes give `value`.
+    Size {
+        width: u8,
+        value: u64,
+    },
+    /// Checking the extent of the OBU whose prefix is read.
+    Resolve {
+        size_field: Option<Av1Leb128>,
+    },
+    /// Copying the OBU that `facts` describe into `output`.
+    Obu {
+        facts: Av1ObuFacts,
+        output: BudgetVec<u8>,
+        step: ObuStep,
+    },
+    /// The single OBU is returned; the source must end here.
+    AwaitEnd,
+    End,
+}
+
+#[derive(Debug)]
+enum ObuStep {
     Reserve,
     Prefix,
     Payload,
     Freeze,
-    AwaitEnd,
-    End,
 }
 
 /// Reads the complete OBUs of a source from input of any chunking. A returned OBU is
@@ -265,16 +288,11 @@ pub struct Av1ObuReader {
     framing: Av1ObuFraming,
     limits: Av1ObuLimits,
     phase: Phase,
-    prefix: [u8; 10],
+    /// The header, extension and size field of the OBU being read.
+    prefix: [u8; MAXIMUM_PREFIX],
     prefix_len: usize,
-    prefix_copied: usize,
+    /// Offset in the source of the OBU being read.
     offset: u64,
-    leb_value: u64,
-    leb_width: u8,
-    payload_length: usize,
-    wire_length: usize,
-    external_length: Option<u64>,
-    output: Option<BudgetVec<u8>>,
     completed: usize,
 }
 
@@ -316,16 +334,9 @@ impl Av1ObuReader {
             framing,
             limits,
             phase: Phase::Header,
-            prefix: [0; 10],
+            prefix: [0; MAXIMUM_PREFIX],
             prefix_len: 0,
-            prefix_copied: 0,
             offset: 0,
-            leb_value: 0,
-            leb_width: 0,
-            payload_length: 0,
-            wire_length: 0,
-            external_length: None,
-            output: None,
             completed: 0,
         })
     }
@@ -366,7 +377,7 @@ impl Av1ObuReader {
     /// An end before the known source length fails the reader with [`Error::Truncated`]. An end
     /// inside an OBU makes the next [`step`](Self::step) fail as truncated.
     pub fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
-        self.input.finish(source, token, || self.output = None)
+        self.input.finish(source, token, || self.phase = Phase::End)
     }
 
     /// Subsequent calls return [`Error::Transport`] or [`Error::Cancelled`].
@@ -377,11 +388,11 @@ impl Av1ObuReader {
         failure: SourceFailure,
     ) -> Result<()> {
         self.input
-            .fail(source, token, failure, || self.output = None)
+            .fail(source, token, failure, || self.phase = Phase::End)
     }
 
     fn stop(&mut self, error: Error) {
-        self.input.stop(error, || self.output = None);
+        self.input.stop(error, || self.phase = Phase::End);
     }
 
     /// Reads on, as far as `work` allows: one unit per input byte, per prefix byte
@@ -429,42 +440,94 @@ impl Av1ObuReader {
 
     #[inline]
     fn accept_prefix(&mut self, byte: u8) -> Result<()> {
-        if self.phase == Phase::AwaitEnd {
-            return Err(Error::Invalid("extra bytes after one AV1 OBU"));
-        }
-        if self.phase == Phase::Header {
-            if self.completed >= self.limits.maximum_obus {
+        match self.phase {
+            Phase::AwaitEnd => return Err(Error::Invalid("extra bytes after one AV1 OBU")),
+            Phase::Header if self.completed >= self.limits.maximum_obus => {
                 return Err(Error::Policy("AV1 OBU count"));
             }
-            self.prefix[0] = byte;
-            self.prefix_len = 1;
-            self.prefix_copied = 0;
-            self.leb_width = 0;
-            self.leb_value = 0;
-            self.phase = if byte & 4 != 0 {
-                Phase::Extension
-            } else {
-                self.after_header()
-            };
-            return Ok(());
+            Phase::Header => self.prefix_len = 0,
+            _ => {}
         }
         debug_assert!(self.prefix_len < self.prefix.len());
         self.prefix[self.prefix_len] = byte;
         self.prefix_len += 1;
-        if self.phase == Phase::Extension {
-            self.phase = self.after_header();
-        } else if push_leb_byte(&mut self.leb_value, &mut self.leb_width, byte)? {
-            self.phase = Phase::Resolve;
-        }
+        self.phase = match &mut self.phase {
+            Phase::Header if byte & 4 != 0 => Phase::Extension,
+            Phase::Size { width, value } => {
+                if !push_leb_byte(value, width, byte)? {
+                    return Ok(());
+                }
+                let mut raw = [0; 8];
+                let coded = usize::from(*width);
+                raw[..coded]
+                    .copy_from_slice(&self.prefix[self.prefix_len - coded..self.prefix_len]);
+                Phase::Resolve {
+                    size_field: Some(Av1Leb128 {
+                        raw,
+                        width: *width,
+                        value: u32::try_from(*value).map_err(|_| Error::Overflow)?,
+                    }),
+                }
+            }
+            _ if self.prefix[0] & 2 != 0 => Phase::Size { width: 0, value: 0 },
+            _ => Phase::Resolve { size_field: None },
+        };
         Ok(())
     }
 
-    fn after_header(&self) -> Phase {
-        if self.prefix[0] & 2 != 0 {
-            Phase::Size
-        } else {
-            Phase::Resolve
+    /// The facts of the OBU whose prefix is read, once its extent is within the limits
+    /// and the source.
+    fn resolve(&mut self, size_field: Option<Av1Leb128>) -> Result<Av1ObuFacts> {
+        let header = self.header();
+        let cursor = self.input.cursor()?;
+        let source_length = cursor.capabilities().length;
+        let external_length = match self.framing {
+            Av1ObuFraming::LowOverhead => None,
+            Av1ObuFraming::OneObu => Some(
+                source_length
+                    .ok_or(Error::Unsupported("unknown external OBU length"))?
+                    .checked_sub(self.offset)
+                    .ok_or(Error::Overflow)?,
+            ),
+        };
+        let prefix = self.prefix_len as u64; // at most `MAXIMUM_PREFIX`
+        let payload = match size_field {
+            Some(size) => u64::from(size.value),
+            None => external_length
+                .ok_or(Error::Unsupported("size-less OBU in low-overhead stream"))?
+                .checked_sub(prefix)
+                .ok_or(Error::Truncated)?,
+        };
+        // The limit is checked on the 64-bit wire length, so a declared size
+        // that does not fit `usize` is a limit refusal on every target.
+        let wire = prefix.checked_add(payload).ok_or(Error::Overflow)?;
+        let maximum = self.limits.maximum_obu_bytes;
+        if wire > u64::try_from(maximum).unwrap_or(u64::MAX) {
+            return Err(Error::Limit {
+                requested: usize::try_from(wire).unwrap_or(usize::MAX),
+                maximum,
+            });
         }
+        if external_length.is_some_and(|external| external != wire) {
+            return Err(Error::Invalid(
+                "AV1 internal and external OBU sizes disagree",
+            ));
+        }
+        let end = self.offset.checked_add(wire).ok_or(Error::Overflow)?;
+        if source_length.is_some_and(|length| end > length) {
+            return Err(Error::Truncated);
+        }
+        Ok(Av1ObuFacts {
+            source: cursor.source(),
+            generation: cursor.generation(),
+            offset: self.offset,
+            payload_offset: self.offset + prefix, // at most `end`
+            payload_length: usize::try_from(payload).map_err(|_| Error::Overflow)?,
+            wire_length: usize::try_from(wire).map_err(|_| Error::Overflow)?,
+            header,
+            size_field,
+            external_length,
+        })
     }
 
     // One loop over every phase, as the NAL and AC-3 readers keep theirs.
@@ -473,10 +536,10 @@ impl Av1ObuReader {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            match self.phase {
-                Phase::Header | Phase::Extension | Phase::Size | Phase::AwaitEnd => {
+            match &mut self.phase {
+                Phase::Header | Phase::Extension | Phase::Size { .. } | Phase::AwaitEnd => {
                     let cursor = self.input.cursor()?;
-                    if self.phase == Phase::Header {
+                    if matches!(self.phase, Phase::Header) {
                         self.offset = cursor.position();
                     }
                     let mut byte = [0];
@@ -485,7 +548,7 @@ impl Av1ObuReader {
                         Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
                         Step::Yield => return Ok(Step::Yield),
                         Step::End(location) => {
-                            if matches!(self.phase, Phase::Extension | Phase::Size) {
+                            if matches!(self.phase, Phase::Extension | Phase::Size { .. }) {
                                 return Err(Error::Truncated);
                             }
                             self.phase = Phase::End;
@@ -493,154 +556,74 @@ impl Av1ObuReader {
                         }
                     }
                 }
-                Phase::Resolve => {
+                &mut Phase::Resolve { size_field } => {
                     if !work.try_charge(1) {
                         return Ok(Step::Yield);
                     }
-                    self.external_length = match self.framing {
-                        Av1ObuFraming::LowOverhead => None,
-                        Av1ObuFraming::OneObu => Some(
-                            self.input
-                                .cursor()?
-                                .capabilities()
-                                .length
-                                .ok_or(Error::Unsupported("unknown external OBU length"))?
-                                .checked_sub(self.offset)
-                                .ok_or(Error::Overflow)?,
-                        ),
+                    let facts = self.resolve(size_field)?;
+                    self.phase = Phase::Obu {
+                        facts,
+                        output: BudgetVec::new(self.input.cursor()?.budget()),
+                        step: ObuStep::Reserve,
                     };
-                    let prefix = u64::try_from(self.prefix_len).map_err(|_| Error::Overflow)?;
-                    let payload = if self.header().has_size_field() {
-                        self.leb_value
-                    } else {
-                        self.external_length
-                            .ok_or(Error::Unsupported("size-less OBU in low-overhead stream"))?
-                            .checked_sub(prefix)
-                            .ok_or(Error::Truncated)?
-                    };
-                    // The limit is checked on the 64-bit wire length, so a declared size
-                    // that does not fit `usize` is a limit refusal on every target.
-                    let wire = prefix.checked_add(payload).ok_or(Error::Overflow)?;
-                    let maximum = self.limits.maximum_obu_bytes;
-                    if wire > u64::try_from(maximum).unwrap_or(u64::MAX) {
-                        return Err(Error::Limit {
-                            requested: usize::try_from(wire).unwrap_or(usize::MAX),
-                            maximum,
-                        });
-                    }
-                    self.payload_length = usize::try_from(payload).map_err(|_| Error::Overflow)?;
-                    self.wire_length = usize::try_from(wire).map_err(|_| Error::Overflow)?;
-                    if self
-                        .external_length
-                        .is_some_and(|external| external != wire)
-                    {
-                        return Err(Error::Invalid(
-                            "AV1 internal and external OBU sizes disagree",
-                        ));
-                    }
-                    let end = self.offset.checked_add(wire).ok_or(Error::Overflow)?;
-                    if self
-                        .input
-                        .cursor()?
-                        .capabilities()
-                        .length
-                        .is_some_and(|length| end > length)
-                    {
-                        return Err(Error::Truncated);
-                    }
-                    self.phase = Phase::Reserve;
                 }
-                Phase::Reserve => {
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
+                Phase::Obu {
+                    facts,
+                    output,
+                    step,
+                } => match step {
+                    ObuStep::Reserve => {
+                        if !work.try_charge(1) {
+                            return Ok(Step::Yield);
+                        }
+                        output.try_reserve_exact(facts.wire_length)?;
+                        *step = ObuStep::Prefix;
                     }
-                    let count = self.wire_length;
-                    started(&mut self.output, self.input.cursor()?.budget())
-                        .try_reserve_exact(count)?;
-                    self.phase = Phase::Prefix;
-                }
-                Phase::Prefix => {
-                    let remaining = self
-                        .prefix_len
-                        .checked_sub(self.prefix_copied)
-                        .ok_or(Error::Overflow)?;
-                    if remaining == 0 {
-                        self.phase = Phase::Payload;
-                        continue;
+                    ObuStep::Prefix => {
+                        let rest = &self.prefix[output.len()..self.prefix_len];
+                        if rest.is_empty() {
+                            *step = ObuStep::Payload;
+                            continue;
+                        }
+                        let count = work.take(rest.len() as u64) as usize; // at most `rest`
+                        if count == 0 {
+                            return Ok(Step::Yield);
+                        }
+                        output.extend_reserved(&rest[..count])?;
                     }
-                    let count = usize::try_from(
-                        work.take(u64::try_from(remaining).map_err(|_| Error::Overflow)?),
-                    )
-                    .map_err(|_| Error::Overflow)?;
-                    if count == 0 {
-                        return Ok(Step::Yield);
+                    ObuStep::Payload => {
+                        let remaining = facts
+                            .wire_length
+                            .checked_sub(output.len())
+                            .ok_or(Error::Overflow)?;
+                        if remaining == 0 {
+                            *step = ObuStep::Freeze;
+                            continue;
+                        }
+                        let cursor = self.input.cursor()?;
+                        match cursor.read_append(output, remaining.min(4096), work, cancel)? {
+                            Step::Ready(_) => {}
+                            Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
+                            Step::Yield => return Ok(Step::Yield),
+                            Step::End(_) => return Err(Error::Truncated),
+                        }
                     }
-                    let start = self.prefix_copied;
-                    let end = start.checked_add(count).ok_or(Error::Overflow)?;
-                    started(&mut self.output, self.input.cursor()?.budget())
-                        .extend_reserved(&self.prefix[start..end])?;
-                    self.prefix_copied = end;
-                }
-                Phase::Payload => {
-                    let cursor = self.input.cursor()?;
-                    let buffer = started(&mut self.output, cursor.budget());
-                    let remaining = self
-                        .wire_length
-                        .checked_sub(buffer.len())
-                        .ok_or(Error::Overflow)?;
-                    if remaining == 0 {
-                        self.phase = Phase::Freeze;
-                        continue;
+                    ObuStep::Freeze => {
+                        if !work.try_charge(1) {
+                            return Ok(Step::Yield);
+                        }
+                        let obu = Av1Obu {
+                            wire: freeze_whole(output)?,
+                            facts: *facts,
+                        };
+                        self.completed = self.completed.checked_add(1).ok_or(Error::Overflow)?;
+                        self.phase = match self.framing {
+                            Av1ObuFraming::OneObu => Phase::AwaitEnd,
+                            Av1ObuFraming::LowOverhead => Phase::Header,
+                        };
+                        return Ok(Step::Ready(obu));
                     }
-                    match cursor.read_append(buffer, remaining.min(4096), work, cancel)? {
-                        Step::Ready(_) => {}
-                        Step::NeedInput(request) => return Ok(Step::NeedInput(request)),
-                        Step::Yield => return Ok(Step::Yield),
-                        Step::End(_) => return Err(Error::Truncated),
-                    }
-                }
-                Phase::Freeze => {
-                    if !work.try_charge(1) {
-                        return Ok(Step::Yield);
-                    }
-                    let header = self.header();
-                    let size_field = if header.has_size_field() {
-                        let mut raw = [0; 8];
-                        let width = usize::from(self.leb_width);
-                        let start = self.prefix_len.checked_sub(width).ok_or(Error::Overflow)?;
-                        raw[..width].copy_from_slice(&self.prefix[start..self.prefix_len]);
-                        Some(Av1Leb128 {
-                            raw,
-                            width: self.leb_width,
-                            value: u32::try_from(self.leb_value).map_err(|_| Error::Overflow)?,
-                        })
-                    } else {
-                        None
-                    };
-                    let payload_offset = self
-                        .offset
-                        .checked_add(u64::try_from(self.prefix_len).map_err(|_| Error::Overflow)?)
-                        .ok_or(Error::Overflow)?;
-                    let wire = freeze_started(&mut self.output, self.input.cursor()?.budget())?;
-                    let facts = Av1ObuFacts {
-                        source: self.input.cursor()?.source(),
-                        generation: self.input.cursor()?.generation(),
-                        offset: self.offset,
-                        payload_offset,
-                        payload_length: self.payload_length,
-                        wire_length: self.wire_length,
-                        header,
-                        size_field,
-                        external_length: self.external_length,
-                    };
-                    self.completed = self.completed.checked_add(1).ok_or(Error::Overflow)?;
-                    self.phase = if self.framing == Av1ObuFraming::OneObu {
-                        Phase::AwaitEnd
-                    } else {
-                        Phase::Header
-                    };
-                    return Ok(Step::Ready(Av1Obu { wire, facts }));
-                }
+                },
                 Phase::End => {
                     return Ok(Step::End(SourceLocation {
                         source: self.input.cursor()?.source(),
