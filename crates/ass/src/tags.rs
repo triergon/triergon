@@ -13,7 +13,7 @@
 use std::ops::Range;
 
 use crate::number::{dtoi32, hex_tag_value, strtod, strtoi32};
-use crate::scan::{is_blank, trim_start};
+use crate::scan::{is_blank, trim_end, trim_start};
 use crate::{Alignment, Bold, ColourSlot, Italic, Rgba, WrapStyle};
 
 /// The most arguments a tag takes (seven, for `\fade`) plus one, to detect
@@ -373,15 +373,11 @@ impl<'a> Args<'a> {
 
     /// Adds an argument: trailing blanks trimmed, empty arguments and those
     /// beyond the eighth dropped.
-    fn push(&mut self, start: usize, mut end: usize) {
-        if self.count < MAX_ARGS {
-            while end > start && is_blank(self.text[end - 1]) {
-                end -= 1;
-            }
-            if end > start {
-                self.ranges[self.count] = start..end;
-                self.count += 1;
-            }
+    fn push(&mut self, start: usize, end: usize) {
+        let len = trim_end(&self.text[start..end]).len();
+        if len > 0 && self.count < MAX_ARGS {
+            self.ranges[self.count] = start..start + len;
+            self.count += 1;
         }
     }
 
@@ -503,9 +499,13 @@ impl<'a> Tags<'a> {
             return (if r < end { r + 1 } else { r }, backslash);
         }
     }
+}
+
+impl<'a> Iterator for Tags<'a> {
+    type Item = Tag<'a>;
 
     /// The next tag libass would act on.
-    fn lex(&mut self) -> Option<Tag<'a>> {
+    fn next(&mut self) -> Option<Tag<'a>> {
         let (text, end) = (self.text, self.end);
         while self.at < end {
             let Some(backslash) = text[self.at..end].iter().position(|&c| c == b'\\') else {
@@ -700,14 +700,6 @@ fn clip<'a>(args: &Args<'a>, inverse: bool) -> Option<Tag<'a>> {
             inverse,
         })),
         _ => None,
-    }
-}
-
-impl<'a> Iterator for Tags<'a> {
-    type Item = Tag<'a>;
-
-    fn next(&mut self) -> Option<Tag<'a>> {
-        self.lex()
     }
 }
 

@@ -20,7 +20,7 @@ impl Script {
             return Ok(());
         };
         let (key, value) = (&item[..eq], &item[eq + 1..]);
-        if let Some(header) = Header::overridable(key) {
+        if let Some(header) = Header::settable(|name| name.eq_ignore_ascii_case(key)) {
             self.info.set(header, value);
         }
         let (style, field) = match key.iter().rposition(|&c| c == b'.') {

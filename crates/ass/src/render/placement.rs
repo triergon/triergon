@@ -20,8 +20,8 @@ use super::outlines::KeptOutline;
 use super::shaping::Shaped;
 use super::text::{Char, GlyphStyle, Text};
 use crate::{
-    BorderStyle, Colours, EventState, HAlign, Karaoke, Margins, Placement as EventPlacement, Rgba,
-    ScrollDirection, VAlign,
+    Alignment, BorderStyle, Colours, EventState, HAlign, Karaoke, Margins,
+    Placement as EventPlacement, Rgba, ScrollDirection, VAlign,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -148,11 +148,7 @@ impl Anchor {
         let origin = if let Some((ox, oy)) = state.origin {
             (geometry.x_pos(ox), geometry.y_pos(oy))
         } else {
-            let (bx, by) = base_point(
-                &layout.text_box,
-                state.alignment.horizontal,
-                state.alignment.vertical,
-            );
+            let (bx, by) = base_point(&layout.text_box, state.alignment);
             (x + bx, y + by)
         };
         Self { x, y, origin }
@@ -172,14 +168,15 @@ impl Anchor {
     }
 }
 
-fn base_point(bbox: &TextBox, halign: HAlign, valign: VAlign) -> (f64, f64) {
-    let x = match halign {
+/// The point of the text box that `alignment` anchors.
+fn base_point(bbox: &TextBox, alignment: Alignment) -> (f64, f64) {
+    let x = match alignment.horizontal {
         HAlign::Left => bbox.x_min,
         HAlign::Center => (bbox.x_max + bbox.x_min) / 2.0,
         HAlign::Right => bbox.x_max,
         HAlign::None => 0.0,
     };
-    let y = match valign {
+    let y = match alignment.vertical {
         VAlign::Top => bbox.y_min,
         VAlign::Middle => (bbox.y_max + bbox.y_min) / 2.0,
         VAlign::Bottom => bbox.y_max,
@@ -200,7 +197,7 @@ fn position(
     let (mut x, mut y) = (0.0, 0.0);
     let positioned = match state.placement {
         EventPlacement::Positioned(px, py) => {
-            let (bx, by) = base_point(bbox, state.alignment.horizontal, state.alignment.vertical);
+            let (bx, by) = base_point(bbox, state.alignment);
             x = geometry.x_pos(px) - bx;
             y = geometry.y_pos(py) - by;
             true

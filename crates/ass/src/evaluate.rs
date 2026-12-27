@@ -533,22 +533,12 @@ impl<'s> Context<'s> {
                 g.font_size = if size <= 0.0 { style.font_size } else { size };
             }
             Tag::Border(v) => {
-                (g.border_x, g.border_y) = match v {
-                    Some(v) => (
-                        at_least_zero(mix(g.border_x, v)),
-                        at_least_zero(mix(g.border_y, v)),
-                    ),
-                    None => (style.outline, style.outline),
-                };
+                g.border_x = v.map_or(style.outline, |v| at_least_zero(mix(g.border_x, v)));
+                g.border_y = v.map_or(style.outline, |v| at_least_zero(mix(g.border_y, v)));
             }
             Tag::Shadow(v) => {
-                (g.shadow_x, g.shadow_y) = match v {
-                    Some(v) => (
-                        at_least_zero(mix(g.shadow_x, v)),
-                        at_least_zero(mix(g.shadow_y, v)),
-                    ),
-                    None => (style.shadow, style.shadow),
-                };
+                g.shadow_x = v.map_or(style.shadow, |v| at_least_zero(mix(g.shadow_x, v)));
+                g.shadow_y = v.map_or(style.shadow, |v| at_least_zero(mix(g.shadow_y, v)));
             }
             Tag::RotateX(v) => g.rotate_x = v.map_or(0.0, |v| mix(g.rotate_x, v)),
             Tag::RotateY(v) => g.rotate_y = v.map_or(0.0, |v| mix(g.rotate_y, v)),

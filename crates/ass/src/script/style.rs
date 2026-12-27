@@ -424,11 +424,6 @@ impl Field {
     }
 }
 
-/// A colour field: a header integer with its bytes swapped.
-pub(crate) fn header_colour(s: &[u8]) -> Rgba {
-    Rgba((header_int(s) as u32).swap_bytes())
-}
-
 impl Style {
     /// The style libass gives every track before its own styles, from
     /// VSFilter's defaults.
@@ -505,15 +500,11 @@ impl Style {
     pub(crate) fn set_alpha(&mut self, front: i32, back: i32) {
         let front = front.clamp(0, 255) as u8;
         let back = back.clamp(0, 255) as u8;
-        let colours = &mut self.colours;
-        for slot in [
-            ColourSlot::Primary,
-            ColourSlot::Secondary,
-            ColourSlot::Outline,
-        ] {
-            colours[slot] = colours[slot].with_alpha(front);
+        let c = &mut self.colours;
+        for colour in [&mut c.primary, &mut c.secondary, &mut c.outline] {
+            *colour = colour.with_alpha(front);
         }
-        colours.back = colours.back.with_alpha(back);
+        c.back = c.back.with_alpha(back);
     }
 
     /// Assigns a numeric field from its text, as a style line or override does
@@ -523,7 +514,7 @@ impl Style {
         let float = || strtod(token).0;
         let int = || header_int(token);
         match field {
-            Field::Colour(slot) => self.colours[slot] = header_colour(token),
+            Field::Colour(slot) => self.colours[slot] = Rgba((int() as u32).swap_bytes()),
             Field::FontSize => self.font_size = float(),
             Field::Bold => self.bold = Bold(int()),
             Field::Italic => self.italic = Italic(int()),

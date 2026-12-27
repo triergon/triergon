@@ -72,8 +72,7 @@ pub enum YCbCrMatrix {
 }
 
 impl YCbCrMatrix {
-    /// The header's value: blanks trimmed, the first 15 bytes compared
-    /// ignoring ASCII case.
+    /// The header's value: blanks trimmed, the name in any case.
     pub(crate) fn parse(value: &[u8]) -> Self {
         const NAMES: [(&[u8], YCbCrMatrix); 9] = [
             (b"none", YCbCrMatrix::None),
@@ -90,7 +89,6 @@ impl YCbCrMatrix {
         if value.is_empty() {
             return Self::Default;
         }
-        let value = &value[..value.len().min(15)];
         NAMES
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(value))
@@ -178,32 +176,26 @@ impl Info {
         let colon = line.iter().position(|&c| c == b':')?;
         let (key, value) = (&line[..colon], &line[colon + 1..]);
         let header = match key {
-            b"PlayResX" => Header::PlayResX,
-            b"PlayResY" => Header::PlayResY,
-            b"LayoutResX" => Header::LayoutResX,
-            b"LayoutResY" => Header::LayoutResY,
-            b"Timer" => Header::Timer,
-            b"WrapStyle" => Header::WrapStyle,
-            b"ScaledBorderAndShadow" => Header::ScaledBorderAndShadow,
-            b"Kerning" => Header::Kerning,
-            b"YCbCr Matrix" => Header::ColourMatrix,
             b"Language" => {
                 let value = skip_while(value, is_space);
                 let mut bytes = [0; 2];
                 let n = value.len().min(2);
                 bytes[..n].copy_from_slice(&value[..n]);
                 self.language = Some((bytes, n as u8));
-                return Some(Header::Language);
+                Header::Language
             }
             b"ScriptType" => {
                 if let Some(kind) = script_type(value) {
                     self.script_type = kind;
                 }
-                return Some(Header::ScriptType);
+                Header::ScriptType
             }
-            _ => return None,
+            _ => {
+                let header = Header::settable(|name| name == key)?;
+                self.set(header, value);
+                header
+            }
         };
-        self.set(header, value);
         Some(header)
     }
 
@@ -257,8 +249,9 @@ pub(super) enum Header {
 }
 
 impl Header {
-    /// The headers a style override sets, by their name in any case.
-    pub(super) fn overridable(name: &[u8]) -> Option<Self> {
+    /// The header with a value of its own whose name `is` accepts: a script
+    /// names it exactly, a style override in any case.
+    pub(super) fn settable(is: impl Fn(&[u8]) -> bool) -> Option<Self> {
         const NAMES: [(&[u8], Header); 9] = [
             (b"PlayResX", Header::PlayResX),
             (b"PlayResY", Header::PlayResY),
@@ -272,7 +265,7 @@ impl Header {
         ];
         NAMES
             .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .find(|(name, _)| is(name))
             .map(|&(_, header)| header)
     }
 
