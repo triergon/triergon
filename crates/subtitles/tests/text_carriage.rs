@@ -251,12 +251,10 @@ fn run_case(index: usize) {
         let pool = Budget::new(64 * 1024 * 1024).unwrap();
         let baseline = pool.used();
         let original = input(&pool, case);
-        let mut offered = Some(original.clone());
         let mut session = Session::new(&pool, Limits::default());
         session
-            .provide(&mut offered, operation(&pool, case))
+            .provide(original.clone(), operation(&pool, case))
             .unwrap();
-        assert!(offered.is_none());
         session.finish();
         let cancel = AtomicBool::new(false);
         let mut held = None;
@@ -284,7 +282,6 @@ fn run_case(index: usize) {
         let retained = pool.used();
         drop(original);
         drop(session);
-        drop(offered);
         assert!(pool.used() >= baseline);
         assert!(pool.used() <= retained);
         if let Some(packet) = held.packets.as_slice().first() {
@@ -322,10 +319,9 @@ fn ready(session: &mut Session) -> Snapshot {
 fn zero_work_yields_without_spending_or_losing_input() {
     let pool = Budget::new(1 << 20).unwrap();
     let case = sample_case();
-    let mut offered = Some(input(&pool, case));
     let mut session = Session::new(&pool, Limits::default());
     session
-        .provide(&mut offered, operation(&pool, case))
+        .provide(input(&pool, case), operation(&pool, case))
         .unwrap();
     let mut work = WorkBudget::new(0);
     assert_eq!(
@@ -340,10 +336,9 @@ fn cancellation_keeps_the_original_recoverable() {
     let pool = Budget::new(1 << 20).unwrap();
     let case = sample_case();
     let original = input(&pool, case);
-    let mut offered = Some(original.clone());
     let mut session = Session::new(&pool, Limits::default());
     session
-        .provide(&mut offered, operation(&pool, case))
+        .provide(original.clone(), operation(&pool, case))
         .unwrap();
     let mut work = WorkBudget::new(4096);
     assert!(matches!(
@@ -378,13 +373,12 @@ fn bounded_input_rejection_preserves_the_offered_owner() {
             Error::Policy("carriage sample packet count"),
         ),
     ] {
-        let mut offered = Some(original.clone());
         let mut session = Session::new(&pool, limits);
-        assert_eq!(
-            session.provide(&mut offered, operation(&pool, case)),
-            Err(failure)
-        );
-        source(offered.as_ref().unwrap(), &original);
+        let refused = session
+            .provide(original.clone(), operation(&pool, case))
+            .unwrap_err();
+        assert_eq!(refused.error, failure);
+        source(&refused.value, &original);
     }
 }
 
@@ -394,22 +388,18 @@ fn busy_input_and_finished_input_preserve_the_callers_value() {
     let case = sample_case();
     let original = input(&pool, case);
     let mut session = Session::new(&pool, Limits::default());
-    let mut first = Some(original.clone());
-    session.provide(&mut first, operation(&pool, case)).unwrap();
-    let mut second = Some(original.clone());
-    assert!(
-        session
-            .provide(&mut second, operation(&pool, case))
-            .is_err()
-    );
-    source(second.as_ref().unwrap(), &original);
+    session
+        .provide(original.clone(), operation(&pool, case))
+        .unwrap();
+    let busy = session
+        .provide(original.clone(), operation(&pool, case))
+        .unwrap_err();
+    source(&busy.value, &original);
     session.finish();
-    assert!(
-        session
-            .provide(&mut second, operation(&pool, case))
-            .is_err()
-    );
-    source(second.as_ref().unwrap(), &original);
+    let finished = session
+        .provide(busy.value, operation(&pool, case))
+        .unwrap_err();
+    source(&finished.value, &original);
 }
 #[test]
 fn raw_packet_carriage_does_not_inherit_strict_text_validation() {
@@ -436,15 +426,13 @@ fn outputs_retain_source_and_configuration_after_session_teardown() {
         })
         .unwrap();
     let original = input(&pool, case);
-    let mut offered = Some(original.clone());
     let mut session = Session::new(&pool, Limits::default());
     session
-        .provide(&mut offered, operation(&pool, case))
+        .provide(original.clone(), operation(&pool, case))
         .unwrap();
     let output = ready(&mut session);
     drop(original);
     drop(session);
-    drop(offered);
     assert!(pool.used() > baseline);
     assert_eq!(
         output
@@ -460,13 +448,4 @@ fn outputs_retain_source_and_configuration_after_session_teardown() {
     assert_eq!(output.packets.as_slice()[0].data.as_ref(), case.payload);
     drop(output);
     assert_eq!(pool.used(), baseline);
-}
-#[test]
-fn input_empty_offer_is_an_error() {
-    let pool = Budget::new(1 << 20).unwrap();
-    let mut session = Session::new(&pool, Limits::default());
-    assert!(matches!(
-        session.provide(&mut None, operation(&pool, sample_case())),
-        Err(Error::Invalid(_))
-    ));
 }

@@ -153,6 +153,15 @@ impl Context {
     }
 }
 
+/// A record of a track's context.
+#[derive(Debug)]
+pub enum Record {
+    /// An attached file.
+    Attachment(Attachment),
+    /// A metadata tag.
+    Metadata(Metadata),
+}
+
 /// Every owner a builder held, from
 /// [`Builder::recover`](crate::context::Builder::recover); recovering
 /// allocates nothing.
@@ -164,10 +173,8 @@ pub struct Recovery {
     pub attachments: BudgetVec<Attachment>,
     /// The metadata records a poll committed, unless they were published.
     pub metadata: BudgetVec<Metadata>,
-    /// An attachment provided and not yet committed.
-    pub pending_attachment: Option<Attachment>,
-    /// A metadata record provided and not yet committed.
-    pub pending_metadata: Option<Metadata>,
+    /// The record provided and not yet committed.
+    pub pending: Option<Record>,
     /// A published context that was not taken.
     pub output: Option<Context>,
 }

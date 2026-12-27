@@ -93,7 +93,7 @@ pub(super) fn operation<'a>(
 
 fn snapshot(pool: &Budget, source: Source, reader: Read) -> triergon::Result<Snapshot> {
     let mut session = Session::new(pool, Limits::default());
-    session.provide(&mut Some(source), reader)?;
+    session.provide(source, reader)?;
     let cancel = AtomicBool::new(false);
     loop {
         match session.poll(&mut WorkBudget::new(4096), &cancel)? {

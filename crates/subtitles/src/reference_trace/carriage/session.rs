@@ -185,28 +185,28 @@ impl Session {
         }
     }
 
-    /// Takes the input in `offered` for `operation`. It is refused, and left
-    /// in `offered`, while another input or a snapshot is pending, after
+    /// Takes `source` for `operation`. It is refused, and handed back, while
+    /// another input or a snapshot is pending, after
     /// [`finish`](Self::finish), when it exceeds the limits, when a sample's
     /// clock disagrees with its timing, or when the operation does not fit
     /// the input.
-    pub fn provide(&mut self, offered: &mut Option<Source>, operation: Operation) -> Result<()> {
+    #[expect(
+        clippy::result_large_err,
+        reason = "A refused input goes back to the caller inline, without an allocation."
+    )]
+    pub fn provide(
+        &mut self,
+        source: Source,
+        operation: Operation,
+    ) -> std::result::Result<(), Refused<Source>> {
         if self.job.is_some() || self.output.is_some() || self.ended {
-            return Err(Error::Invalid("carriage input unavailable"));
+            return Err(Refused {
+                error: Error::Invalid("carriage input unavailable"),
+                value: source,
+            });
         }
-        let source = offered
-            .take()
-            .ok_or(Error::Invalid("empty carriage input"))?;
-        match Job::new(&self.pool, self.limits, source, operation) {
-            Ok(job) => {
-                self.job = Some(job);
-                Ok(())
-            }
-            Err(refused) => {
-                *offered = Some(refused.value);
-                Err(refused.error)
-            }
-        }
+        self.job = Some(Job::new(&self.pool, self.limits, source, operation)?);
+        Ok(())
     }
 
     /// Reads the pending input by at most `work` units: one for a sample,
@@ -229,10 +229,12 @@ impl Session {
                 });
             }
             Some(Job::Sample { input, clock }) => {
-                if !work.try_charge(1) {
+                if work.remaining() == 0 {
                     return Ok(Status::Yield);
                 }
-                sample(&self.pool, input, *clock)?
+                let parts = sample(&self.pool, input, *clock)?;
+                work.take(1);
+                parts
             }
             Some(Job::Document { input, reading, .. }) => {
                 if !reading.advance(input.payload.as_ref(), work, cancel)? {

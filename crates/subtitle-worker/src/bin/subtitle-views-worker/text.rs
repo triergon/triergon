@@ -432,7 +432,7 @@ fn renderer_context(input: &[u8]) -> triergon::Result<context::Context> {
         .ok_or(Error::Invalid("no ASS track"))?;
     let copy = |data: &[u8]| Bytes::copy_from_slice(&pool, data);
     let mut builder = context::Builder::new(&pool, context::Limits::default());
-    builder.provide_header(&mut Some(context::Header {
+    builder.provide_header(context::Header {
         identity: context::Identity {
             source: reader.source(),
             generation: reader.generation(),
@@ -456,10 +456,10 @@ fn renderer_context(input: &[u8]) -> triergon::Result<context::Context> {
             .transpose()?,
         charset_hint: None,
         position: None,
-    }))?;
+    })?;
     let cancel = AtomicBool::new(false);
     for item in reader.attachments() {
-        builder.provide_attachment(&mut Some(context::Attachment {
+        builder.provide_attachment(context::Attachment {
             uid: item.uid()?,
             name: copy(item.filename()?.as_bytes())?,
             media_type: copy(item.media_type()?.as_bytes())?,
@@ -469,7 +469,7 @@ fn renderer_context(input: &[u8]) -> triergon::Result<context::Context> {
                 .transpose()?,
             data: copy(item.data()?)?,
             position: None,
-        }))?;
+        })?;
         builder.poll(&mut WorkBudget::new(4), &cancel)?;
     }
     for tag in reader
@@ -485,11 +485,11 @@ fn renderer_context(input: &[u8]) -> triergon::Result<context::Context> {
         }
         for item in tag.values() {
             if let Some(value) = item.text()? {
-                builder.provide_metadata(&mut Some(context::Metadata {
+                builder.provide_metadata(context::Metadata {
                     key: copy(item.name()?.as_bytes())?,
                     value: copy(value.as_bytes())?,
                     position: None,
-                }))?;
+                })?;
                 builder.poll(&mut WorkBudget::new(4), &cancel)?;
             }
         }
