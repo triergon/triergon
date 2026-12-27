@@ -321,13 +321,13 @@ impl<C: Coding> Decode<C> {
 
     fn configure(&mut self, record: &[u8]) -> Result<()> {
         self.step(|decode| {
+            let mut changed = 0;
             for nal in configuration_units(C::CODEC, record) {
                 if let Some(kind) = nal_type(C::CODEC, nal) {
-                    let mut changed = 0;
                     decode.parameter_set(kind, payload(C::CODEC, nal), &mut changed)?;
-                    decode.codec.changed(changed);
                 }
             }
+            decode.codec.changed(changed);
             Ok(())
         })
     }

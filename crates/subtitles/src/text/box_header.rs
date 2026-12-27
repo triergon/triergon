@@ -9,6 +9,12 @@ pub(super) struct Header {
 }
 
 impl Header {
+    /// The bytes the size and type fields of a box take, `size` being its
+    /// first four: a size of 1 is followed, after the type, by a 64-bit one.
+    pub(super) fn length(size: [u8; 4]) -> usize {
+        if size == [0, 0, 0, 1] { 16 } else { 8 }
+    }
+
     pub(super) fn buffered(bytes: [u8; 16]) -> (Self, [u8; 8]) {
         let [a, b, c, d, kind @ .., e, f, g, h, i, j, k, l] = bytes;
         let header = Self {

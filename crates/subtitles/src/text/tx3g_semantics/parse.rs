@@ -2,6 +2,7 @@
 //! ranges come from the tx3g extractor or the description parser.
 use super::super::{
     Modifier,
+    box_header::Header,
     tx3g_config::StyleRecord,
     unicode::{Cursor, Poll, Resolved},
 };
@@ -115,11 +116,13 @@ impl Reader {
     /// not resolve. `Error::Truncated` when the box does not fit `bytes`.
     pub(super) fn new(bytes: &[u8], modifier: &Modifier, index: usize) -> Result<Option<Self>> {
         let start = modifier.range.start;
-        let short = bytes
-            .get(start..start.checked_add(4).ok_or(Error::Overflow)?)
+        let size = bytes
+            .get(start..)
+            .and_then(<[u8]>::first_chunk)
             .ok_or(Error::Truncated)?;
-        let size = if short == [0, 0, 0, 1] { 16 } else { 8 };
-        let at = start.checked_add(size).ok_or(Error::Overflow)?;
+        let at = start
+            .checked_add(Header::length(*size))
+            .ok_or(Error::Overflow)?;
         if at > modifier.range.end || modifier.range.end > bytes.len() {
             return Err(Error::Truncated);
         }

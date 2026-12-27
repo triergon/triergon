@@ -288,11 +288,9 @@ impl Children {
                         self.step = Child::Done;
                         continue;
                     }
-                    // A size field of 1 is followed by a 64-bit size.
-                    let header = if *read >= 8 && bytes[..4] == [0, 0, 0, 1] {
-                        16
-                    } else {
-                        8
+                    let header = match *read {
+                        0..8 => 8,
+                        _ => Header::length([bytes[0], bytes[1], bytes[2], bytes[3]]),
                     };
                     if *read < header {
                         let offset = self.at.checked_add(*read).ok_or(Error::Overflow)?;
