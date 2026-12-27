@@ -29,8 +29,37 @@ opening events, `source.reader().track_count()` can be zero. ISO BMFF publishes
 its tracks with `ReaderEvent::Movie`. `next_event` lets you inspect the opening
 events before pulling packets.
 
-With `codecs`, a `TrackFeed` binds one track to the session that decodes it. It
-loads the track's software decoder into the session, frames each of the track's
+With `codecs`, `MediaDecoder` turns the opened source into pictures and PCM. It
+decodes the first video and the first audio track that have a software decoder
+and returns `None` once the source has ended and both decoders are drained:
+
+```rust,no_run
+# #[cfg(all(feature = "matroska", feature = "codecs"))]
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use triergon::{Budget, MediaDecoder, Output, open_seekable};
+
+let pool = Budget::new(128 << 20)?;
+let source = open_seekable(std::fs::File::open("movie.mkv")?, &pool)?;
+let mut media = MediaDecoder::new(source, &pool);
+while let Some(output) = media.next_output()? {
+    match output {
+        // RGBA rows of the session's canvas, with the picture's PTS in nanoseconds.
+        Output::Picture(picture) => { let _ = (&picture.rgba, picture.pts); }
+        // Interleaved stereo s16 at `block.sample_rate`.
+        Output::Pcm(block) => { let _ = (&block.samples, block.pts); }
+    }
+}
+# Ok(())
+# }
+# #[cfg(not(all(feature = "matroska", feature = "codecs")))]
+# fn main() {}
+```
+
+`MediaDecoder::with_sessions` takes a `session::VideoSession` and
+`session::AudioSession` you configured, for another canvas size or queue limits.
+Outputs are not paced. To follow a clock, choose tracks or seek, drive the parts
+yourself: a `TrackFeed` binds one track to the session that decodes it. It loads
+the track's software decoder into the session, frames each of the track's
 packets as that decoder takes it, and queues the result. A packet of another
 track is left alone, and a video feed cannot be handed an audio session.
 
@@ -52,13 +81,14 @@ let mut video_feed = TrackFeed::first_video(&pool, source.reader(), &mut video)?
 let mut audio_feed = TrackFeed::first_audio(&pool, source.reader(), &mut audio)?;
 while let Some(current) = packet {
     if let Some(feed) = &mut video_feed && feed.feed(&current, &mut video)? {
-        // No clock: publish every picture as soon as it is decoded.
+        // `step(clock)` publishes the picture due at `clock`; `None` takes each as decoded.
         while video.step(None) {
             let rgba = video.latest().map(|picture| &picture.rgba);
             # let _ = rgba;
         }
     } else if let Some(feed) = &mut audio_feed && feed.feed(&current, &mut audio)? {
-        // No clock and no lead: take whatever PCM is decoded.
+        // `pull(clock, lead_ns, block)` appends the PCM due at `clock`.
+        pcm.samples.clear();
         audio.pull(None, 0, &mut pcm);
     }
     packet = source.next_packet()?;
@@ -161,7 +191,7 @@ reports from the contributing packets in `session::PcmBlock::concealment`.
 | `subtitles` | no | `triergon::subtitles` ([triergon-subtitles](../subtitles/README.md)) | not a reader |
 | `playback` | no | `playback` ([engine and player](../playback/README.md)), `hls` ([segments and progressive feeds](../hls/README.md)), `raw_video` ([Annex B feeds and probing](../raw-video/README.md)), `bridge` ([decoder access units](../bridge/README.md)). Also enables `framing`. | independent |
 | `session` | no | `session` ([decode queues](../session/README.md)), `codec` ([decoder traits](../codec/README.md)) and `codec::pixel` ([picture and colour types](../pixel/README.md)) | independent |
-| `codecs` | no | Enables `session` and adds the built-in decoders under `codec` | independent |
+| `codecs` | no | Enables `session` and `framing`, and adds the built-in decoders under `codec`, `MediaDecoder` and `TrackFeed` | independent |
 | `render` | no | `render::ass` ([scripts and images](../ass/README.md)), `render::font` ([font faces](../font/README.md)), `render::shape` ([shaping](../shape/README.md)), `render::raster` ([rasterising](../raster/README.md)) | independent |
 
 The decoder crates can also be selected individually.

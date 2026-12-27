@@ -2,7 +2,9 @@
 
 use std::{env, fs::File, path::Path};
 use triergon::session::{AudioSession, QueueLimits, SessionState, VideoSession};
-use triergon::{Budget, ContainerReader, Error, MediaKind, PacketInfo, TrackFeed};
+use triergon::{
+    Budget, ContainerReader, Error, MediaDecoder, MediaKind, Output, PacketInfo, TrackFeed,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -55,5 +57,34 @@ fn a_feed_takes_only_its_own_track_and_only_a_codec_its_session_decodes() -> Tes
     assert!(video_packets > 0 && audio_packets > 0);
     assert!(!matches!(video.state(), SessionState::Failed(_)));
     assert!(!matches!(audio.state(), SessionState::Failed(_)));
+    Ok(())
+}
+
+#[test]
+fn a_media_decoder_yields_every_picture_and_all_pcm_then_ends() -> TestResult {
+    let media = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/playback/tests/fixtures/mkv-feed/three-tracks.mkv");
+    let pool = Budget::new(128 << 20)?;
+    let mut media = MediaDecoder::new(triergon::open_seekable(File::open(media)?, &pool)?, &pool);
+    assert_eq!((media.video_track(), media.audio_track()), (None, None));
+    let (mut pictures, mut samples, mut rate) = (0, 0, 0);
+    while let Some(output) = media.next_output()? {
+        match output {
+            Output::Picture(picture) => {
+                assert!(!picture.rgba.is_empty());
+                pictures += 1;
+            }
+            Output::Pcm(block) => {
+                assert!(!block.samples.is_empty());
+                samples += block.samples.len() / 2;
+                rate = block.sample_rate;
+            }
+        }
+    }
+    assert_eq!(pictures, 8);
+    assert_eq!(rate, 48_000);
+    assert!(samples >= 48_000);
+    assert!(media.video_track().is_some() && media.audio_track().is_some());
+    assert!(media.next_output()?.is_none());
     Ok(())
 }

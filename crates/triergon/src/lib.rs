@@ -19,6 +19,8 @@
 ))]
 mod any;
 #[cfg(feature = "codecs")]
+mod decode;
+#[cfg(feature = "codecs")]
 mod feed;
 mod probe;
 
@@ -30,6 +32,8 @@ mod probe;
     feature = "elementary"
 ))]
 pub use any::{AnyOther, AnyPacket, AnyReader, Replayed, open, open_seekable};
+#[cfg(feature = "codecs")]
+pub use decode::{MediaDecoder, Output};
 #[cfg(feature = "codecs")]
 pub use feed::TrackFeed;
 pub use probe::{Probed, SourceFormat, probe, probe_whole};

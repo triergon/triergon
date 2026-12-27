@@ -1,8 +1,8 @@
 use std::{fs::File, io::Read, path::Path};
 use triergon::{
-    AnyReader, Budget, BudgetVec, Error, TrackFeed, open_seekable,
+    AnyReader, Budget, BudgetVec, Error, MediaDecoder, Output, open_seekable,
     render::ass::{Fonts, Frame, Options, Renderer, Script, Settings, Size, Timestamp},
-    session::{AudioSession, Canvas, PcmBlock, Published, QueueLimits, SessionState, VideoSession},
+    session::{AudioSession, Canvas, PcmBlock, Published, QueueLimits, VideoSession},
 };
 
 const WIDTH: u32 = 640;
@@ -14,71 +14,31 @@ pub(super) enum Presented<'a> {
     Subtitles(Frame<'a>),
 }
 
-fn present_video(video: &mut VideoSession, present: &mut impl FnMut(Presented<'_>)) {
-    while video.step(None) {
-        if let Some(picture) = video.latest() {
-            present(Presented::Picture(picture));
-        }
-    }
-}
-
-fn present_audio(audio: &mut AudioSession, present: &mut impl FnMut(Presented<'_>)) {
-    let mut block = PcmBlock::default();
-    // No clock and no lead: every decoded sample is due.
-    audio.pull(None, 0, &mut block);
-    if !block.samples.is_empty() {
-        present(Presented::Pcm(&block));
-    }
-}
-
 fn decode(
     pool: &Budget,
     media: &Path,
     present: &mut impl FnMut(Presented<'_>),
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut source = open_seekable(File::open(media)?, pool)?;
+    let source = open_seekable(File::open(media)?, pool)?;
     if !matches!(source.reader(), AnyReader::Matroska(_)) {
         return Err(Error::Unsupported("unexpected playback container").into());
     }
-
     let canvas =
-        Canvas::new(WIDTH as usize, HEIGHT as usize).ok_or(Error::Invalid("example canvas"))?;
-    let mut video = VideoSession::with_canvas(QueueLimits::VIDEO, canvas);
-    let mut audio = AudioSession::new(QueueLimits::AUDIO);
-    // The track list is complete once the first packet arrives.
-    let mut packet = source
-        .next_packet()?
-        .ok_or(Error::Invalid("no media packets"))?;
-    let reader = source.reader();
-    let mut video_feed = TrackFeed::first_video(pool, reader, &mut video)?
-        .ok_or(Error::Unsupported("no decodable video track"))?;
-    let mut audio_feed = TrackFeed::first_audio(pool, reader, &mut audio)?;
-
-    loop {
-        if video_feed.feed(&packet, &mut video)? {
-            present_video(&mut video, present);
-        } else if let Some(feed) = &mut audio_feed
-            && feed.feed(&packet, &mut audio)?
-        {
-            present_audio(&mut audio, present);
-        }
-        let Some(next) = source.next_packet()? else {
-            break;
-        };
-        packet = next;
+        Canvas::new(WIDTH as usize, HEIGHT as usize).ok_or(Error::Misuse("example canvas"))?;
+    let mut media = MediaDecoder::with_sessions(
+        source,
+        pool,
+        VideoSession::with_canvas(QueueLimits::VIDEO, canvas),
+        AudioSession::new(QueueLimits::AUDIO),
+    );
+    while let Some(output) = media.next_output()? {
+        present(match output {
+            Output::Picture(picture) => Presented::Picture(picture),
+            Output::Pcm(block) => Presented::Pcm(block),
+        });
     }
-
-    video.end_of_stream();
-    present_video(&mut video, present);
-    audio.end_of_stream();
-    // After end of stream a session leaves `Running` once its decoder is drained.
-    while audio.state() == SessionState::Running {
-        present_audio(&mut audio, present);
-    }
-    for state in [video.state(), audio.state()] {
-        if let SessionState::Failed(error) = state {
-            return Err(error.into());
-        }
+    if media.video_track().is_none() {
+        return Err(Error::Unsupported("no decodable video track").into());
     }
     Ok(())
 }
