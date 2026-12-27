@@ -4,7 +4,7 @@
 
 use crate::DecodeError;
 use crate::books;
-use crate::header::{LfeInterpolation, MAX_SET_CH, SetHeader};
+use crate::header::{MAX_SET_CH, SetHeader};
 use crate::tables::{JOINT_SCALE, SCALE_6BIT, SCALE_7BIT, STEP_LOSSLESS, STEP_LOSSY};
 use crate::vq::{ADPCM_VQ, HF_VQ};
 use triergon_bitstream::CachedBitReader as BitReader;
@@ -186,8 +186,23 @@ pub(crate) struct SubframeParams {
     pub lossless: bool,
     /// Core only: DYNF present (RANGE read after the joint scale factors).
     pub dynamic_range_present: bool,
-    /// Core only: LFF (decimated LFE samples read after the high-frequency VQ).
-    pub lfe_mode: LfeInterpolation,
+}
+
+/// Where a channel set's subframe is written.
+pub(crate) struct SetRows<'a> {
+    pub buf: &'a mut SubBuf,
+    /// Slot of the set's first channel.
+    pub slot0: usize,
+    /// Index of the subframe's first sample in every row, the history included.
+    pub start: usize,
+}
+
+impl SetRows<'_> {
+    /// Row `band` of the set's channel `ch`.
+    #[inline(always)]
+    fn row_mut(&mut self, ch: usize, band: usize) -> &mut [f32] {
+        self.buf.row_mut(self.slot0 + ch, band)
+    }
 }
 
 /// Reads a cumulative scale-book index or its uncoded absolute form.
@@ -225,31 +240,25 @@ pub(crate) fn scale_value<const X96: bool>(book: u8, index: i32) -> Result<f32, 
     Ok(*value as f32)
 }
 
-/// Decode one subframe of a channel set into `buf` rows `slot0 + ch`, samples
-/// `t0 .. t0 + nssc * 8` (relative to the row's sample area).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the channel set's header, side information and state, borrowed field by field"
-)]
+/// Decodes one subframe of a channel set into `rows`. `lfe` receives the subframe's
+/// decimated LFE samples, which only the core carries.
 pub(crate) fn decode_subframe(
     br: &mut BitReader<'_>,
     hdr: &SetHeader,
     side: &mut SideInfo,
     p: &SubframeParams,
-    buf: &mut SubBuf,
-    slot0: usize,
-    t0: usize,
+    rows: &mut SetRows<'_>,
     lfe: Option<&mut [f32]>,
     band_counts: &[u8; 8],
 ) -> Result<(), DecodeError> {
-    read_side_information(br, hdr, side, p, slot0, band_counts)?;
-    read_audio_arrays(br, hdr, side, p, buf, slot0, t0, lfe)?;
+    read_side_information(br, hdr, side, p, rows.slot0, band_counts)?;
+    read_audio_arrays(br, hdr, side, p, rows, lfe)?;
     apply_joint(
         &hdr.joint_sources[..hdr.channels],
         &side.joint_scale,
-        buf,
-        slot0,
-        HIST + t0..HIST + t0 + p.nssc * 8,
+        rows.buf,
+        rows.slot0,
+        rows.start..rows.start + p.nssc * 8,
         |slot| usize::from(band_counts[slot]),
     );
     Ok(())
@@ -431,47 +440,37 @@ pub(crate) fn check_subsubframe_sync<const X96: bool>(
 
 /// Reads the core audio data arrays (Table 5-29).
 #[inline(always)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the output rows, LFE and channel slot are independent destinations"
-)]
 fn read_audio_arrays(
     br: &mut BitReader<'_>,
     hdr: &SetHeader,
     side: &SideInfo,
     p: &SubframeParams,
-    buf: &mut SubBuf,
-    slot0: usize,
-    t0: usize,
+    rows: &mut SetRows<'_>,
     lfe: Option<&mut [f32]>,
 ) -> Result<(), DecodeError> {
     let channels = hdr.channels;
     let nssc = p.nssc;
     let nsamp = nssc * 8;
+    let start = rows.start;
     // Bands below NSUBS are written in full below (quantized or VQ samples); clear this
     // subframe's span of the others, which only joint intensity may fill.
     for ch in 0..channels {
         for b in hdr.coded_bands[ch] as usize..32 {
-            let row = buf.row_mut(slot0 + ch, b);
-            row[HIST + t0..HIST + t0 + nsamp].fill(0.0);
+            rows.row_mut(ch, b)[start..start + nsamp].fill(0.0);
         }
     }
     for ch in 0..channels {
         let nvq = (hdr.first_vq_band[ch] as usize).min(32);
         for n in nvq..hdr.coded_bands[ch] as usize {
-            let row = buf.row_mut(slot0 + ch, n);
-            let start = HIST + t0;
-            read_hf_vq(
-                br,
-                side.scale[ch][n][0],
-                &mut row[start..start + nsamp.min(32)],
-            );
+            let samples = &mut rows.row_mut(ch, n)[start..start + nsamp.min(32)];
+            read_hf_vq(br, side.scale[ch][n][0], samples);
         }
     }
     if let Some(lfe) = lfe {
-        let count = p.lfe_mode.decimated_per_subsubframe() * nssc;
-        let mut q = [0i32; 64];
-        for v in q.iter_mut().take(count) {
+        // Four subsubframes of at most four samples; the scale index follows them.
+        let mut q = [0i32; 16];
+        let q = &mut q[..lfe.len()];
+        for v in &mut *q {
             *v = br.read_signed(8);
         }
         let si = br.read(8) as usize;
@@ -479,11 +478,9 @@ fn read_audio_arrays(
             return Err(DecodeError::Invalid("LFE scale index"));
         }
         let s = SCALE_7BIT[si] as f32 * 0.035;
-        for k in 0..count {
-            // Decimated LFE samples saturate to the 24-bit PCM range (observed FFmpeg
-            // behaviour).
-            lfe[k] = sat24(q[k] as f32 * s);
-        }
+        // Decimated LFE samples saturate to the 24-bit PCM range (observed FFmpeg
+        // behaviour).
+        write_samples(lfe, q.iter().copied(), s);
     }
     let steps: &[u32; 27] = if p.lossless {
         &STEP_LOSSLESS
@@ -515,8 +512,8 @@ fn read_audio_arrays(
                     side.scale[ch][n][1]
                 };
                 let scale = steps[abits as usize] as f32 * (1.0 / 4_194_304.0) * sf * adjustment;
-                let row = buf.row_mut(slot0 + ch, n);
-                let base = HIST + t0 + ssf * 8;
+                let row = rows.row_mut(ch, n);
+                let base = start + ssf * 8;
                 write_samples(&mut row[base..base + 8], q, scale);
                 if side.prediction[ch][n] {
                     // History lives immediately before `base` (previous subsubframe,

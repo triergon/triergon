@@ -2,6 +2,7 @@
 //! interpolator (clause 6.2.4.7, Table 6-11).
 
 use crate::compat::ffmpeg::Policy;
+use crate::header::LfeRate;
 use crate::tables::{LFE_FIR_64, LFE_FIR_128};
 
 /// Outputs computed together by the interpolator.
@@ -50,20 +51,18 @@ impl LfeState {
         self.hist = [0.0; 8];
     }
 
-    /// Interpolate `input` decimated samples by `factor` (64 or 128) into `out`
-    /// (`input.len() * factor` samples).
+    /// Interpolates `input` into `out`, which holds `input.len() * rate.factor()` samples.
     pub(crate) fn interpolate(
         &mut self,
         fir: &LfeFir,
-        factor: usize,
+        rate: LfeRate,
         input: &[f32],
         out: &mut [f32],
         policy: Policy,
     ) {
-        if factor == 128 {
-            Self::run::<4>(&self.hist, &fir.c128, input, out);
-        } else {
-            Self::run::<8>(&self.hist, &fir.c64, input, out);
+        match rate {
+            LfeRate::By128 => Self::run::<4>(&self.hist, &fir.c128, input, out),
+            LfeRate::By64 => Self::run::<8>(&self.hist, &fir.c64, input, out),
         }
         // History for the next frame: the last 8 decimated samples. When the frame holds
         // fewer than 8 (8-block frames), FFmpeg (reference) refills the history by repeating

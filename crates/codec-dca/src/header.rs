@@ -1,7 +1,7 @@
 //! Core frame header (ETSI TS 102 114 clause 5.4.2, Table 5-1) and the primary audio
 //! coding header shared by the core and the XCh channel set (Tables 5-21 and 6-18).
 
-use crate::DecodeError;
+use crate::{DecodeError, Speaker};
 use triergon_bitstream::CachedBitReader as BitReader;
 
 /// Core sampling frequencies, Table 5-5 (0 = invalid).
@@ -9,10 +9,9 @@ const SFREQ_HZ: [u32; 16] = [
     0, 8000, 16000, 32000, 0, 0, 11025, 22050, 44100, 0, 0, 12000, 24000, 48000, 0, 0,
 ];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u8)]
+/// Channel arrangements of up to five coded channels (AMODE 0 to 9, Table 5-4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ArrangementMode {
-    #[default]
     Mono,
     DualMono,
     Stereo,
@@ -23,57 +22,98 @@ pub(crate) enum ArrangementMode {
     ThreeFrontBackCenter,
     StereoSurroundPair,
     ThreeFrontSurroundPair,
-    Unsupported,
 }
 
 impl ArrangementMode {
-    fn from_bits(bits: u8) -> Self {
-        use ArrangementMode::{
-            DualMono, Mono, Stereo, StereoBackCenter, StereoSurroundPair, SumDifference,
-            ThreeFront, ThreeFrontBackCenter, ThreeFrontSurroundPair, TotalStereo, Unsupported,
-        };
-        [
-            Mono,
-            DualMono,
-            Stereo,
-            SumDifference,
-            TotalStereo,
-            ThreeFront,
-            StereoBackCenter,
-            ThreeFrontBackCenter,
-            StereoSurroundPair,
-            ThreeFrontSurroundPair,
-            Unsupported,
-        ][usize::from(bits.min(10))]
+    fn from_bits(bits: u32) -> Option<Self> {
+        Some(match bits {
+            0 => Self::Mono,
+            1 => Self::DualMono,
+            2 => Self::Stereo,
+            3 => Self::SumDifference,
+            4 => Self::TotalStereo,
+            5 => Self::ThreeFront,
+            6 => Self::StereoBackCenter,
+            7 => Self::ThreeFrontBackCenter,
+            8 => Self::StereoSurroundPair,
+            9 => Self::ThreeFrontSurroundPair,
+            _ => return None,
+        })
+    }
+
+    /// The speaker of each coded channel.
+    pub(crate) fn speakers(self) -> &'static [Speaker] {
+        use Speaker::{BackCenter, FrontCenter, FrontLeft, FrontRight, SideLeft, SideRight};
+        match self {
+            Self::Mono => &[FrontCenter],
+            Self::DualMono | Self::Stereo | Self::SumDifference | Self::TotalStereo => {
+                &[FrontLeft, FrontRight]
+            }
+            Self::ThreeFront => &[FrontCenter, FrontLeft, FrontRight],
+            Self::StereoBackCenter => &[FrontLeft, FrontRight, BackCenter],
+            Self::ThreeFrontBackCenter => &[FrontCenter, FrontLeft, FrontRight, BackCenter],
+            Self::StereoSurroundPair => &[FrontLeft, FrontRight, SideLeft, SideRight],
+            Self::ThreeFrontSurroundPair => {
+                &[FrontCenter, FrontLeft, FrontRight, SideLeft, SideRight]
+            }
+        }
+    }
+
+    /// Coded channels of the front left and right pair.
+    pub(crate) fn front_pair(self) -> Option<(usize, usize)> {
+        match self {
+            Self::Mono | Self::DualMono => None,
+            Self::Stereo
+            | Self::SumDifference
+            | Self::TotalStereo
+            | Self::StereoBackCenter
+            | Self::StereoSurroundPair => Some((0, 1)),
+            Self::ThreeFront | Self::ThreeFrontBackCenter | Self::ThreeFrontSurroundPair => {
+                Some((1, 2))
+            }
+        }
+    }
+
+    /// Coded channels of the surround left and right pair.
+    pub(crate) fn surround_pair(self) -> Option<(usize, usize)> {
+        match self {
+            Self::StereoSurroundPair => Some((2, 3)),
+            Self::ThreeFrontSurroundPair => Some((3, 4)),
+            _ => None,
+        }
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u8)]
-pub(crate) enum LfeInterpolation {
-    #[default]
-    Off,
+/// Interpolation factor of the decimated LFE samples (LFF).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LfeRate {
     By128,
     By64,
-    Reserved,
 }
 
-impl LfeInterpolation {
-    fn from_bits(bits: u8) -> Self {
-        [Self::Off, Self::By128, Self::By64, Self::Reserved][usize::from(bits & 3)]
+impl LfeRate {
+    pub(crate) fn factor(self) -> usize {
+        match self {
+            Self::By128 => 128,
+            Self::By64 => 64,
+        }
     }
 
+    /// Decimated samples in one subsubframe of 8 blocks of 32 samples.
     pub(crate) fn decimated_per_subsubframe(self) -> usize {
-        2 * self as usize
+        match self {
+            Self::By128 => 2,
+            Self::By64 => 4,
+        }
     }
 }
 
+/// The extension a core frame announces (EXT_AUDIO_ID, with EXT_AUDIO set).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u8)]
 pub(crate) enum ExtensionAudio {
-    Xch = 0,
-    X96 = 2,
-    Xxch = 6,
+    Xch,
+    X96,
+    Xxch,
     Other,
     #[default]
     Absent,
@@ -93,21 +133,24 @@ impl ExtensionAudio {
 /// Decoded core frame header fields (Table 5-1).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct FrameHeader {
-    pub deficit_samples_minus_one: u8,
+    /// SHORT is not 31: the frame holds fewer samples than its blocks.
+    pub deficit_samples: bool,
     pub crc_present: bool,
     /// NBLKS + 1: number of 32-sample blocks (= subband samples per band).
     pub blocks: usize,
     /// FSIZE + 1 bytes.
     pub frame_bytes: usize,
-    pub audio_mode: ArrangementMode,
+    /// `None` for AMODE 10 and above, user-defined or more than five channels.
+    pub audio_mode: Option<ArrangementMode>,
     pub sample_rate: u32,
-    pub rate: u8,
+    /// RATE signals lossless coding, which selects the finer step sizes.
+    pub lossless: bool,
     pub dynamic_range_present: bool,
     pub timestamp_present: bool,
     pub auxiliary_data_present: bool,
     pub extension_type: ExtensionAudio,
     pub sync_each_subsubframe: bool,
-    pub lfe_mode: LfeInterpolation,
+    pub lfe_rate: Option<LfeRate>,
     pub predictor_history: bool,
     pub perfect_reconstruction: bool,
     pub front_sum_difference: bool,
@@ -122,16 +165,16 @@ impl FrameHeader {
         // FTYPE: termination frames decode like normal ones.
         let _ftype = br.bit();
         let mut h = FrameHeader {
-            deficit_samples_minus_one: br.read(5) as u8,
+            deficit_samples: br.read(5) != 31,
             crc_present: br.bit(),
             blocks: br.read(7) as usize + 1,
             frame_bytes: br.read(14) as usize + 1,
-            audio_mode: ArrangementMode::from_bits(br.read(6) as u8),
+            audio_mode: ArrangementMode::from_bits(br.read(6)),
             ..Default::default()
         };
         let sfreq = br.read(4) as usize;
         h.sample_rate = SFREQ_HZ[sfreq];
-        h.rate = br.read(5) as u8;
+        h.lossless = br.read(5) == 31;
         let _fixed = br.bit();
         h.dynamic_range_present = br.bit();
         h.timestamp_present = br.bit();
@@ -142,7 +185,7 @@ impl FrameHeader {
             h.extension_type = extension;
         }
         h.sync_each_subsubframe = br.bit();
-        h.lfe_mode = LfeInterpolation::from_bits(br.read(2) as u8);
+        let lff = br.read(2);
         h.predictor_history = br.bit();
         if h.crc_present {
             let _hcrc = br.read(16);
@@ -164,9 +207,12 @@ impl FrameHeader {
         if h.frame_bytes < 96 {
             return Err(DecodeError::Invalid("FSIZE below 95"));
         }
-        if h.lfe_mode == LfeInterpolation::Reserved {
-            return Err(DecodeError::Invalid("LFF = 3"));
-        }
+        h.lfe_rate = match lff {
+            0 => None,
+            1 => Some(LfeRate::By128),
+            2 => Some(LfeRate::By64),
+            _ => return Err(DecodeError::Invalid("LFF = 3")),
+        };
         Ok(h)
     }
 }
