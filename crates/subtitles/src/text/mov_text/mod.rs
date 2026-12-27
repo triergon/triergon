@@ -123,11 +123,23 @@ pub struct Decoder {
     options: Options,
     generation: u64,
     configuration: Configuration,
-    job: Option<PacketJob>,
+    state: State,
     read_order: i32,
     work: Funding,
     finished: bool,
-    failed: Option<Error>,
+}
+
+/// What the decoder does with input.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "A decoder decodes one packet at a time, inline and without an allocation."
+)]
+enum State {
+    Idle,
+    Packet(PacketJob),
+    /// What every call returns until the next reset.
+    Failed(Error),
 }
 
 impl Decoder {
@@ -155,11 +167,10 @@ impl Decoder {
             limits,
             options,
             generation,
-            job: None,
+            state: State::Idle,
             read_order: 0,
             work: Funding::new(limits.max_work),
             finished: false,
-            failed: None,
         })
     }
 
@@ -201,14 +212,14 @@ impl Decoder {
                 value: input,
             });
         }
-        self.job = Some(PacketJob::new(input, clock, &self.pool));
+        self.state = State::Packet(PacketJob::new(input, clock, &self.pool));
         Ok(())
     }
     fn check(&self, input: &Input) -> Result<()> {
-        if let Some(error) = self.failed {
+        if let State::Failed(error) = self.state {
             return Err(error);
         }
-        if self.finished || self.job.is_some() {
+        if self.finished || matches!(self.state, State::Packet(_)) {
             return Err(Error::Invalid(
                 "mov_text packet provided while one is pending or after the end of input",
             ));
@@ -246,11 +257,10 @@ impl Decoder {
     /// Other errors are returned by every later call until [`reset`](Self::reset).
     pub fn poll(&mut self, caller: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
         cancelled(cancel)?;
-        if let Some(error) = self.failed {
-            return Err(error);
-        }
-        if self.job.as_ref().is_some_and(PacketJob::ready) {
-            return Ok(Status::Ready);
+        match &self.state {
+            State::Failed(error) => return Err(*error),
+            State::Packet(job) if job.ready() => return Ok(Status::Ready),
+            _ => {}
         }
         if caller.remaining() == 0 {
             return Ok(Status::Yield);
@@ -260,8 +270,7 @@ impl Decoder {
             Err(Error::Backpressure(pressure)) => Ok(Status::Backpressure(pressure)),
             Err(Error::Cancelled) => Err(Error::Cancelled),
             Err(error) => {
-                self.job = None;
-                self.failed = Some(error);
+                self.state = State::Failed(error);
                 Err(error)
             }
             value => value,
@@ -274,7 +283,7 @@ impl Decoder {
         {
             return Ok(Status::Yield);
         }
-        let Some(job) = self.job.as_mut() else {
+        let State::Packet(job) = &mut self.state else {
             return Ok(if self.finished {
                 Status::End
             } else {
@@ -301,9 +310,12 @@ impl Decoder {
     /// [`Status::Ready`]; `Error::Invalid` before then.
     pub fn take_output(&mut self, cancel: &AtomicBool) -> Result<Output> {
         cancelled(cancel)?;
-        match self.job.take_if(|job| job.ready()) {
-            Some(job) => job.take_output(self.options),
-            None => Err(Error::Invalid("mov_text output not ready")),
+        match std::mem::replace(&mut self.state, State::Idle) {
+            State::Packet(job) if job.ready() => job.take_output(self.options),
+            state => {
+                self.state = state;
+                Err(Error::Invalid("mov_text output not ready"))
+            }
         }
     }
     /// Ends input: once no packet is pending, [`poll`](Self::poll) returns
@@ -319,11 +331,10 @@ impl Decoder {
     /// and outputs already taken stay valid.
     pub fn reset(&mut self, generation: u64, cancel: &AtomicBool) -> Result<()> {
         cancelled(cancel)?;
-        self.job = None;
+        self.state = State::Idle;
         self.generation = generation;
         self.read_order = 0;
         self.finished = false;
-        self.failed = None;
         self.work = Funding::new(self.limits.max_work);
         Ok(())
     }

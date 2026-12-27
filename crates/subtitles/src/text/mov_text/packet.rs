@@ -28,8 +28,8 @@ enum Modifier {
     Wrap,
 }
 impl Modifier {
-    fn of(kind: &[u8]) -> Option<Self> {
-        match kind {
+    fn of(kind: [u8; 4]) -> Option<Self> {
+        match &kind {
             b"styl" => Some(Self::Styles),
             b"hlit" => Some(Self::Highlight),
             b"hclr" => Some(Self::HighlightColour),
@@ -44,6 +44,31 @@ impl Modifier {
             Self::Highlight | Self::HighlightColour => 4,
             Self::Wrap => 1,
         }
+    }
+}
+/// The size and type fields of a box.
+struct BoxHeader {
+    /// The bytes of these fields.
+    length: usize,
+    /// The declared size of the box, saturated.
+    size: usize,
+    modifier: Option<Modifier>,
+}
+impl BoxHeader {
+    /// The header `bytes` start with; `None` when they end within it.
+    // Sharing the strict readers' buffered header adds 0.2241% on the UTF-8 refusal-and-retry stream.
+    fn read(bytes: &[u8]) -> Option<Self> {
+        let (&[a, b, c, d, kind @ ..], rest) = bytes.split_first_chunk::<8>()?;
+        let (length, size) = match u32::from_be_bytes([a, b, c, d]) {
+            // A size of 1 is followed by a 64-bit size.
+            1 => (16, u64::from_be_bytes(*rest.first_chunk()?)),
+            size => (8, u64::from(size)),
+        };
+        Some(Self {
+            length,
+            size: usize::try_from(size).unwrap_or(usize::MAX),
+            modifier: Modifier::of(kind),
+        })
     }
 }
 #[derive(Debug, Clone, Copy)]
@@ -187,60 +212,30 @@ impl PacketJob {
                     funding.commit();
                 }
                 Phase::BoxHeader => {
-                    let remaining = self.bytes().len() - self.at;
-                    if remaining < 8 {
-                        if !funding.pay(remaining.max(1), caller)? {
-                            return Ok(false);
-                        }
-                        funding.commit();
-                        self.validation();
-                        continue;
-                    }
-                    // Sharing the buffered header read adds 0.2241% on the UTF-8 refusal-and-retry stream.
-                    let small = u32::from_be_bytes(
-                        self.bytes()[self.at..self.at + 4]
-                            .try_into()
-                            .map_err(|_| Error::Truncated)?,
-                    );
-                    let header = if small == 1 { 16 } else { 8 };
-                    if remaining < header {
-                        if !funding.pay(remaining, caller)? {
-                            return Ok(false);
-                        }
-                        funding.commit();
-                        self.validation();
-                        continue;
-                    }
-                    if !funding.pay(header, caller)? {
+                    let rest = &self.bytes()[self.at..];
+                    let remaining = rest.len();
+                    let header = BoxHeader::read(rest);
+                    let read = header.as_ref().map_or(remaining.max(1), |h| h.length);
+                    if !funding.pay(read, caller)? {
                         return Ok(false);
                     }
-                    let size = if header == 16 {
-                        u64::from_be_bytes(
-                            self.bytes()[self.at + 8..self.at + 16]
-                                .try_into()
-                                .map_err(|_| Error::Truncated)?,
-                        )
-                    } else {
-                        u64::from(small)
-                    };
-                    if size < header as u64 {
-                        funding.commit();
-                        self.phase = Phase::Refused(false);
-                        continue;
-                    }
-                    if size > remaining as u64 {
+                    let Some(header) = header.filter(|h| h.size <= remaining) else {
                         funding.commit();
                         self.validation();
+                        continue;
+                    };
+                    if header.size < header.length {
+                        funding.commit();
+                        self.phase = Phase::Refused(false);
                         continue;
                     }
                     if self.box_count >= limits.max_boxes {
                         return Err(Error::Policy("mov_text modifier box count"));
                     }
-                    let modifier = Modifier::of(&self.bytes()[self.at + 4..self.at + 8]);
-                    self.box_end = self.at + usize::try_from(size).map_err(|_| Error::Overflow)?;
-                    self.at += header;
+                    self.box_end = self.at + header.size;
+                    self.at += header.length;
                     self.box_count += 1;
-                    self.phase = modifier.map_or(Phase::Skip, Phase::BoxBody);
+                    self.phase = header.modifier.map_or(Phase::Skip, Phase::BoxBody);
                     funding.commit();
                 }
                 Phase::BoxBody(modifier) => {
@@ -275,8 +270,7 @@ impl PacketJob {
                             Phase::Skip
                         }
                         Modifier::HighlightColour => {
-                            self.highlight_color =
-                                Some(bytes.try_into().map_err(|_| Error::Truncated)?);
+                            self.highlight_color = Some([bytes[0], bytes[1], bytes[2], bytes[3]]);
                             Phase::Skip
                         }
                         Modifier::Wrap => {
@@ -322,7 +316,7 @@ impl PacketJob {
                                 Some(p) if p.end == span.start && p.style == span.style => {
                                     p.end = span.end;
                                 }
-                                _ => self.styles.try_push(span).map_err(|e| e.error)?,
+                                _ => self.styles.try_push(span)?,
                             }
                         }
                         self.phase = Phase::Styles(left - 1);
@@ -552,12 +546,11 @@ impl PacketJob {
                     }
                 }
                 Stage::Font => {
-                    let next = config.fonts.as_slice().get(self.font_at);
-                    if starting.is_some_and(|style| {
-                        style.font != default.font && next.is_some_and(|font| font.id == style.font)
-                    }) {
-                        name = Some(config.font_name(self.font_at)?);
-                    }
+                    name = starting
+                        .filter(|style| style.font != default.font)
+                        .zip(config.fonts.as_slice().get(self.font_at))
+                        .filter(|(style, font)| font.id == style.font)
+                        .map(|(_, font)| config.font_name(font));
                 }
                 Stage::Colour => {
                     if let Some(style) = starting {

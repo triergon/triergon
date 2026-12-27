@@ -101,22 +101,13 @@ impl Configuration {
     pub(super) fn first_font(&self, id: u16) -> usize {
         self.fonts.as_slice().partition_point(|font| font.id < id)
     }
-    /// The name of font table entry `index` up to its first NUL.
-    pub(super) fn font_name(&self, index: usize) -> Result<&[u8]> {
-        let font = self
-            .fonts
-            .as_slice()
-            .get(index)
-            .ok_or(Error::Invalid("mov_text font index"))?;
-        let raw = self
-            .raw
-            .as_ref()
-            .ok_or(Error::Invalid("mov_text font table without extradata"))?;
-        let name = raw
-            .as_ref()
-            .get(font.name.clone())
-            .ok_or(Error::Truncated)?;
-        Ok(until_nul(name))
+    /// The extradata; empty without any.
+    fn extradata(&self) -> &[u8] {
+        self.raw.as_ref().map_or(&[], AsRef::as_ref)
+    }
+    /// The name of `font`, an entry of the font table, up to its first NUL.
+    pub(super) fn font_name(&self, font: &Font) -> &[u8] {
+        until_nul(&self.extradata()[font.name.clone()])
     }
     fn fallback(&mut self) {
         self.fallback = true;
@@ -184,8 +175,7 @@ impl Configuration {
                         // a style's entries are found by binary search; a
                         // unit per entry and comparison level.
                         let n = self.fonts.len();
-                        let levels = usize::try_from(usize::BITS - n.leading_zeros())
-                            .map_err(|_| Error::Overflow)?;
+                        let levels = (usize::BITS - n.leading_zeros()) as usize;
                         if !funding.pay(1 + n * levels, caller)? {
                             return Ok(false);
                         }
@@ -196,11 +186,7 @@ impl Configuration {
                         self.phase = Phase::Header;
                         continue;
                     }
-                    let raw = self
-                        .raw
-                        .as_ref()
-                        .ok_or(Error::Invalid("mov_text font table without extradata"))?;
-                    let bytes = raw.as_ref();
+                    let bytes = self.extradata();
                     let Some(header) = bytes.get(self.at..self.at.saturating_add(3)) else {
                         self.fallback();
                         continue;
@@ -229,12 +215,10 @@ impl Configuration {
                         return Ok(false);
                     }
                     let range = self.at + 3..end;
-                    self.fonts
-                        .try_push(Font {
-                            id,
-                            name: range.clone(),
-                        })
-                        .map_err(|e| e.error)?;
+                    self.fonts.try_push(Font {
+                        id,
+                        name: range.clone(),
+                    })?;
                     if id == self.style.font {
                         self.default_font = Some(range);
                     }
@@ -311,12 +295,7 @@ impl Configuration {
         .map_err(|_| Error::Overflow)?;
         h.append(b"Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,")?;
         if let Some(range) = self.default_font.as_ref().filter(|_| !defaults) {
-            let raw = self
-                .raw
-                .as_ref()
-                .ok_or(Error::Invalid("mov_text font table without extradata"))?;
-            let bytes = &raw.as_ref()[range.clone()];
-            h.append(until_nul(bytes))?;
+            h.append(until_nul(&self.extradata()[range.clone()]))?;
         } else {
             h.append(b"Arial")?;
         }
