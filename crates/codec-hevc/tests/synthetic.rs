@@ -332,3 +332,22 @@ fn a_reorder_depth_is_bounded_by_the_decoded_picture_buffer() {
         Err(DecodeError::Invalid("sps_max_num_reorder_pics"))
     );
 }
+
+/// A PCM block is a coding block: with 16x16 as the smallest coding block there is no
+/// 8x8 PCM block (7.4.3.2.1).
+#[test]
+fn a_pcm_block_is_no_smaller_than_a_coding_block() {
+    let mut options = SpsOptions {
+        pcm: true,
+        ..SpsOptions::default()
+    };
+    let mut decoder = Decoder::new();
+    let sps = support::sps_with(64, 64, 8, 2, &options);
+    assert_eq!(decoder.send_nal(&bare_nal(33, &sps), None), Ok(()));
+    options.log2_min_cb_minus3 = 1;
+    let sps = support::sps_with(64, 64, 8, 2, &options);
+    assert_eq!(
+        decoder.send_nal(&bare_nal(33, &sps), None),
+        Err(DecodeError::Invalid("PCM size"))
+    );
+}

@@ -62,6 +62,10 @@ pub struct SpsOptions {
     pub long_term_refs: bool,
     /// sps_max_num_reorder_pics.
     pub reorder: u32,
+    /// log2_min_luma_coding_block_size_minus3; the CTB is twice the block.
+    pub log2_min_cb_minus3: u32,
+    /// pcm_enabled_flag with 8-bit samples in 8x8 blocks only.
+    pub pcm: bool,
 }
 
 /// Main (8-bit) or Main 10 sequence of `width` x `height` with 16x16 CTBs and a DPB of
@@ -105,15 +109,23 @@ pub fn sps_with(
     b.ue(dpb - 1); // sps_max_dec_pic_buffering_minus1
     b.ue(options.reorder); // sps_max_num_reorder_pics
     b.ue(0); // sps_max_latency_increase_plus1
-    b.ue(0); // log2_min_luma_coding_block_size_minus3
-    b.ue(1); // log2_diff_max_min_luma_coding_block_size: 16x16 CTBs
+    b.ue(options.log2_min_cb_minus3); // log2_min_luma_coding_block_size_minus3
+    b.ue(1); // log2_diff_max_min_luma_coding_block_size: 16x16 CTBs by default
     b.ue(0); // log2_min_luma_transform_block_size_minus2
     b.ue(1); // log2_diff_max_min_luma_transform_block_size
     b.ue(0); // max_transform_hierarchy_depth_inter
     b.ue(0); // max_transform_hierarchy_depth_intra
-    for _ in 0..4 {
-        // scaling_list_enabled, amp_enabled, sample_adaptive_offset_enabled, pcm_enabled
+    for _ in 0..3 {
+        // scaling_list_enabled, amp_enabled, sample_adaptive_offset_enabled
         b.flag(false);
+    }
+    b.flag(options.pcm); // pcm_enabled_flag
+    if options.pcm {
+        b.put(7, 4); // pcm_sample_bit_depth_luma_minus1
+        b.put(7, 4); // pcm_sample_bit_depth_chroma_minus1
+        b.ue(0); // log2_min_pcm_luma_coding_block_size_minus3
+        b.ue(0); // log2_diff_max_min_pcm_luma_coding_block_size
+        b.flag(false); // pcm_loop_filter_disabled_flag
     }
     b.ue(0); // num_short_term_ref_pic_sets
     b.flag(options.long_term_refs); // long_term_ref_pics_present_flag

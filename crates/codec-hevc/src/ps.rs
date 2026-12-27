@@ -623,7 +623,7 @@ pub(crate) fn parse_sps(rbsp: &[u8]) -> Result<Sps> {
         log2_min_pcm = r.ue_max(2, "log2_min_pcm_luma_coding_block_size_minus3")? + 3;
         log2_max_pcm =
             log2_min_pcm + r.ue_max(2, "log2_diff_max_min_pcm_luma_coding_block_size")?;
-        if log2_max_pcm > 5.min(log2_ctb) {
+        if log2_min_pcm < log2_min_cb.min(5) || log2_max_pcm > log2_ctb.min(5) {
             return Err(DecodeError::Invalid("PCM size"));
         }
         pcm_lf = r.flag()?;
