@@ -62,8 +62,8 @@ impl FlacStreamInfo {
         if info.bits_per_sample < 4 {
             return Err(Error::Invalid("FLAC bits per sample"));
         }
-        // RFC 9639 wants both block sizes at least 16, except in a final block; FFmpeg
-        // accepts smaller ones too, so only an inverted pair is refused.
+        // RFC 9639 wants both block sizes at least 16, except in a final block. Smaller
+        // ones do not stop a decoder, so only an inverted pair is refused.
         if info.min_block_size > info.max_block_size {
             return Err(Error::Invalid("FLAC block size range"));
         }

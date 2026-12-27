@@ -217,7 +217,7 @@ impl MpegAudioHeader {
     }
 
     /// True when `other` may continue the same stream: same version, layer and sample
-    /// rate (FFmpeg's parser and demuxer hold these fixed between frames).
+    /// rate. The bit rate, the channel mode and the CRC may differ between its frames.
     pub fn same_stream(&self, other: &MpegAudioHeader) -> bool {
         self.version == other.version
             && self.layer == other.layer
