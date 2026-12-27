@@ -682,7 +682,8 @@ struct Cursor {
     /// Every command of that sequence has run.
     ended: bool,
     area: Option<DvdArea>,
-    fields: Option<Fields>,
+    /// The offsets of the top and bottom fields' pixels.
+    fields: Option<[usize; 2]>,
     state: UnitState,
     drawn: Option<Drawn>,
     failed: bool,
@@ -717,13 +718,6 @@ struct Drawn {
     /// The rectangle of visible pixels, if any.
     visible: Option<Crop>,
     forced: bool,
-}
-
-/// The field offsets of a sequence, of either width.
-#[derive(Clone, Copy, Debug)]
-struct Fields {
-    top: usize,
-    bottom: usize,
 }
 
 /// One slice of a unit's run through its control sequences.
@@ -869,10 +863,7 @@ impl Pass<'_, '_> {
                     cursor.state.eight_bit = true;
                 }
                 Command::Fields { top, bottom } => {
-                    cursor.fields = Some(Fields {
-                        top: top as usize,
-                        bottom: bottom as usize,
-                    });
+                    cursor.fields = Some([top as usize, bottom as usize]);
                 }
                 Command::End | Command::Unknown => break,
             }
@@ -886,7 +877,7 @@ impl Pass<'_, '_> {
         &mut self,
         unit: &[u8],
         area: DvdArea,
-        fields: Fields,
+        fields: [usize; 2],
         state: &UnitState,
     ) -> std::result::Result<Option<Drawn>, Halt> {
         let Some((width, height)) = area.dimensions() else {
@@ -908,12 +899,8 @@ impl Pass<'_, '_> {
         for (seen, argb) in visible.iter_mut().zip(&self.palette[..colours]) {
             *seen = argb >> 24 != 0;
         }
-        let offsets = [fields.top, fields.bottom];
-        if !state.eight_bit
-            && offsets
-                .iter()
-                .any(|&offset| offset.saturating_add(4) > unit.len())
-        {
+        let short = |&offset: &usize| offset.saturating_add(4) > unit.len();
+        if !state.eight_bit && fields.iter().any(short) {
             return Err(Halt::Malformed);
         }
         // Each row has room for a short run's 16-byte store past its end.
@@ -922,25 +909,12 @@ impl Pass<'_, '_> {
         if self.plane.len() < stride * height {
             self.plane.try_resize(stride * height, 0)?;
         }
-        let rows = &mut self.plane.as_mut_slice()[..stride * height];
-        let [top, bottom] = offsets;
+        let rows = &mut self.plane[..stride * height];
+        let cursors = fields.map(|offset| BitCursor::new(unit, offset));
         let bounds = if state.eight_bit {
-            fill_fields(
-                rows,
-                width,
-                &visible,
-                [
-                    EightBitRuns::new(unit, top),
-                    EightBitRuns::new(unit, bottom),
-                ],
-            )?
+            fill_fields(rows, width, &visible, cursors.map(EightBitRuns))?
         } else {
-            fill_fields(
-                rows,
-                width,
-                &visible,
-                [TwoBitRuns::new(unit, top), TwoBitRuns::new(unit, bottom)],
-            )?
+            fill_fields(rows, width, &visible, cursors.map(TwoBitRuns))?
         };
         Ok(Some(Drawn {
             area,
@@ -1202,12 +1176,6 @@ impl<'a> BitCursor<'a> {
 #[derive(Clone, Copy)]
 struct TwoBitRuns<'a>(BitCursor<'a>);
 
-impl<'a> TwoBitRuns<'a> {
-    fn new(unit: &'a [u8], byte: usize) -> Self {
-        Self(BitCursor::new(unit, byte))
-    }
-}
-
 impl Runs for TwoBitRuns<'_> {
     fn next_run(&mut self) -> std::result::Result<(usize, u8), Halt> {
         let c = &mut self.0;
@@ -1228,21 +1196,11 @@ impl Runs for TwoBitRuns<'_> {
 /// and for runs a 3-bit (2 to 9) or 7-bit (10 to 136, 0 for the rest of the
 /// line) count. A code must start before the end of the unit.
 #[derive(Clone, Copy)]
-struct EightBitRuns<'a> {
-    cursor: BitCursor<'a>,
-}
-
-impl<'a> EightBitRuns<'a> {
-    fn new(unit: &'a [u8], byte: usize) -> Self {
-        Self {
-            cursor: BitCursor::new(unit, byte),
-        }
-    }
-}
+struct EightBitRuns<'a>(BitCursor<'a>);
 
 impl Runs for EightBitRuns<'_> {
     fn next_run(&mut self) -> std::result::Result<(usize, u8), Halt> {
-        let c = &mut self.cursor;
+        let c = &mut self.0;
         if !c.within_unit() {
             return Err(Halt::Malformed);
         }
@@ -1263,7 +1221,7 @@ impl Runs for EightBitRuns<'_> {
     }
 
     fn end_line(&mut self) {
-        self.cursor.align();
+        self.0.align();
     }
 }
 
