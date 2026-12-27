@@ -18,8 +18,9 @@ use std::{
     },
 };
 use triergon_core::{Budget, Bytes, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget};
-use triergon_matroska::BlockingSource;
-use triergon_matroska::{BlockingReader, Error, Event, Limits, Packet, Reader};
+use triergon_matroska::{
+    BlockingReader, BlockingSource, DocType, Error, Event, Limits, Packet, Reader,
+};
 
 fn block(relative: i16, key: bool) -> Vec<u8> {
     simple(1, relative, if key { 0x80 } else { 0 }, &[1, 2, 3])
@@ -184,6 +185,33 @@ fn a_block_of_four_gib_exceeds_the_block_limit_at_any_pointer_width() {
         collect(&source, limits).unwrap_err(),
         Error::Limit { requested, maximum }
     );
+}
+
+#[test]
+fn the_reader_names_the_document_type_of_its_source() {
+    for (name, doc_type) in [
+        (&b"matroska"[..], DocType::Matroska),
+        (b"webm\0", DocType::WebM),
+    ] {
+        let source = [
+            element(0x1a45_dfa3, &element(0x4282, name)),
+            element(
+                0x1853_8067,
+                &[
+                    element(0x1654_ae6b, &track(1, 1, &[])),
+                    cluster(0, block(0, true)),
+                ]
+                .concat(),
+            ),
+        ]
+        .concat();
+        let reader = BlockingReader::open(
+            BlockingSource::stream(Cursor::new(source)),
+            Limits::default(),
+        )
+        .unwrap();
+        assert_eq!(reader.doc_type(), Some(doc_type));
+    }
 }
 
 #[test]

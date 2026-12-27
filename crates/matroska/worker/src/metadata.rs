@@ -2,17 +2,17 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 use triergon_matroska::ids::{TAG_ATTACHMENT_UID, TAG_CHAPTER_UID, TAG_EDITION_UID, TAG_TRACK_UID};
-use triergon_matroska::metadata::{Attachment, Chapter, SimpleTag, Tag};
+use triergon_matroska::metadata::{Attachment, Chapter, SimpleTag, Tag, TagTarget};
 use triergon_matroska::{Reader, Result};
 
 use super::side_data::{Input, Rows};
 use triergon_harness_runner::Operation;
 
-const TARGETS: [u64; 4] = [
-    TAG_TRACK_UID,
-    TAG_EDITION_UID,
-    TAG_CHAPTER_UID,
-    TAG_ATTACHMENT_UID,
+const TARGETS: [(TagTarget, u64); 4] = [
+    (TagTarget::Track, TAG_TRACK_UID),
+    (TagTarget::Edition, TAG_EDITION_UID),
+    (TagTarget::Chapter, TAG_CHAPTER_UID),
+    (TagTarget::Attachment, TAG_ATTACHMENT_UID),
 ];
 
 fn text(rows: &mut Rows<'_, '_>, field: u64, value: Option<&str>) -> Result<()> {
@@ -101,8 +101,8 @@ fn source(reader: &Reader, rows: &mut Rows<'_, '_>) -> Result<()> {
         if let Some(target) = target {
             rows.record(3, &[8, target.level()?], &[])?;
             text(rows, 14, target.type_name()?)?;
-            for kind in TARGETS {
-                for uid in target.uids(kind) {
+            for (named, kind) in TARGETS {
+                for uid in target.uids(named) {
                     rows.record(3, &[15, kind, uid?], &[])?;
                 }
             }
@@ -155,9 +155,13 @@ fn apply<'a>(dict: &mut Dictionary<'a>, tag: Tag<'a>, prefix: &str) -> Result<()
 
 fn target(tag: Tag<'_>) -> Result<Option<(u64, u64)>> {
     if let Some(target) = tag.targets() {
-        for kind in [TAG_ATTACHMENT_UID, TAG_CHAPTER_UID, TAG_TRACK_UID] {
+        for (named, kind) in [
+            (TagTarget::Attachment, TAG_ATTACHMENT_UID),
+            (TagTarget::Chapter, TAG_CHAPTER_UID),
+            (TagTarget::Track, TAG_TRACK_UID),
+        ] {
             if let Some(uid) = target
-                .uids(kind)
+                .uids(named)
                 .last()
                 .transpose()?
                 .filter(|&uid| uid != 0)

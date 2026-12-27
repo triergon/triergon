@@ -18,9 +18,12 @@ const EBML_READ_VERSION_SEEN: u16 = 1 << 2;
 const ID_LENGTH_SEEN: u16 = 1 << 3;
 const SIZE_LENGTH_SEEN: u16 = 1 << 4;
 
+/// The document type an EBML header declares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum DocType {
+pub enum DocType {
+    /// `matroska`.
     Matroska,
+    /// `webm`, the subset of Matroska for the Web.
     WebM,
 }
 

@@ -130,9 +130,8 @@ fn laces_share_complete_addition_sources_and_mapping_fields_survive_reader_drop(
         extensions.unknown_mapping_fields().next().unwrap().data(),
         b"unknown-map"
     );
-    use triergon_matroska::compat::block_additions::{
-        BlockAdditionContainer::Matroska, PacketSideData, packet_side_data,
-    };
+    use triergon_matroska::DocType::Matroska;
+    use triergon_matroska::compat::block_additions::{PacketSideData, packet_side_data};
     let before_projection = pool.used();
     for packet in [&a, &b] {
         assert!(matches!(
@@ -192,9 +191,8 @@ fn laces_share_complete_addition_sources_and_mapping_fields_survive_reader_drop(
 
 #[test]
 fn side_data_projection_keeps_lcevc_and_rejects_foreign_mapping_context() {
-    use triergon_matroska::compat::block_additions::{
-        BlockAdditionContainer::Matroska, PacketSideData, packet_side_data,
-    };
+    use triergon_matroska::DocType::Matroska;
+    use triergon_matroska::compat::block_additions::{PacketSideData, packet_side_data};
 
     let mapped = e(0x41e4, &[u(0x41f0, 4), u(0x41e7, 4)].concat());
     let config = [u(0x55ee, 4), mapped].concat();
@@ -267,9 +265,8 @@ fn side_data_projection_keeps_lcevc_and_rejects_foreign_mapping_context() {
 
 #[test]
 fn side_data_projection_keeps_opaque_additions_beside_hdr10_plus() {
-    use triergon_matroska::compat::block_additions::{
-        BlockAdditionContainer::Matroska, PacketSideData, packet_side_data,
-    };
+    use triergon_matroska::DocType::Matroska;
+    use triergon_matroska::compat::block_additions::{PacketSideData, packet_side_data};
 
     let mapped = e(0x41e4, &[u(0x41f0, 4), u(0x41e7, 4)].concat());
     let config = [u(0x55ee, 4), mapped].concat();
@@ -1138,10 +1135,7 @@ fn hdr10_plus_preserves_wire_values_and_borrowed_grid() {
 #[test]
 fn implicit_vp9_hdr10_plus_admission_is_bound_to_the_webm_track() {
     use triergon_core::OwnedInputBytes;
-    use triergon_matroska::{
-        PayloadOwnership,
-        compat::{block_additions, block_additions::BlockAdditionContainer::WebM},
-    };
+    use triergon_matroska::{DocType::WebM, PayloadOwnership, compat::block_additions};
     let cancel = AtomicBool::new(false);
     for (doctype, codec, maximum, profile, admitted) in [
         (b"webm".as_slice(), b"V_VP9".as_slice(), None, true, true),

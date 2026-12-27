@@ -7,7 +7,7 @@ use crate::hdr10_plus::{Hdr10Plus, MAX_BODY, T35_HEADER};
 use crate::packet::{batch::TypedPacket, block_group::BlockGroupSource};
 use crate::step::check;
 use crate::track::{Track, extensions::TrackExtensions};
-use crate::{BlockingSource, Error, ReaderOptions, Result};
+use crate::{BlockingSource, DocType, Error, ReaderOptions, Result};
 
 use std::{io::Cursor, mem::discriminant, sync::atomic::AtomicBool};
 use triergon_core::{OwnedInputBytes, Step, WorkBudget};
@@ -35,16 +35,6 @@ fn accepts_implicit_addition(track: &Track, group: &BlockGroupSource, maximum: u
         && group.additions().len() == 1
         && !track.block_additions_declared
         && track.codec.as_ref() == "V_VP9"
-}
-
-/// The container family named by the source DocType, which decides whether a
-/// BlockAddID without a BlockAdditionMapping is exported.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BlockAdditionContainer {
-    /// DocType `matroska`: only BlockAddID 1 is exported without a mapping.
-    Matroska,
-    /// DocType `webm`: an unmapped BlockAddID is exported as its own type.
-    WebM,
 }
 
 /// One packet side-data entry projected from a block addition.
@@ -86,15 +76,11 @@ fn t35(data: &[u8]) -> Result<Option<PacketSideData<'_>>> {
     }
 }
 
-fn mapped_id(
-    raw_id: u64,
-    extensions: &TrackExtensions,
-    container: BlockAdditionContainer,
-) -> Option<u64> {
+fn mapped_id(raw_id: u64, extensions: &TrackExtensions, container: DocType) -> Option<u64> {
     let mapping = extensions
         .mappings()
         .find(|entry| entry.value() == Some(raw_id));
-    if raw_id != 1 && container == BlockAdditionContainer::Matroska && mapping.is_none() {
+    if raw_id != 1 && container == DocType::Matroska && mapping.is_none() {
         return None;
     }
     Some(mapping.map_or(raw_id, |entry| match entry.kind() {
@@ -140,7 +126,7 @@ impl TypedPacket {
 pub fn hdr10_plus<'a>(
     packet: &'a TypedPacket,
     extensions: &TrackExtensions,
-    container: BlockAdditionContainer,
+    container: DocType,
     work: &mut WorkBudget,
     cancel: &AtomicBool,
 ) -> Result<Step<Option<Hdr10Plus<'a>>>> {
@@ -178,8 +164,9 @@ pub fn hdr10_plus<'a>(
 /// this packet's TrackEntry. Parse those once with the configuration's
 /// track_extensions_job and reuse the result across packets and laces.
 ///
-/// The caller selects the container from the source DocType. Every lace gets
-/// the same projection. A later nonempty value of a projected side-data
+/// `container` is the source's [`doc_type`](crate::Reader::doc_type): Matroska exports
+/// only BlockAddID 1 without a mapping, WebM exports an unmapped BlockAddID as its own
+/// type. Every lace gets the same projection. A later nonempty value of a projected side-data
 /// kind replaces that kind in place. The original group remains available.
 ///
 /// The returned array is in encounter order, with unused slots at the end.
@@ -189,7 +176,7 @@ pub fn hdr10_plus<'a>(
 pub fn packet_side_data<'a>(
     packet: &'a TypedPacket,
     extensions: &TrackExtensions,
-    container: BlockAdditionContainer,
+    container: DocType,
     work: &mut WorkBudget,
     cancel: &AtomicBool,
 ) -> Result<Step<[Option<PacketSideData<'a>>; 2]>> {

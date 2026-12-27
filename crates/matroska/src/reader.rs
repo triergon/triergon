@@ -65,6 +65,7 @@ mod seek_index;
 mod seeking;
 pub use blocking::{BlockingReader, BlockingSource};
 use checksum::{Copies, MetadataChecksum};
+pub use head::DocType;
 pub use options::ReaderOptions;
 use resolving::{Opened, Opening, Resolver, begin_blocks};
 use seeking::{ReadAhead, ReplayPrefix, ScanContext, ScanSimple, Seek};
@@ -299,6 +300,7 @@ struct Stream {
     cluster_time: Option<u64>,
     codec_state_coverage_contiguous: bool,
     codec_state_seen: bool,
+    doc_type: Option<DocType>,
     additions: Additions,
     envelope: ElementReader,
     segment_end: Option<u64>,
@@ -424,6 +426,7 @@ impl Reader {
                 cluster_time: None,
                 codec_state_coverage_contiguous: true,
                 codec_state_seen: false,
+                doc_type: None,
                 additions: Additions::DECLARED,
                 envelope: ElementReader::new(pool, source, capabilities, limits, maximum_window)?,
                 segment_end: None,
@@ -546,6 +549,10 @@ impl Reader {
             },
         })
     }
+    /// The DocType of the EBML header; `None` until it has been read.
+    pub fn doc_type(&self) -> Option<DocType> {
+        self.stream.doc_type
+    }
     /// The tracks of the current configuration; empty until Tracks has been read.
     pub fn tracks(&self) -> &[crate::track::Track] {
         self.stream.tracks()
@@ -634,6 +641,7 @@ impl Reader {
         }
         stream.codec_state_coverage_contiguous = true;
         stream.codec_state_seen = false;
+        stream.doc_type = None;
         stream.metadata_used = 0;
         stream.loaded = CopyVec::new(&stream.pool);
         stream.seek_targets = CopyVec::new(&stream.pool);
@@ -1687,7 +1695,8 @@ impl Stream {
         match &mut self.state {
             State::Ebml { header, job } => match job.step(work, cancel)? {
                 ParseStep::Event(doctype) => {
-                    if doctype != head::DocType::WebM {
+                    self.doc_type = Some(doctype);
+                    if doctype != DocType::WebM {
                         self.additions = Additions::DECLARED;
                     }
                     self.metadata_used = job.source().len();

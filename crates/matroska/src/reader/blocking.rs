@@ -315,6 +315,10 @@ impl<R: Read> BlockingReader<R> {
     pub fn budget(&self) -> &Budget {
         self.reader.budget()
     }
+    /// The DocType of the EBML header; `None` until it has been read.
+    pub fn doc_type(&self) -> Option<DocType> {
+        self.reader.doc_type()
+    }
     /// The tracks of the current configuration, in TrackEntry order.
     pub fn tracks(&self) -> &[crate::track::Track] {
         self.reader.tracks()

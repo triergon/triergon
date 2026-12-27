@@ -4,29 +4,54 @@ use crate::ids::{
     CHAP_LANGUAGE, CHAP_LANGUAGE_BCP_47, CHAP_STRING, CHAPTER_ATOM, CHAPTER_DISPLAY,
     CHAPTER_FLAG_ENABLED, CHAPTER_FLAG_HIDDEN, CHAPTER_TIME_END, CHAPTER_TIME_START, CHAPTER_UID,
     DATE_UTC, DURATION, EDITION_ENTRY, EDITION_FLAG_DEFAULT, EDITION_FLAG_ORDERED, EDITION_UID,
-    MUXING_APP, SIMPLE_TAG, TAG, TAG_BINARY, TAG_DEFAULT, TAG_LANGUAGE, TAG_LANGUAGE_BCP_47,
-    TAG_NAME, TAG_STRING, TARGET_TYPE, TARGET_TYPE_VALUE, TARGETS, TIMESTAMP_SCALE, TITLE,
-    WRITING_APP,
+    MUXING_APP, SIMPLE_TAG, TAG, TAG_ATTACHMENT_UID, TAG_BINARY, TAG_CHAPTER_UID, TAG_DEFAULT,
+    TAG_EDITION_UID, TAG_LANGUAGE, TAG_LANGUAGE_BCP_47, TAG_NAME, TAG_STRING, TAG_TRACK_UID,
+    TARGET_TYPE, TARGET_TYPE_VALUE, TARGETS, TIMESTAMP_SCALE, TITLE, WRITING_APP,
 };
 use crate::{Error, Result};
-/// Chapter/edition views preserve nesting; they do not execute ordered editions or menus.
-#[derive(Debug, Clone, Copy)]
-pub struct Edition<'a>(pub Element<'a>);
-/// One ChapterAtom, with its displays and nested chapters.
-#[derive(Debug, Clone, Copy)]
-pub struct Chapter<'a>(pub Element<'a>);
-/// One ChapterDisplay: a chapter title and its languages.
-#[derive(Debug, Clone, Copy)]
-pub struct ChapterDisplay<'a>(pub Element<'a>);
-/// One Tag: its Targets and SimpleTags.
-#[derive(Debug, Clone, Copy)]
-pub struct Tag<'a>(pub Element<'a>);
-/// The Targets of a Tag: the level and the UIDs the tag applies to.
-#[derive(Debug, Clone, Copy)]
-pub struct Targets<'a>(pub Element<'a>);
-/// One SimpleTag: a name, a string or binary value and nested SimpleTags.
-#[derive(Debug, Clone, Copy)]
-pub struct SimpleTag<'a>(pub Element<'a>);
+
+macro_rules! views {
+    ($($(#[$doc:meta])+ $view:ident,)+) => {$(
+        $(#[$doc])+
+        #[derive(Debug, Clone, Copy)]
+        pub struct $view<'a>(Element<'a>);
+        impl<'a> $view<'a> {
+            /// The element itself, for the children without a method here.
+            pub fn element(self) -> Element<'a> {
+                self.0
+            }
+        }
+    )+};
+}
+views! {
+    /// One EditionEntry. Nesting is preserved; ordered editions and menus are not
+    /// executed.
+    Edition,
+    /// One ChapterAtom, with its displays and nested chapters.
+    Chapter,
+    /// One ChapterDisplay: a chapter title and its languages.
+    ChapterDisplay,
+    /// One Tag: its Targets and SimpleTags.
+    Tag,
+    /// The Targets of a Tag: the level and the UIDs the tag applies to.
+    Targets,
+    /// One SimpleTag: a name, a string or binary value and nested SimpleTags.
+    SimpleTag,
+    /// Segment Info source values. DateUTC remains signed nanoseconds since 2001-01-01.
+    SegmentInfo,
+}
+/// What a UID in the Targets of a Tag names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TagTarget {
+    /// TagTrackUID.
+    Track,
+    /// TagEditionUID.
+    Edition,
+    /// TagChapterUID.
+    Chapter,
+    /// TagAttachmentUID.
+    Attachment,
+}
 impl Document {
     /// The EditionEntry elements of a Chapters document in source order; none for
     /// other kinds.
@@ -154,13 +179,17 @@ impl<'a> Targets<'a> {
     pub fn type_name(self) -> Result<Option<&'a str>> {
         self.0.string(TARGET_TYPE)
     }
-    /// The values of every child with element ID `kind` in source order. Use
-    /// [`crate::ids::TAG_TRACK_UID`], [`crate::ids::TAG_EDITION_UID`],
-    /// [`crate::ids::TAG_CHAPTER_UID`] or [`crate::ids::TAG_ATTACHMENT_UID`].
-    pub fn uids(self, kind: u64) -> impl Iterator<Item = Result<u64>> {
+    /// The UIDs of every `target` in source order; 0 stands for all of them.
+    pub fn uids(self, target: TagTarget) -> impl Iterator<Item = Result<u64>> {
+        let id = match target {
+            TagTarget::Track => TAG_TRACK_UID,
+            TagTarget::Edition => TAG_EDITION_UID,
+            TagTarget::Chapter => TAG_CHAPTER_UID,
+            TagTarget::Attachment => TAG_ATTACHMENT_UID,
+        };
         self.0
             .children()
-            .filter(move |e| e.id() == kind)
+            .filter(move |e| e.id() == id)
             .map(Element::uint)
     }
 }
@@ -197,10 +226,6 @@ impl<'a> SimpleTag<'a> {
             .map(SimpleTag)
     }
 }
-
-/// Segment Info source values. DateUTC remains signed nanoseconds since 2001-01-01.
-#[derive(Debug, Clone, Copy)]
-pub struct SegmentInfo<'a>(pub Element<'a>);
 impl Document {
     /// The segment information of an Info document; `None` for other kinds.
     pub fn info(&self) -> Option<SegmentInfo<'_>> {
