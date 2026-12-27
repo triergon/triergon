@@ -171,7 +171,7 @@ fn a_hybrid_frame_whose_redundant_frame_does_not_fit_changes_nothing() {
 }
 
 #[test]
-fn headers_map_channels_to_ffmpeg_layouts() {
+fn headers_map_channels_to_native_layouts() {
     use Speaker::*;
     let stereo = Decoder::new(&head(2, 0, 0, 0, &[], 0)).unwrap();
     assert_eq!(stereo.layout().speakers(), &[FrontLeft, FrontRight]);

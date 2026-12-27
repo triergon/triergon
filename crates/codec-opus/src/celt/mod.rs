@@ -37,7 +37,7 @@ const SIGNAL_SCALE: f32 = 1.0 / 32768.0;
 const SILENCE: f32 = -28.0;
 
 /// Sample `i` of a 2.5 ms cross-fade from `outgoing` to `incoming` over the
-/// power-complementary window overlap (`smooth_fade`).
+/// power-complementary window overlap.
 #[inline]
 pub(crate) fn fade(i: usize, outgoing: f32, incoming: f32) -> f32 {
     let w = WINDOW[i] * WINDOW[i];

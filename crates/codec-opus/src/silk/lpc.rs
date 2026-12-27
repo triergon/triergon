@@ -117,8 +117,7 @@ fn to_q12(a32_q17: &[i64]) -> LpcQ12 {
 }
 
 /// Whether the filter with Q12 coefficients `a_q12` is stable with a prediction gain
-/// below 10000 (`silk_LPC_inverse_pred_gain`, with the overflow check of RFC 8251
-/// section 6).
+/// below 10000 (with the overflow check of RFC 8251 section 6).
 pub(super) fn is_stable(a_q12: &[i16]) -> bool {
     const LIMIT_Q24: i64 = 16773022;
     const MIN_INV_GAIN_Q30: i64 = 107374;
