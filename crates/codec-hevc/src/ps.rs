@@ -67,50 +67,31 @@ pub(crate) fn parse_st_rps(
             }
         }
         let nneg = rf.num_negative as usize;
-        let npos = rf.num_positive as usize;
-        // (7-61)
-        let mut s0: Vec<(i32, bool)> = Vec::with_capacity(16);
-        for j in (0..npos).rev() {
-            let dpoc = rf.delta_poc[nneg + j] + delta_rps;
-            if dpoc < 0 && use_delta[nneg + j] {
-                s0.push((dpoc, used_by_curr[nneg + j]));
+        // (7-61) then (7-62): each list takes the reference set's entries, and the set
+        // itself as entry n with a delta of 0, in its own order.
+        let mut count = 0;
+        for negative in [true, false] {
+            let order = if negative {
+                (nneg..n).rev().chain([n]).chain(0..nneg)
+            } else {
+                (0..nneg).rev().chain([n]).chain(nneg..n)
+            };
+            for j in order {
+                let dpoc = if j == n { 0 } else { rf.delta_poc[j] } + delta_rps;
+                if use_delta[j] && dpoc != 0 && (dpoc < 0) == negative {
+                    out.delta_poc[count] = dpoc;
+                    out.used[count] = used_by_curr[j];
+                    count += 1;
+                }
+            }
+            if negative {
+                out.num_negative = count as u8;
             }
         }
-        if delta_rps < 0 && use_delta[n] {
-            s0.push((delta_rps, used_by_curr[n]));
-        }
-        for j in 0..nneg {
-            let dpoc = rf.delta_poc[j] + delta_rps;
-            if dpoc < 0 && use_delta[j] {
-                s0.push((dpoc, used_by_curr[j]));
-            }
-        }
-        // (7-62)
-        let mut s1: Vec<(i32, bool)> = Vec::with_capacity(16);
-        for j in (0..nneg).rev() {
-            let dpoc = rf.delta_poc[j] + delta_rps;
-            if dpoc > 0 && use_delta[j] {
-                s1.push((dpoc, used_by_curr[j]));
-            }
-        }
-        if delta_rps > 0 && use_delta[n] {
-            s1.push((delta_rps, used_by_curr[n]));
-        }
-        for j in 0..npos {
-            let dpoc = rf.delta_poc[nneg + j] + delta_rps;
-            if dpoc > 0 && use_delta[nneg + j] {
-                s1.push((dpoc, used_by_curr[nneg + j]));
-            }
-        }
-        if s0.len() + s1.len() > max_dec_pic_buffering_minus1 as usize {
+        if count > max_dec_pic_buffering_minus1 as usize {
             return Err(DecodeError::Invalid("too many RPS entries"));
         }
-        out.num_negative = s0.len() as u8;
-        out.num_positive = s1.len() as u8;
-        for (i, &(d, u)) in s0.iter().chain(s1.iter()).enumerate() {
-            out.delta_poc[i] = d;
-            out.used[i] = u;
-        }
+        out.num_positive = count as u8 - out.num_negative;
     } else {
         let nneg = r.ue_max(max_dec_pic_buffering_minus1, "num_negative_pics")?;
         let npos = r.ue_max(max_dec_pic_buffering_minus1 - nneg, "num_positive_pics")?;
@@ -1130,5 +1111,47 @@ impl Layout {
             min_tb_addr_zs: zs,
             min_tb_w: mtw,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference_set(negative: &[i32], positive: &[i32]) -> ShortTermRps {
+        let mut set = ShortTermRps {
+            num_negative: negative.len() as u8,
+            num_positive: positive.len() as u8,
+            ..ShortTermRps::default()
+        };
+        for (i, &delta) in negative.iter().chain(positive).enumerate() {
+            set.delta_poc[i] = delta;
+            set.used[i] = true;
+        }
+        set
+    }
+
+    fn predicted(bits: u8, reference: ShortTermRps) -> ShortTermRps {
+        parse_st_rps(&mut BitCursor::new(&[bits]), 1, 2, &[reference], 15).unwrap()
+    }
+
+    /// inter_ref_pic_set_prediction_flag, deltaRps -1, then entry 0 used, entry 1
+    /// dropped and the reference set itself used: -1 and -2, nearest first (7-61).
+    #[test]
+    fn a_predicted_set_takes_the_reference_set_as_an_entry() {
+        let set = predicted(0b1111_0010, reference_set(&[-1, -2], &[]));
+        assert_eq!((set.num_negative, set.num_positive), (2, 0));
+        assert_eq!(set.delta_poc[..2], [-1, -2]);
+        assert_eq!(set.used[..2], [true, true]);
+    }
+
+    /// deltaRps +1 moves the entry at -1 onto the current picture, which no list takes,
+    /// and leaves the reference set (kept, unused) and the entry at +2 after it (7-62).
+    #[test]
+    fn a_predicted_set_drops_an_entry_moved_onto_the_picture() {
+        let set = predicted(0b1011_1010, reference_set(&[-1], &[1]));
+        assert_eq!((set.num_negative, set.num_positive), (0, 2));
+        assert_eq!(set.delta_poc[..2], [1, 2]);
+        assert_eq!(set.used[..2], [false, true]);
     }
 }
