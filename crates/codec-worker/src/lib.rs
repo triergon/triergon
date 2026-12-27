@@ -263,15 +263,20 @@ pub enum Operations {
     All,
     /// The AAC decode operations: `audio-aac` and the access-unit operations.
     Aac,
+    /// The HEVC decode operation.
+    Hevc,
 }
 
 impl Operations {
     fn serve(self, op: &str) -> bool {
-        self == Operations::All
-            || matches!(
+        match self {
+            Operations::All => true,
+            Operations::Aac => matches!(
                 op,
                 "audio-aac" | aac_access_units::OPERATION | aac_access_units::COMPAT_OPERATION
-            )
+            ),
+            Operations::Hevc => op == "video-hevc",
+        }
     }
 }
 
