@@ -8,8 +8,11 @@ use triergon_framing::{
     BuildStep,
     aac::{
         self, AacAdtsCarrier, AacAdtsCarrierBoundary, AacAdtsCarrierLimits, AacAdtsCarrierReader,
-        AacAscParser, AacAscScopeParser, AacDecoderChannelReason, AacDecoderConfigDecision,
-        AacDecoderConfigPolicy, AacDecoderConfigRefusal, AacSource,
+        AacAscParser, AacAscScopeParser, AacSource,
+    },
+    compat::aac::{
+        AacDecoderChannelReason, AacDecoderConfigDecision, AacDecoderConfigPolicy,
+        AacDecoderConfigRefusal, decoder_channel_view, decoder_configuration_view,
     },
     hevc::{
         HvcConfigLimits, HvcConfigParser, HvcConfigSource, HvcConfiguration,
@@ -575,7 +578,7 @@ fn decoder_channel_choice_keeps_signalled_mono_and_raw_bytes_unchanged() {
                 let f = o.facts();
                 assert_eq!(f.core_channels, 1);
                 assert_eq!(f.signalled_render_channels(), 1);
-                let view = aac::decoder_channel_view(f);
+                let view = decoder_channel_view(f);
                 assert_eq!(view.channels, 2);
                 assert_eq!(view.reason, AacDecoderChannelReason::SbrMonoDecoderChoice);
                 assert_eq!(o.source_bytes().as_ref(), raw);
@@ -726,11 +729,11 @@ fn explicit_decoder_limits_do_not_reject_or_rewrite_source_frequency_and_pce() {
     let f = parse_asc(&pool, &[0x17, 0x80, 0x5d, 0xc0, 0x38]);
     assert_eq!(f.facts().core_frequency.hz, 48000);
     assert_eq!(
-        aac::decoder_configuration_view(&f, p).unwrap(),
+        decoder_configuration_view(&f, p).unwrap(),
         AacDecoderConfigDecision::Refused(AacDecoderConfigRefusal::ExplicitFrequency)
     );
     assert!(matches!(
-        aac::decoder_configuration_view(
+        decoder_configuration_view(
             &f,
             AacDecoderConfigPolicy {
                 allow_explicit_core_frequency: true,
@@ -742,14 +745,14 @@ fn explicit_decoder_limits_do_not_reject_or_rewrite_source_frequency_and_pce() {
     let c = parse_asc(&pool, include_bytes!("../aac-fixtures/compat-pce-93.bin"));
     assert_eq!(c.facts().core_channels, 93);
     assert_eq!(
-        aac::decoder_configuration_view(&c, p).unwrap(),
+        decoder_configuration_view(&c, p).unwrap(),
         AacDecoderConfigDecision::Refused(AacDecoderConfigRefusal::Channels {
             declared: 93,
             maximum: 64
         })
     );
     assert!(matches!(
-        aac::decoder_configuration_view(
+        decoder_configuration_view(
             &c,
             AacDecoderConfigPolicy {
                 maximum_channels: 93,
@@ -767,7 +770,7 @@ fn explicit_ps_false_and_lc_mono_do_not_acquire_the_sbr_decoder_choice() {
         &[0x11, 0x88, 0x56, 0xe5, 0x85, 0x48, 0x00][..],
     ] {
         let o = parse_asc(&pool, raw);
-        let v = aac::decoder_channel_view(o.facts());
+        let v = decoder_channel_view(o.facts());
         assert_eq!(v.channels, 1);
         assert_eq!(v.reason, AacDecoderChannelReason::Signalled);
     }
