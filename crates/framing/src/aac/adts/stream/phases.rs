@@ -8,7 +8,7 @@ use crate::aac::adts::{
 use crate::{freeze_started, started};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{BudgetVec, Bytes, Error, Result, SourceLocation, Step, WorkBudget};
+use triergon_core::{Bytes, Error, Result, SourceLocation, Step, WorkBudget};
 
 type Flow = ControlFlow<Step<StreamOutput>>;
 const NEXT: Flow = Flow::Continue(());
@@ -149,7 +149,7 @@ impl AacAdtsStreamReader {
         let frame_bytes = usize::from(h.frame_length());
         let header_bytes = h
             .single_block_header_bytes()
-            .ok_or(Error::Unsupported("ADTS block layout"))?;
+            .ok_or(Error::Internal("ADTS block layout"))?;
         if frame_bytes < header_bytes {
             return Err(Error::Invalid("ADTS declared extent smaller than header"));
         }
@@ -393,18 +393,8 @@ impl AacAdtsStreamReader {
             generation: cursor.generation(),
             offset: self.frame_start,
         };
-        let b = self
-            .buffer
-            .take()
-            .unwrap_or_else(|| BudgetVec::new(&self.pool));
-        debug_assert_eq!(b.len(), self.frame_bytes);
-        let raw = match b.freeze() {
-            Ok(b) => b,
-            Err(e) => {
-                self.buffer = Some(e.value);
-                return Err(e.error);
-            }
-        };
+        let raw = freeze_started(&mut self.buffer, &self.pool)?;
+        debug_assert_eq!(raw.len(), self.frame_bytes);
         if CARRIER {
             let boundary = if self.eof_fragment {
                 AacAdtsCarrierBoundary::ExplicitEofFragment

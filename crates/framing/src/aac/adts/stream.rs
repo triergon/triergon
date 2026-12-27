@@ -312,7 +312,7 @@ impl AacAdtsStreamReader {
         Ok(match self.step_output::<false>(work, cancel)? {
             Step::Ready(StreamOutput::Selected(o)) => Step::Ready(o),
             Step::Ready(StreamOutput::Carrier(_)) => {
-                return Err(Error::Invalid("carrier in selected ADTS reader"));
+                return Err(Error::Internal("carrier in selected ADTS reader"));
             }
             Step::NeedInput(r) => Step::NeedInput(r),
             Step::Yield => Step::Yield,
@@ -327,7 +327,7 @@ impl AacAdtsStreamReader {
         Ok(match self.step_output::<true>(work, cancel)? {
             Step::Ready(StreamOutput::Carrier(o)) => Step::Ready(o),
             Step::Ready(StreamOutput::Selected(_)) => {
-                return Err(Error::Invalid("selected frame in ADTS carrier reader"));
+                return Err(Error::Internal("selected frame in ADTS carrier reader"));
             }
             Step::NeedInput(r) => Step::NeedInput(r),
             Step::Yield => Step::Yield,
