@@ -410,36 +410,13 @@ impl Lane {
             }
             BuildUnit::Unframed { .. } => (Shared::<UnframedData>::reserve(&self.pool)?, None),
         };
-        let duration90 = duration
-            .map(|time| -> Result<Option<i64>> {
-                const TICKS_PER_SECOND: u32 = 90_000;
-                // Time is reduced, so the denominator must divide the clock rate.
-                let Ok(denominator) = u32::try_from(time.denominator()) else {
-                    return Ok(None);
-                };
-                if !TICKS_PER_SECOND.is_multiple_of(denominator) {
-                    return Ok(None);
-                }
-                let numerator = i64::try_from(time.numerator()).map_err(|_| Error::Overflow)?;
-                let scale = i64::from(TICKS_PER_SECOND / denominator);
-                Ok(Some(numerator.checked_mul(scale).ok_or(Error::Overflow)?))
-            })
-            .transpose()?
-            .flatten();
+        let duration90 = duration.map(duration_ticks90).transpose()?.flatten();
         let packet_clock = match &build.unit {
             BuildUnit::Packet(..) => build.clock.as_ref(),
             BuildUnit::Unframed { .. } => None,
         };
-        let pts = packet_clock
-            .and_then(|clock| clock.pts.ticks90)
-            .map(i64::try_from)
-            .transpose()
-            .map_err(|_| Error::Overflow)?;
-        let dts = packet_clock
-            .and_then(|clock| clock.dts.ticks90)
-            .map(i64::try_from)
-            .transpose()
-            .map_err(|_| Error::Overflow)?;
+        let pts = narrow_ticks90(packet_clock.and_then(|clock| clock.pts.ticks90))?;
+        let dts = narrow_ticks90(packet_clock.and_then(|clock| clock.dts.ticks90))?;
         let build = self.finish_build(consumed_end);
         let recovered_adts = build.recovered_adts_bytes
             || build
@@ -487,4 +464,27 @@ impl Lane {
             }
         }
     }
+}
+
+/// `time` in 90 kHz ticks, or `None` when it is not a whole number of them.
+fn duration_ticks90(time: Time) -> Result<Option<i64>> {
+    const TICKS_PER_SECOND: u32 = 90_000;
+    // Time is reduced, so the denominator must divide the clock rate.
+    let Ok(denominator) = u32::try_from(time.denominator()) else {
+        return Ok(None);
+    };
+    if !TICKS_PER_SECOND.is_multiple_of(denominator) {
+        return Ok(None);
+    }
+    let numerator = i64::try_from(time.numerator()).map_err(|_| Error::Overflow)?;
+    let scale = i64::from(TICKS_PER_SECOND / denominator);
+    Ok(Some(numerator.checked_mul(scale).ok_or(Error::Overflow)?))
+}
+
+/// A resolved 90 kHz timestamp as the packet carries it; `Overflow` beyond `i64`.
+fn narrow_ticks90(ticks: Option<i128>) -> Result<Option<i64>> {
+    ticks
+        .map(i64::try_from)
+        .transpose()
+        .map_err(|_| Error::Overflow)
 }
