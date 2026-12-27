@@ -23,12 +23,17 @@
 //! Until reading has reached the next link, a bisection may probe past the end of its
 //! own. A later link shows by a first page, by the granule position 0 of its header
 //! pages, or by a page sequence number that does not rise.
-use crate::mapping::Timeline;
+use super::{Phase, Reader, Stream};
+use crate::compat::clock::ReferenceClock;
+use crate::headers::Headers;
+use crate::mapping::{Previous, Timeline};
 use crate::page::{MAX_PAGE, Page};
 use crate::queue::Queue;
 use crate::track::{Packet, Track};
-use triergon_core::container::{Event, RandomAccess, SeekMethod, SeekPolicy, SeekReceipt};
-use triergon_core::{InputRequest, Result, Rounding, Time, TimeBase};
+use triergon_core::container::{
+    Event, RandomAccess, SeekMethod, SeekPolicy, SeekReceipt, SeekRequest, TrackId, TrackInfo,
+};
+use triergon_core::{Error, InputRequest, Result, Rounding, Time, TimeBase};
 
 /// Search spans at most this long are read forward instead of probed.
 const LINEAR: u64 = MAX_PAGE as u64;
@@ -36,7 +41,7 @@ const LINEAR: u64 = MAX_PAGE as u64;
 /// A bisection over one link's pages for the last page of a serial whose packets end
 /// at or before a tick.
 #[derive(Debug)]
-pub(crate) struct Bisection {
+pub(super) struct Bisection {
     serial: u32,
     timeline: Timeline,
     /// In link-local ticks of the track time base.
@@ -52,18 +57,18 @@ pub(crate) struct Bisection {
     hi: u64,
     probe: Option<ProbeWindow>,
     probe_limit: u64,
-    pub(crate) scanned: u64,
+    pub(super) scanned: u64,
 }
 
 /// The source range that one probe may read.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ProbeWindow {
-    pub(crate) start: u64,
-    pub(crate) end: u64,
+pub(super) struct ProbeWindow {
+    pub(super) start: u64,
+    pub(super) end: u64,
 }
 
 impl ProbeWindow {
-    pub(crate) fn limit(self, mut request: InputRequest) -> InputRequest {
+    pub(super) fn limit(self, mut request: InputRequest) -> InputRequest {
         let remaining = self.end.saturating_sub(request.offset);
         request.maximum = request
             .maximum
@@ -73,7 +78,7 @@ impl ProbeWindow {
 }
 
 impl Bisection {
-    pub(crate) fn new(
+    pub(super) fn new(
         serial: u32,
         timeline: Timeline,
         goal: i64,
@@ -98,7 +103,7 @@ impl Bisection {
 
     /// The next offset to probe, or `None` when delivery should resume at
     /// [`Bisection::resume`].
-    pub(crate) fn next_probe(&mut self) -> Option<ProbeWindow> {
+    pub(super) fn next_probe(&mut self) -> Option<ProbeWindow> {
         let floor = self.lo.max(self.data);
         if self.probe_limit == 0 || self.hi.saturating_sub(floor) <= LINEAR {
             return None;
@@ -112,17 +117,17 @@ impl Bisection {
         Some(probe)
     }
 
-    pub(crate) fn resume(&self) -> u64 {
+    pub(super) fn resume(&self) -> u64 {
         self.lo
     }
 
     /// Whether a probe is being read.
-    pub(crate) fn probe(&self) -> Option<ProbeWindow> {
+    pub(super) fn probe(&self) -> Option<ProbeWindow> {
         self.probe
     }
 
     /// A page read while probing, which starts after the link's headers.
-    pub(crate) fn page(&mut self, probe: ProbeWindow, page: &Page, position: u64) {
+    pub(super) fn page(&mut self, probe: ProbeWindow, page: &Page, position: u64) {
         let header = &page.header;
         // Every first page of a link comes before its other pages (RFC 3533 section 4).
         if page.offset >= self.hi || header.begin_of_stream() {
@@ -146,7 +151,7 @@ impl Bisection {
     }
 
     /// The probe found no page of the serial before the end, the next link or its limit.
-    pub(crate) fn exhausted(&mut self, probe: ProbeWindow, position: u64) {
+    pub(super) fn exhausted(&mut self, probe: ProbeWindow, position: u64) {
         self.hi = probe.start;
         self.settle(probe, position);
     }
@@ -158,26 +163,26 @@ impl Bisection {
 }
 
 /// Delivery output.
-pub(crate) type Output = Event<Packet, crate::ReaderEvent>;
+pub(super) type Output = Event<Packet, crate::ReaderEvent>;
 
 /// Skips packets until the landing of a seek and then announces it.
 #[derive(Debug)]
-pub(crate) struct Landing {
-    pub(crate) track: usize,
-    pub(crate) requested: Time,
-    pub(crate) policy: SeekPolicy,
+pub(super) struct Landing {
+    pub(super) track: usize,
+    pub(super) requested: Time,
+    pub(super) policy: SeekPolicy,
     /// Packets ending at or before this tick are not needed.
-    pub(crate) threshold: i64,
+    pub(super) threshold: i64,
     /// The track's timeline and link offset, for the keyframes its granule positions
     /// name.
     timeline: Timeline,
     offset: i64,
     /// Where the last keyframe of the track seen starts, for mappings with keyframes.
     keyframe: Option<i64>,
-    pub(crate) approach: Approach,
-    pub(crate) method: SeekMethod,
-    pub(crate) scanned: u64,
-    pub(crate) replays_from_start: bool,
+    pub(super) approach: Approach,
+    pub(super) method: SeekMethod,
+    pub(super) scanned: u64,
+    pub(super) replays_from_start: bool,
     time_base: TimeBase,
     held: Option<Packet>,
     last_end: Option<i64>,
@@ -185,7 +190,7 @@ pub(crate) struct Landing {
 
 /// How a landing's current target track was reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Approach {
+pub(super) enum Approach {
     Direct,
     /// The landing moved to a chain link being read: search it once the track's first
     /// page of media is.
@@ -196,7 +201,7 @@ pub(crate) enum Approach {
 
 /// What offering a packet did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Offer {
+pub(super) enum Offer {
     /// The packet is not needed.
     Skipped,
     /// The seek has landed: the receipt and the packets from the landing are queued.
@@ -208,7 +213,7 @@ pub(crate) enum Offer {
 
 impl Landing {
     /// A landing on track `index` for `requested`.
-    pub(crate) fn new(
+    pub(super) fn new(
         index: usize,
         track: &Track,
         requested: Time,
@@ -237,7 +242,7 @@ impl Landing {
 
     /// Land on another track instead: the one at the same position of the next chain
     /// link, when the seek did not land in the previous one.
-    pub(crate) fn retarget(&mut self, index: usize, track: &Track) -> Result<()> {
+    pub(super) fn retarget(&mut self, index: usize, track: &Track) -> Result<()> {
         let timeline = *track.timeline();
         let preroll = match self.policy {
             SeekPolicy::PlaybackPreroll => timeline.preroll(),
@@ -259,7 +264,7 @@ impl Landing {
     }
 
     /// Offer a packet of any track.
-    pub(crate) fn offer(&mut self, packet: Packet, out: &mut Queue<Output>) -> Result<Offer> {
+    pub(super) fn offer(&mut self, packet: Packet, out: &mut Queue<Output>) -> Result<Offer> {
         if packet.index != self.track {
             self.replays_from_start = false;
             return Ok(Offer::Skipped);
@@ -313,7 +318,7 @@ impl Landing {
 
     /// The input ended before the landing: land on the last packet seen, or where the
     /// track's packets ended.
-    pub(crate) fn finish(mut self, out: &mut Queue<Output>) -> Result<()> {
+    pub(super) fn finish(mut self, out: &mut Queue<Output>) -> Result<()> {
         if let Some(packet) = self.held.take() {
             self.announce(&packet, out)?;
             out.push(Event::Packet(packet))?;
@@ -349,5 +354,157 @@ impl Landing {
             scanned_bytes: self.scanned,
             replays_from_start: self.replays_from_start,
         }
+    }
+}
+
+impl Reader {
+    /// The configured, timed track a seek names.
+    pub(crate) fn seek_track_index(&self, track: TrackId) -> Result<usize> {
+        if let Some(error) = self.failed {
+            return Err(error);
+        }
+        let index = self
+            .tracks
+            .iter()
+            .position(|t| t.id() == track)
+            .ok_or(Error::Invalid("seek track is not in the source"))?;
+        let track = &self.tracks[index];
+        if !track.is_configured() || !track.timeline().timed() {
+            return Err(Error::Unsupported("seek on a track without packet times"));
+        }
+        Ok(index)
+    }
+
+    /// Plan the landing of a seek and start delivery toward it.
+    pub(super) fn start_seek(&mut self, request: SeekRequest) -> Result<InputRequest> {
+        let requested = self.seek_track_index(request.track)?;
+        // The track at the same position of the last known link starting by the target.
+        let position = self.tracks[requested].position;
+        let index = self
+            .tracks
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, t)| {
+                t.position == position
+                    && t.is_configured()
+                    && t.timeline().timed()
+                    && Time::from_ticks(i128::from(t.offset), t.time_base)
+                        .is_ok_and(|start| start <= request.target)
+            })
+            .map_or(requested, |(index, _)| index);
+        let track = &self.tracks[index];
+        let capabilities = self.input.capabilities();
+        let method = if capabilities.random_access && capabilities.length.is_some() {
+            SeekMethod::BoundedScan
+        } else {
+            SeekMethod::Restart
+        };
+        let mut landing = Landing::new(index, track, request.target, request.policy, method)?;
+        self.pending
+            .retain(|output| matches!(output, Event::Other(_)));
+        self.current = None;
+        self.media.clear();
+        let next = self.search(&mut landing)?;
+        self.landing = Some(landing);
+        Ok(next)
+    }
+
+    /// Start delivery toward `landing`: bisect the link of its track for its threshold
+    /// on a random-access source of known length, or read the source again from its
+    /// start.
+    pub(super) fn search(&mut self, landing: &mut Landing) -> Result<InputRequest> {
+        let track = &self.tracks[landing.track];
+        let capabilities = self.input.capabilities();
+        let link = track.link as usize;
+        let bounds = capabilities
+            .length
+            .filter(|_| capabilities.random_access)
+            .zip(self.links.get(link).copied());
+        let Some((length, start)) = bounds else {
+            landing.replays_from_start = true;
+            return self.restart();
+        };
+        landing.replays_from_start = link == 0;
+        let end = self.links.get(link + 1).map_or(length, |next| next.start);
+        let timeline = *track.timeline();
+        // The bisection's goal only bounds the search, so it saturates.
+        let goal = landing
+            .threshold
+            .saturating_sub(track.offset)
+            .saturating_sub(timeline.longest_overlap());
+        let mut bisection = Bisection::new(
+            track.serial,
+            timeline,
+            goal,
+            start.start,
+            start.data.unwrap_or(end),
+            end,
+            self.limits.seek_probe_bytes,
+        );
+        self.link = link;
+        self.link_start = None;
+        if let Some(probe) = bisection.next_probe() {
+            let request = probe.limit(self.input.request_range(probe.start)?);
+            self.pages.clear();
+            self.phase = Phase::Bisect(bisection);
+            Ok(request)
+        } else {
+            let offset = bisection.resume();
+            landing.replays_from_start &= offset == start.start;
+            self.resume(offset)
+        }
+    }
+
+    /// Deliver from a page start of the current link: at the link start the headers are
+    /// read again, elsewhere every stream continues mid-stream.
+    pub(super) fn resume(&mut self, offset: u64) -> Result<InputRequest> {
+        let request = self.input.request_range(offset)?;
+        self.pages.clear();
+        self.streams.clear();
+        self.current = None;
+        self.link_media = false;
+        let at_start = self
+            .links
+            .get(self.link)
+            .is_none_or(|link| link.start == offset);
+        if !at_start {
+            let link = self.link;
+            for index in 0..self.tracks.len() {
+                let track = &mut self.tracks[index];
+                if track.link as usize != link {
+                    continue;
+                }
+                let mut stream = Stream::new(self.input.budget(), track.serial, &self.limits);
+                stream.track = Some(index);
+                track.headers.expect(if track.is_configured() {
+                    Headers::Done
+                } else {
+                    Headers::Invalid
+                });
+                stream.previous = Previous::Unknown;
+                stream.reference = track
+                    .reference
+                    .as_ref()
+                    .map(|link| ReferenceClock::resumed(link.shift));
+                self.streams.try_push(stream).map_err(|e| e.error)?;
+            }
+            self.link_media = true;
+        }
+        self.phase = Phase::Pages;
+        Ok(request)
+    }
+
+    /// Forget every stream and read again from the source start.
+    pub(super) fn restart(&mut self) -> Result<InputRequest> {
+        let request = self.input.reset(0)?;
+        self.pages.clear();
+        self.streams.clear();
+        self.current = None;
+        self.link = 0;
+        self.link_media = false;
+        self.link_start = None;
+        self.phase = Phase::Pages;
+        Ok(request)
     }
 }

@@ -18,7 +18,6 @@ mod packets;
 pub mod page;
 mod queue;
 mod reader;
-mod seek;
 mod timing;
 mod track;
 
