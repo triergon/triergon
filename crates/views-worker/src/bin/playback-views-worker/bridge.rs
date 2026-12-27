@@ -4,11 +4,11 @@ use std::sync::atomic::AtomicBool;
 use triergon_bridge::{
     aac::AacBridge,
     av1::{Av1Bridge, Av1BridgeSetup, Av1Input},
-    matroska::{
+    compat::matroska::{
         MatroskaCompactDiscovery, MatroskaDiscovery, MatroskaDiscoveryLimits,
-        MatroskaDiscoveryStep, MatroskaFeedLimits, MatroskaFeedSetup, MatroskaReplayPrefix,
-        MatroskaTrackFeed, MatroskaVideoSeekGate,
+        MatroskaDiscoveryStep, MatroskaReplayPrefix,
     },
+    matroska::{MatroskaFeedLimits, MatroskaFeedSetup, MatroskaTrackFeed, MatroskaVideoSeekGate},
     subtitles::{
         bitmap::{PgsBridge, PgsStep},
         matroska::MatroskaBitmapTrack,
@@ -801,7 +801,7 @@ fn feed(pool: &Budget, configuration: &Configuration, index: usize) -> Result<Ma
 
 fn trace_cutoff(
     rows: &Records,
-    cutoff: triergon_bridge::matroska::MatroskaDiscoveryCutoff,
+    cutoff: triergon_bridge::compat::matroska::MatroskaDiscoveryCutoff,
     outputs: usize,
 ) {
     if rows.trace {

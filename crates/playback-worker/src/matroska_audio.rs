@@ -12,10 +12,11 @@ use crate::matroska::{AVC_AAC, WORK, ready};
 use crate::packet_fold::{Packet, Work, drive};
 use crate::runner::Result;
 use std::sync::atomic::AtomicBool;
-use triergon_bridge::matroska::{
+use triergon_bridge::compat::matroska::{
     MatroskaClock, MatroskaCompactDiscovery, MatroskaDiscoveryLimits, MatroskaDiscoveryStep,
-    MatroskaFeedSetup, MatroskaPacketTiming, MatroskaReplayPrefix, MatroskaTrackFeed,
+    MatroskaPacketTiming, MatroskaReplayPrefix,
 };
+use triergon_bridge::matroska::{MatroskaFeedSetup, MatroskaTrackFeed};
 use triergon_core::container::{CodecId, MediaKind, TrackInfo};
 use triergon_core::{Budget, Bytes, SourceCapabilities, SourceId, WorkBudget};
 use triergon_matroska::{

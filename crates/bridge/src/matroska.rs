@@ -1,25 +1,18 @@
 //! Feed packets for an explicitly selected Matroska track.
 
 mod audio_clock;
-mod discovery;
+pub(crate) mod discovery;
 mod dolby;
-mod hevc_clock;
+pub(crate) mod hevc_clock;
 pub mod hevc_startup;
-mod probe_clock;
+pub(crate) mod probe_clock;
 mod superseded_aac;
-mod video_clock;
+pub(crate) mod video_clock;
 mod video_seek;
-pub use crate::timeline::MatroskaPacketTiming;
+use crate::timeline::MatroskaPacketTiming;
 pub(crate) use crate::timeline::{Association, same_configuration};
-pub use discovery::{
-    MatroskaCompactDiscovered, MatroskaCompactDiscovery, MatroskaDiscovered, MatroskaDiscovery,
-    MatroskaDiscoveryCutoff, MatroskaDiscoveryLimits, MatroskaDiscoveryStep, MatroskaReplayPrefix,
-    MatroskaStartupSource,
-};
 pub use dolby::MatroskaDolbyLimits;
 use dolby::{DolbyCodec, DolbyJob};
-pub use hevc_clock::MatroskaHevcClock;
-pub use probe_clock::{MatroskaClock, MatroskaClockPrefix, MatroskaClockProbe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use superseded_aac::superseded_aac_lc_parameters;
 use superseded_aac::superseded_aac_lc_track_parameters;
@@ -43,7 +36,6 @@ use triergon_matroska::{
     Configuration, Event as MkvEvent, LegacyAacProfile, Track, TypedPacket as Packet,
 };
 use triergon_playback::{Delivery, Event, Output};
-pub use video_clock::MatroskaAvcClock;
 pub use video_seek::MatroskaVideoSeekGate;
 
 /// Creates a framer from a Matroska track's configuration. For the superseded

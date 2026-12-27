@@ -4,14 +4,13 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-use triergon_bridge::matroska as matroska_feed;
 use triergon_core::{Bytes, SourceCapabilities, Time, WorkBudget};
 use triergon_playback::{ByteSource, Source, SourceReply};
 use triergon_playback::{SourceOwner, *};
 
 #[test]
 fn matroska_discovery_stops_on_canvas_or_limits_and_replays_the_same_source() {
-    use matroska_feed::{
+    use triergon_bridge::compat::matroska::{
         MatroskaDiscovered, MatroskaDiscovery, MatroskaDiscoveryCutoff, MatroskaDiscoveryLimits,
         MatroskaDiscoveryStep,
     };
@@ -277,7 +276,7 @@ fn matroska_discovery_stops_on_canvas_or_limits_and_replays_the_same_source() {
 
 #[test]
 fn matroska_discovery_observes_timed_audio_without_caller_confirmation() {
-    use matroska_feed::{
+    use triergon_bridge::compat::matroska::{
         MatroskaDiscovery, MatroskaDiscoveryCutoff, MatroskaDiscoveryLimits, MatroskaDiscoveryStep,
     };
     use triergon_matroska::Event as MkvEvent;
@@ -355,7 +354,7 @@ fn matroska_discovery_observes_timed_audio_without_caller_confirmation() {
 
 #[test]
 fn matroska_discovery_observes_video_and_keeps_decode_order() {
-    use matroska_feed::{
+    use triergon_bridge::compat::matroska::{
         MatroskaDiscovery, MatroskaDiscoveryCutoff, MatroskaDiscoveryLimits, MatroskaDiscoveryStep,
     };
     use triergon_matroska::Event as MkvEvent;
