@@ -3,8 +3,8 @@ use crate::support::crc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, SourceId, WorkBudget};
 use triergon_mpegts::psi::{
-    Descriptor, Descriptors, PatCollector, PatReader, PmtReader, Section, SectionAssembler,
-    TableStep,
+    Descriptor, Descriptors, PatCollector, PatReader, PatSection, PmtReader, Section,
+    SectionAssembler, TableStep,
 };
 use triergon_mpegts::{AssemblyStep, ParseLimits};
 
@@ -318,45 +318,91 @@ fn unimplemented_video_and_enhancement_tags_stay_opaque_tracks() {
     }
 }
 
-#[test]
-fn a_third_unfinished_pat_version_reaches_the_version_policy() {
-    let budget = Budget::new(1 << 20).unwrap();
-    let limits = ParseLimits::default();
-    let cancel = AtomicBool::new(false);
-    let mut collector = PatCollector::new(budget.clone(), limits).unwrap();
+fn pat_section(
+    version: u8,
+    section_number: u8,
+    last: u8,
+    program: u16,
+    budget: &Budget,
+) -> PatSection {
+    let [high, low] = program.to_be_bytes();
+    let raw = vec![
+        0,
+        0xb0,
+        13,
+        0,
+        1,
+        0xc1 | (version << 1),
+        section_number,
+        last,
+        high,
+        low,
+        0xf0,
+        0,
+    ];
+    let source = checked_section(0, raw, budget);
+    let mut reader = PatReader::new(&source, budget, ParseLimits::default()).unwrap();
+    let TableStep::Output(section) = reader
+        .poll(&mut WorkBudget::new(1024), &AtomicBool::new(false))
+        .unwrap()
+    else {
+        panic!("PAT section did not decode");
+    };
+    section
+}
 
-    for version in 0..3 {
-        let raw = vec![
-            0,
-            0xb0,
-            13,
-            0,
-            1,
-            0xc1 | (version << 1),
-            0,
-            1,
-            0,
-            1,
-            0xf0,
-            0,
-        ];
-        let source = checked_section(0, raw, &budget);
-        let mut reader = PatReader::new(&source, &budget, limits).unwrap();
-        let TableStep::Output(section) = reader.poll(&mut WorkBudget::new(1024), &cancel).unwrap()
-        else {
-            panic!("PAT section did not decode");
-        };
+#[test]
+fn a_new_pat_version_replaces_an_unfinished_one() {
+    let budget = Budget::new(1 << 20).unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut collector = PatCollector::new(budget.clone(), ParseLimits::default()).unwrap();
+    let mut submit = |section: PatSection| {
         collector.submit(section).unwrap();
-        let step = collector.poll(&mut WorkBudget::new(1024), &cancel);
-        if version < 2 {
-            assert!(matches!(step, Ok(TableStep::Done)));
-        } else {
-            assert_eq!(
-                step.unwrap_err(),
-                Error::Policy("MPEG-TS concurrent PAT version count")
-            );
-        }
+        collector.poll(&mut WorkBudget::new(1024), &cancel).unwrap()
+    };
+
+    // Version 0 completes and stays active; versions 1 and 2 each stop after one of two sections.
+    assert!(matches!(
+        submit(pat_section(0, 0, 0, 1, &budget)),
+        TableStep::Output(_)
+    ));
+    for version in 1..3 {
+        assert!(matches!(
+            submit(pat_section(version, 0, 1, 1, &budget)),
+            TableStep::Done
+        ));
     }
+    // The active table still answers its repeat, and version 3 completes.
+    assert!(matches!(
+        submit(pat_section(0, 0, 0, 1, &budget)),
+        TableStep::Done
+    ));
+    let TableStep::Output(table) = submit(pat_section(3, 0, 0, 7, &budget)) else {
+        panic!("the newest PAT version did not complete");
+    };
+    assert_eq!(table.header.version, 3);
+    assert_eq!(table.programs.as_slice()[0].program_number, 7);
+}
+
+#[test]
+fn the_older_of_two_unfinished_pat_versions_gives_way() {
+    let budget = Budget::new(1 << 20).unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut collector = PatCollector::new(budget.clone(), ParseLimits::default()).unwrap();
+    for version in 0..3 {
+        collector
+            .submit(pat_section(version, 0, 1, 1, &budget))
+            .unwrap();
+        let step = collector.poll(&mut WorkBudget::new(1024), &cancel).unwrap();
+        assert!(matches!(step, TableStep::Done));
+    }
+    // Version 1 was the latest when version 2 arrived, so it kept its first section.
+    collector.submit(pat_section(1, 1, 1, 2, &budget)).unwrap();
+    let step = collector.poll(&mut WorkBudget::new(1024), &cancel).unwrap();
+    let TableStep::Output(table) = step else {
+        panic!("the retained PAT version did not complete");
+    };
+    assert_eq!(table.header.version, 1);
 }
 
 #[test]

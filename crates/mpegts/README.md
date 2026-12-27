@@ -409,7 +409,7 @@ assert_eq!(out.len() % 188, 0);
 `ParseLimits` (transport) defaults: section bytes 4096 (3–4096), PES bytes 16 MiB,
 source spans 4096, programs 64, streams 64, descriptors 256.
 The PAT collector retains at most two current versions at once. A third
-reaches the concurrent PAT version policy. Configured count bounds return
+replaces the older unfinished one. Configured count bounds return
 `Error::Policy`. Byte bounds return `Error::Limit`, with the requested and maximum byte counts.
 A section length beyond H.222.0's own bound (1021 bytes for PAT and PMT, 4093 for other
 sections) is `Error::Invalid`; `section_bytes` set below that bound returns `Limit`.

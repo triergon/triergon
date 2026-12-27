@@ -169,13 +169,6 @@ impl Publication {
     }
 }
 
-// Keep the version refusal outside the section collection loop.
-#[cold]
-#[inline(never)]
-fn version_limit() -> Error {
-    Error::Policy("MPEG-TS concurrent PAT version count")
-}
-
 /// Collects the sections of the current PAT version into a complete [`PatTable`].
 #[derive(Debug)]
 pub struct PatCollector {
@@ -253,7 +246,7 @@ impl PatCollector {
     /// is spent, and `Done` when the section is consumed without completing a table: a non-current
     /// section, a repeat, or a section that leaves its version incomplete.
     /// Fails with `Invalid` for conflicting or missing sections of one version, `Policy` beyond the
-    /// program count or for a third concurrent version, `Cancelled` when `cancel`
+    /// program count, `Cancelled` when `cancel`
     /// is set, or when the budget refuses the table.
     pub fn poll(
         &mut self,
@@ -330,18 +323,24 @@ impl PatCollector {
                             break;
                         }
                     }
-                    empty => {
-                        if free.is_none() {
-                            free = Some((index, empty));
-                        }
-                    }
+                    None => free = free.or(Some(index)),
                 }
             }
             let (slot, version) = if let Some(matching) = matching {
                 matching
             } else {
-                let (slot, free) = free.ok_or_else(version_limit)?;
-                let version = free.insert(Version {
+                // A new version supersedes an unfinished one. With both slots taken, the
+                // one that is not active gives way; before any table is active the slots
+                // fill in order, so the older one is slot 0.
+                let slot = match (free, self.active) {
+                    (Some(free), _) => free,
+                    (None, Some(active)) => 1 - active,
+                    (None, None) => {
+                        self.versions.swap(0, 1);
+                        1
+                    }
+                };
+                let version = self.versions[slot].insert(Version {
                     header: identity,
                     sections: BudgetVec::new(&self.budget),
                     program_count: 0,
