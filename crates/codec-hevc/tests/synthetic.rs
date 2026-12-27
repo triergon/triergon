@@ -226,11 +226,27 @@ fn an_sps_change_within_a_coded_video_sequence_is_refused() {
     let _ = decoder.send_nal(&bare_nal(33, &sps(64, 64, 8, 2)), None);
     assert_ne!(decoder.send_nal(&trailing, None), changed);
 
-    // An IDR picture starts a sequence with the new SPS.
+    // A CRA picture with the new SPS starts a sequence, as an IDR picture would.
     let _ = decoder.send_nal(&bare_nal(33, &sps(128, 128, 8, 2)), None);
-    assert_ne!(decoder.send_nal(&bare_nal(19, &idr_slice()), None), changed);
+    let mut b = support::Bits::default();
+    b.flag(true); // first_slice_segment_in_pic_flag
+    b.flag(false); // no_output_of_prior_pics_flag
+    b.ue(0); // slice_pic_parameter_set_id
+    b.ue(2); // slice_type: I
+    b.put(2, 8); // slice_pic_order_cnt_lsb
+    b.flag(false); // short_term_ref_pic_set_sps_flag
+    b.ue(0); // num_negative_pics
+    b.ue(0); // num_positive_pics
+    b.ue(0); // slice_qp_delta (se(v) 0)
+    let cra = bare_nal(21, &support::with_filler(b));
+    assert_ne!(decoder.send_nal(&cra, None), changed);
+    let trailing = bare_nal(1, &slice_segment(3, 0, 1));
+    assert_ne!(decoder.send_nal(&trailing, None), changed);
     decoder.flush();
-    while decoder.receive().is_some() {}
+    let sizes: Vec<_> = std::iter::from_fn(|| decoder.receive())
+        .map(|picture| picture.width)
+        .collect();
+    assert_eq!(sizes, [64, 64, 128, 128]);
 }
 
 /// A sequence whose decoded picture buffer holds two pictures has at most one reference

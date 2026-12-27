@@ -132,6 +132,13 @@ impl SequenceEntry {
         };
     }
 
+    /// The IRAP picture observed starts a coded video sequence whatever its type.
+    fn begin_sequence(&mut self) {
+        if let Self::Running { skip_rasl } = self {
+            *skip_rasl = true;
+        }
+    }
+
     fn end_sequence(&mut self) {
         if let Self::Running { skip_rasl } = *self {
             *self = Self::AfterEos { skip_rasl };
@@ -461,18 +468,21 @@ impl Context {
     ) -> Result<()> {
         let t = h.nal_unit_type;
         let irap = hevc::is_irap(t);
-        let irap_no_rasl_output = irap && self.entry.suppresses_rasl();
-        // Only an IRAP picture with NoRaslOutputFlag 1 activates another SPS (7.4.2.4.2):
-        // the stored pictures a later one refers to have this sequence's geometry.
-        if !irap_no_rasl_output
-            && let Some(active) = &self.sequence_sps
+        // Only an IRAP picture that starts a coded video sequence activates another SPS
+        // (7.4.2.4.2), so the stored pictures a picture refers to have its geometry. A CRA
+        // picture that does is handled as a BLA picture (HandleCraAsBlaFlag, 8.1.3).
+        if let Some(active) = &self.sequence_sps
             && !Arc::ptr_eq(active, &sps)
             && ***active != **sps
         {
-            return Err(DecodeError::Invalid(
-                "SPS changed within a coded video sequence",
-            ));
+            if !irap {
+                return Err(DecodeError::Invalid(
+                    "SPS changed within a coded video sequence",
+                ));
+            }
+            self.entry.begin_sequence();
         }
+        let irap_no_rasl_output = irap && self.entry.suppresses_rasl();
         let active = match &self.active {
             Some(a) if Arc::ptr_eq(&a.sps, &sps) && Arc::ptr_eq(&a.pps, &pps) => a.clone(),
             _ => {
