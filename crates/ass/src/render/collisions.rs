@@ -75,13 +75,11 @@ pub(super) fn history<'h>(
             }
         }
         histories.truncate(live);
-        histories
-            .try_push(History {
-                script: Arc::clone(lifetime),
-                revision: (0, 0),
-                placements: BudgetVec::new(budget),
-            })
-            .map_err(|e| e.error)?;
+        histories.try_push(History {
+            script: Arc::clone(lifetime),
+            revision: (0, 0),
+            placements: BudgetVec::new(budget),
+        })?;
         live
     };
     let history = &mut histories[index];

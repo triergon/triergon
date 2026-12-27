@@ -65,7 +65,7 @@ impl VerticalFonts {
             slant,
             id,
         };
-        self.fonts.try_push(font).map_err(|e| e.error)?;
+        self.fonts.try_push(font)?;
         // The reserved name bytes can be filled once the description fits.
         self.names.try_extend_from_slice(family)?;
         self.fonts.as_mut_slice()[at..].rotate_right(1);

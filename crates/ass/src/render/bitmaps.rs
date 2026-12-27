@@ -238,7 +238,7 @@ impl Painter {
                 let request = glyph.request(frame);
                 leftmost_x = glyph.leftmost_x(&request, leftmost_x);
                 if let Some(drawn) = self.draw_glyph(&glyph, &request, outlines, &mut run, work)? {
-                    self.drawn.try_push(drawn).map_err(|e| e.error)?;
+                    self.drawn.try_push(drawn)?;
                 }
             }
             self.finish(placed, leftmost_x, frame, out, work)?;
@@ -300,14 +300,12 @@ impl Painter {
         // The keys move to the composite's key: the glyphs' bitmaps are let
         // go once the run is composited.
         for glyph in drawn.iter_mut() {
-            glyphs
-                .try_push(GlyphRef {
-                    fill: glyph.fill.take(),
-                    border: glyph.border.take(),
-                    origin: glyph.bitmaps.origin().offset_from(origin),
-                    border_origin: glyph.bitmaps.border_origin().offset_from(origin),
-                })
-                .map_err(|e| e.error)?;
+            glyphs.try_push(GlyphRef {
+                fill: glyph.fill.take(),
+                border: glyph.border.take(),
+                origin: glyph.bitmaps.origin().offset_from(origin),
+                border_origin: glyph.bitmaps.border_origin().offset_from(origin),
+            })?;
         }
         let effects = placed.effects.key(frame);
         let view = RunView {
@@ -335,8 +333,7 @@ impl Painter {
             effect_timing,
             origin,
             composite,
-        })
-        .map_err(|e| e.error)?;
+        })?;
         Ok(())
     }
 }

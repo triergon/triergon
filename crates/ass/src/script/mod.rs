@@ -106,12 +106,10 @@ impl Script {
         let mut overrides = BudgetVec::new(budget);
         for &item in options.style_overrides {
             let item = Bytes::copy_from_slice(budget, until_nul(item))?;
-            overrides.try_push(item).map_err(|e| e.error)?;
+            overrides.try_push(item)?;
         }
         let mut styles = BudgetVec::new(budget);
-        styles
-            .try_push(Style::libass_default(budget)?)
-            .map_err(|e| e.error)?;
+        styles.try_push(Style::libass_default(budget)?)?;
         Ok(Self {
             id: SCRIPTS.fetch_add(1, Ordering::Relaxed),
             alive: Arc::new(Charged::try_new(
@@ -532,7 +530,7 @@ impl Script {
             [Some(name), Some(font_name.unwrap_or(b"Arial"))],
         )?);
         let is_default = style.name() == b"Default";
-        self.styles.try_push(style).map_err(|e| e.error)?;
+        self.styles.try_push(style)?;
         if is_default {
             self.default_style = self.styles.len() - 1;
         }
@@ -595,7 +593,7 @@ impl Script {
         let next = self.next_event.checked_add(1).ok_or(Error::Overflow)?;
         event.ordinal = self.next_event;
         let earliest_end = self.earliest_end.min(event.end());
-        self.events.try_push(event).map_err(|e| e.error)?;
+        self.events.try_push(event)?;
         self.earliest_end = earliest_end;
         self.next_event = next;
         Ok(())

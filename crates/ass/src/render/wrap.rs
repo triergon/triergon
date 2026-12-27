@@ -117,9 +117,7 @@ impl Lines {
     fn break_naively(&mut self, chars: &Unbroken<'_>, wrapping: &Wrapping<'_>) -> Result<()> {
         let starts = &mut self.starts;
         starts.clear();
-        starts
-            .try_push(Start { at: 0, soft: false })
-            .map_err(|e| e.error)?;
+        starts.try_push(Start { at: 0, soft: false })?;
         let mut line = 0;
         let mut last_breakable: Option<usize> = None;
         for i in 0..chars.len() {
@@ -141,9 +139,7 @@ impl Lines {
                 && at + 1 < chars.len()
             {
                 line = at + 1;
-                starts
-                    .try_push(Start { at: line, soft })
-                    .map_err(|e| e.error)?;
+                starts.try_push(Start { at: line, soft })?;
                 last_breakable = None;
             }
         }
@@ -239,14 +235,12 @@ impl Lines {
             self.border_x = self
                 .border_x
                 .max((scales.border[0] * border_x + 0.5) as i32);
-            self.lines
-                .try_push(Line {
-                    chars: line,
-                    shown,
-                    asc,
-                    desc,
-                })
-                .map_err(|e| e.error)?;
+            self.lines.try_push(Line {
+                chars: line,
+                shown,
+                asc,
+                desc,
+            })?;
         }
         self.height += (starts.len() - 1) as f64 * wrapping.line_spacing;
         Ok(())

@@ -34,14 +34,12 @@ pub(super) fn find_runs(
     for c in chars {
         // HarfBuzz gives no script to what is not a scalar value.
         let script = char::from_u32(c.symbol).map_or(WritingScript::UNKNOWN, WritingScript::of);
-        items
-            .try_push(Itemised {
-                script,
-                glyph: GlyphId(0),
-                face: 0,
-                run: 0,
-            })
-            .map_err(|e| e.error)?;
+        items.try_push(Itemised {
+            script,
+            glyph: GlyphId(0),
+            face: 0,
+            run: 0,
+        })?;
     }
     inherit_scripts(items);
     let items = items.as_mut_slice();

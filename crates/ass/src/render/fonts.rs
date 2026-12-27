@@ -262,7 +262,7 @@ impl Library {
                 continue;
             }
             let face = self.share(font)?;
-            self.faces.try_push(face).map_err(|e| e.error)?;
+            self.faces.try_push(face)?;
         }
         Ok(())
     }
@@ -290,7 +290,7 @@ impl Library {
             .flat_map(|family| family.requests.iter())
         {
             if requested.used < last {
-                stamps.try_push(requested.used).map_err(|e| e.error)?;
+                stamps.try_push(requested.used)?;
             }
         }
         if stamps.is_empty() {
@@ -337,7 +337,7 @@ impl Library {
         let choice = self.choose(desc, 0, work)?;
         let mut faces = BudgetVec::new(&self.budget);
         if let Some(face) = self.open(choice, work)? {
-            faces.try_push(face).map_err(|e| e.error)?;
+            faces.try_push(face)?;
         }
         let new = if faces.is_empty() {
             None
@@ -353,12 +353,12 @@ impl Library {
             used: frame,
         };
         let name = if let Some(family) = self.by_family.get_mut(hash, matches) {
-            family.requests.try_push(requested).map_err(|e| e.error)?;
+            family.requests.try_push(requested)?;
             family.name.clone()
         } else {
             let name = Bytes::copy_from_slice(&self.budget, desc.family)?;
             let mut requests = BudgetVec::new(&self.budget);
-            requests.try_push(requested).map_err(|e| e.error)?;
+            requests.try_push(requested)?;
             let vacancy = self.by_family.reserve()?;
             self.by_family.insert(
                 vacancy,
@@ -422,7 +422,7 @@ impl Library {
         let index = if let Some(index) = font.faces().iter().position(|f| f.uid == face.uid) {
             index
         } else {
-            font.faces.try_push(face).map_err(|e| e.error)?;
+            font.faces.try_push(face)?;
             font.faces.len() - 1
         };
         let face = &mut font.faces[index];

@@ -69,9 +69,9 @@ impl Script {
             if decode(font.encoded.as_slice(), &mut data)? && !data.is_empty() {
                 let font = EmbeddedFont {
                     name: font.name.clone(),
-                    data: data.freeze().map_err(|e| e.error)?,
+                    data: data.freeze()?,
                 };
-                self.fonts.try_push(font).map_err(|e| e.error)?;
+                self.fonts.try_push(font)?;
             }
         }
         self.pending_font = None;

@@ -172,7 +172,7 @@ impl Shaper {
         self.text.clear();
         self.text.try_reserve_exact(text.chars().len())?;
         for c in text.chars() {
-            self.text.try_push(scalar(c.symbol)).map_err(|e| e.error)?;
+            self.text.try_push(scalar(c.symbol))?;
         }
         self.resolve_levels(text, shaping, &mut out.bidi)?;
         out.clusters.clear();
@@ -183,16 +183,14 @@ impl Shaper {
         while i < chars.len() {
             if chars[i].drawing.is_some() {
                 // A drawing is drawn as itself: one glyph, sized by its outline.
-                out.glyphs
-                    .try_push(ShapedGlyph::default())
-                    .map_err(|e| e.error)?;
+                out.glyphs.try_push(ShapedGlyph::default())?;
                 let cluster = Cluster {
                     glyphs: out.glyphs.len() - 1..out.glyphs.len(),
                     advance: Vector::default(),
                     face: self.items[i].face,
                     visible: true,
                 };
-                out.clusters.try_push(cluster).map_err(|e| e.error)?;
+                out.clusters.try_push(cluster)?;
                 i += 1;
                 continue;
             }
@@ -228,12 +226,8 @@ impl Shaper {
         bidi.classes.try_reserve_exact(len)?;
         bidi.levels.try_reserve_exact(len)?;
         for &c in self.text.as_slice() {
-            bidi.classes
-                .try_push(BidiClass::of(c))
-                .map_err(|e| e.error)?;
-            bidi.levels
-                .try_push(Level::default())
-                .map_err(|e| e.error)?;
+            bidi.classes.try_push(BidiClass::of(c))?;
+            bidi.levels.try_push(Level::default())?;
         }
         let chars = text.chars();
         let mut start = 0;
@@ -250,7 +244,7 @@ impl Shaper {
                     &mut bidi.levels.as_mut_slice()[start..=i],
                 )?;
                 if shaping.whole_text {
-                    bidi.directions.try_push(direction).map_err(|e| e.error)?;
+                    bidi.directions.try_push(direction)?;
                 }
                 start = i + 1;
             }
@@ -405,14 +399,12 @@ impl Shaper {
                 id: itemised.glyph,
                 ..ShapedGlyph::default()
             };
-            out.clusters
-                .try_push(Cluster {
-                    glyphs: at..at + len,
-                    advance: Vector::default(),
-                    face: itemised.face,
-                    visible: *count > 0,
-                })
-                .map_err(|e| e.error)?;
+            out.clusters.try_push(Cluster {
+                glyphs: at..at + len,
+                advance: Vector::default(),
+                face: itemised.face,
+                visible: *count > 0,
+            })?;
             *count = at;
             at += len;
         }

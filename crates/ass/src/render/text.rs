@@ -255,7 +255,7 @@ impl Text {
                 last_effect = glyph.karaoke.kind;
             }
             if !same_style {
-                self.styles.try_push(style).map_err(|e| e.error)?;
+                self.styles.try_push(style)?;
             }
             let c = Char {
                 symbol,
@@ -266,7 +266,7 @@ impl Text {
                 fade: glyph.fade,
                 starts_run,
             };
-            self.chars.try_push(c).map_err(|e| e.error)?;
+            self.chars.try_push(c)?;
         }
         super::fit(&mut self.chars)?;
         super::fit(&mut self.styles)?;

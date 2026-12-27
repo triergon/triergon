@@ -39,7 +39,7 @@ impl Script {
             for (index, target) in self.styles.iter().enumerate() {
                 if applies(target) {
                     let names = target.names_with_font(&self.budget, value)?;
-                    renamed.try_push((index, names)).map_err(|e| e.error)?;
+                    renamed.try_push((index, names))?;
                 }
             }
             while let Some((index, names)) = renamed.pop() {

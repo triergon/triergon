@@ -312,8 +312,7 @@ pub(super) fn text_images(
                     row: part.source_y,
                     stride: bitmap.stride(),
                     source: Source::Run(run.composite.clone(), which),
-                })
-                .map_err(|e| e.error)?;
+                })?;
             }
         }
     }

@@ -23,7 +23,7 @@ impl<const N: usize> Strings<N> {
             data.try_extend_from_slice(part.unwrap_or_default())?;
             *end = data.len() as u32;
         }
-        let data = data.freeze().map_err(|e| e.error)?;
+        let data = data.freeze()?;
         Ok(Self {
             data,
             ends,

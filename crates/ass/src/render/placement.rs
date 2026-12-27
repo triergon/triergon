@@ -96,20 +96,18 @@ impl Runs {
                 let colours = laid.karaoke.colours(style.colours);
                 let start = self.glyphs.len();
                 let fade = |colour| apply_fade(colour, c.fade);
-                self.runs
-                    .try_push(PlacedRun {
-                        colours: Colours {
-                            primary: fade(colours.primary),
-                            secondary: fade(colours.secondary),
-                            outline: fade(colours.outline),
-                            back: fade(colours.back),
-                        },
-                        effect: laid.karaoke.effect,
-                        effect_timing: laid.karaoke.timing,
-                        effects: effects(style, &colours, c.fade, laid.karaoke.effect),
-                        glyphs: start..start,
-                    })
-                    .map_err(|e| e.error)?;
+                self.runs.try_push(PlacedRun {
+                    colours: Colours {
+                        primary: fade(colours.primary),
+                        secondary: fade(colours.secondary),
+                        outline: fade(colours.outline),
+                        back: fade(colours.back),
+                    },
+                    effect: laid.karaoke.effect,
+                    effect_timing: laid.karaoke.timing,
+                    effects: effects(style, &colours, c.fade, laid.karaoke.effect),
+                    glyphs: start..start,
+                })?;
                 new_run = false;
             }
             if c.symbol == u32::from(b'\n') || c.symbol == 0 {
@@ -117,9 +115,7 @@ impl Runs {
             }
             for glyph in cluster.glyphs.clone() {
                 if layout.glyphs[glyph].outline.is_some() {
-                    self.glyphs
-                        .try_push(PlacedGlyph { char, glyph })
-                        .map_err(|e| e.error)?;
+                    self.glyphs.try_push(PlacedGlyph { char, glyph })?;
                 }
             }
             if let Some(run) = self.runs.as_mut_slice().last_mut() {

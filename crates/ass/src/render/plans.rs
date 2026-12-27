@@ -80,7 +80,7 @@ impl Plans {
         let plan = build()?;
         let vacancy = self.index.reserve()?;
         let id = SlotId::new(self.entries.len()).ok_or(Error::Overflow)?;
-        self.entries.try_push((key, plan)).map_err(|e| e.error)?;
+        self.entries.try_push((key, plan))?;
         self.index.insert(vacancy, hash, id);
         Ok(&self.entries[id.index()].1)
     }

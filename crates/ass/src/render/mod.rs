@@ -177,9 +177,10 @@ impl Renderer {
     /// # Errors
     ///
     /// Returns budget errors for storage; `Policy` past [`Settings::work`] or
-    /// when one glyph exceeds the work limit of its font; or `Unsupported` when a selected font requires unsupported character
-    /// mapping, AAT layout, or default glyph hinting. The previous frame is
-    /// kept for comparison after an error.
+    /// when one glyph exceeds the work limit of its font; or `Unsupported`
+    /// when a selected font requires unsupported character mapping, AAT
+    /// layout, or default glyph hinting. The previous frame is kept for
+    /// comparison after an error.
     pub fn render(&mut self, script: &Script, now: Timestamp) -> Result<Frame<'_>> {
         if script.events().is_empty() {
             #[cfg(feature = "work-probe")]
@@ -234,7 +235,7 @@ impl Renderer {
             if script.events()[index].is_shown_at(now)
                 && let Some(event) = pipeline.render_event(script, index, now, &geometry, work)?
             {
-                boxes.try_push(event).map_err(|e| e.error)?;
+                boxes.try_push(event)?;
             }
         }
         // libass sorts by layer and read order with qsort, which glibc runs
@@ -261,7 +262,7 @@ impl Renderer {
         next.clear();
         for b in boxes.as_slice() {
             for image in &pipeline.event_images[b.images.clone()] {
-                next.try_push(image.clone()).map_err(|e| e.error)?;
+                next.try_push(image.clone())?;
             }
         }
         for b in boxes.as_slice() {
@@ -406,7 +407,7 @@ impl Pipeline {
         if opaque_background
             && let Some(image) = background(geometry, evaluated, room.scales, area, &self.budget)?
         {
-            self.event_images.try_push(image).map_err(|e| e.error)?;
+            self.event_images.try_push(image)?;
         }
         let clipping = clipping(geometry, &evaluated.state);
         let mask = self.vector_clip(geometry, &evaluated.state, room.scales, script, work)?;
