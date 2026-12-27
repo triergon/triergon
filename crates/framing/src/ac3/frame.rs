@@ -101,15 +101,28 @@ pub enum Ac3FrameDetails {
     },
 }
 
-/// Bits: 1 reserved mix/surround value; 2 zero dialogue-normalization code;
-/// 4 reserved E-AC-3 stream type. No repair or decoder policy is applied.
+/// Which fields of a syncframe header hold reserved values. The header keeps them as coded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ac3HeaderIssues(u8);
 
 impl Ac3HeaderIssues {
-    /// The issue bits listed on the type; 0 when there is none.
+    /// `cmixlev`, `surmixlev` or `dsurmod` is the reserved code 3; AC-3 only.
+    pub const MIX_LEVEL: Self = Self(1);
+    /// `dialnorm` or `dialnorm2` is 0.
+    pub const DIALNORM: Self = Self(2);
+    /// `strmtyp` is the reserved type 3; E-AC-3 only.
+    pub const STREAM_TYPE: Self = Self(4);
+    /// The set as bits, one for each constant.
     pub const fn bits(self) -> u8 {
         self.0
+    }
+    /// Whether no reserved value was found.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+    /// Whether every issue of `issues` is in the set.
+    pub const fn contains(self, issues: Self) -> bool {
+        self.0 & issues.0 == issues.0
     }
 }
 
