@@ -361,7 +361,7 @@ impl<'s> Context<'s> {
 
     /// The per-glyph state as the tags read so far left it: after the walk,
     /// what the event's last tags set.
-    pub const fn glyph_state(&self) -> &GlyphState<'s> {
+    pub(crate) const fn glyph_state(&self) -> &GlyphState<'s> {
         &self.glyph
     }
 

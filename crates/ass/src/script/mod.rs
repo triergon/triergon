@@ -334,7 +334,7 @@ impl Script {
     /// `*` removed, `Default` in any case, the last style with exactly that
     /// name, else the default style. (`\r` takes only an exact name, and
     /// otherwise returns to the event's style.)
-    pub fn lookup_style(&self, name: &[u8]) -> usize {
+    pub(crate) fn lookup_style(&self, name: &[u8]) -> usize {
         let name = skip_while(name, |c| c == b'*');
         let name: &[u8] = if name.eq_ignore_ascii_case(b"Default") {
             b"Default"

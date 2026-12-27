@@ -17,7 +17,7 @@ pub struct Encoding(Option<NonZeroI32>);
 
 impl Encoding {
     /// Reads a script encoding. The value -1 selects paragraph bidi direction.
-    pub const fn from_raw(value: i32) -> Self {
+    pub(crate) const fn from_raw(value: i32) -> Self {
         // Complement the script value so -1 uses the zero niche.
         Self(NonZeroI32::new(!value))
     }
@@ -65,7 +65,7 @@ impl Rgba {
 
     /// The colour with its alpha replaced.
     #[must_use]
-    pub const fn with_alpha(self, alpha: u8) -> Self {
+    pub(crate) const fn with_alpha(self, alpha: u8) -> Self {
         Self(self.0 & 0xffff_ff00 | alpha as u32)
     }
 }
@@ -190,7 +190,7 @@ impl Alignment {
     /// The alignment from numeric-keypad numbering, as `\an` and v4+ styles
     /// write it: 1 to 9, negative values by their magnitude, larger values
     /// wrapping horizontally and staying at the top.
-    pub const fn from_numpad(value: i32) -> Self {
+    pub(crate) const fn from_numpad(value: i32) -> Self {
         let value = if value < -i32::MAX {
             2
         } else {
@@ -232,7 +232,7 @@ pub enum Justify {
 
 impl Justify {
     /// The justification of a `Justify` value.
-    pub const fn from_value(value: i32) -> Self {
+    pub(crate) const fn from_value(value: i32) -> Self {
         match value {
             1 => Self::Left,
             2 => Self::Center,

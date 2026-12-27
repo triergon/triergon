@@ -16,7 +16,7 @@ use super::outlines::Outlines;
 use super::placement::{Anchor, Placer, Runs, apply_fade};
 use super::shaping::{Shaped, Shaper, Shaping};
 use super::text::{DrawingText, Evaluated, Text};
-use crate::{Context, EventState, Script, charge};
+use crate::{BorderStyle, Context, EventState, Script, charge};
 
 /// Cached fonts and glyphs plus scratch reused for each event.
 #[derive(Debug)]
@@ -197,7 +197,7 @@ impl Pipeline {
         work: &mut WorkBudget,
     ) -> Result<()> {
         let geometry = room.geometry;
-        let opaque_background = evaluated.last.border_style.0 == 4;
+        let opaque_background = evaluated.last.border_style == BorderStyle::BACKGROUND_BOX;
         if opaque_background
             && let Some(image) =
                 background(geometry, evaluated, room.scales, area, &self.budget, work)?

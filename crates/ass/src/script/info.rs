@@ -34,7 +34,7 @@ pub enum WrapStyle {
 
 impl WrapStyle {
     /// The wrap style of a `WrapStyle` or `\q` value.
-    pub const fn from_value(value: i32) -> Self {
+    pub(crate) const fn from_value(value: i32) -> Self {
         match value {
             1 => Self::EndOfLine,
             2 => Self::Manual,

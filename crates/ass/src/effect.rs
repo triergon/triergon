@@ -31,7 +31,7 @@ pub struct Scroll {
 
 impl Scroll {
     /// A banner, which moves horizontally.
-    pub const fn is_horizontal(&self) -> bool {
+    pub(crate) const fn is_horizontal(&self) -> bool {
         self.band.is_none()
     }
 }

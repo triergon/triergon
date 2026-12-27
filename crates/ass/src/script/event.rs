@@ -51,7 +51,7 @@ impl Event {
     }
 
     /// Whether libass renders the event at `now`: `start <= now < end`.
-    pub const fn is_shown_at(&self, now: i64) -> bool {
+    pub(crate) const fn is_shown_at(&self, now: i64) -> bool {
         self.start <= now && now < self.end()
     }
 }
