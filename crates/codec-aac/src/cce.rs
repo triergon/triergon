@@ -181,9 +181,7 @@ impl Core {
                 return Err(DecodeError::Policy("coupling channel elements"));
             }
             let mut c = CceState::new(&self.budget, tag)?;
-            if F::RAW {
-                c.targets.try_reserve_exact(8)?;
-            }
+            c.targets.try_reserve_exact(F::COUPLING_TARGETS)?;
             self.cce.push(Charged::boxed(&self.budget, c)?);
             self.cce.len() - 1
         };

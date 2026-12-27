@@ -18,7 +18,14 @@ use triergon_bitstream::CachedBitReader;
 use triergon_codec::{AudioFrame, Budget, ChannelLayout, Charged, Reservation, Speaker};
 
 pub(crate) trait Framing {
-    const RAW: bool;
+    /// Targets reserved for a coupling element when it is created.
+    const COUPLING_TARGETS: usize;
+    /// Charges room in `out` for the `blocks` of an access unit.
+    fn reserve(core: &mut Core, out: &mut AudioFrame, blocks: usize) -> Result<()>;
+    /// Acts on a program configuration element coded in a block.
+    fn program(core: &mut Core, program: Pce, out: &mut AudioFrame, blocks: usize) -> Result<()>;
+    /// Acts on the `extension` type of a fill element with `bits` of payload after it.
+    fn fill(core: &mut Core, br: &CachedBitReader<'_>, extension: u32, bits: usize) -> Result<()>;
     /// The element a coded SCE, CPE or LFE with `tag` decodes into.
     fn locate(
         core: &mut Core,
@@ -52,7 +59,40 @@ enum AdtsBlock {}
 enum RawBlock {}
 
 impl Framing for AdtsBlock {
-    const RAW: bool = false;
+    const COUPLING_TARGETS: usize = 0;
+
+    /// Grows `out` only when it is too small: an earlier block's planes stay in it.
+    fn reserve(core: &mut Core, out: &mut AudioFrame, blocks: usize) -> Result<()> {
+        let (channels, len) = (core.layout.channels(), blocks * core.frame_len());
+        if out.planes.len() < channels || out.planes[..channels].iter().any(|p| p.capacity() < len)
+        {
+            out.try_resize(channels, len, &mut core.output_charge)?;
+            out.clear();
+        }
+        Ok(())
+    }
+
+    /// A new program of channel configuration zero replaces the layout.
+    fn program(core: &mut Core, program: Pce, out: &mut AudioFrame, blocks: usize) -> Result<()> {
+        if core.configuration().channel_config == 0 && core.pce.as_ref() != Some(&program) {
+            let (slots, plane_order) = pce_slots(&program, true);
+            core.switch_layout(slots, plane_order, out, blocks)?;
+            core.pce = Some(program);
+        }
+        Ok(())
+    }
+
+    /// An encoder signature in plain fill data sets the priming discard when asked for.
+    fn fill(core: &mut Core, br: &CachedBitReader<'_>, extension: u32, bits: usize) -> Result<()> {
+        if extension == 0
+            && bits >= 13 + 7 * 8
+            && core.priming_policy == crate::compat::ffmpeg::priming::Policy::EncoderSignature
+            && has_libfaac_signature(br, bits)
+        {
+            core.skip_samples = 1024;
+        }
+        Ok(())
+    }
 
     fn locate(
         core: &mut Core,
@@ -76,7 +116,25 @@ impl Framing for AdtsBlock {
 }
 
 impl Framing for RawBlock {
-    const RAW: bool = true;
+    const COUPLING_TARGETS: usize = 8;
+
+    /// Charges the caller's capacity before signal history advances.
+    fn reserve(core: &mut Core, out: &mut AudioFrame, blocks: usize) -> Result<()> {
+        let (channels, len) = (core.layout.channels(), blocks * core.frame_len());
+        Ok(out.try_resize(channels, len, &mut core.output_charge)?)
+    }
+
+    /// The out-of-band program stays in effect.
+    fn program(_: &mut Core, _: Pce, _: &mut AudioFrame, _: usize) -> Result<()> {
+        Ok(())
+    }
+
+    fn fill(_: &mut Core, _: &CachedBitReader<'_>, extension: u32, _: usize) -> Result<()> {
+        if matches!(extension, EXT_SBR_DATA | EXT_SBR_DATA_CRC) {
+            return Err(DecodeError::Unsupported(Feature::RawSbr));
+        }
+        Ok(())
+    }
 
     fn locate(
         core: &mut Core,
@@ -867,7 +925,7 @@ impl Core {
         out: &mut AudioFrame,
     ) -> Result<()> {
         let mut br = CachedBitReader::new(payload);
-        self.reserve_output::<F>(out, usize::from(blocks))?;
+        F::reserve(self, out, usize::from(blocks))?;
         for block in 0..blocks {
             let start = br.position();
             self.decode_block::<F>(
@@ -1015,16 +1073,8 @@ impl Core {
                     last_elem = None;
                 }
                 ElementId::Pce => {
-                    let p = parse_pce(br, block_start)?;
-                    // The out-of-band program stays in effect for raw access units.
-                    if !F::RAW
-                        && self.configuration().channel_config == 0
-                        && self.pce.as_ref() != Some(&p)
-                    {
-                        let (slots, plane_order) = pce_slots(&p, true);
-                        self.switch_layout(slots, plane_order, out, blocks)?;
-                        self.pce = Some(p);
-                    }
+                    let program = parse_pce(br, block_start)?;
+                    F::program(self, program, out, blocks)?;
                     last_elem = None;
                 }
                 ElementId::Fil => {
@@ -1076,18 +1126,8 @@ impl Core {
             return Err(DecodeError::Invalid("fill element overrun"));
         }
         let ext = br.read(4);
-        if F::RAW && matches!(ext, EXT_SBR_DATA | EXT_SBR_DATA_CRC) {
-            return Err(DecodeError::Unsupported(Feature::RawSbr));
-        }
         let bits = count * 8 - 4;
-        if !F::RAW
-            && ext == 0
-            && bits >= 13 + 7 * 8
-            && self.priming_policy == crate::compat::ffmpeg::priming::Policy::EncoderSignature
-            && has_libfaac_signature(br, bits)
-        {
-            self.skip_samples = 1024;
-        }
+        F::fill(self, br, ext, bits)?;
         if let (EXT_SBR_DATA | EXT_SBR_DATA_CRC, Some(ei)) = (ext, last_elem) {
             let saved_end = br.end();
             br.set_end(end);
@@ -1307,24 +1347,6 @@ impl Core {
                     .insert(s.process(&mut o0[0], &mut o1[0], ps, &mut self.qmf));
             }
         }
-    }
-
-    /// Charge the output of `blocks` raw data blocks in the configured layout before any is
-    /// decoded. `emit_planes` grows the frame again only when the access unit reconfigures
-    /// the decoder in band (a PCE, a CPE in a mono stream, the start of SBR or PS), which
-    /// creates state when it appears.
-    fn reserve_output<F: Framing>(&mut self, out: &mut AudioFrame, blocks: usize) -> Result<()> {
-        let (channels, len) = (self.layout.channels(), blocks * self.frame_len());
-        if F::RAW {
-            // Charge caller-provided capacity before advancing signal history.
-            return Ok(out.try_resize(channels, len, &mut self.output_charge)?);
-        }
-        if out.planes.len() < channels || out.planes[..channels].iter().any(|p| p.capacity() < len)
-        {
-            out.try_resize(channels, len, &mut self.output_charge)?;
-            out.clear();
-        }
-        Ok(())
     }
 
     /// Append this block's output (frame_len samples per plane) in layout order; planes
