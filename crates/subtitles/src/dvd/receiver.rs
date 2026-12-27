@@ -330,18 +330,8 @@ pub struct Decoder {
     held: BudgetVec<u8>,
 }
 
-/// Where a run reads its unit.
-#[derive(Clone, Copy, Debug)]
-enum Source<'p> {
-    /// The packet that brought the whole unit, still the caller's.
-    Packet(&'p [u8]),
-    /// The reassembly buffer.
-    Pending,
-    /// The copy of a packet that brought the whole unit and yielded.
-    Held,
-}
-
-/// Which buffer holds a unit after it yields.
+/// Which buffer holds a unit after it yields: the copy of a packet that
+/// brought the whole unit, or the reassembly buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum Kept {
@@ -470,12 +460,7 @@ impl Decoder {
             kept: if continues { Kept::Pending } else { Kept::Held },
             undo,
         };
-        let source = if continues {
-            Source::Pending
-        } else {
-            Source::Packet(packet)
-        };
-        self.run(unit, source, work)
+        self.run(unit, (!continues).then_some(packet), work)
     }
 
     /// Continue the unit that yielded, from where it stopped.
@@ -484,12 +469,7 @@ impl Decoder {
             .suspended
             .take()
             .ok_or(Error::Invalid("DVD receiver: no yielded unit"))?;
-        let source = if unit.kept == Kept::Pending {
-            Source::Pending
-        } else {
-            Source::Held
-        };
-        self.run(unit, source, work)
+        self.run(unit, None, work)
     }
 
     /// Drop the unit that yielded, as if its packet had never been sent.
@@ -509,7 +489,8 @@ impl Decoder {
         self.held = BudgetVec::new(&budget);
     }
 
-    /// Run a complete unit on from its cursor.
+    /// Run a complete unit on from its cursor, read from `packet` while that
+    /// is still the caller's and from the buffer that keeps it otherwise.
     ///
     /// A unit that came whole in its packet and yields is copied, for the
     /// packet goes back to its caller. A copy the pool refuses fails the call
@@ -519,14 +500,13 @@ impl Decoder {
     fn run(
         &mut self,
         mut unit: Suspended,
-        source: Source<'_>,
+        packet: Option<&[u8]>,
         work: &mut WorkBudget,
     ) -> Result<Status<'_>> {
-        let bytes = match source {
-            Source::Packet(packet) => packet,
-            Source::Pending => self.pending.as_slice(),
-            Source::Held => self.held.as_slice(),
-        };
+        let bytes = packet.unwrap_or(match unit.kept {
+            Kept::Pending => self.pending.as_slice(),
+            Kept::Held => self.held.as_slice(),
+        });
         let outcome = Pass {
             options: &self.options,
             limits: self.limits,
@@ -536,7 +516,8 @@ impl Decoder {
             cursor: &mut unit.cursor,
         }
         .run(bytes, unit.header);
-        if matches!(source, Source::Held) && !matches!(outcome, Err(Halt::Yield)) {
+        let copied = packet.is_none() && unit.kept == Kept::Held;
+        if copied && !matches!(outcome, Err(Halt::Yield)) {
             self.release_held();
         }
         match outcome {
@@ -551,7 +532,7 @@ impl Decoder {
                 });
             }
             Err(Halt::Yield) => {
-                if let Source::Packet(packet) = source {
+                if let Some(packet) = packet {
                     self.held.clear();
                     self.held.try_extend_from_slice(packet)?;
                 }
