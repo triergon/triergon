@@ -17,9 +17,9 @@ mod core_frame;
 mod extent;
 mod framed;
 mod inspect;
+mod inspector;
 mod normal;
 mod packed;
-mod packed_header;
 mod packing;
 mod reader;
 pub(crate) mod sync14;
@@ -37,15 +37,15 @@ pub use extent::{
     probe_extension_substream_extent, probe_frame_extent,
 };
 pub use inspect::{
-    DtsCoreField, DtsHeaderInspector, DtsInspection, DtsInspectionIssues,
-    DtsInspectionSourceStatus, DtsInspectionViews, FieldObservation,
+    DtsCoreField, DtsInspectionIssues, DtsInspectionSourceStatus, DtsInspectionViews,
+    DtsPackedHeader, FieldObservation, inspect_header_bits,
 };
+pub use inspector::{DtsHeaderInspector, DtsInspection};
 pub use normal::{
     DtsCarrierTail, DtsExtentRelation, DtsNormalBoundary, DtsNormalFacts, DtsNormalLimits,
     DtsNormalSourceFrame, DtsNormalSourceReader,
 };
 pub use packed::{DtsPackedLimits, DtsPackedPayload, DtsPackedPayloadJob};
-pub use packed_header::{DtsPackedHeader, inspect_header_bits};
 pub use packing::{DtsPackedBitLocation, DtsPacking, DtsWordOrder};
 pub use sync14::{
     Dts14BoundaryEvidence, Dts14SyncFacts, Dts14SyncFrame, Dts14SyncLimits, Dts14SyncReader,

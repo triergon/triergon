@@ -11,8 +11,8 @@ use triergon_framing::dts::{
     self, Dts14CarrierLimits, Dts14CarrierReader, Dts14CarrierSyntax, Dts14SyncLimits,
     Dts14SyncReader, DtsCoreField, DtsCoreFrameLimits, DtsCoreFrameReader, DtsFrameExtentLimits,
     DtsHeaderInspector, DtsInspection, DtsInspectionSourceStatus, DtsNormalLimits,
-    DtsNormalSourceReader, DtsPackedBitLocation, DtsPackedLimits, DtsPackedPayloadJob, DtsPacking,
-    DtsSourceIdentity, DtsWordOrder, FieldObservation,
+    DtsNormalSourceReader, DtsPackedBitLocation, DtsPackedHeader, DtsPackedLimits,
+    DtsPackedPayloadJob, DtsPacking, DtsSourceIdentity, DtsWordOrder, FieldObservation,
 };
 use triergon_framing::reference_trace::dts::{
     ParserHints, ParserOperation, ParserOperationEvent, ParserOperationLimits, ParserOperationStep,
@@ -263,7 +263,7 @@ fn core(
         let owned = inspect(&pool, identity, bytes.clone())?;
         let packed = dts::inspect_header_bits(bytes.as_ref(), bytes.len() * 8).map_err(error)?;
         verify_inspectors(&owned, &packed)?;
-        let declared = owned.views().declared_frame_bytes.ok_or("complete frame has no size")?;
+        let declared = owned.header().views().declared_frame_bytes.ok_or("complete frame has no size")?;
         let extent = dts::probe_frame_extent(bytes.as_ref(), DtsFrameExtentLimits {
             maximum_header_bytes: 15,
             maximum_frame_bytes: maximum,
@@ -367,7 +367,7 @@ fn packed(
 /// neither `Invalid` (a field the specification rules out) nor `Truncated`. Zero for
 /// both otherwise, and for a code without a value. Both readers start every span at
 /// the core sync word.
-fn coded_clock(header: &dts::DtsPackedHeader, span: usize) -> (u32, u32) {
+fn coded_clock(header: &DtsPackedHeader, span: usize) -> (u32, u32) {
     let views = header.views();
     let complete = views
         .declared_frame_bytes
@@ -532,15 +532,8 @@ fn ready<T>(
         .ok_or(Error::Invalid("DTS job did not publish a result"))
 }
 
-fn verify_inspectors(owned: &DtsInspection, packed: &dts::DtsPackedHeader) -> Result<()> {
-    if owned.views() != packed.views()
-        || owned.issues().bits() != packed.issues()
-        || owned.required_header_bits() != packed.required_header_bits()
-        || owned.source_status() != packed.source_status()
-        || DtsCoreField::ALL
-            .into_iter()
-            .any(|field| owned.field(field) != packed.field(field))
-    {
+fn verify_inspectors(owned: &DtsInspection, packed: &DtsPackedHeader) -> Result<()> {
+    if owned.header() != packed {
         return Err(format!(
             "DTS inspectors disagree at byte {}",
             owned.identity().offset
@@ -576,25 +569,9 @@ fn headers(
         )?;
         let packed = dts::inspect_header_bits(prefix, prefix.len() * 8).map_err(error)?;
         output.row(&format!("3 header {offset}"), 3, &[offset as u64], &[])?;
-        header_rows(
-            &mut output,
-            "3 owned",
-            |field| owned.field(field),
-            owned.views(),
-            owned.issues().bits(),
-            owned.required_header_bits(),
-            owned.source_status(),
-        )?;
-        header_rows(
-            &mut output,
-            "3 packed",
-            |field| packed.field(field),
-            packed.views(),
-            packed.issues(),
-            packed.required_header_bits(),
-            packed.source_status(),
-        )?;
-        let views = owned.views();
+        header_rows(&mut output, "3 owned", owned.header())?;
+        header_rows(&mut output, "3 packed", &packed)?;
+        let views = packed.views();
         let Some(size) = views.declared_frame_bytes else {
             break;
         };
@@ -609,11 +586,7 @@ fn headers(
 fn header_rows(
     output: &mut Output<'_, '_>,
     inspector: &str,
-    observe: impl Fn(DtsCoreField) -> FieldObservation,
-    views: dts::DtsInspectionViews,
-    issues: u32,
-    required: Option<u16>,
-    status: DtsInspectionSourceStatus,
+    header: &DtsPackedHeader,
 ) -> Result<()> {
     output.row(
         inspector,
@@ -623,7 +596,7 @@ fn header_rows(
     )?;
     for field in DtsCoreField::ALL {
         let index = field as u64;
-        let (status, start, width, observed, value) = match observe(field) {
+        let (status, start, width, observed, value) = match header.field(field) {
             FieldObservation::NotReached => (0, 0, 0, 0, 0),
             FieldObservation::NotInSyntax => (1, 0, 0, 0, 0),
             FieldObservation::Bits {
@@ -646,6 +619,7 @@ fn header_rows(
             &[],
         )?;
     }
+    let views = header.views();
     let optional = |value: Option<i64>| value.map_or_else(|| "-".to_owned(), |n| n.to_string());
     let duration = views.normal_window.map_or_else(
         || "-".to_owned(),
@@ -653,7 +627,7 @@ fn header_rows(
     );
     let row = format!(
         "3 views {} {} {} {} {} {} {} {} {} {} {:?}",
-        issues,
+        header.issues().bits(),
         optional(views.declared_frame_bytes.map(i64::from)),
         optional(views.core_rate_hz.map(i64::from)),
         optional(views.coded_window_samples.map(i64::from)),
@@ -662,8 +636,8 @@ fn header_rows(
         optional(views.open_bitrate.map(i64::from)),
         duration,
         optional(views.dialog_gain_db.map(i64::from)),
-        optional(required.map(i64::from)),
-        status
+        optional(header.required_header_bits().map(i64::from)),
+        header.source_status()
     );
     output.row(&row, 3, &[row.len() as u64], row.as_bytes())?;
     Ok(())

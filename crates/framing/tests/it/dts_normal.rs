@@ -499,7 +499,7 @@ fn all27_header_fields_follow_independently_authored_conditional_source_widths()
         );
         assert!(header.syntax_complete());
         assert_eq!(header.source_status(), Status::NormalHeader);
-        assert_eq!(header.issues(), 0);
+        assert!(header.issues().is_empty());
         let views = header.views();
         assert_eq!(views.core_rate_hz, Some(44100));
         assert_eq!(views.coded_window_samples, Some(1024));

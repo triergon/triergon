@@ -1,7 +1,7 @@
 //! Core frames of a DTS stream in any word packing, ETSI TS 102 114 §5.3 and
 //! §5.4.2. A frame is the span from one core sync to the next; how its length
 //! relates to `FSIZE` is reported, and neither shows that the coded audio is valid.
-use crate::dts::core_frame::{CORE_SYNC, EXTENSION_SYNC};
+use crate::dts::core_frame::{CORE_SYNC, EXTENSION_SYNC, MINIMUM_NBLKS};
 use crate::dts::framed::{Boundary, FrameSource, Framer, Framing};
 use crate::dts::{
     DtsCoreField, DtsPackedHeader, DtsPackedLimits, DtsPackedPayload, DtsPackedPayloadJob,
@@ -398,7 +398,7 @@ impl Framing for Layout {
             (Some(0), Some(0..=30)) => {
                 if header
                     .value(DtsCoreField::BlockCount)
-                    .is_some_and(|n| n < 5)
+                    .is_some_and(|n| n < MINIMUM_NBLKS)
                 {
                     return Err(Error::Invalid("DTS termination block count"));
                 }
