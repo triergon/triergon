@@ -204,12 +204,12 @@ HarfBuzz's 64 glyphs per character and at least 16384 (`glyphs_per_char`,
 HarfBuzz's 64 levels, is `Error::Policy`. The font functions spend a budget of
 their own, the one the caller makes them with.
 
-Bidi resolution and line reordering run under `bidi::Limits`: each paragraph a
-`Resolver` resolves and each line `reorder_line` reorders may spend
-`work_per_char` units per character (default 4096), and at least `minimum_work`
-(default 65536). A lookahead charges each character it examines, including
-formatting characters removed by the bidi rules. Running out is `Error::Policy`. Paragraphs are limited to 2³²
-characters.
+Bidi resolution runs under `bidi::Limits` (set with `Resolver::with_limits`): each
+paragraph may spend `work_per_char` units per character (default 4096), and at
+least `minimum_work` (default 65536). `reorder_line` gives each line the default
+limits. A lookahead charges each character it examines, including formatting
+characters removed by the bidi rules. Running out is `Error::Policy`. Paragraphs
+are limited to 2³² characters.
 
 ## Conformance
 
