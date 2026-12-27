@@ -66,6 +66,17 @@ enum Access {
     Release(u32),
 }
 
+impl Access {
+    /// The value the digest folds and the word a trace line prints.
+    const fn command(self) -> (u64, &'static str) {
+        match self {
+            Self::Get(..) => (0, "get"),
+            Self::Hold(_) => (1, "hold"),
+            Self::Release(_) => (2, "release"),
+        }
+    }
+}
+
 struct Script {
     capacity: usize,
     accesses: Vec<Access>,
@@ -107,15 +118,16 @@ fn load(path: &str, overhead: usize) -> Result<Script> {
     Ok(Script { capacity, accesses })
 }
 
+/// What an access did, by the value the digest folds.
 #[derive(Clone, Copy)]
 enum Outcome {
-    Hit,
-    Kept,
-    Unkept,
-    Held,
-    Missing,
-    Released,
-    Unheld,
+    Hit = 0,
+    Kept = 1,
+    Unkept = 2,
+    Held = 3,
+    Missing = 4,
+    Released = 5,
+    Unheld = 6,
 }
 
 impl Outcome {
@@ -206,11 +218,7 @@ fn execute(script: &Script, overhead: usize, mut trace: Option<&mut dyn Write>) 
             .ok_or("more store values dropped than were kept")?;
         let used = budget.used() - Budget::control_storage_bytes();
         let payload = i64::try_from(used)? - i64::try_from(entries * overhead as u64)?;
-        let command = match access {
-            Access::Get(..) => 0,
-            Access::Hold(_) => 1,
-            Access::Release(_) => 2,
-        };
+        let (command, name) = access.command();
         let fixed = [
             3,
             command,
@@ -229,7 +237,6 @@ fn execute(script: &Script, overhead: usize, mut trace: Option<&mut dyn Write>) 
         totals.packets += 1;
 
         if let Some(out) = trace.as_deref_mut() {
-            let name = ["get", "hold", "release"][command as usize];
             write!(out, "3 {name} {key} {} {}", outcome.name(), dropped.len())?;
             for victim in &*dropped {
                 write!(out, " {victim}")?;
@@ -247,6 +254,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         return Ok(());
     }
     let invocation = Invocation::parse(args, "store-", " ORACLE_ENTRY_BYTES", 1..=1, true)?;
+    // The oracle's entry size, which only its own trace uses.
     invocation.arguments[0].parse::<NonZeroU32>()?;
     let overhead = entry_bytes()?;
     let script = load(invocation.path, overhead)?;

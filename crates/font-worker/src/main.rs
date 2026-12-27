@@ -44,9 +44,9 @@ enum Mode {
     /// What libass obtains with hinting off: size metrics, kerning, and every
     /// glyph's unhinted outline and advance with its synthetic styles, each
     /// outline with its orientation.
-    Scaled,
+    Outlines,
     /// The default-load (hinted) advance of every glyph.
-    Hinted,
+    Advances,
     /// The vertical advances of every glyph, unhinted and of the default load.
     Vertical,
     /// The default-load metrics and outline of every glyph.
@@ -57,8 +57,8 @@ impl Operation {
     const fn name(&self) -> &'static str {
         match self {
             Self::Faces => "font-outlines",
-            Self::Sized(Mode::Scaled, _) => "font-sized-outlines",
-            Self::Sized(Mode::Hinted, _) => "font-sized-advances",
+            Self::Sized(Mode::Outlines, _) => "font-sized-outlines",
+            Self::Sized(Mode::Advances, _) => "font-sized-advances",
             Self::Sized(Mode::Vertical, _) => "font-sized-vertical",
             Self::Sized(Mode::Default, _) => "font-sized-default",
         }
@@ -106,11 +106,11 @@ fn read(file: &Bytes, budget: &Budget, operation: &Operation, sink: &mut impl Si
                 continue;
             };
             let measured = match mode {
-                Mode::Scaled => {
+                Mode::Outlines => {
                     scaled(&font, &sized, height, budget, sink)?;
                     continue;
                 }
-                Mode::Hinted => hinted(&font, &sized, sink),
+                Mode::Advances => hinted(&font, &sized, sink),
                 Mode::Vertical => vertical(&font, &sized, &mut Outline::new(budget), sink),
                 Mode::Default => default(&font, &sized, &mut Outline::new(budget), sink),
             };
@@ -174,7 +174,7 @@ fn face(font: &Font, outline: &mut Outline, sink: &mut impl Sink) -> io::Result<
         }
     }
     for glyph in font.glyphs() {
-        let advance = font.advance(glyph).map_or(-1, i64::from);
+        let advance = font.advance(glyph).ok();
         match font.outline_into(glyph, outline) {
             Ok(loaded) => sink.record(Record::Glyph {
                 index: glyph.0,
@@ -329,8 +329,8 @@ fn parse(args: &[String]) -> Result<(Invocation<'_>, Operation)> {
         ("font", []) => Operation::Faces,
         ("font-sized", [mode, height]) => {
             let mode = match mode.as_str() {
-                "outlines" => Mode::Scaled,
-                "advances" => Mode::Hinted,
+                "outlines" => Mode::Outlines,
+                "advances" => Mode::Advances,
                 "vertical" => Mode::Vertical,
                 "default" => Mode::Default,
                 _ => return Err(USAGE.into()),

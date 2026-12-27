@@ -41,12 +41,13 @@ impl Size {
     }
 }
 
-/// libass's synthetic styles, in the order it applies them to a glyph.
+/// libass's synthetic styles, in the order it applies them to a glyph, by the
+/// value the digest folds.
 #[derive(Clone, Copy)]
 pub enum Style {
-    Bold,
-    Oblique,
-    Both,
+    Bold = 0,
+    Oblique = 1,
+    Both = 2,
 }
 
 impl Style {
@@ -105,8 +106,8 @@ pub enum Record<'a> {
     },
     Glyph {
         index: u16,
-        /// The `hmtx` advance, or -1 when it cannot be read.
-        advance: i64,
+        /// The `hmtx` advance, recorded as -1 when it cannot be read.
+        advance: Option<u16>,
         /// The advance of the loaded glyph.
         loaded: i32,
         outline: &'a Outline,
@@ -333,6 +334,7 @@ impl Sink for Totals {
                 loaded,
                 outline,
             } => {
+                let advance = advance.map_or(-1, i64::from);
                 self.words(&[GLYPH, index.into(), signed(advance), signed(loaded.into())]);
                 self.outline(outline);
             }
@@ -517,6 +519,7 @@ impl<W: Write> Sink for Dump<W> {
                 loaded,
                 outline,
             } => {
+                let advance = advance.map_or(-1, i64::from);
                 write!(self.0, "glyph {index} {advance} {loaded} ")?;
                 self.outline(outline)
             }
