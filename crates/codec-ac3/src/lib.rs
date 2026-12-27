@@ -286,7 +286,7 @@ impl Decoder {
         Ok(())
     }
 
-    /// Record the bit positions of every following access unit (off by default).
+    /// Records the bit positions of every following access unit (off by default).
     #[cfg(feature = "reference-trace")]
     pub fn set_trace(&mut self, on: bool) {
         self.trace.enabled = on;

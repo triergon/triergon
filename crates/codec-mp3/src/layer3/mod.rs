@@ -39,7 +39,7 @@ struct Reservoir {
 }
 
 impl Reservoir {
-    /// Append the current frame's main data, which starts `backstep` bytes before it.
+    /// Appends the current frame's main data, which starts `backstep` bytes before it.
     /// Returns where the main data lies in [`Reservoir::bytes`] and how many of its
     /// first bits the stream has not supplied: at its start, or after a reset, a frame
     /// may point back to bytes that were never received.
@@ -52,7 +52,7 @@ impl Reservoir {
         (range, 8 * (backstep - available))
     }
 
-    /// Keep the tail of the main data for the frames that follow.
+    /// Keeps the tail of the main data for the frames that follow.
     fn retire(&mut self) {
         let keep = self.held.min(MAX_BACKSTEP);
         self.bytes.copy_within(self.held - keep..self.held, 0);
@@ -98,7 +98,7 @@ impl Layer3 {
         }
     }
 
-    /// Drop the reservoir and the overlap. Scalefactors stay, as FFmpeg keeps them for
+    /// Drops the reservoir and the overlap. Scalefactors stay, as FFmpeg keeps them for
     /// a granule that reuses them (`scfsi`) after a flush.
     pub(crate) fn reset(&mut self) {
         self.reservoir.held = 0;
@@ -107,7 +107,7 @@ impl Layer3 {
         }
     }
 
-    /// Decode one whole frame into `planes` (one per channel, 576 samples per granule).
+    /// Decodes one whole frame into `planes` (one per channel, 576 samples per granule).
     pub(crate) fn decode(
         &mut self,
         header: &MpegAudioHeader,
@@ -251,7 +251,7 @@ impl MainData<'_> {
         }
     }
 
-    /// Read the scalefactors and spectrum of one channel into `channel.xr`, from a part
+    /// Reads the scalefactors and spectrum of one channel into `channel.xr`, from a part
     /// that starts in supplied bytes. Returns `intensity_scale` for the low sampling
     /// frequencies.
     fn read_channel(

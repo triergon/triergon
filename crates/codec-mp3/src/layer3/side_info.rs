@@ -79,7 +79,7 @@ pub(crate) struct InvalidSideInfo {
 }
 
 impl SideInfo {
-    /// Read the side information of a frame with `channels` channels, one granule for
+    /// Reads the side information of a frame with `channels` channels, one granule for
     /// the low sampling frequencies (`lsf`) and two otherwise.
     pub(crate) fn read(
         reader: &mut CachedBitReader<'_>,

@@ -78,7 +78,7 @@ impl JointStereo {
         })
     }
 
-    /// Undo the joint coding of one granule. The right channel's block type, scalefactors
+    /// Undoes the joint coding of one granule. The right channel's block type, scalefactors
     /// and zero region place the intensity bands.
     pub(crate) fn apply(
         self,

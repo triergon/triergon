@@ -50,7 +50,7 @@ const LSF_GROUP_SIZES: [[[u8; 4]; 3]; 6] = [
 ];
 
 impl Scalefactors {
-    /// Read the MPEG-1 scalefactors of granule `g`; groups with `reuse` set keep the
+    /// Reads the MPEG-1 scalefactors of granule `g`; groups with `reuse` set keep the
     /// values of the previous granule.
     pub(crate) fn read_mpeg1(
         &mut self,
@@ -84,7 +84,7 @@ impl Scalefactors {
         }
     }
 
-    /// Read the scalefactors of the low sampling frequencies and set `g.preflag`. For
+    /// Reads the scalefactors of the low sampling frequencies and sets `g.preflag`. For
     /// the right channel of an intensity-stereo frame (`intensity_right`) the fields
     /// are intensity positions; the result is then `intensity_scale`.
     pub(crate) fn read_lsf(

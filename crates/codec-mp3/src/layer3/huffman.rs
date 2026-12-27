@@ -126,7 +126,7 @@ impl Lookup {
         entry.decoded()
     }
 
-    /// Read the next symbol.
+    /// Reads the next symbol.
     #[inline(always)]
     fn decode(&self, reader: &mut CachedBitReader<'_>) -> u8 {
         let (symbol, length) = self.find(reader.peek32());
@@ -174,7 +174,7 @@ static CODEBOOKS: LazyLock<Codebooks> = LazyLock::new(|| Codebooks {
     quads: [Lookup::new(&TABLE_A), Lookup::new(&TABLE_B)],
 });
 
-/// Decode the Huffman-coded spectrum of one granule and channel, which ends at bit
+/// Decodes the Huffman-coded spectrum of one granule and channel, which ends at bit
 /// `end`, into `out` as `sign(is) |is|^(4/3)`, the first half of requantization.
 /// Returns the number of lines that may be nonzero. The rest are zero.
 /// With `strict`, returns `None` when scalefactors or big values exceed that extent or a

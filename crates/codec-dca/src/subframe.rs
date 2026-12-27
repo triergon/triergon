@@ -106,7 +106,7 @@ impl SubBuf {
         &self.data[o..o + self.stride]
     }
 
-    /// Start a frame: load the saved history into the rows, or clear it.
+    /// Starts a frame: loads the saved history into the rows, or clears it.
     pub(crate) fn start_frame(
         &mut self,
         slots: Range<usize>,
@@ -124,7 +124,7 @@ impl SubBuf {
         Ok(())
     }
 
-    /// Save the last `HIST` samples of a frame of `len` samples as the next history.
+    /// Saves the last `HIST` samples of a frame of `len` samples as the next history.
     pub(crate) fn save_history(&mut self, slots: Range<usize>, len: usize) {
         for (row, hist) in self.rows_and_history(slots) {
             hist.copy_from_slice(&row[len..len + HIST]);
@@ -145,7 +145,7 @@ impl SubBuf {
     }
 }
 
-/// Saturate a reconstructed subband sample to the 24-bit range.
+/// Saturates a reconstructed subband sample to the 24-bit range.
 ///
 /// Not specified by ETSI TS 102 114; FFmpeg (the reference) saturates dequantized and
 /// ADPCM-reconstructed subband samples at [-2^23, 2^23 - 1] (observed with the
