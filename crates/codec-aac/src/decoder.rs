@@ -682,7 +682,6 @@ impl Core {
     }
 
     fn element_index(&self, kind: ElementId, tag: u8, occurrence: usize) -> Option<usize> {
-        // map to a slot
         let slot = if self.configuration().channel_config != 0 {
             // Fixed layouts map consecutive elements of each kind by occurrence.
             let mut n = 0;
@@ -900,7 +899,6 @@ impl Core {
             br.set_end(saved_end);
             r?;
         }
-        // skip the remainder of the fill element
         let pos = br.position();
         if pos < end {
             br.skip(end - pos);
