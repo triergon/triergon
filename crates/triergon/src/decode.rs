@@ -122,8 +122,8 @@ impl<R: ContainerReader, S: Read> MediaDecoder<R, S> {
     /// [`audio_track`](Self::audio_track), known after the first output.
     pub fn seek(&mut self, request: SeekRequest) -> Result<SeekReceipt> {
         let receipt = self.source.seek(request)?;
-        self.video.flush();
-        self.audio.flush();
+        self.video.reset();
+        self.audio.reset();
         if let Some(feed) = &mut self.video_feed {
             feed.reset();
         }
@@ -179,8 +179,8 @@ impl<R: ContainerReader, S: Read> MediaDecoder<R, S> {
     /// Reads one packet into the session of its track, or ends both sessions.
     fn read(&mut self) -> Result<()> {
         let Some(packet) = self.source.next_packet()? else {
-            self.video.end_of_stream();
-            self.audio.end_of_stream();
+            self.video.finish();
+            self.audio.finish();
             self.stage = Stage::Ended;
             return Ok(());
         };

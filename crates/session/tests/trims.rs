@@ -68,7 +68,7 @@ fn opus_session(pre_skip: u16, clocked: bool) -> (PcmBlock, usize) {
                 .unwrap();
         }
     }
-    session.end_of_stream();
+    session.finish();
     let mut block = PcmBlock::default();
     session.pull(None, 0, &mut block);
     assert_eq!(block.sample_rate, 48_000);

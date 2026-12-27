@@ -211,7 +211,7 @@ impl<F: OutputForm> AudioRun<'_, F> {
         if self.options.indexes.contains(&self.index) {
             while self.output.pull(&mut self.session, self.sink)? {}
             self.refusals += self.session.refusals();
-            self.session.flush();
+            self.session.reset();
             load_audio(
                 &mut self.session,
                 self.codec,
@@ -234,7 +234,7 @@ impl<F: OutputForm> AudioRun<'_, F> {
     fn finish(mut self) -> Result<()> {
         // Publish the final timed packet before asking for any decoder drain.
         while self.output.pull(&mut self.session, self.sink)? {}
-        self.session.end_of_stream();
+        self.session.finish();
         while self.output.pull(&mut self.session, self.sink)? {}
         if self.session.state() != SessionState::Ended {
             return Err("audio session did not end".into());
@@ -396,7 +396,7 @@ fn video(
         |bytes, pts| {
             if options.indexes.contains(&index) {
                 while publish(&mut session)? {}
-                session.flush();
+                session.reset();
             }
             loop {
                 match session.feed(bytes, pts) {
@@ -412,7 +412,7 @@ fn video(
             Ok(())
         },
     )?;
-    session.end_of_stream();
+    session.finish();
     while publish(&mut session)? {}
     if session.state() != SessionState::Ended {
         return Err("video session did not end".into());

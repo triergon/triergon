@@ -90,18 +90,18 @@ impl VideoSession {
     /// A new stream: old input, decoder state and picture go and `decoder` takes over;
     /// `None` unloads the lane ([`SessionState::Idle`]).
     pub fn load(&mut self, decoder: Option<Box<DynVideoDecoder>>) {
-        self.reset(true);
+        self.clear(true);
         self.decoder = decoder;
     }
     /// Seek: queued input is discarded and the decoder drops its state but its parameter
     /// sets; the lane keeps its decoder, and the last picture stays on screen.
-    pub fn flush(&mut self) {
-        self.reset(false);
+    pub fn reset(&mut self) {
+        self.clear(false);
         if let Some(decoder) = self.decoder.as_mut() {
             decoder.reset();
         }
     }
-    fn reset(&mut self, clear_picture: bool) {
+    fn clear(&mut self, clear_picture: bool) {
         self.generation += 1;
         self.queue.clear();
         if let Some(ahead) = self.ahead.take() {
@@ -117,7 +117,7 @@ impl VideoSession {
     pub fn canvas(&self) -> Canvas {
         self.scaler.canvas()
     }
-    /// Increases with every [`load`](Self::load) and [`flush`](Self::flush).
+    /// Increases with every [`load`](Self::load) and [`reset`](Self::reset).
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -136,7 +136,7 @@ impl VideoSession {
     }
     /// No more input for this generation: the decoder drains and the lane
     /// reports `Ended` once every picture has been published.
-    pub fn end_of_stream(&mut self) {
+    pub fn finish(&mut self) {
         if self.decoder.is_some() && self.phase == Phase::Open {
             self.phase = Phase::Ending;
         }
@@ -218,7 +218,7 @@ impl VideoSession {
         self.phase.state(self.decoder.is_some(), pending)
     }
     /// Access units the decoder refused since the last [`load`](Self::load) or
-    /// [`flush`](Self::flush).
+    /// [`reset`](Self::reset).
     pub fn refusals(&self) -> u64 {
         self.refusals.count
     }

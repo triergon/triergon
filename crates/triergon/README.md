@@ -94,25 +94,32 @@ while let Some(current) = packet {
     }
     packet = source.next_packet()?;
 }
-video.end_of_stream();
-audio.end_of_stream();
+video.finish();
+audio.finish();
 # Ok(())
 # }
 # #[cfg(not(all(feature = "matroska", feature = "codecs")))]
 # fn main() {}
 ```
 
-After `end_of_stream`, keep calling `step` and `pull` until each session leaves
+After `finish`, keep calling `step` and `pull` until each session leaves
 `SessionState::Running`. With `render`, `render::ass::Renderer::render` draws a
 script at a time on the same pool.
 
 A feed runs each framing job to its end. To bound or cancel that work, or to
-frame packets for a decoder of your own, drive `triergon::access::AccessUnits`
+frame packets for a decoder of your own, drive
+`triergon::framing::compat::nal::access::AccessUnits`
 (`framing` or `codecs`) yourself: `AccessUnits::for_track` reads the track's
-configuration record, `packet` frames one packet, and `run_build` supplies a
+configuration record, `packet` frames one packet, and `framing::run_build` supplies a
 fresh work budget whenever a job yields. For AAC it supplies ADTS to
 `session::audio_decoder` or `session::audio_decoder_in`; a configured
 `session::TrackDecoder` for raw AAC-LC takes the original container packets.
+
+`open` or `open_seekable`, the `AnyReader` behind them and the sessions are the
+path to start with. The `playback` feature adds a second, advanced stack with its
+own source model for what that path does not do: segment feeds, progressive
+transport, raw Annex B video and packet delivery on a player's schedule. See
+[triergon-playback](../playback/README.md).
 
 The [play example](examples/play/main.rs) decodes a Matroska file this way,
 drains both sessions at the end and renders an ASS script at a requested time.

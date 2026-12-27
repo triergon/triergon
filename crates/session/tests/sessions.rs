@@ -105,7 +105,7 @@ fn pictures_keep_their_own_timestamps_through_reordering_and_wait_for_the_clock(
         ),
         (Some(10), 20)
     );
-    video.end_of_stream();
+    video.finish();
     assert!(video.step(Some(20)));
     assert!(video.step(Some(30)));
     assert_eq!(video.latest().unwrap().pts, Some(30));
@@ -132,12 +132,12 @@ fn flush_keeps_the_picture_unload_clears_it_and_generations_advance() {
     }
     assert!(video.step(None));
     let shown = video.latest().unwrap().clone();
-    video.flush();
+    video.reset();
     assert!(video.generation() > first);
     assert_eq!(
         video.latest().unwrap().sequence,
         shown.sequence,
-        "flush keeps the picture on screen"
+        "reset keeps the picture on screen"
     );
     assert_eq!(
         video.state(),
@@ -164,7 +164,7 @@ fn decoder_failure_is_explicit_and_backpressure_bounds_input() {
         video.feed(&[1, 9], None),
         Err(Error::Backpressure(_))
     ));
-    video.flush();
+    video.reset();
     video.feed(&[0xff, 0], None).unwrap();
     assert!(!video.step(None));
     assert_eq!(
@@ -173,7 +173,7 @@ fn decoder_failure_is_explicit_and_backpressure_bounds_input() {
     );
     assert_eq!(video.feed(&[1, 0], None), Err(Error::Closed));
     assert_eq!(video.refusals(), 1);
-    video.flush();
+    video.reset();
     assert_eq!((video.refusals(), video.last_refusal()), (0, None));
     video.feed(&[1, 0], None).unwrap();
 }
@@ -185,7 +185,7 @@ fn a_video_lane_letterboxes_into_its_own_canvas() {
     assert_eq!(video.canvas(), canvas);
     video.load(Some(Box::<Script>::default()));
     video.feed(&[20, 0], None).unwrap();
-    video.end_of_stream();
+    video.finish();
     assert!(video.step(None));
     let rgba = &video.latest().unwrap().rgba;
     assert_eq!(rgba.len(), canvas.bytes());
@@ -202,14 +202,14 @@ fn a_skipping_video_lane_drops_a_refused_unit_and_counts_it() {
     video.feed(&[10, 0], Some(0)).unwrap();
     video.feed(&[0xff, 0], Some(5)).unwrap();
     video.feed(&[20, 1], Some(10)).unwrap();
-    video.end_of_stream();
+    video.finish();
     assert!(video.step(None));
     assert!(video.step(None));
     assert_eq!(video.latest().unwrap().pts, Some(10));
     assert!(!video.step(None));
     assert_eq!(video.state(), SessionState::Ended);
     assert_eq!((video.refusals(), video.last_refusal()), (1, Some(refusal)));
-    video.flush();
+    video.reset();
     assert_eq!((video.refusals(), video.last_refusal()), (0, None));
 }
 
@@ -281,13 +281,13 @@ fn audio_is_paced_by_clock_minus_lead_and_flush_discards_it() {
         audio.pull(Some(-20_000_000), lead, &mut PcmBlock::default()),
         0
     );
-    audio.flush();
+    audio.reset();
     assert_eq!(
         audio.state(),
         SessionState::Starved,
-        "flush discarded the queued frame"
+        "reset discarded the queued frame"
     );
-    audio.end_of_stream();
+    audio.finish();
     assert_eq!(audio.state(), SessionState::Ended);
 }
 
@@ -324,14 +324,14 @@ impl AudioDecoder for Holding {
 }
 
 #[test]
-fn end_of_stream_delivers_the_samples_the_decoder_holds_back() {
+fn finish_delivers_the_samples_the_decoder_holds_back() {
     let held = [16384_i16; 6];
     let mut audio = AudioSession::new(QueueLimits::AUDIO);
     audio.load(Some(Holding::new(Ok(()))));
     // Ended with units queued: the held samples follow the last unit's in its block.
     audio.feed(&[10], Some(0)).unwrap();
     audio.feed(&[20], Some(1)).unwrap();
-    audio.end_of_stream();
+    audio.finish();
     assert_eq!(audio.state(), SessionState::Running);
     let mut block = PcmBlock::default();
     assert_eq!(audio.pull(None, 0, &mut block), 2);
@@ -342,11 +342,11 @@ fn end_of_stream_delivers_the_samples_the_decoder_holds_back() {
     audio.pull(None, 0, &mut block);
     assert!(block.samples.is_empty(), "the decoder drains once");
     // Ended with the queue already empty: the held samples wait for the next pull.
-    audio.flush();
+    audio.reset();
     audio.feed(&[10], Some(0)).unwrap();
     audio.pull(None, 0, &mut PcmBlock::default());
     assert_eq!(audio.state(), SessionState::Starved);
-    audio.end_of_stream();
+    audio.finish();
     assert_eq!(audio.state(), SessionState::Running);
     let mut block = PcmBlock::default();
     assert_eq!(audio.pull(None, 0, &mut block), 0);
@@ -360,13 +360,13 @@ fn a_refused_flush_fails_the_lane() {
     let mut audio = AudioSession::new(QueueLimits::AUDIO);
     audio.load(Some(Holding::new(Err(refusal))));
     audio.feed(&[10], None).unwrap();
-    audio.end_of_stream();
+    audio.finish();
     let mut block = PcmBlock::default();
     assert_eq!(audio.pull(None, 0, &mut block), 1);
     assert_eq!(block.samples.len(), 8);
     assert_eq!(audio.state(), SessionState::Failed(refusal));
-    audio.flush();
-    audio.end_of_stream();
+    audio.reset();
+    audio.finish();
     assert_eq!(audio.state(), SessionState::Failed(refusal));
 }
 
@@ -388,14 +388,14 @@ fn a_skipping_audio_lane_drops_refused_units_and_ends_after_a_refused_flush() {
     assert_eq!(audio.state(), SessionState::Starved);
     assert_eq!((audio.refusals(), audio.last_refusal()), (1, Some(refusal)));
     audio.feed(&[48, 30], None).unwrap();
-    audio.flush();
+    audio.reset();
     assert_eq!((audio.refusals(), audio.last_refusal()), (0, None));
 
     let held = Error::Invalid("held samples");
     let mut audio = AudioSession::new(QueueLimits::AUDIO).on_refusal(OnRefusal::Skip);
     audio.load(Some(Holding::new(Err(held))));
     audio.feed(&[10], None).unwrap();
-    audio.end_of_stream();
+    audio.finish();
     assert_eq!(audio.pull(None, 0, &mut PcmBlock::default()), 1);
     assert_eq!(audio.state(), SessionState::Ended);
     assert_eq!((audio.refusals(), audio.last_refusal()), (1, Some(held)));

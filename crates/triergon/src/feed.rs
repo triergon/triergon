@@ -1,11 +1,11 @@
 //! A container track bound to the session that decodes it.
-use crate::access::{AccessUnit, AccessUnitLimits, AccessUnits};
 use crate::session::{
     AudioSession, VideoSession, audio_codec, audio_configuration, audio_decoder_in, video_codec,
     video_decoder_in,
 };
 use crate::{Budget, BudgetVec, ContainerReader, Error, PacketInfo, Result, TrackId, TrackInfo};
 use std::{marker::PhantomData, sync::atomic::AtomicBool};
+use triergon_framing::compat::nal::access::{AccessUnit, AccessUnitLimits, AccessUnits};
 use triergon_framing::run_build;
 
 /// The feeds here run each framing job to its end; nothing cancels them.
@@ -21,7 +21,7 @@ static NEVER: AtomicBool = AtomicBool::new(false);
 /// session.
 ///
 /// A feed runs every framing job to completion. Drive
-/// [`access::AccessUnits`](crate::access::AccessUnits) yourself to bound or cancel
+/// [`AccessUnits`](crate::framing::compat::nal::access::AccessUnits) yourself to bound or cancel
 /// that work.
 #[derive(Debug)]
 pub struct TrackFeed<S> {
@@ -48,7 +48,7 @@ impl<S> TrackFeed<S> {
     }
 
     /// Restarts framing after a seek or other discontinuity, keeping the track's
-    /// configuration. Flush the session as well.
+    /// configuration. Reset the session as well.
     pub fn reset(&mut self) {
         self.units.reset();
     }
