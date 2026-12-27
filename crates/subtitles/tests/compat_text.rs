@@ -169,6 +169,38 @@ fn document_timestamp_width_selects_the_decimal_bounds() {
 }
 
 #[test]
+fn a_webvtt_time_has_hours_only_with_a_second_colon() {
+    for (time, milliseconds) in [
+        ("02:03.004", 123_004),
+        ("01:02:03.004", 3_723_004),
+        ("123:02:03.004", 442_923_004),
+    ] {
+        let source = format!("WEBVTT\n\n{time} --> {time}\nA\n\n");
+        assert_eq!(
+            read(source.as_bytes(), document::Syntax::WebVtt, 1),
+            [cue(milliseconds, 0, "A")],
+            "{time}"
+        );
+    }
+    for time in [
+        "03.004",
+        "02:03",
+        "01:02:03",
+        "01:02:.004",
+        "01:02:03:04.005",
+    ] {
+        for timing in [
+            format!("{time} --> 200:00:00.000"),
+            format!("00:01.000 --> {time}"),
+        ] {
+            let source = format!("WEBVTT\n\n{timing}\nA\n\n");
+            let cues = read(source.as_bytes(), document::Syntax::WebVtt, 1);
+            assert!(cues.is_empty(), "{timing}: {cues:?}");
+        }
+    }
+}
+
+#[test]
 fn wide_webvtt_unsigned_overflow_precedes_negation() {
     for (field, start) in [
         ("-18446744073709551615", 1000),

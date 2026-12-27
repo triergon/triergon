@@ -83,27 +83,17 @@ impl Scan<'_> {
         Some(i64::from(value.cast_signed()))
     }
 
-    /// `count` fields separated by `:`, then `.` and the fraction.
-    fn clock(&mut self, count: usize) -> Option<i64> {
-        let mut total = 0_i64;
-        for at in 0..count {
-            if at > 0 {
-                self.byte(b':')?;
-            }
+    /// `H:M:S.F` or `M:S.F`, in milliseconds.
+    fn time(&mut self) -> Option<i64> {
+        let mut total = self.field()?;
+        self.byte(b':')?;
+        total = total * 60 + self.field()?;
+        // A second colon makes the first field hours.
+        if self.byte(b':').is_some() {
             total = total * 60 + self.field()?;
         }
         self.byte(b'.')?;
         Some(total * 1000 + self.field()?)
-    }
-
-    /// `H:M:S.F` or `M:S.F`, in milliseconds.
-    fn time(&mut self) -> Option<i64> {
-        let from = self.at;
-        if let Some(time) = self.clock(3) {
-            return Some(time);
-        }
-        self.at = from;
-        self.clock(2)
     }
 
     /// Past the line end (CR LF, LF or CR) at the cursor, if there is one.
