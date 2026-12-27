@@ -240,7 +240,11 @@ impl Walk {
                     maximum: l.tracks,
                 });
             }
-            push(&mut self.trex, Trex::parse(&raw)?)?;
+            let trex = Trex::parse(&raw)?;
+            if self.trex.iter().any(|seen| seen.track_id == trex.track_id) {
+                return Err(Error::Invalid("duplicate trex for one track"));
+            }
+            push(&mut self.trex, trex)?;
         } else if let (Some(t), frames @ [.., parent]) = (track, self.frames.as_slice()) {
             let p = &mut self.parts.as_mut_slice()[t];
             match &kind {
@@ -835,11 +839,12 @@ impl MoofWalk {
                     .checked_add(count)
                     .ok_or(Error::Overflow)?;
                 reserve_index_entry(&mut track.fragments)?;
-                if let TrafStage::Build { builder, .. } =
+                let TrafStage::Build { builder, .. } =
                     std::mem::replace(&mut self.traf, TrafStage::Next)
-                {
-                    push(&mut track.fragments, builder.finish()?)?;
-                }
+                else {
+                    return Err(Error::Internal("fragment builder left its stage"));
+                };
+                push(&mut track.fragments, builder.finish()?)?;
                 track.next_ordinal = next;
                 self.previous_traf = Some(end);
             }
@@ -943,6 +948,7 @@ struct OpenData {
     tracks: BudgetVec<MovieTrack>,
     references: BudgetVec<bool>,
     pool: Budget,
+    source: triergon_core::SourceId,
     limits: OpenLimits,
     remaining_cache_bytes: usize,
     top_count: usize,
@@ -1019,6 +1025,7 @@ impl MovieOpen {
                 timing_policy: TimingRunPolicy::default(),
                 limits,
                 pool: pool.clone(),
+                source: input.source(),
                 roots: BudgetVec::new(&pool),
                 media: BudgetVec::new(&pool),
                 media_cache: BudgetVec::new(&pool),
@@ -1239,17 +1246,25 @@ impl MovieOpen {
         }
     }
 
-    /// Takes the opened movie from the opener. Returns `Error::Invalid` before
-    /// [`OpenStep::Ready`] or after the movie has been taken.
+    /// Takes the opened movie from the opener, binding it to the generation of `input`,
+    /// which must be the cursor the movie was read from: another pool is
+    /// `Error::ForeignPool` and another source `Error::SourceMismatch`, and the movie stays
+    /// with the opener. Returns `Error::Invalid` before [`OpenStep::Ready`] or after the
+    /// movie has been taken.
     pub fn finish(&mut self, input: &InputCursor) -> Result<Movie> {
-        if !self.is_ready() {
-            return Err(Error::Invalid("movie not ready"));
+        let data = &mut self.data;
+        match self.stage {
+            OpenStage::Ready(_) => {}
+            OpenStage::Taken => return Err(Error::Invalid("movie already taken")),
+            _ => return Err(Error::Invalid("movie not ready")),
         }
+        crate::require_input_generation(input, &data.pool, data.source, input.generation())?;
         let OpenStage::Ready(metadata) = std::mem::replace(&mut self.stage, OpenStage::Taken)
         else {
-            return Err(Error::Invalid("walk missing"));
+            return Err(Error::Internal(
+                "opener stage changed while taking the movie",
+            ));
         };
-        let data = &mut self.data;
         Ok(Movie {
             read_scope: data.read_scope,
             recovery: matches!(data.mode, OpenMode::Recovery { .. }),
@@ -1398,14 +1413,25 @@ mod tests {
             file.extend_from_slice(pair);
         }
         let pool = Budget::new(1 << 20)?;
+        let (mut opener, input) = open(&file, &pool, SourceId(1))?;
+        let movie = opener.finish(&input)?;
+        assert_eq!(movie.raw_roots.len(), 22);
+        assert_eq!(movie.raw_roots.capacity(), 32);
+        let fragments = &movie.tracks.as_slice()[0].fragments;
+        assert_eq!(fragments.len(), 20);
+        assert_eq!(fragments.capacity(), 32);
+        Ok(())
+    }
+
+    fn open(file: &[u8], pool: &Budget, source: SourceId) -> Result<(MovieOpen, InputCursor)> {
         let caps = SourceCapabilities {
             length: Some(file.len() as u64),
             random_access: true,
         };
-        let mut input = InputCursor::new(&pool, SourceId(1), caps, 4096)?;
+        let mut input = InputCursor::new(pool, source, caps, 4096)?;
         let mut opener = MovieOpen::new(&input, OpenLimits::default())?;
         let cancel = AtomicBool::new(false);
-        let movie = loop {
+        loop {
             match opener.advance(&mut input, &mut WorkBudget::new(256), &cancel)? {
                 OpenStep::NeedInput(request) => {
                     let start = usize::try_from(request.offset).map_err(|_| Error::Overflow)?;
@@ -1413,10 +1439,8 @@ mod tests {
                     if rest.is_empty() {
                         input.finish(request.source, request.token)?;
                     } else {
-                        let payload = Bytes::copy_from_slice(
-                            &pool,
-                            &rest[..rest.len().min(request.maximum)],
-                        )?;
+                        let payload =
+                            Bytes::copy_from_slice(pool, &rest[..rest.len().min(request.maximum)])?;
                         input.provide_owned(InputWindow::new(
                             request.source,
                             request.token,
@@ -1426,14 +1450,68 @@ mod tests {
                     }
                 }
                 OpenStep::Yield | OpenStep::Root(_) => {}
-                OpenStep::Ready => break opener.finish(&input)?,
+                OpenStep::Ready => return Ok((opener, input)),
             }
-        };
-        assert_eq!(movie.raw_roots.len(), 22);
-        assert_eq!(movie.raw_roots.capacity(), 32);
-        let fragments = &movie.tracks.as_slice()[0].fragments;
-        assert_eq!(fragments.len(), 20);
-        assert_eq!(fragments.capacity(), 32);
+        }
+    }
+
+    #[test]
+    fn a_movie_is_taken_only_with_the_cursor_of_its_own_source() -> Result<()> {
+        let file = include_bytes!("../tests/fixtures/f-trex-defaults.mp4");
+        let pool = Budget::new(1 << 20)?;
+        let (mut opener, input) = open(file, &pool, SourceId(1))?;
+        let caps = input.capabilities();
+        let other = InputCursor::new(&pool, SourceId(2), caps, 4096)?;
+        assert_eq!(opener.finish(&other).unwrap_err(), Error::SourceMismatch);
+        let foreign = InputCursor::new(&Budget::new(1 << 16)?, SourceId(1), caps, 4096)?;
+        assert_eq!(opener.finish(&foreign).unwrap_err(), Error::ForeignPool);
+        let movie = opener.finish(&input)?;
+        assert_eq!(movie.source(), SourceId(1));
+        assert_eq!(
+            opener.finish(&input).unwrap_err(),
+            Error::Invalid("movie already taken")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_second_trex_for_one_track_is_refused() -> Result<()> {
+        let fixture = include_bytes!("../tests/fixtures/f-trex-defaults.mp4");
+        let at = fixture
+            .windows(4)
+            .position(|kind| kind == b"trex")
+            .ok_or(Error::Invalid("fixture without trex"))?
+            - 4;
+        let size = u32::from_be_bytes([
+            fixture[at],
+            fixture[at + 1],
+            fixture[at + 2],
+            fixture[at + 3],
+        ]);
+        let trex = &fixture[at..at + size as usize];
+        let mut file = fixture[..at].to_vec();
+        file.extend_from_slice(trex);
+        file.extend_from_slice(&fixture[at..]);
+        // The copy lengthens `mvex` and `moov`, the two boxes that hold it.
+        for parent in [&b"mvex"[..], b"moov"] {
+            let header = file
+                .windows(4)
+                .position(|kind| kind == parent)
+                .ok_or(Error::Invalid("fixture without parent"))?
+                - 4;
+            let grown = u32::from_be_bytes([
+                file[header],
+                file[header + 1],
+                file[header + 2],
+                file[header + 3],
+            ]) + size;
+            file[header..header + 4].copy_from_slice(&grown.to_be_bytes());
+        }
+        let pool = Budget::new(1 << 20)?;
+        assert_eq!(
+            open(&file, &pool, SourceId(1)).unwrap_err(),
+            Error::Invalid("duplicate trex for one track")
+        );
         Ok(())
     }
 }
