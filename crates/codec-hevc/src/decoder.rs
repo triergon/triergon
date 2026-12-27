@@ -965,16 +965,17 @@ fn position(
     dpb.entries().position(|d| found(&d))
 }
 
-/// Deblocking (8.7.2) and SAO (8.7.3) in CTB-row bands, equivalent to the picture-level
-/// order of 8.7.1 because each band's deblocked samples are final once the next band's top
-/// horizontal edge has been filtered. SAO reads deblocked samples from a band buffer
-/// holding the band plus the (saved, pre-SAO) row above and the row below.
+/// Run the in-loop filters (8.7) on every CTB row that is ready, in order; `all`
+/// processes every remaining row (end of picture). Filtering a row soon after decoding
+/// keeps it in cache.
 ///
-/// Run the in-loop filters (8.7) on every CTB row that is ready, in order. Deblocking of
-/// band r needs bands r and r+1 decoded (band r+1 intra-predicts from unfiltered samples
-/// of band r); SAO of band r needs band r+1 deblocked (its first lines are SAO
-/// neighbours, and the edge at its top modifies band r). `all` processes every remaining
-/// row (end of picture). Filtering a row soon after decoding keeps it in cache.
+/// Deblocking (8.7.2) and SAO (8.7.3) run in CTB-row bands, equivalent to the
+/// picture-level order of 8.7.1 because each band's deblocked samples are final once the
+/// next band's top horizontal edge has been filtered. Deblocking of band r needs bands r
+/// and r+1 decoded (band r+1 intra-predicts from unfiltered samples of band r); SAO of
+/// band r needs band r+1 deblocked (its first lines are SAO neighbours, and the edge at
+/// its top modifies band r) and reads deblocked samples from a band buffer holding the
+/// band plus the (saved, pre-SAO) row above and the row below.
 pub(crate) fn filter_ready<P: Pixel>(
     f: &mut Frame<P>,
     st: &mut PicState,

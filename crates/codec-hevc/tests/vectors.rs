@@ -125,7 +125,7 @@ fn conformance_vectors_match_ffmpeg() {
             ));
         }
     }
-    eprintln!("ran {ran} vectors");
+    assert!(ran > 0, "no listed vector in {}", dir.display());
     assert!(failures.is_empty(), "failures:\n{}", failures.join("\n"));
 }
 
