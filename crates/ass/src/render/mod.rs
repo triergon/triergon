@@ -128,13 +128,17 @@ impl Renderer {
     ///
     /// # Errors
     ///
-    /// `Invalid` for a frame with a side of 0, which libass draws nothing in.
+    /// `Invalid` for a frame with a side of 0, which libass draws nothing in;
+    /// `Policy` when parsing the attached fonts takes more work than
+    /// [`Settings::work`] or [`Settings::DEFAULT_WORK`], whichever is greater;
+    /// and the budget's errors.
     pub fn new(budget: &Budget, settings: &Settings, fonts: &Fonts) -> Result<Self> {
+        let mut work = WorkBudget::new(settings.work.max(Settings::DEFAULT_WORK));
         Ok(Self {
             canvas: Canvas::new(settings)?,
             pipeline: Pipeline {
                 budget: budget.clone(),
-                library: Library::new(budget, fonts)?,
+                library: Library::new(budget, fonts, &mut work)?,
                 outlines: Outlines::new(budget),
                 shaper: Shaper::new(budget),
                 painter: Painter::new(budget, triergon_raster::Limits::default()),
@@ -210,7 +214,7 @@ impl Renderer {
         let pipeline = &mut self.pipeline;
         pipeline
             .library
-            .register_embedded(script.id(), script.fonts())?;
+            .register_embedded(script.id(), script.fonts(), work)?;
         pipeline.library.begin_frame(settings.cache.fonts)?;
         // Only the last frame's images can pin values during the cut.
         pipeline.layout.release();
