@@ -94,6 +94,8 @@ impl Framing for AdtsBlock {
         Ok(())
     }
 
+    /// The element an ADTS block's SCE, CPE or LFE decodes into: the one its channel
+    /// configuration or program lists for it, or in reference mode a recovered layout.
     fn locate(
         core: &mut Core,
         id: ElementId,
@@ -102,7 +104,43 @@ impl Framing for AdtsBlock {
         out: &mut AudioFrame,
         blocks: usize,
     ) -> Result<Located> {
-        core.locate_adts(id, tag, walk, out, blocks)
+        let occurrence = walk.occurrences[id as usize];
+        walk.occurrences[id as usize] += 1;
+        let mut found = core.element_index(id, tag, occurrence);
+        if found.is_none() && core.policy == Policy::Reference {
+            match (core.configuration().channel_config, id) {
+                // Two SCEs fill the front-left and front-right outputs of the CPE slot.
+                (2, ElementId::Sce) if occurrence < 2 => {
+                    if let Some(element) = core.element_index(ElementId::Cpe, 0, 0) {
+                        return Ok(Located {
+                            element,
+                            half: Some(occurrence),
+                        });
+                    }
+                }
+                // A CPE switches configuration 1 to stereo.
+                (1, ElementId::Cpe) if occurrence == 0 => {
+                    core.switch_layout(
+                        fixed_config_slots(2, FixedLayout::Adts(core.policy)),
+                        core.plane_order,
+                        out,
+                        blocks,
+                    )?;
+                    core.configuration = Some(Configuration {
+                        channel_config: 2,
+                        ..core.configuration()
+                    });
+                    found = core.element_index(id, tag, occurrence);
+                }
+                _ => {}
+            }
+        }
+        found
+            .map(|element| Located {
+                element,
+                half: None,
+            })
+            .ok_or(DecodeError::Invalid("element not in channel configuration"))
     }
 
     fn close(_core: &Core, _br: &CachedBitReader<'_>, _walk: &Walk) -> Result<()> {
@@ -136,6 +174,8 @@ impl Framing for RawBlock {
         Ok(())
     }
 
+    /// The element a raw access unit's SCE, CPE or LFE decodes into: the next of a fixed
+    /// configuration in wire order, or the program's undecoded one of that kind and tag.
     fn locate(
         core: &mut Core,
         id: ElementId,
@@ -144,7 +184,24 @@ impl Framing for RawBlock {
         _out: &mut AudioFrame,
         _blocks: usize,
     ) -> Result<Located> {
-        core.locate_raw(id, tag, walk)
+        let index = walk.audible;
+        walk.audible += 1;
+        let found = if core.configuration().channel_config != 0 {
+            core.elements
+                .get(index)
+                .filter(|element| element.kind == id)
+                .map(|_| index)
+        } else {
+            core.elements.iter().position(|element| {
+                element.kind == id && element.tag == tag && element.decoded == DecodedChannels::None
+            })
+        };
+        found
+            .map(|element| Located {
+                element,
+                half: None,
+            })
+            .ok_or(DecodeError::Invalid("element not in channel configuration"))
     }
 
     /// A raw access unit is one block that codes every element of its layout.
@@ -949,78 +1006,6 @@ impl Core {
         out.layout = self.layout;
         out.samples_per_channel = out.planes.first().map_or(0, Vec::len);
         Ok(())
-    }
-
-    /// The element an ADTS block's SCE, CPE or LFE decodes into: the one its channel
-    /// configuration or program lists for it, or in reference mode a recovered layout.
-    fn locate_adts(
-        &mut self,
-        id: ElementId,
-        tag: u8,
-        walk: &mut Walk,
-        out: &mut AudioFrame,
-        blocks: usize,
-    ) -> Result<Located> {
-        let occurrence = walk.occurrences[id as usize];
-        walk.occurrences[id as usize] += 1;
-        let mut found = self.element_index(id, tag, occurrence);
-        if found.is_none() && self.policy == Policy::Reference {
-            match (self.configuration().channel_config, id) {
-                // Two SCEs fill the front-left and front-right outputs of the CPE slot.
-                (2, ElementId::Sce) if occurrence < 2 => {
-                    if let Some(element) = self.element_index(ElementId::Cpe, 0, 0) {
-                        return Ok(Located {
-                            element,
-                            half: Some(occurrence),
-                        });
-                    }
-                }
-                // A CPE switches configuration 1 to stereo.
-                (1, ElementId::Cpe) if occurrence == 0 => {
-                    self.switch_layout(
-                        fixed_config_slots(2, FixedLayout::Adts(self.policy)),
-                        self.plane_order,
-                        out,
-                        blocks,
-                    )?;
-                    self.configuration = Some(Configuration {
-                        channel_config: 2,
-                        ..self.configuration()
-                    });
-                    found = self.element_index(id, tag, occurrence);
-                }
-                _ => {}
-            }
-        }
-        found
-            .map(|element| Located {
-                element,
-                half: None,
-            })
-            .ok_or(DecodeError::Invalid("element not in channel configuration"))
-    }
-
-    /// The element a raw access unit's SCE, CPE or LFE decodes into: the next of a fixed
-    /// configuration in wire order, or the program's undecoded one of that kind and tag.
-    fn locate_raw(&self, id: ElementId, tag: u8, walk: &mut Walk) -> Result<Located> {
-        let index = walk.audible;
-        walk.audible += 1;
-        let found = if self.configuration().channel_config != 0 {
-            self.elements
-                .get(index)
-                .filter(|element| element.kind == id)
-                .map(|_| index)
-        } else {
-            self.elements.iter().position(|element| {
-                element.kind == id && element.tag == tag && element.decoded == DecodedChannels::None
-            })
-        };
-        found
-            .map(|element| Located {
-                element,
-                half: None,
-            })
-            .ok_or(DecodeError::Invalid("element not in channel configuration"))
     }
 
     /// Decode one raw_data_block() of the `blocks` (this one included) the access unit has
