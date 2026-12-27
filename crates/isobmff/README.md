@@ -313,8 +313,10 @@ through a blocking source.
   `Budget`; tables stay as compact wire runs and nothing allocates per sample.
   Long opening indexes grow geometrically when the pool can hold the spare
   capacity. A configured count bound reports `Error::Policy` with the name of the
-  bound. A permanent byte bound reports `Error::Limit`. Every operation can yield
-  and be cancelled.
+  bound, except in the seek planners and `PhysicalSampleCursor`, whose count bounds
+  report `Error::Limit`. A permanent byte bound reports `Error::Limit`. Every
+  operation can yield and be cancelled. `MovieOpen::finish` takes the cursor the
+  movie was read from and refuses one of another source or pool.
 - **Clocks.** `Sample` carries exact source ticks; `Sample::source_times`
   converts to core `Time`. A fragment with no `tfdt` and no caller-supplied
   `FragmentContext::decode_origin` has unknown DTS/CTS, not zero.

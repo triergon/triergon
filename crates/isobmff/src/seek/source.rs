@@ -93,8 +93,8 @@ fn count_limit(count: usize, maximum: usize) -> Result<()> {
 fn sample_limit(count: u64, maximum: u64) -> Result<()> {
     if count > maximum {
         return Err(Error::Limit {
-            requested: usize::try_from(count).map_err(|_| Error::Overflow)?,
-            maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
+            requested: crate::limit_field(count),
+            maximum: crate::limit_field(maximum),
         });
     }
     Ok(())

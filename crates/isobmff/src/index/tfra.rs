@@ -4,7 +4,7 @@
 //! and sample number. The rows are what the file states and are not checked against
 //! the fragments; an empty table is not read as marking every sample a sync sample.
 //!
-//! Specification: Adobe F4V 10.1 §§2.16.1–2.16.2; MPEG m76694 Table 9.
+//! Specification: ISO/IEC 14496-12 §§8.8.10–8.8.11; Adobe F4V 10.1 §§2.16.1–2.16.2.
 use crate::{Limits, Next, boxes::BoxView, fields, require_count};
 use std::ops::Range;
 use triergon_core::{Error, Result, WorkBudget};

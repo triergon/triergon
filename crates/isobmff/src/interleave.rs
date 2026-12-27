@@ -581,10 +581,8 @@ impl<'a> PhysicalSampleCursor<'a> {
                                 self.validated.checked_add(1).ok_or(Error::Overflow)?;
                             if self.validated > self.limits.max_samples {
                                 return Err(Error::Limit {
-                                    requested: usize::try_from(self.validated)
-                                        .map_err(|_| Error::Overflow)?,
-                                    maximum: usize::try_from(self.limits.max_samples)
-                                        .map_err(|_| Error::Overflow)?,
+                                    requested: crate::limit_field(self.validated),
+                                    maximum: crate::limit_field(self.limits.max_samples),
                                 });
                             }
                             let start = sample.range.start;

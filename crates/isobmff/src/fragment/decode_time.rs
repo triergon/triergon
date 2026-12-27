@@ -1,6 +1,6 @@
 //! The track fragment decode time box `tfdt`.
 //!
-//! Specification: ETSI TS 126 244 V18.0.0 (2024-05) §13.5.
+//! Specification: ISO/IEC 14496-12 §8.8.12; ETSI TS 126 244 V18.0.0 (2024-05) §13.5.
 use crate::{boxes::BoxView, fields};
 use triergon_core::{Error, Result};
 
