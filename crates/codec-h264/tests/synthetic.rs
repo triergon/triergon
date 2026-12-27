@@ -170,3 +170,25 @@ fn a_frame_number_gap_wider_than_the_buffer_decodes_on() {
     assert_eq!(pictures[0], [0x80; 384]);
     assert_eq!(pictures[1], pictures[2]);
 }
+
+#[test]
+fn refusals_name_the_field_that_is_out_of_range() {
+    let mut decoder = Decoder::new();
+    assert_eq!(
+        decoder.send_nal(&[], None),
+        Err(DecodeError::Invalid("empty NAL unit"))
+    );
+    assert_eq!(
+        decoder.send_nal(&[0xe5], None),
+        Err(DecodeError::Invalid("forbidden_zero_bit"))
+    );
+    // first_mb_in_slice 0, then slice_type 10; and slice_type 7 with parameter set 256.
+    assert_eq!(
+        decoder.send_nal(&[0x65, 0x85, 0xc0], None),
+        Err(DecodeError::Invalid("slice_type"))
+    );
+    assert_eq!(
+        decoder.send_nal(&[0x65, 0x88, 0x00, 0x80, 0x80], None),
+        Err(DecodeError::Invalid("pic_parameter_set_id"))
+    );
+}

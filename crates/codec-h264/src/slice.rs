@@ -148,8 +148,11 @@ impl Prefix {
         let first_mb = r.ue();
         let st = r.ue();
         let pps_id = r.ue();
-        if pps_id > 255 || st > 9 {
-            return Err(inval("slice header"));
+        if st > 9 {
+            return Err(inval("slice_type"));
+        }
+        if pps_id > 255 {
+            return Err(inval("pic_parameter_set_id"));
         }
         let slice_type = match st % 5 {
             0 => SliceType::P,

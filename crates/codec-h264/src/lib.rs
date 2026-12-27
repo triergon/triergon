@@ -477,6 +477,9 @@ impl Decoder {
     }
 
     fn decode_nal(&mut self, nal: &[u8]) -> Result<(), DecodeError> {
+        if nal.is_empty() {
+            return Err(DecodeError::Invalid("empty NAL unit"));
+        }
         let Some(h) = parse_header(nal) else {
             return Err(DecodeError::Invalid("forbidden_zero_bit"));
         };
