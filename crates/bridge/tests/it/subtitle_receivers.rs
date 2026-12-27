@@ -836,7 +836,7 @@ fn caption_extractor_pressure_retains_the_accepted_packet() {
 
     let hold = pool.reserve(pool.available()).unwrap();
     assert!(matches!(
-        bridge.poll(&mut WorkBudget::new(1024), &off()),
+        bridge.step(&mut WorkBudget::new(1024), &off()),
         Err(C::Backpressure { .. })
     ));
     drop(hold);
@@ -847,7 +847,7 @@ fn caption_extractor_pressure_retains_the_accepted_packet() {
         C::Invalid("caption unit pending or finished")
     );
     assert!(matches!(
-        bridge.poll(&mut WorkBudget::new(2), &off()).unwrap(),
+        bridge.step(&mut WorkBudget::new(2), &off()).unwrap(),
         CaptionStep::NeedPacket
     ));
     bridge.provide(refusal.unit).unwrap();

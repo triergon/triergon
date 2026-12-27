@@ -223,16 +223,16 @@ fn ts_pgs_reaches_the_pgs_bridge() {
             continue;
         }
         let mut mailbox = Some(output);
-        assert!(track.push(&mut mailbox).unwrap());
+        assert!(track.provide(&mut mailbox).unwrap());
         // A cancelled step keeps the pushed PES for the next one.
         assert_eq!(
             track
-                .poll(&mut WorkBudget::new(7), &AtomicBool::new(true))
+                .step(&mut WorkBudget::new(7), &AtomicBool::new(true))
                 .err(),
             Some(Error::Cancelled)
         );
         let input = loop {
-            match track.poll(&mut WorkBudget::new(7), &off()).unwrap() {
+            match track.step(&mut WorkBudget::new(7), &off()).unwrap() {
                 PgsTsStep::Yield => {}
                 PgsTsStep::Packet(input) => break input,
                 PgsTsStep::NeedPacket => panic!("pushed PES lost"),
@@ -289,7 +289,7 @@ fn teletext_ts_reaches_the_text_bridge() {
     let mut seen = Vec::new();
     let mut step = |bridge: &mut TeletextTsBridge, seen: &mut Vec<_>| loop {
         let mut work = WorkBudget::new(teletext::Decoder::MAX_PACKET_WORK);
-        match bridge.poll(&mut work, &off()).unwrap() {
+        match bridge.step(&mut work, &off()).unwrap() {
             TeletextStep::Yield => {}
             TeletextStep::NeedPacket => return false,
             TeletextStep::Finished => return true,
@@ -314,10 +314,10 @@ fn teletext_ts_reaches_the_text_bridge() {
         {
             continue;
         }
-        assert!(bridge.push(&mut Some(output)).unwrap());
+        assert!(bridge.provide(&mut Some(output)).unwrap());
         assert!(!step(&mut bridge, &mut seen));
     }
-    bridge.finish_input();
+    bridge.finish();
     assert!(step(&mut bridge, &mut seen));
     // The reference's events: PES times of 10 s on, bounded by the PCR half
     // a second before each.
@@ -508,7 +508,7 @@ fn caption_cues(
     let mut text = TextBridge::new(b, ID, 0, generation, text::Limits::default());
     let mut seen = Vec::new();
     let mut drive = |bridge: &mut CaptionBridge, seen: &mut Vec<_>| loop {
-        match bridge.poll(&mut WorkBudget::new(97), &off()).unwrap() {
+        match bridge.step(&mut WorkBudget::new(97), &off()).unwrap() {
             CaptionStep::Yield => {}
             CaptionStep::NeedPacket => return false,
             CaptionStep::Finished => return true,

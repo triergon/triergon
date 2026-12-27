@@ -732,9 +732,9 @@ fn ts_dvb(
         DvbTsBridge::new(&map, pid, PACKET_LIMIT, &CANCEL)?
     };
     while let Some(output) = next(player)? {
-        if ts_payload(&output, case.program, pid) && receiver.push(&mut Some(output))? {
+        if ts_payload(&output, case.program, pid) && receiver.provide(&mut Some(output))? {
             loop {
-                match receiver.poll(
+                match receiver.step(
                     BitmapQueueLimits::default(),
                     &mut WorkBudget::new(GRANT),
                     &CANCEL,
@@ -758,9 +758,9 @@ fn ts_dvb(
             }
         }
     }
-    receiver.finish_input();
+    receiver.finish();
     if !matches!(
-        receiver.poll(
+        receiver.step(
             BitmapQueueLimits::default(),
             &mut WorkBudget::new(GRANT),
             &CANCEL
@@ -783,9 +783,9 @@ fn ts_pgs(
     let mut track = PgsTsTrack::new(&map, pid, PACKET_LIMIT)?;
     let mut receiver = pgs_receiver(case, pool, track.scope())?;
     while let Some(output) = next(player)? {
-        if ts_payload(&output, case.program, pid) && track.push(&mut Some(output))? {
+        if ts_payload(&output, case.program, pid) && track.provide(&mut Some(output))? {
             loop {
-                match track.poll(&mut WorkBudget::new(GRANT), &CANCEL)? {
+                match track.step(&mut WorkBudget::new(GRANT), &CANCEL)? {
                     PgsTsStep::Yield => {}
                     PgsTsStep::Packet(input) => {
                         if input.sequence == 0 {

@@ -153,7 +153,7 @@ whatever other descriptors it carries; `new_for_service` selects one of
 several. Either keeps the service's composition and ancillary pages.
 `PgsTsTrack` hands each PES to `PgsBridge`. A teletext decode needs the
 decoder's whole packet work in one budget. When a timestamp exceeds the
-teletext clock's range, `push` returns `Error::Overflow` and the caller retains
+teletext clock's range, `provide` returns `Error::Overflow` and the caller retains
 the output.
 
 Observe every transport output before offering its PES to the teletext bridge.
@@ -174,10 +174,10 @@ fn submit_teletext(
 ) -> Result<Option<Output>> {
     bridge.observe(&output)?;
     let mut mailbox = Some(output);
-    if bridge.push(&mut mailbox)? {
+    if bridge.provide(&mut mailbox)? {
         let cancel = AtomicBool::new(false);
         loop {
-            match bridge.poll(&mut WorkBudget::new(packet_work), &cancel)? {
+            match bridge.step(&mut WorkBudget::new(packet_work), &cancel)? {
                 TeletextStep::NeedPacket | TeletextStep::Finished => break,
                 TeletextStep::Yield => continue,
                 step => receive(step),

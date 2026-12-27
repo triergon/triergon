@@ -89,7 +89,7 @@ impl PgsTsTrack {
     /// player reported for the PID in place of one, which the next poll returns
     /// as [`PgsTsStep::Discarded`]. A busy track returns `false`; a refused
     /// output stays in the mailbox.
-    pub fn push(&mut self, mailbox: &mut Option<Output>) -> Result<bool> {
+    pub fn provide(&mut self, mailbox: &mut Option<Output>) -> Result<bool> {
         if self.pending.is_some() {
             return Ok(false);
         }
@@ -114,7 +114,7 @@ impl PgsTsTrack {
 
     /// Gather the pushed PES into one packet under `work`. `Cancelled` leaves
     /// the pushed PES pending.
-    pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<PgsTsStep> {
+    pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<PgsTsStep> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }

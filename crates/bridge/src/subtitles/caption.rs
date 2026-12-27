@@ -168,7 +168,7 @@ impl CaptionBridge {
     /// [`Decoder::packet_work`] for its size, each paid over as many polls as
     /// `work` needs. If the extractor cannot allocate storage, the packet
     /// and the work already charged stay ready to retry.
-    pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CaptionStep> {
+    pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CaptionStep> {
         if cancel.load(Ordering::Relaxed) {
             self.pending = None;
             self.end = End::Drained;

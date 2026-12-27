@@ -99,10 +99,10 @@ enum Seen {
 
 fn decode(bridge: &mut DvbTsBridge, pes: Output) -> Seen {
     let cancel = AtomicBool::new(false);
-    assert!(bridge.push(&mut Some(pes)).unwrap());
+    assert!(bridge.provide(&mut Some(pes)).unwrap());
     for polls in 0..100_000 {
         match bridge
-            .poll(
+            .step(
                 BitmapQueueLimits::default(),
                 &mut WorkBudget::new(1),
                 &cancel,
@@ -217,10 +217,10 @@ fn selected_ts_service_reaches_the_bitmap_queue() {
             }
             Seen::Nothing | Seen::Refused(_) | Seen::Discarded(_) => panic!("no subtitle"),
         }
-        bridge.finish_input();
+        bridge.finish();
         assert!(matches!(
             bridge
-                .poll(
+                .step(
                     BitmapQueueLimits::default(),
                     &mut WorkBudget::new(1),
                     &cancel
@@ -355,10 +355,10 @@ fn ts_bridge_accepts_a_continuation_after_a_refused_or_partial_pes() {
             }
         }
         assert_eq!(shown, 1);
-        bridge.finish_input();
+        bridge.finish();
         assert!(matches!(
             bridge
-                .poll(
+                .step(
                     BitmapQueueLimits::default(),
                     &mut WorkBudget::new(1),
                     &cancel
@@ -393,7 +393,7 @@ fn ts_bridge_reports_a_pes_the_player_discarded() {
     ));
     assert!(matches!(
         bridge
-            .poll(
+            .step(
                 BitmapQueueLimits::default(),
                 &mut WorkBudget::new(1),
                 &cancel
@@ -417,11 +417,11 @@ fn ts_bridge_retries_a_pes_refused_for_memory() {
         let (_player, map, mut inputs) =
             play(&pool, source, 37, SourceTimePolicy::RelativeEpochZero);
         let mut bridge = DvbTsBridge::new(&map.unwrap(), 256, PACKET_LIMIT, &cancel).unwrap();
-        assert!(bridge.push(&mut Some(inputs.remove(0))).unwrap());
+        assert!(bridge.provide(&mut Some(inputs.remove(0))).unwrap());
         let taken = pool.reserve(pool.available() - room).unwrap();
         let mut taken = Some(taken);
         let pixels = loop {
-            match bridge.poll(
+            match bridge.step(
                 BitmapQueueLimits::default(),
                 &mut WorkBudget::new(u64::MAX),
                 &cancel,
@@ -502,7 +502,7 @@ fn refused_with_limit(bridge: &mut DvbTsBridge) -> bool {
     let cancel = AtomicBool::new(false);
     let mut refused = false;
     for _ in 0..1000 {
-        match bridge.poll(
+        match bridge.step(
             BitmapQueueLimits::default(),
             &mut WorkBudget::new(u64::MAX),
             &cancel,
@@ -548,7 +548,7 @@ fn ts_bridge_drops_a_pes_that_never_fits() {
         let mut bridge = DvbTsBridge::new(&map.unwrap(), 256, PACKET_LIMIT, &cancel).unwrap();
         assert_eq!(inputs.len(), data.len() + 1);
         for &expected in refused {
-            assert!(bridge.push(&mut Some(inputs.remove(0))).unwrap());
+            assert!(bridge.provide(&mut Some(inputs.remove(0))).unwrap());
             assert_eq!(refused_with_limit(&mut bridge), expected);
         }
         match decode(&mut bridge, inputs.remove(0)) {
