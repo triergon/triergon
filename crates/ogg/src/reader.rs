@@ -6,7 +6,7 @@ use crate::packets::{Assembler, Completed, Continuity};
 use crate::page::{CAPTURE_SCAN_LIMIT, MAX_PAGE, Page, PageHeader, PageReader, SEEK_PROBE_LIMIT};
 use crate::queue::Queue;
 use crate::timing::{Clock, PageClock, Slot};
-use crate::track::{HeaderState, Packet, Track};
+use crate::track::{Packet, Track};
 use std::sync::atomic::{AtomicBool, Ordering};
 mod seek;
 use seek::{Approach, Bisection, Landing, Offer, Output};
@@ -116,12 +116,8 @@ impl Stream {
 
     /// Whether the stream's headers are read, or ended in an invalid one.
     fn headers_read(&self, tracks: &[Track]) -> bool {
-        self.track.is_some_and(|index| {
-            matches!(
-                tracks[index].headers.expected(),
-                Headers::Done | Headers::Invalid
-            )
-        })
+        self.track
+            .is_some_and(|index| matches!(tracks[index].headers, Headers::Done | Headers::Invalid))
     }
 }
 
@@ -535,9 +531,9 @@ impl Reader {
             return self.attach(stream, &payload);
         };
         let view = &mut self.tracks[track];
-        if view.headers.expected() != Headers::Done {
+        if view.headers != Headers::Done {
             let header = view.read_header(&payload)?;
-            if view.headers.expected() == Headers::Done {
+            if view.headers == Headers::Done {
                 self.configured(stream, track)?;
             }
             if header {
@@ -589,7 +585,7 @@ impl Reader {
         });
         let track = &mut self.tracks[index];
         let headers = track.config.open();
-        track.headers.expect(headers);
+        track.headers = headers;
         let s = &mut self.streams[stream];
         s.track = Some(index);
         s.reference = reference;
@@ -644,13 +640,10 @@ impl Reader {
         let s = &mut self.streams[stream];
         s.previous = Previous::Start;
         s.clock = Clock::at(start);
-        let HeaderState::Opening { error, .. } = track.headers else {
+        if track.configured {
             return Ok(());
-        };
-        track.headers = HeaderState::Ready {
-            next: Headers::Done,
-            error,
-        };
+        }
+        track.configured = true;
         track.time_base = track.config.time_base();
         if let Some(start) = self.link_start
             && track.timeline().timed()

@@ -15,7 +15,10 @@ use triergon_core::{Bytes, Error, Result, TimeBase};
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 pub struct Track {
     pub(crate) config: Configuration,
-    pub(crate) headers: HeaderState,
+    /// The header packets still to come. A seek to the link's start reads them again,
+    /// while the configuration they formed stays.
+    pub(crate) headers: Headers,
+    header_error: Option<Error>,
     pub(crate) end: Option<i64>,
     pub(crate) serial: u32,
     pub(crate) link: u32,
@@ -23,39 +26,13 @@ pub struct Track {
     pub(crate) position: u32,
     pub(crate) mapping: Mapping,
     tag_len: u8,
+    pub(crate) configured: bool,
     pub(crate) time_base: TimeBase,
     pub(crate) id: TrackId,
     tag: [u8; 8],
     /// Ticks from this link's time zero to the physical stream's.
     pub(crate) offset: i64,
     pub(crate) reference: Option<ReferenceLink>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum HeaderState {
-    Opening {
-        next: Headers,
-        error: Option<Error>,
-    },
-    /// Published configuration stays readable while a seek reads the headers again.
-    Ready {
-        next: Headers,
-        error: Option<Error>,
-    },
-}
-
-impl HeaderState {
-    pub(crate) fn expected(&self) -> Headers {
-        match *self {
-            Self::Opening { next, .. } | Self::Ready { next, .. } => next,
-        }
-    }
-
-    pub(crate) fn expect(&mut self, headers: Headers) {
-        match self {
-            Self::Opening { next, .. } | Self::Ready { next, .. } => *next = headers,
-        }
-    }
 }
 
 impl Track {
@@ -82,10 +59,9 @@ impl Track {
             time_base: config.time_base(),
             config,
             offset: 0,
-            headers: HeaderState::Opening {
-                next: Headers::Done,
-                error,
-            },
+            headers: Headers::Done,
+            header_error: error,
+            configured: false,
             end: None,
             reference: None,
         }
@@ -99,14 +75,13 @@ impl Track {
     /// before it. Fails without change, for want of memory only: any other failure is
     /// the track's [`Track::header_error`].
     pub(crate) fn read_header(&mut self, packet: &[u8]) -> Result<bool> {
-        let expected = self.headers.expected();
-        if expected == Headers::Invalid {
+        if self.headers == Headers::Invalid {
             return Ok(true);
         }
-        let next = match expected.classify(packet) {
+        let next = match self.headers.classify(packet) {
             Ok(Some(next)) => next,
             Ok(None) => {
-                self.headers.expect(Headers::Done);
+                self.headers = Headers::Done;
                 return Ok(false);
             }
             // Not the header the mapping requires here: the stream is invalid (RFC 7845
@@ -117,29 +92,27 @@ impl Track {
                 return Ok(true);
             }
         };
-        if matches!(expected, Headers::SpeexExtra(_)) {
+        if matches!(self.headers, Headers::SpeexExtra(_)) {
             if let Err(failed) = self.config.pass(packet) {
                 self.invalidate(failed);
                 return Ok(true);
             }
-        } else if let HeaderState::Opening { error, .. } = &mut self.headers
-            && error.is_none()
-        {
-            match self.config.header(expected, packet) {
+        } else if !self.configured && self.header_error.is_none() {
+            match self.config.header(self.headers, packet) {
                 Ok(()) => {}
                 Err(error @ Error::Backpressure { .. }) => return Err(error),
-                Err(failed) => *error = Some(failed),
+                Err(failed) => self.header_error = Some(failed),
             }
         }
-        self.headers.expect(next);
+        self.headers = next;
         Ok(true)
     }
 
     fn invalidate(&mut self, failed: Error) {
-        if let HeaderState::Opening { error, .. } = &mut self.headers {
-            *error = Some(failed);
+        if !self.configured {
+            self.header_error = Some(failed);
         }
-        self.headers.expect(Headers::Invalid);
+        self.headers = Headers::Invalid;
     }
 
     /// The logical stream's serial number.
@@ -154,7 +127,7 @@ impl Track {
 
     /// Whether every header packet has been read (or the mapping has none).
     pub fn is_configured(&self) -> bool {
-        matches!(self.headers, HeaderState::Ready { .. })
+        self.configured
     }
 
     /// Why a header packet could not be read. A packet that is not the header its mapping
@@ -165,9 +138,7 @@ impl Track {
     ///
     /// [`Limits::opening_bytes`]: crate::Limits::opening_bytes
     pub fn header_error(&self) -> Option<Error> {
-        match self.headers {
-            HeaderState::Opening { error, .. } | HeaderState::Ready { error, .. } => error,
-        }
+        self.header_error
     }
 
     /// The sample rate the identification header states.

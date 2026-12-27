@@ -477,11 +477,11 @@ impl Reader {
                 }
                 let mut stream = Stream::new(self.input.budget(), track.serial, &self.limits);
                 stream.track = Some(index);
-                track.headers.expect(if track.is_configured() {
+                track.headers = if track.configured {
                     Headers::Done
                 } else {
                     Headers::Invalid
-                });
+                };
                 stream.previous = Previous::Unknown;
                 stream.reference = track
                     .reference
