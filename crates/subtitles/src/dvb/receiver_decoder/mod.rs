@@ -23,7 +23,6 @@ mod segment;
 
 use crate::PacketClock;
 use crate::dvb::{Depth, Service, Size};
-use crate::work_credit::WorkCredit;
 use epoch::{Epoch, Region, RegionHoldings};
 use palette::{Census, DEFAULT};
 use segment::{
@@ -219,6 +218,11 @@ struct Suspended {
     /// Where the next segment starts; the packet length once only the
     /// end-of-packet presentation remains.
     offset: usize,
+    /// Work granted to calls on the packet and left unspent.
+    credit: u64,
+    /// The work of the packet's memory plan until it is charged, before the
+    /// first segment.
+    owed: u64,
 }
 
 /// How far a call decoded its packet.
@@ -347,11 +351,6 @@ pub struct Decoder {
     held_packet: BudgetVec<u8>,
     /// The regions a packet's memory plan changes.
     planned: BudgetVec<RegionHoldings>,
-    /// Work granted to calls on the current packet and left unspent.
-    credit: WorkCredit<u64>,
-    /// The work of the current packet's memory plan, charged before its
-    /// first segment.
-    owed: u64,
     budget: Budget,
 }
 
@@ -386,8 +385,6 @@ impl Decoder {
             suspended: None,
             held_packet: BudgetVec::new(pool),
             planned: BudgetVec::new(pool),
-            credit: WorkCredit::default(),
-            owed: 0,
             budget: pool.clone(),
         }
     }
@@ -485,18 +482,22 @@ impl Decoder {
                 _ => Err(error),
             };
         }
-        self.credit.clear();
-        self.owed = plan.work;
-        self.step(Some(packet), 0, pts, work, cancel)
+        let whole = Suspended {
+            pts,
+            offset: 0,
+            credit: 0,
+            owed: plan.work,
+        };
+        self.step(Some(packet), whole, work, cancel)
     }
 
     /// Continue the kept packet before its next segment.
     pub fn resume(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status<'_>> {
-        let Suspended { pts, offset } = self
+        let kept = self
             .suspended
             .take()
             .ok_or(Error::Invalid("DVB receiver: no kept packet"))?;
-        self.step(None, offset, pts, work, cancel)
+        self.step(None, kept, work, cancel)
     }
 
     /// Whether a packet is kept for [`resume`](Self::resume).
@@ -515,34 +516,29 @@ impl Decoder {
     /// stopped stay decoded.
     pub fn abandon(&mut self) {
         self.suspended = None;
-        self.credit.clear();
-        self.owed = 0;
     }
 
-    /// Run `packet`, or the kept packet, from `start`, and keep it if it
+    /// Run `packet`, or the kept packet, on from `rest`, and keep it if it
     /// stops before its end.
     fn step(
         &mut self,
         packet: Option<&[u8]>,
-        start: usize,
-        pts: Option<i64>,
+        mut rest: Suspended,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Status<'_>> {
         let granted = work.remaining();
-        let mut banked = WorkBudget::new(granted.saturating_add(self.credit.0));
+        let mut banked = WorkBudget::new(granted.saturating_add(rest.credit));
         let progress = if let Some(packet) = packet {
-            self.run(packet, start, pts, &mut banked, cancel)
+            self.run(packet, &mut rest, &mut banked, cancel)
         } else {
             let held = std::mem::replace(&mut self.held_packet, BudgetVec::new(&self.budget));
-            let progress = self.run(held.as_slice(), start, pts, &mut banked, cancel);
+            let progress = self.run(held.as_slice(), &mut rest, &mut banked, cancel);
             self.held_packet = held;
             progress
         };
         let Progress::Halted { at, why, paid } = progress else {
-            work.take(banked.spent().saturating_sub(self.credit.0));
-            self.credit.clear();
-            self.owed = 0;
+            work.take(banked.spent().saturating_sub(rest.credit));
             return Ok(self.status());
         };
         let status = match why {
@@ -550,19 +546,21 @@ impl Decoder {
             Halt::Cancelled => Err(Error::Cancelled),
             Halt::Refused(Error::Backpressure(pressure)) => Ok(Status::Backpressure(pressure)),
             Halt::Refused(error) => {
-                work.take(banked.spent().saturating_sub(self.credit.0));
-                self.abandon();
+                work.take(banked.spent().saturating_sub(rest.credit));
                 return Err(error);
             }
         };
         // The packet is kept, with the work left over and the work of the
         // segment it stopped at, which that segment is charged again.
         work.take(granted);
-        self.credit.0 = banked.remaining().saturating_add(paid);
         if let Some(packet) = packet {
             self.held_packet.extend_reserved(packet)?;
         }
-        self.suspended = Some(Suspended { pts, offset: at });
+        self.suspended = Some(Suspended {
+            offset: at,
+            credit: banked.remaining().saturating_add(paid),
+            ..rest
+        });
         status
     }
 
@@ -597,24 +595,24 @@ impl Decoder {
         }
     }
 
-    /// Decode the segments from `start` on, each once `work` pays for it,
-    /// then present the packet as the receiver does at its end.
+    /// Decode the segments left in `rest`, each once `work` pays for it, then
+    /// present the packet as the receiver does at its end.
     fn run(
         &mut self,
         packet: &[u8],
-        start: usize,
-        pts: Option<i64>,
+        rest: &mut Suspended,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Progress {
         let halt = |at, why, paid| Progress::Halted { at, why, paid };
+        let (start, pts) = (rest.offset, rest.pts);
         if cancel.load(Ordering::Relaxed) {
             return halt(start, Halt::Cancelled, 0);
         }
-        if !work.try_charge(self.owed) {
+        if !work.try_charge(rest.owed) {
             return halt(start, Halt::Yield, 0);
         }
-        self.owed = 0;
+        rest.owed = 0;
         let mut segments = Segments::new(&packet[start..]);
         loop {
             let at = packet.len() - segments.remaining();
