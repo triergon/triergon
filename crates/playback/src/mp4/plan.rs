@@ -12,7 +12,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
-use triergon_core::container::{CodecId, MediaKind, TrackId, TrackInfo};
+use triergon_core::container::{CodecId, ColourDescription, MediaKind, TrackId, TrackInfo};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Charged, Error, Reservation, Rounding, Time, TimeBase, WorkBudget,
 };
@@ -232,6 +232,11 @@ impl TrackInfo for PlanTrack {
             (Some(identity), Some(entry)) => identity.bytes(entry),
             _ => &[],
         }
+    }
+    fn colour(&self) -> Option<ColourDescription> {
+        self.identity
+            .as_ref()
+            .and_then(|identity| identity.colour())
     }
 }
 /// One sample of a track, in the plan's order.
