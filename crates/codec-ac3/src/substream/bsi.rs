@@ -29,6 +29,7 @@ impl Substream {
         let (mut br, metadata, rate_index, shift) = match prefix {
             BsiPrefix::Ac3(prefix) => {
                 self.audio_frame = None;
+                self.aht = [Aht::Off; NCH];
                 let mut br = BitReader::at(buf, usize::from(prefix.end_bit));
                 let metadata = Self::read_bsi_ac3(&mut br, header, prefix);
                 (br, metadata, header.fscod, ac3_rate_shift(header.bsid))
@@ -428,6 +429,20 @@ fn skip_additional_bsi(br: &mut BitReader<'_>) {
 mod tests {
     use super::*;
     use crate::header::syncframe_header;
+
+    /// The hybrid transform is E-AC-3 syntax: its per-channel state must not reach an
+    /// AC-3 syncframe that follows on the same decoder.
+    #[test]
+    fn an_ac3_syncframe_after_eac3_does_not_inherit_the_hybrid_transform() {
+        let mut decoder = Substream::new();
+        decoder.aht = [Aht::Ready; NCH];
+        let data = [
+            0x0b, 0x77, 0, 0, 0x1c, 0x40, 0xe1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let (header, prefix) = syncframe_header(&data).unwrap();
+        decoder.parse_bsi(&data, &header, prefix);
+        assert_eq!(decoder.aht, [Aht::Off; NCH]);
+    }
 
     #[test]
     fn reduced_eac3_rate_changes_clear_overlap() {
