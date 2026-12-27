@@ -66,45 +66,31 @@ track is left alone, and a video feed cannot be handed an audio session.
 
 ```rust,no_run
 # #[cfg(all(feature = "matroska", feature = "codecs"))]
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
-use triergon::session::{AudioSession, PcmBlock, QueueLimits, VideoSession};
-use triergon::{Budget, TrackFeed, open_seekable};
+# fn play(pool: &triergon::Budget, file: std::fs::File) -> triergon::Result<()> {
+use triergon::session::{QueueLimits, VideoSession};
+use triergon::{TrackFeed, open_seekable};
 
-let pool = Budget::new(128 << 20)?;
-let mut source = open_seekable(std::fs::File::open("movie.mkv")?, &pool)?;
+let mut source = open_seekable(file, pool)?;
 let mut video = VideoSession::new(QueueLimits::VIDEO);
-let mut audio = AudioSession::new(QueueLimits::AUDIO);
-let mut pcm = PcmBlock::default();
-
-// The track list is complete once the first packet arrives.
+// The track list of a file is complete once its first packet arrives.
 let mut packet = source.next_packet()?;
-let mut video_feed = TrackFeed::first_video(&pool, source.reader(), &mut video)?;
-let mut audio_feed = TrackFeed::first_audio(&pool, source.reader(), &mut audio)?;
+let mut feed = TrackFeed::first_video(pool, source.reader(), &mut video)?;
 while let Some(current) = packet {
-    if let Some(feed) = &mut video_feed && feed.feed(&current, &mut video)? {
+    if let Some(feed) = &mut feed && feed.feed(&current, &mut video)? {
         // `step(clock)` publishes the picture due at `clock`; `None` takes each as decoded.
-        while video.step(None) {
-            let rgba = video.latest().map(|picture| &picture.rgba);
-            # let _ = rgba;
-        }
-    } else if let Some(feed) = &mut audio_feed && feed.feed(&current, &mut audio)? {
-        // `pull(clock, lead_ns, block)` appends the PCM due at `clock`.
-        pcm.samples.clear();
-        audio.pull(None, 0, &mut pcm);
+        while video.step(None) {}
     }
     packet = source.next_packet()?;
 }
 video.finish();
-audio.finish();
 # Ok(())
 # }
-# #[cfg(not(all(feature = "matroska", feature = "codecs")))]
-# fn main() {}
 ```
 
-After `finish`, keep calling `step` and `pull` until each session leaves
-`SessionState::Running`. With `render`, `render::ass::Renderer::render` draws a
-script at a time on the same pool.
+An `AudioSession` takes a feed the same way and hands out PCM with
+`pull(clock, lead_ns, &mut block)`. After `finish`, keep calling `step` and `pull`
+until each session leaves `SessionState::Running`. With `render`,
+`render::ass::Renderer::render` draws a script at a time on the same pool.
 
 A feed runs each framing job to its end. To bound or cancel that work, or to
 frame packets for a decoder of your own, drive
