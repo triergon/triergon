@@ -168,6 +168,17 @@ impl GeneralCategory {
                 | Self::UppercaseLetter
         )
     }
+
+    /// Cf to Mn, in the order of the variants: whether an Indic left matra
+    /// after such a character is not at the start of a word.
+    pub(crate) const fn continues_word(self) -> bool {
+        self.is_letter()
+            || self.is_mark()
+            || matches!(
+                self,
+                Self::Format | Self::Unassigned | Self::PrivateUse | Self::Surrogate
+            )
+    }
 }
 
 /// The Canonical_Combining_Class of `c`, as `hb_unicode_combining_class` gives

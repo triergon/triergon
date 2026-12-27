@@ -275,12 +275,7 @@ pub(super) fn setup_masks(plan: &Plan, buffer: &mut Buffer) {
     }
 }
 
-pub(super) fn pause(
-    step: Step,
-    plan: &Plan,
-    buffer: &mut Buffer,
-    font: &Scaled<'_>,
-) -> Result<bool> {
+pub(super) fn pause(step: Step, plan: &Plan, buffer: &mut Buffer, font: &Scaled<'_>) -> Result<()> {
     let rphf = plan.one_mask(b"rphf");
     match step {
         Step::SetupSyllables => {
@@ -310,7 +305,7 @@ pub(super) fn pause(
         }
         Step::RecordRphf => {
             if rphf == 0 {
-                return Ok(false);
+                return Ok(());
             }
             // A substituted repha becomes R.
             for_each_syllable(buffer, |buffer, range| {
@@ -346,7 +341,7 @@ pub(super) fn pause(
             for_each_syllable(buffer, reorder_syllable)?;
         }
     }
-    Ok(false)
+    Ok(())
 }
 
 /// Glyphs the grammar does not see: CGJ (and the other joiners and variation

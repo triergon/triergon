@@ -239,8 +239,6 @@ pub(super) fn shape(
     );
     for (mask, lookup) in lookups.iter().flatten() {
         let lookup = Lookup::new(Stage::Substitute, Data(lookup.bytes()));
-        ctx.auto_zwj = true;
-        ctx.auto_zwnj = true;
         let digest = Digest::of_lookup(&lookup, ctx.buffer.work())?;
         crate::shape::apply_lookup_masked(&mut ctx, &lookup, *mask, digest)?;
     }

@@ -256,7 +256,7 @@ pub(super) fn pause(
     face: &Face<'_>,
     buffer: &mut Buffer,
     font: &Scaled<'_>,
-) -> Result<bool> {
+) -> Result<()> {
     match step {
         Step::RecordStretching => {
             if plan.one_mask(b"stch") != 0 {
@@ -274,22 +274,18 @@ pub(super) fn pause(
                 }
                 buffer.scratch.arabic_stch |= stretched;
             }
-            Ok(false)
+            Ok(())
         }
         Step::Fallback if needs_fallback(plan) => {
-            super::arabic_fallback::shape(plan, face, buffer, font)?;
-            Ok(true)
+            super::arabic_fallback::shape(plan, face, buffer, font)
         }
-        Step::Fallback => Ok(false),
+        Step::Fallback => Ok(()),
     }
 }
 
-/// Repeats `stch` tiles to fill the width of the rest of their word.
-pub(super) fn postprocess_glyphs(
-    _plan: &Plan,
-    buffer: &mut Buffer,
-    _font: &Scaled<'_>,
-) -> Result<()> {
+/// Refuses text with `stch` tiles, which would repeat to fill the width of the
+/// rest of their word.
+pub(super) fn postprocess_glyphs(buffer: &Buffer) -> Result<()> {
     if buffer.scratch.arabic_stch && buffer.infos().iter().any(|i| Action::of(i).is_stch()) {
         return Err(Error::Unsupported("Arabic stch stretching"));
     }

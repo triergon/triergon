@@ -95,22 +95,16 @@ static MACHINE: Machine = Machine::new(&[
     (ANY, Syllable::Other as u8),
 ]);
 
-pub(super) fn pause(
-    step: Step,
-    plan: &Plan,
-    buffer: &mut Buffer,
-    font: &Scaled<'_>,
-) -> Result<bool> {
+pub(super) fn pause(step: Step, plan: &Plan, buffer: &mut Buffer, font: &Scaled<'_>) -> Result<()> {
     match step {
-        Step::SetupSyllables => syllabic::find_syllables(&MACHINE, buffer, |_, _| false)?,
+        Step::SetupSyllables => syllabic::find_syllables(&MACHINE, buffer, |_, _| false),
         Step::Reorder => {
             let masks = BASIC_FEATURES.map(|tag| plan.one_mask(tag));
             syllabic::reorder_syllables(buffer, font, |buffer, range| {
                 reorder_syllable(&masks, buffer, range)
-            })?;
+            })
         }
     }
-    Ok(false)
 }
 
 /// Gives the glyphs after the first the post-base form masks, moves a coeng

@@ -401,7 +401,7 @@ pub(super) fn pause(
     face: &Face<'_>,
     buffer: &mut Buffer,
     font: &Scaled<'_>,
-) -> Result<bool> {
+) -> Result<()> {
     let indic = IndicPlan::new(plan, face);
     match step {
         Step::SetupSyllables => {
@@ -439,7 +439,7 @@ pub(super) fn pause(
             })?;
         }
     }
-    Ok(false)
+    Ok(())
 }
 
 /// The glyph of the script's virama, zero if it has none or the font lacks it.
@@ -846,10 +846,9 @@ fn final_reordering(
 
     let infos = buffer.infos_mut();
     if position(&infos[start]) == Pos::PreM
-        && (start == 0 || !(1..=12).contains(&(infos[start - 1].category() as u8)))
+        && (start == 0 || !infos[start - 1].category().continues_word())
     {
-        // A left matra at the start of a word: not after a format character,
-        // letter or mark (the general categories from Cf to Mn).
+        // A left matra at the start of a word.
         infos[start].mask |= indic.masks.init;
     }
     Ok(())

@@ -148,12 +148,11 @@ fn is_consonant(info: &Info) -> bool {
         )
 }
 
-pub(super) fn pause(step: Step, buffer: &mut Buffer, font: &Scaled<'_>) -> Result<bool> {
+pub(super) fn pause(step: Step, buffer: &mut Buffer, font: &Scaled<'_>) -> Result<()> {
     match step {
-        Step::SetupSyllables => syllabic::find_syllables(&MACHINE, buffer, |_, _| false)?,
-        Step::Reorder => syllabic::reorder_syllables(buffer, font, reorder_syllable)?,
+        Step::SetupSyllables => syllabic::find_syllables(&MACHINE, buffer, |_, _| false),
+        Step::Reorder => syllabic::reorder_syllables(buffer, font, reorder_syllable),
     }
-    Ok(false)
 }
 
 /// Sorts a syllable into visual order: kinzi after the base, medial Ra and

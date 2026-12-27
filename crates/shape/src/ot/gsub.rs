@@ -63,7 +63,7 @@ fn multiple(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
             let attached = ctx.buffer.cur().lig.id() != 0;
             for i in 0..count {
                 if !attached {
-                    ctx.buffer.cur_mut().lig = LigProps::mark(0, i as u8);
+                    ctx.buffer.cur_mut().lig = LigProps::mark(0, (i & 0x0f) as u8);
                 }
                 ctx.output_glyph_for_component(u32::from(sequence.u16(2 + 2 * i)), class_guess)?;
             }
@@ -86,7 +86,7 @@ fn alternate(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
     }
     let mask = ctx.lookup_mask;
     let mut choice = (mask & ctx.buffer.cur().mask) >> mask.trailing_zeros();
-    if choice == MAX_VALUE && ctx.random {
+    if choice == MAX_VALUE && ctx.settings.random {
         choice = ctx.buffer.random_number() % count as u32 + 1;
     }
     if choice == 0 || choice as usize > count {

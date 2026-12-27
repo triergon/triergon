@@ -15,6 +15,29 @@ use triergon_core::{Error, Result};
 pub(crate) const MAX_CONTEXT_LENGTH: usize = 64;
 const MAX_NESTING_LEVEL: u8 = 64;
 
+/// How the features that want a lookup have it match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LookupSettings {
+    /// Skip ZWNJ when matching context.
+    pub(crate) auto_zwnj: bool,
+    /// Skip ZWJ when matching input.
+    pub(crate) auto_zwj: bool,
+    /// Keep matches within a syllable.
+    pub(crate) per_syllable: bool,
+    /// Pick alternates at random.
+    pub(crate) random: bool,
+}
+
+impl LookupSettings {
+    /// HarfBuzz's defaults.
+    pub(crate) const DEFAULT: Self = Self {
+        auto_zwnj: true,
+        auto_zwj: true,
+        per_syllable: false,
+        random: false,
+    };
+}
+
 /// Everything a subtable reads or changes while it applies.
 pub(crate) struct Apply<'a, 'b> {
     pub(crate) stage: Stage,
@@ -26,10 +49,7 @@ pub(crate) struct Apply<'a, 'b> {
     pub(crate) direction: Direction,
     pub(crate) lookup_mask: u32,
     pub(crate) lookup_flags: LookupFlags,
-    pub(crate) auto_zwnj: bool,
-    pub(crate) auto_zwj: bool,
-    pub(crate) per_syllable: bool,
-    pub(crate) random: bool,
+    pub(crate) settings: LookupSettings,
     nesting_left: u8,
     /// Where the glyphs of the last match are, input first.
     pub(crate) positions: [usize; MAX_CONTEXT_LENGTH],
@@ -138,10 +158,7 @@ impl<'a, 'b> Apply<'a, 'b> {
             direction,
             lookup_mask: 1,
             lookup_flags: LookupFlags::default(),
-            auto_zwnj: true,
-            auto_zwj: true,
-            per_syllable: false,
-            random: false,
+            settings: LookupSettings::DEFAULT,
             nesting_left: MAX_NESTING_LEVEL,
             positions: [0; MAX_CONTEXT_LENGTH],
             new_syllables: None,
@@ -203,10 +220,10 @@ impl<'a, 'b> Apply<'a, 'b> {
         Matcher {
             flags,
             mask: if context { u32::MAX } else { self.lookup_mask },
-            ignore_zwnj: gpos || (context && self.auto_zwnj),
-            ignore_zwj: context || self.auto_zwj,
+            ignore_zwnj: gpos || (context && self.settings.auto_zwnj),
+            ignore_zwj: context || self.settings.auto_zwj,
             ignore_hidden: gpos,
-            per_syllable: !gpos && self.per_syllable,
+            per_syllable: !gpos && self.settings.per_syllable,
             syllable,
             values,
         }

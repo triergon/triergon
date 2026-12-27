@@ -72,9 +72,7 @@ impl Run<'_, '_> {
         self.substitute(buffer)?;
         self.position(buffer)?;
         self.hide_default_ignorables(buffer)?;
-        self.plan
-            .shaper
-            .postprocess_glyphs(self.plan, buffer, self.font)
+        self.plan.shaper.postprocess_glyphs(buffer)
     }
 
     /// Shapes in the script's own direction: left-to-right text in a
@@ -411,15 +409,11 @@ fn apply_lookup(ctx: &mut Apply<'_, '_>, map: &crate::plan::LookupMap) -> Result
     let Some(lookup) = ctx.table.lookup(map.index) else {
         return Ok(());
     };
-    ctx.auto_zwj = map.auto_zwj;
-    ctx.auto_zwnj = map.auto_zwnj;
-    ctx.random = map.random;
-    ctx.per_syllable = map.per_syllable;
+    ctx.settings = map.settings;
     apply_lookup_masked(ctx, &lookup, map.mask, map.digest)
 }
 
-/// Applies `lookup` to the glyphs `mask` selects, with the context's joiner,
-/// random and syllable settings.
+/// Applies `lookup` to the glyphs `mask` selects, with the context's settings.
 pub(crate) fn apply_lookup_masked<'a>(
     ctx: &mut Apply<'a, '_>,
     lookup: &Lookup<'a>,
