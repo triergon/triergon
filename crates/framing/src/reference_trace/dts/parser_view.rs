@@ -1,7 +1,7 @@
 //! The byte positions the reference parser named on [`crate::reference_trace::dts`]
 //! reports with a packet, run with default flags through its public interface.
 //! Nothing is claimed for other DTS streams or other FFmpeg revisions.
-use crate::dts::{Dts14CarrierBoundary, Dts14CarrierPacket};
+use crate::compat::dts::{Dts14CarrierBoundary, Dts14CarrierPacket};
 use triergon_core::{Error, Result};
 /// Which way of returning a packet the positions of a [`ParserHints`] belong to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

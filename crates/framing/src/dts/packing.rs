@@ -13,7 +13,7 @@ pub enum DtsWordOrder {
 }
 
 impl DtsWordOrder {
-    pub(super) fn word(self, pair: [u8; 2]) -> u16 {
+    pub(crate) fn word(self, pair: [u8; 2]) -> u16 {
         match self {
             Self::BigEndian => u16::from_be_bytes(pair),
             Self::LittleEndian => u16::from_le_bytes(pair),

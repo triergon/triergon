@@ -7,11 +7,11 @@ use triergon_core::{
     Budget, Bytes, Error, InputRequest, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget,
 };
 use triergon_framing::BuildStep;
+use triergon_framing::compat::dts::{Dts14CarrierLimits, Dts14CarrierReader, Dts14CarrierSyntax};
 use triergon_framing::dts::{
-    self, Dts14CarrierLimits, Dts14CarrierReader, Dts14CarrierSyntax, Dts14SyncLimits,
-    Dts14SyncReader, DtsCoreField, DtsCoreFrameLimits, DtsCoreFrameReader, DtsFrameExtentLimits,
-    DtsHeaderInspector, DtsInspection, DtsInspectionSourceStatus, DtsNormalLimits,
-    DtsNormalSourceReader, DtsPackedBitLocation, DtsPackedHeader, DtsPackedLimits,
+    self, Dts14SyncLimits, Dts14SyncReader, DtsCoreField, DtsCoreFrameLimits, DtsCoreFrameReader,
+    DtsFrameExtentLimits, DtsHeaderInspector, DtsInspection, DtsInspectionSourceStatus,
+    DtsNormalLimits, DtsNormalSourceReader, DtsPackedBitLocation, DtsPackedHeader, DtsPackedLimits,
     DtsPackedPayloadJob, DtsPacking, DtsSourceIdentity, DtsWordOrder, FieldObservation,
 };
 use triergon_framing::reference_trace::dts::{

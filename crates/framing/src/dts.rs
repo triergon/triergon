@@ -8,11 +8,10 @@
 //! | Declared core and extension substream sizes | [`probe_frame_extent`], [`probe_extension_substream_extent`] |
 //! | Every header field with its source bits | [`DtsHeaderInspector`], [`inspect_header_bits`] |
 //! | Packed records as canonical bytes | [`DtsPackedPayloadJob`], [`DtsPacking`] |
-//! | Frames of a packed stream | [`Dts14SyncReader`], [`Dts14CarrierReader`], [`DtsNormalSourceReader`] |
+//! | Frames of a packed stream | [`Dts14SyncReader`], [`DtsNormalSourceReader`] |
 
 use triergon_core::SourceId;
 
-mod carrier14;
 mod core_frame;
 mod extent;
 mod framed;
@@ -21,13 +20,9 @@ mod inspector;
 mod normal;
 mod packed;
 mod packing;
-mod reader;
+pub(crate) mod reader;
 pub(crate) mod sync14;
 
-pub use carrier14::{
-    Dts14CarrierBoundary, Dts14CarrierLimits, Dts14CarrierPacket, Dts14CarrierProvision,
-    Dts14CarrierReader, Dts14CarrierSyntax,
-};
 pub use core_frame::{
     DtsCoreFrame, DtsCoreFrameFacts, DtsCoreFrameLimits, DtsCoreFrameReader, DtsCoreHeader,
     probe_core_header,

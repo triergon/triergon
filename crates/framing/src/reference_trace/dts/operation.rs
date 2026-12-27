@@ -7,11 +7,13 @@
 //! full and both are charged for. The operation does not compare their results and
 //! does not detect DTS or its word order. The reference revision is named once, on
 //! [`crate::reference_trace::dts`].
+use crate::compat::dts::{
+    Dts14CarrierLimits, Dts14CarrierPacket, Dts14CarrierReader, Dts14CarrierSyntax,
+};
 use crate::dts::sync14::header_payload;
 use crate::dts::{
-    Dts14CarrierLimits, Dts14CarrierPacket, Dts14CarrierReader, Dts14CarrierSyntax, Dts14SyncFrame,
-    Dts14SyncLimits, Dts14SyncReader, DtsCoreHeader, DtsFrameExtentLimits, DtsSourceIdentity,
-    DtsWordOrder, probe_core_header, probe_extension_substream_extent,
+    Dts14SyncFrame, Dts14SyncLimits, Dts14SyncReader, DtsCoreHeader, DtsFrameExtentLimits,
+    DtsSourceIdentity, DtsWordOrder, probe_core_header, probe_extension_substream_extent,
 };
 use std::{
     ops::Range,
@@ -354,14 +356,16 @@ pub struct ParserOperation {
     context: ParserOperationContext,
     turn: ParserOperationLane,
     dispatch_paid: bool,
-    /// A parser packet whose clock is projected next, `clock_charge` work units of
-    /// it paid.
-    pending_packet: Option<Dts14CarrierPacket>,
+    /// A parser packet whose clock is projected next, and the work units of that still
+    /// to be charged.
+    pending_packet: Option<(Dts14CarrierPacket, u64)>,
     ready_event: Option<ParserOperationEvent>,
-    clock_charge: u16,
     clock_state: ClockState,
     failure: Option<Error>,
 }
+/// Work units of one packet's clock: its core probe, extension extent and projection.
+const CLOCK_WORK: u64 = 168;
+
 const _: () = assert!(size_of::<ParserOperation>() <= 4096);
 const _: () = assert!(size_of::<ParserOperationStep>() <= 256);
 
@@ -442,7 +446,6 @@ impl ParserOperation {
             dispatch_paid: false,
             pending_packet: None,
             ready_event: None,
-            clock_charge: 0,
             clock_state: ClockState::new(order),
             failure: None,
         })
@@ -601,14 +604,13 @@ impl ParserOperation {
             return Ok(ParserOperationStep::Event);
         }
         loop {
-            if self.pending_packet.is_some() {
-                // Charge the core probe, extension extent and clock projection together.
-                self.clock_charge += work.take(u64::from(168 - self.clock_charge)) as u16;
-                if self.clock_charge < 168 {
+            if let Some((_, unpaid)) = &mut self.pending_packet {
+                *unpaid -= work.take(*unpaid);
+                if *unpaid != 0 {
                     return Ok(ParserOperationStep::Yield);
                 }
             }
-            if let Some(raw) = self.pending_packet.take() {
+            if let Some((raw, _)) = self.pending_packet.take() {
                 let clock = self.clock_state.project(&raw);
                 let packet = match ParserPacket::new(raw, self.context, clock) {
                     Ok(packet) => packet,
@@ -617,7 +619,6 @@ impl ParserOperation {
                         return Err(error);
                     }
                 };
-                self.clock_charge = 0;
                 self.next_turn();
                 return Ok(self.publish(ParserOperationEvent::ParserPacket(packet)));
             }
@@ -626,8 +627,9 @@ impl ParserOperation {
                     (source, parser)
                     && a != b
                 {
-                    self.abort(Error::Invalid("DTS operation view source ends differ"));
-                    return self.healthy().map(|()| ParserOperationStep::Yield);
+                    let error = Error::Invalid("DTS operation view source ends differ");
+                    self.abort(error);
+                    return Err(error);
                 }
                 return Ok(ParserOperationStep::End { source, parser });
             }
@@ -667,8 +669,7 @@ impl ParserOperation {
                     return Ok(self.publish(ParserOperationEvent::SourceFrame(frame)));
                 }
                 Ok(Step::Ready(LaneOutput::Packet(packet))) => {
-                    self.pending_packet = Some(packet);
-                    self.clock_charge = 0;
+                    self.pending_packet = Some((packet, CLOCK_WORK));
                 }
                 Ok(Step::NeedInput(request)) => {
                     self.next_turn();

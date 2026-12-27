@@ -109,8 +109,9 @@ use triergon_framing::{
     ac3::Ac3FrameLimits,
     av1::Av1ObuLimits,
     avc::AvcConfigLimits,
+    compat::dts::Dts14CarrierLimits,
     compat::nal::NalPacketLimits,
-    dts::{Dts14CarrierLimits, Dts14SyncLimits, DtsCoreFrameLimits, DtsPackedLimits},
+    dts::{Dts14SyncLimits, DtsCoreFrameLimits, DtsPackedLimits},
     hevc::HvcConfigLimits,
     nal::{DeclaredConfigLimits, ReaderLimits},
 };

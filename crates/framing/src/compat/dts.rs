@@ -1,7 +1,10 @@
-//! Packets of a 14-bit DTS stream, cut at the byte pattern of its sync words; the
-//! 14-bit unpacking follows ETSI TS 102 114 5.3. A packet starts only at the 16-bit
-//! words `1FFF E800 07Fx`, the two unused high bits of each word included; that is
-//! narrower than the frame reader's sync, which accepts any value in those bits.
+//! Packets of a raw 14-bit DTS stream as FFmpeg's `dca` parser cuts them, at the byte
+//! pattern of the sync words. A packet starts only at the 16-bit words
+//! `1FFF E800 07Fx`, the two unused high bits of each word included; that is narrower
+//! than the sync of [`Dts14SyncReader`](crate::dts::Dts14SyncReader), which accepts any
+//! value in those bits. The 14-bit unpacking follows ETSI TS 102 114 §5.3.
+//!
+//! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 use crate::dts::reader::ReaderState;
 use crate::dts::sync14::header_payload;
 use crate::dts::{
@@ -57,9 +60,11 @@ pub enum Dts14CarrierSyntax {
     /// does not hold `FSIZE` + 1 bytes.
     Refused(Error),
 }
-/// Where the reader's input stood when it returned a packet: the last window it
+/// Where the reader's input stood when it returned a packet, for
+/// [`ParserHints`](crate::reference_trace::dts::ParserHints): the last window it
 /// accepted and how far it had read. These describe the input, not the packet's
 /// boundaries.
+#[cfg(feature = "reference-trace")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dts14CarrierProvision {
     /// Source offset of the first byte of the last window accepted; the reader's
@@ -85,6 +90,7 @@ pub struct Dts14CarrierPacket {
     /// What the packet holds.
     pub syntax: Dts14CarrierSyntax,
     /// Where the reader's input stood when it returned the packet.
+    #[cfg(feature = "reference-trace")]
     pub provision: Dts14CarrierProvision,
 }
 impl Dts14CarrierPacket {
@@ -194,8 +200,9 @@ pub struct Dts14CarrierReader {
     reader: ReaderState<Packet>,
     order: DtsWordOrder,
     limits: Dts14CarrierLimits,
-    last_window_start: u64,
-    last_window_end: u64,
+    /// Source offsets the last accepted window covers.
+    #[cfg(feature = "reference-trace")]
+    last_window: std::ops::Range<u64>,
     /// The bytes after the packet so far, read to find the pattern that ends it.
     look: [u8; 6],
     look_len: usize,
@@ -247,8 +254,8 @@ impl Dts14CarrierReader {
             reader: ReaderState::new(cursor),
             order,
             limits,
-            last_window_start: 0,
-            last_window_end: 0,
+            #[cfg(feature = "reference-trace")]
+            last_window: 0..0,
             look: [0; 6],
             look_len: 0,
             offset: 0,
@@ -277,11 +284,12 @@ impl Dts14CarrierReader {
     /// window changes nothing. A failed reader returns its error.
     pub fn provide(&mut self, window: &InputWindow) -> Result<()> {
         self.reader.input.cursor()?.provide(window)?;
-        self.last_window_start = window.offset;
-        self.last_window_end = window
-            .offset
-            .checked_add(u64::try_from(window.bytes().len()).map_err(|_| Error::Overflow)?)
-            .ok_or(Error::Overflow)?;
+        #[cfg(feature = "reference-trace")]
+        {
+            let length = u64::try_from(window.bytes().len()).map_err(|_| Error::Overflow)?;
+            let end = window.offset.checked_add(length).ok_or(Error::Overflow)?;
+            self.last_window = window.offset..end;
+        }
         Ok(())
     }
     /// Answers the current request with the end of the source, as
@@ -320,8 +328,10 @@ impl Dts14CarrierReader {
         self.reader.stage = Packet::Reserve;
         self.look_len = 0;
         self.offset = offset;
-        self.last_window_start = offset;
-        self.last_window_end = offset;
+        #[cfg(feature = "reference-trace")]
+        {
+            self.last_window = offset..offset;
+        }
         self.source_end = None;
         self.packets = 0;
         Ok(request)
@@ -575,9 +585,10 @@ impl Dts14CarrierReader {
             payload,
             boundary,
             syntax,
+            #[cfg(feature = "reference-trace")]
             provision: Dts14CarrierProvision {
-                last_window_start: self.last_window_start,
-                last_window_end: self.last_window_end,
+                last_window_start: self.last_window.start,
+                last_window_end: self.last_window.end,
                 consumed_through: self.position(),
             },
         };

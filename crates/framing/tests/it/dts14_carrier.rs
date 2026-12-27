@@ -4,9 +4,10 @@ use triergon_core::{
     Budget, Bytes, Error, InputWindow, SourceCapabilities, SourceFailure, SourceId, Step,
     WorkBudget,
 };
-use triergon_framing::dts::{
-    Dts14CarrierBoundary, Dts14CarrierPacket, Dts14CarrierReader, Dts14CarrierSyntax, DtsWordOrder,
+use triergon_framing::compat::dts::{
+    Dts14CarrierBoundary, Dts14CarrierPacket, Dts14CarrierReader, Dts14CarrierSyntax,
 };
+use triergon_framing::dts::DtsWordOrder;
 const FIXED: &[u8] = include_bytes!("../../fixtures/dts-native-v1/fixed-big.bin");
 const GOOD: &[u8] =
     include_bytes!("../../fixtures/dts-native-v1/primary-sync-example-variable-big.bin");

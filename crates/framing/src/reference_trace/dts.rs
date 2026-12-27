@@ -4,7 +4,7 @@
 //! from the same bytes: the complete source frames
 //! ([`Dts14SyncReader::per_frame`](crate::dts::Dts14SyncReader::per_frame)) and the
 //! packets FFmpeg's `dca` parser cuts
-//! ([`Dts14CarrierReader`](crate::dts::Dts14CarrierReader)). Each [`ParserPacket`]
+//! ([`Dts14CarrierReader`](crate::compat::dts::Dts14CarrierReader)). Each [`ParserPacket`]
 //! carries the parser's clock ([`ParserClock`]): the first accepted core sample
 //! rate is latched and later coding windows are rounded in it. That clock is not a
 //! source duration. [`ParserHints`] are the parser's internal byte counters, not
