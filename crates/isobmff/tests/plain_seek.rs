@@ -9,7 +9,7 @@ use triergon_core::{Budget, Error, WorkBudget};
 use triergon_isobmff::{
     BuildStatus, CursorStatus,
     compat::mov::{
-        packets::{DemuxTrack, PacketCursor, PacketLimits},
+        packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource},
         seek::{
             GlobalSeekJob, GlobalSeekPlan, IndexCursor, IndexEntry, IndexLimits, SeekJob,
             SeekLanding, SeekLimits,
@@ -384,13 +384,14 @@ fn compare(name: &str, pool: &Budget, movie: &support::Movie) -> Compared {
             };
             // Every track continues from its anchor as a replay reaches it.
             let resumed = rows(&mut plan.cursor().unwrap(), 12);
-            let mut replay = PacketCursor::new_complete_source_at(
+            let mut replay = PacketCursor::with_source(
                 pool,
                 &tracks,
                 &movie.media,
                 PacketLimits::default(),
-                plan.anchors(),
+                PacketSource::COMPLETE,
             )
+            .and_then(|cursor| cursor.resume_at(plan.anchors()))
             .unwrap();
             assert_eq!(
                 resumed,

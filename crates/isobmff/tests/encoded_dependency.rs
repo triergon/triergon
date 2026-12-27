@@ -5,7 +5,7 @@ use triergon_isobmff::{
     compat::mov::{
         edits::{EncodedEditJob, EncodedEditLimits, EncodedEditPlan},
         encoded::EncodedStream,
-        packets::{PacketCursor, PacketLimits},
+        packets::{PacketCursor, PacketLimits, PacketSource},
         seek::{IndexCursor, IndexLimits},
     },
 };
@@ -253,12 +253,12 @@ fn charged_packet_pressure_retries_without_changing_the_validated_plan() {
     let plans = [Some(s.dependency_plan(1).unwrap())];
     let hold = s.pool.reserve(s.pool.limit() - s.pool.used()).unwrap();
     assert!(matches!(
-        PacketCursor::new_encoded_regular(
+        PacketCursor::with_source(
             &s.pool,
             &[s.track()],
             &s.media,
             PacketLimits::default(),
-            &plans
+            PacketSource::edited(&plans)
         ),
         Err(Error::Backpressure { .. })
     ));

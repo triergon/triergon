@@ -397,7 +397,7 @@ fn seek_lowers_the_target_by_the_composition_shift() {
 
 #[test]
 fn fragmented_range_seek_uses_the_index_composition_shift() {
-    use triergon_isobmff::compat::mov::packets::{PacketCursor, PacketLimits};
+    use triergon_isobmff::compat::mov::packets::{PacketCursor, PacketLimits, PacketSource};
 
     let pool = Budget::new(4 * 1024 * 1024).unwrap();
     let mut bytes = include_bytes!("fixtures/f-ctts-v1.mp4").to_vec();
@@ -411,9 +411,14 @@ fn fragmented_range_seek_uses_the_index_composition_shift() {
     let tracks = movie.demux();
     let track = tracks[0].track_id;
     let cancel = AtomicBool::new(false);
-    let mut cursor =
-        PacketCursor::new_complete_source(&pool, &tracks, &movie.media, PacketLimits::default())
-            .unwrap();
+    let mut cursor = PacketCursor::with_source(
+        &pool,
+        &tracks,
+        &movie.media,
+        PacketLimits::default(),
+        PacketSource::COMPLETE,
+    )
+    .unwrap();
     cursor.enable_range_seek_checkpoints();
     let mut ended = false;
     for _ in 0..100 {

@@ -101,7 +101,7 @@ impl OpusTiming {
 /// How FFmpeg's MOV demuxer applies an encoded track's edit: the media edit, the source
 /// tick at packet time zero, the end of the edit and the samples it keeps. A packet
 /// cursor takes it for the table and edit list it was built from
-/// ([`PacketCursor::new_encoded_regular`](super::packets::PacketCursor::new_encoded_regular)).
+/// ([`PacketSource::edited`](super::packets::PacketSource::edited)).
 #[derive(Clone, Debug)]
 pub struct EncodedEditPlan {
     source_table: BoxView,

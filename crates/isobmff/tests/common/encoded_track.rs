@@ -10,7 +10,7 @@ use triergon_isobmff::{
     compat::mov::{
         edits::{EncodedEditContext, EncodedEditJob, EncodedEditPlan},
         encoded::{EncodedSelection, EncodedStream, EncodedStreamJob},
-        packets::{DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence},
+        packets::{DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence, PacketSource},
     },
     config::ConfigurationLimits,
     movie::{EditList, TrackHeader},
@@ -137,12 +137,12 @@ pub(crate) fn finish(
 }
 pub(crate) fn rows(s: &Source, plan: EncodedEditPlan) -> Vec<PacketOccurrence> {
     let plans = [Some(plan)];
-    let mut c = PacketCursor::new_encoded_regular(
+    let mut c = PacketCursor::with_source(
         &s.pool,
         &[s.track()],
         &s.media,
         PacketLimits::default(),
-        &plans,
+        PacketSource::edited(&plans),
     )
     .unwrap();
     let mut rows = Vec::new();

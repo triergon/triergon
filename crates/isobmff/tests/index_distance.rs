@@ -7,7 +7,7 @@ use triergon_isobmff::{
     CursorStatus,
     compat::mov::{
         clock::ClockOrigin,
-        packets::{PacketCursor, PacketLimits},
+        packets::{PacketCursor, PacketLimits, PacketSource},
         seek::{IndexCursor, IndexEntry, IndexLimits},
     },
 };
@@ -120,9 +120,14 @@ fn index_replay_uses_checked_facts_for_the_selected_track() {
         include_bytes!("fixtures/index-distance/order27-MIN-scale1000-cat12.mp4"),
     );
     let tracks = movie.demux();
-    let mut packets =
-        PacketCursor::new_complete_source(&pool, &tracks, &movie.media, PacketLimits::default())
-            .unwrap();
+    let mut packets = PacketCursor::with_source(
+        &pool,
+        &tracks,
+        &movie.media,
+        PacketLimits::default(),
+        PacketSource::COMPLETE,
+    )
+    .unwrap();
     assert!(IndexCursor::replay_track(&packets, tracks[0].track_id, 6).is_err());
     let cancel = AtomicBool::new(false);
     loop {

@@ -16,7 +16,7 @@ use triergon_isobmff::{
             EncodedConfigSequence, EncodedEntryKind, EncodedSelection, EncodedStream,
             EncodedStreamJob,
         },
-        packets::{DemuxTrack, PacketCursor, PacketLimits},
+        packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource},
         seek::{GlobalSeekJob, IndexCursor, IndexLimits, SeekLimits},
     },
     config::{ConfigurationLimits, check_dts_core_description},
@@ -184,12 +184,12 @@ fn rows(
     Option<[u8; 10]>,
 )> {
     let plans = [Some(plan)];
-    let mut c = PacketCursor::new_encoded_regular(
+    let mut c = PacketCursor::with_source(
         &p.pool,
         &[p.track()],
         &p.media,
         PacketLimits::default(),
-        &plans,
+        PacketSource::edited(&plans),
     )
     .unwrap();
     let mut out = Vec::new();
@@ -329,12 +329,12 @@ fn range_playback_keeps_the_leading_video_gap_and_uses_the_edited_seek_clock() {
 
     let tracks = [source.track()];
     let plans = [Some(plan)];
-    let mut cursor = PacketCursor::new_encoded_regular(
+    let mut cursor = PacketCursor::with_source(
         &source.pool,
         &tracks,
         &source.media,
         PacketLimits::default(),
-        &plans,
+        PacketSource::edited(&plans),
     )
     .unwrap();
     cursor.enable_range_seek_checkpoints();
@@ -433,12 +433,12 @@ fn range_playback_keeps_non_sync_video_but_seeks_to_sync() {
     assert_eq!(landing.source.ordinal, 2);
     assert_eq!(landing.demux.flags, 1);
 
-    let mut cursor = PacketCursor::new_encoded_regular(
+    let mut cursor = PacketCursor::with_source(
         &source.pool,
         &tracks,
         &source.media,
         PacketLimits::default(),
-        &plans,
+        PacketSource::edited(&plans),
     )
     .unwrap();
     cursor.enable_range_seek_checkpoints();
@@ -923,12 +923,12 @@ fn opus_decoder_recovery_agrees_with_and_without_range_checkpoints() {
     ];
     let tracks = [video.track(), audio.track()];
     let cancel = AtomicBool::new(false);
-    let mut cursor = PacketCursor::new_encoded_regular(
+    let mut cursor = PacketCursor::with_source(
         &video.pool,
         &tracks,
         &video.media,
         PacketLimits::default(),
-        &plans,
+        PacketSource::edited(&plans),
     )
     .unwrap();
     cursor.enable_range_seek_checkpoints();
@@ -1294,12 +1294,12 @@ fn range_dts_edit_and_seek_use_media_ticks_and_sample_entry_trim_units() {
     let plans = [Some(plan)];
     let tracks = [source.track()];
     let cancel = AtomicBool::new(false);
-    let mut cursor = PacketCursor::new_encoded_regular(
+    let mut cursor = PacketCursor::with_source(
         &source.pool,
         &tracks,
         &source.media,
         PacketLimits::default(),
-        &plans,
+        PacketSource::edited(&plans),
     )
     .unwrap();
     cursor.enable_range_seek_checkpoints();
@@ -1488,12 +1488,12 @@ fn encoded_cursor_rejects_plan_with_wrong_movie_timebase() {
     )
     .unwrap();
     let plans = [Some(complete(&mut job, &mut input, 1).unwrap())];
-    let result = PacketCursor::new_encoded_regular(
+    let result = PacketCursor::with_source(
         &p.pool,
         &[p.track()],
         &p.media,
         PacketLimits::default(),
-        &plans,
+        PacketSource::edited(&plans),
     )
     .map(|_| ());
     assert_eq!(
@@ -1675,12 +1675,12 @@ fn source_association_cannot_rebind_equal_bytes_from_different_backing() {
     let other = Source::in_pool(ORIGINAL, b"soun", p.pool.clone());
     let plans = [Some(plan)];
     assert!(matches!(
-        PacketCursor::new_encoded_regular(
+        PacketCursor::with_source(
             &p.pool,
             &[other.track()],
             &other.media,
             PacketLimits::default(),
-            &plans
+            PacketSource::edited(&plans)
         ),
         Err(Error::Invalid(_))
     ));
@@ -1762,22 +1762,22 @@ fn charged_cursor_pressure_preserves_plan_for_bounded_retry() {
     let plans = [Some(p.plan(1).unwrap())];
     let hold = p.pool.reserve(p.pool.limit() - p.pool.used()).unwrap();
     assert!(matches!(
-        PacketCursor::new_encoded_regular(
+        PacketCursor::with_source(
             &p.pool,
             &[p.track()],
             &p.media,
             PacketLimits::default(),
-            &plans
+            PacketSource::edited(&plans)
         ),
         Err(Error::Backpressure { .. })
     ));
     drop(hold);
-    let mut cursor = PacketCursor::new_encoded_regular(
+    let mut cursor = PacketCursor::with_source(
         &p.pool,
         &[p.track()],
         &p.media,
         PacketLimits::default(),
-        &plans,
+        PacketSource::edited(&plans),
     )
     .unwrap();
     for _ in 0..100000 {

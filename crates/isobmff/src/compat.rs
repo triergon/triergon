@@ -35,10 +35,12 @@ pub mod mov {
     }
 
     pub mod packets {
-        //! [`PacketCursor`] reproduces the demuxer's packet order across tracks.
+        //! [`PacketCursor`] reproduces the demuxer's packet order across tracks; a
+        //! [`PacketSource`] says what its tracks cover of their file.
         //! Use [`PacketProjector`] for a single sample and [`StreamView`] for stream metadata.
         pub use super::cursor::{
-            DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence, ResumePoint,
+            DemuxTrack, EditPlans, FrontMedia, PacketCursor, PacketLimits, PacketOccurrence,
+            PacketSource, ResumePoint, TrackSelection,
         };
         pub use super::view::{PacketProjector, PacketView, StreamView};
     }
@@ -49,8 +51,7 @@ pub mod mov {
         //! [`EditCursor`] repeats, trims and shifts one track's samples as the demuxer
         //! applies its edit list. Encoded tracks go through [`EncodedEditJob`], which
         //! scans the track's metadata once and returns an [`EncodedEditPlan`] for
-        //! [`PacketCursor::new_encoded_regular`](super::packets::PacketCursor::new_encoded_regular)
-        //! or [`PacketCursor::new_front_with_encoded_edits`](super::packets::PacketCursor::new_front_with_encoded_edits).
+        //! a complete or forward-only [`PacketSource`](super::packets::PacketSource).
         pub use super::cursor::EditIdentity;
         pub use super::demux_edits::{DemuxEditsJob, DemuxMovie};
         pub use super::edit_list::{DurationBasis, EditCursor, EditLimits, EditOccurrence};
@@ -74,9 +75,9 @@ pub mod mov {
     pub mod front {
         //! Forward-only movies whose metadata comes first.
         //!
-        //! [`PacketCursor::new_front_source`](super::packets::PacketCursor::new_front_source)
-        //! and [`new_front_regular`](super::packets::PacketCursor::new_front_regular)
-        //! read a nonseekable input from its start. [`FrontTrack`] keeps one track's
+        //! A [`PacketCursor`](super::packets::PacketCursor) over a
+        //! [`PacketSource::Front`](super::packets::PacketSource::Front) reads a
+        //! nonseekable input from its start. [`FrontTrack`] keeps one track's
         //! clock across [`FrontFragment`]s, and a [`FrontSample`] names the
         //! [`FrontReadBoundary`] up to which its payload can be read.
         pub use super::front_movie::{FrontFragment, FrontReadBoundary, FrontSample, FrontTrack};

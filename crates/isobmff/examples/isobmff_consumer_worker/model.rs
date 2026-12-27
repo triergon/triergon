@@ -18,7 +18,7 @@ use triergon_isobmff::{
     BuildStatus, CursorStatus, Limits, Next, Sample,
     boxes::{BoxEvent, BoxHeader, BoxReader, BoxView, MediaDataPolicy},
     compat::mov::{
-        packets::{DemuxTrack, PacketCursor, PacketLimits, StreamView},
+        packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource, StreamView},
         recovery::{
             DescriptionContext, DescriptionRead, DescriptionRecoveryBuilder, PartialSampleReader,
             PayloadBounds, RecoveryTrackHeader,
@@ -992,11 +992,12 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
                 return Err(Error::Invalid("native seek track ID absent").into());
             }
             if r.after_eof {
-                let mut cursor = PacketCursor::new_complete_source(
+                let mut cursor = PacketCursor::with_source(
                     &self.budget,
                     tracks.as_slice(),
                     model.media.as_slice(),
                     PacketLimits::default(),
+                    PacketSource::COMPLETE,
                 )?;
                 loop {
                     match cursor.poll(&mut WorkBudget::new(self.quantum), &self.cancel)? {
@@ -1067,11 +1068,12 @@ impl<'a, T: Read + Seek> Driver<'a, T> {
                 trace.as_deref_mut(),
             )?
         } else {
-            let mut cursor = PacketCursor::new_complete_source(
+            let mut cursor = PacketCursor::with_source(
                 &self.budget,
                 tracks.as_slice(),
                 model.media.as_slice(),
                 PacketLimits::default(),
+                PacketSource::COMPLETE,
             )?;
             let result = self.deliver_rows(
                 model,

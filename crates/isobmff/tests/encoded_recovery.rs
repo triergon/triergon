@@ -7,7 +7,7 @@ use triergon_isobmff::{
     compat::mov::{
         edits::{EncodedEditJob, EncodedEditLimits, EncodedEditPlan},
         encoded::EncodedStream,
-        packets::{PacketCursor, PacketLimits},
+        packets::{PacketCursor, PacketLimits, PacketSource},
         seek::{IndexCursor, IndexLimits},
     },
     sample_groups::{RecoveryKind, RecoveryLimits, RecoveryLookup},
@@ -503,12 +503,12 @@ fn validated_source_plan_survives_output_pressure_without_extra_group_allocation
     let plans = [Some(plan.clone())];
     let hold = s.pool.reserve(s.pool.available()).unwrap();
     assert!(matches!(
-        PacketCursor::new_encoded_regular(
+        PacketCursor::with_source(
             &s.pool,
             &[s.track()],
             &s.media,
             PacketLimits::default(),
-            &plans
+            PacketSource::edited(&plans)
         ),
         Err(Error::Backpressure { .. })
     ));

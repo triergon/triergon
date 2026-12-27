@@ -15,7 +15,7 @@ use triergon_isobmff::{
     compat::mov::{
         edits::{EncodedEditContext, EncodedEditJob, EncodedEditLimits},
         encoded::{EncodedInitial, EncodedSelection, EncodedStreamJob},
-        packets::{DemuxTrack, PacketCursor, PacketLimits},
+        packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource},
     },
     config::ConfigurationLimits,
     movie::{EditList, TrackHeader},
@@ -262,12 +262,12 @@ fn packet_cursor_rejects_plan_at_relocated_metadata_origin() {
         edits: Some((s.edits.as_ref().unwrap(), TimeBase::new(1, 1000).unwrap())),
     }];
     let plans = [Some(plan)];
-    let result = PacketCursor::new_encoded_regular(
+    let result = PacketCursor::with_source(
         &s.pool,
         &tracks,
         &s.media,
         PacketLimits::default(),
-        &plans,
+        PacketSource::edited(&plans),
     );
     assert!(
         matches!(

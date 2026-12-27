@@ -200,11 +200,12 @@ impl RunRecoveryTable {
                 "initial-description recovery requires the direct packet cursor",
             ));
         }
-        let inner = crate::compat::mov::cursor::PacketCursor::new_complete_source(
+        let inner = crate::compat::mov::cursor::PacketCursor::with_source(
             pool,
             &[self.track(header.source().track_id, header.demux_projection_base()?)],
             media,
             limits,
+            crate::compat::mov::cursor::PacketSource::COMPLETE,
         )?;
         Ok(RecoveryPacketCursor {
             inner,

@@ -5,7 +5,7 @@ use crate::{
     BuildStatus, CursorStatus, Next, Sample,
     compat::mov::{
         clocks::{MediaClock, SchedulingClock, composition_shift_rows},
-        cursor::{ClockOrigin, DemuxTrack, PacketOccurrence},
+        cursor::{ClockOrigin, DemuxTrack, PacketOccurrence, require_one_extent},
         view::PacketProjector,
     },
     table::SampleCursor,
@@ -313,14 +313,7 @@ pub(super) struct RecoveryReplay<'a> {
 impl RecoveryReplay<'_> {
     fn checked_occurrence(&self, source: Sample) -> Result<PacketOccurrence> {
         // The ordinary validation pass already checked the ordering of these extents.
-        let at = self
-            .media
-            .partition_point(|extent| extent.start <= source.range.start);
-        let extent = at
-            .checked_sub(1)
-            .and_then(|at| self.media.get(at))
-            .ok_or(Error::Invalid("sample outside mdat"))?;
-        source.require_within(extent.clone())?;
+        require_one_extent(self.media, &source.range)?;
         let projector = PacketProjector::new(
             self.clock.source_base.require()?,
             self.cursor.table().sync_entry_count(),

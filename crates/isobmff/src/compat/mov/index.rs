@@ -3,14 +3,15 @@
 //! select an entry for one track or all of them, and their plans replay the packets
 //! from there. Every entry carries its source sample and packet; the walks keep no
 //! per-sample array and read no payload.
-use crate::compat::mov::cursor::{PlainPrepare, PlainStart, TrackProjection, TrackResume};
 use crate::{
     BuildStatus, CursorStatus,
     compat::mov::{
         clocks::MediaClock,
         cursor::{
-            ClockOrigin, DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence, ResumePoint,
+            ClockOrigin, DemuxTrack, EditPlans, PacketCursor, PacketLimits, PacketOccurrence,
+            PacketSource, PlainPrepare, PlainStart, ResumePoint, TrackResume, TrackSelection,
         },
+        encoded_edits::EncodedEditPlan,
     },
     seek::{OpusRecoveryLanding, OpusRecoverySeek},
 };
@@ -177,7 +178,7 @@ impl<'a> IndexCursor<'a> {
     }
 
     /// The index of `track`, whose samples lie in `media`, built as
-    /// [`PacketCursor::new_complete_source`] reads it. A regular track whose `stss`
+    /// a packet cursor reads a [complete source](PacketSource::COMPLETE). A regular track whose `stss`
     /// lists samples past its end may start with a non-key entry.
     pub fn new_complete_source(
         pool: &Budget,
@@ -185,15 +186,38 @@ impl<'a> IndexCursor<'a> {
         media: &'a [Range<u64>],
         limits: IndexLimits,
     ) -> Result<Self> {
-        // A regular table with an explicitly bounded sync prefix may start
-        // before any usable sync marker. The first index distance is zero;
-        // this does not grant a seek point.
-        let cursor = PacketCursor::new_complete_source(pool, &[track], media, limits.packets)?;
+        Self::over_track(pool, track, media, limits, None)
+    }
+
+    fn over_track(
+        pool: &Budget,
+        track: DemuxTrack<'a>,
+        media: &'a [Range<u64>],
+        limits: IndexLimits,
+        edits: Option<EditPlans<'a>>,
+    ) -> Result<Self> {
+        let source = PacketSource::Complete {
+            edits,
+            tracks: TrackSelection::ALL,
+        };
+        let cursor = PacketCursor::with_source(pool, &[track], media, limits.packets, source)?;
+        let (starts_before_sync, dependency_table) = match edits {
+            Some(plans) => (
+                plans[0].is_some(),
+                plans[0]
+                    .as_ref()
+                    .is_some_and(EncodedEditPlan::has_dependency_view),
+            ),
+            // A regular table with an explicitly bounded sync prefix may start
+            // before any usable sync marker. The first index distance is zero;
+            // this does not grant a seek point.
+            None => (Self::starts_before_sync(track), false),
+        };
         Ok(Self::from_cursor(
             cursor,
             limits.max_entries,
-            Self::starts_before_sync(track),
-            false,
+            starts_before_sync,
+            dependency_table,
         ))
     }
 
@@ -215,26 +239,16 @@ impl<'a> IndexCursor<'a> {
         ))
     }
     /// The index of a regular `track` whose edit follows its plan, as
-    /// [`PacketCursor::new_encoded_regular`] reads it; `plans` holds the one entry
+    /// a [`PacketSource::edited`] cursor reads it; `plans` holds the one entry
     /// for this track. An edited track may start with a non-key entry.
     pub fn new_encoded_regular(
         pool: &Budget,
         track: DemuxTrack<'a>,
         media: &'a [Range<u64>],
         limits: IndexLimits,
-        plans: &'a [Option<crate::compat::mov::encoded_edits::EncodedEditPlan>],
+        plans: EditPlans<'a>,
     ) -> Result<Self> {
-        let cursor =
-            PacketCursor::new_encoded_regular(pool, &[track], media, limits.packets, plans)?;
-        Ok(Self::from_cursor(
-            cursor,
-            limits.max_entries,
-            plans[0].is_some(),
-            plans
-                .iter()
-                .flatten()
-                .any(crate::compat::mov::encoded_edits::EncodedEditPlan::has_dependency_view),
-        ))
+        Self::over_track(pool, track, media, limits, Some(plans))
     }
     pub(crate) fn allow_recovery_initial_nonkey(&mut self) {
         self.allow_initial_nonkey = true;
@@ -503,9 +517,8 @@ struct Context<'a> {
     track: DemuxTrack<'a>,
     media: &'a [Range<u64>],
     limits: SeekLimits,
-    encoded_edits: Option<EncodedEdits<'a>>,
+    encoded_edits: Option<EditPlans<'a>>,
 }
-type EncodedEdits<'a> = &'a [Option<crate::compat::mov::encoded_edits::EncodedEditPlan>];
 #[derive(Debug)]
 struct SeekJob<'a> {
     context: Context<'a>,
@@ -578,22 +591,13 @@ impl<'a> SeekJob<'a> {
         if timestamp == i64::MIN {
             return Err(Error::Unsupported("seek timestamp is the null value"));
         }
-        let index = if let Some(plans) = context.encoded_edits {
-            IndexCursor::new_encoded_regular(
-                &context.pool,
-                context.track,
-                context.media,
-                context.limits.index,
-                plans,
-            )?
-        } else {
-            IndexCursor::new_complete_source(
-                &context.pool,
-                context.track,
-                context.media,
-                context.limits.index,
-            )?
-        };
+        let index = IndexCursor::over_track(
+            &context.pool,
+            context.track,
+            context.media,
+            context.limits.index,
+            context.encoded_edits,
+        )?;
         Ok(Self {
             context,
             index,
@@ -824,22 +828,17 @@ impl<'a> SeekPlan<'a> {
         let (source, next) = if let Some(replay) = self.recovery {
             (SeekReplay::Recovery(replay), self.landing.selected.ordinal)
         } else {
-            let cursor = if let Some(plans) = c.encoded_edits {
-                PacketCursor::new_encoded_regular(
-                    &c.pool,
-                    &[c.track],
-                    c.media,
-                    c.limits.index.packets,
-                    plans,
-                )?
-            } else {
-                PacketCursor::new_complete_source(
-                    &c.pool,
-                    &[c.track],
-                    c.media,
-                    c.limits.index.packets,
-                )?
+            let source = PacketSource::Complete {
+                edits: c.encoded_edits,
+                tracks: TrackSelection::ALL,
             };
+            let cursor = PacketCursor::with_source(
+                &c.pool,
+                &[c.track],
+                c.media,
+                c.limits.index.packets,
+                source,
+            )?;
             (SeekReplay::Validated(cursor), 0)
         };
         Ok(SeekCursor {
@@ -962,8 +961,8 @@ struct GlobalSeekSetup<'a> {
     tracks: BudgetVec<DemuxTrack<'a>>,
     media: &'a [Range<u64>],
     limits: SeekLimits,
-    encoded_edits: Option<EncodedEdits<'a>>,
-    projection: TrackProjection,
+    encoded_edits: Option<EditPlans<'a>>,
+    selection: TrackSelection,
     reference_index: usize,
     reference_base: TimeBase,
     opus_track: Option<usize>,
@@ -1008,13 +1007,14 @@ pub struct GlobalSeekPlan<'a> {
     /// Every track's packet state at its anchor, when all were kept.
     resumes: Option<BudgetVec<TrackResume<'a>>>,
 }
+/// How a global seek carries the reference track's landing to the other tracks.
 enum GlobalSeekMode<'a> {
+    /// Unchanged: every track has the reference track's demux time base.
     SameBase,
-    Rescaled,
-    Encoded(EncodedEdits<'a>),
-    Projected {
-        plans: Option<EncodedEdits<'a>>,
-        projection: TrackProjection,
+    /// Converted to the demux time base of each selected track, and to its edit.
+    Rescaled {
+        edits: Option<EditPlans<'a>>,
+        tracks: TrackSelection,
     },
 }
 impl<'a> GlobalSeekJob<'a> {
@@ -1056,13 +1056,16 @@ impl<'a> GlobalSeekJob<'a> {
             media,
             (track_id, timestamp),
             limits,
-            GlobalSeekMode::Rescaled,
+            GlobalSeekMode::Rescaled {
+                edits: None,
+                tracks: TrackSelection::ALL,
+            },
         )
     }
 
     /// A rescaled seek to `reference`, a track ID and timestamp, over tracks whose
     /// edits follow `plans`, one per track, as
-    /// [`PacketCursor::new_encoded_regular`] reads them. Each edited track aligns
+    /// a [`PacketSource::edited`] cursor reads them. Each edited track aligns
     /// the rescaled timestamp to its plan.
     pub fn new_encoded_regular_rescaled(
         pool: &Budget,
@@ -1070,7 +1073,7 @@ impl<'a> GlobalSeekJob<'a> {
         media: &'a [Range<u64>],
         reference: (u32, i64),
         limits: SeekLimits,
-        plans: EncodedEdits<'a>,
+        plans: EditPlans<'a>,
     ) -> Result<Self> {
         Self::build(
             pool,
@@ -1078,12 +1081,15 @@ impl<'a> GlobalSeekJob<'a> {
             media,
             reference,
             limits,
-            GlobalSeekMode::Encoded(plans),
+            GlobalSeekMode::Rescaled {
+                edits: Some(plans),
+                tracks: TrackSelection::ALL,
+            },
         )
     }
 
     /// A rescaled seek of the tracks whose catalogue position passes `include`, as
-    /// [`PacketCursor::new_projected`] plays them. `plans`, when given, has one
+    /// a cursor with that [`TrackSelection`] plays them. `plans`, when given, has one
     /// entry per track in `tracks`, selected or not.
     pub fn new_projected(
         pool: &Budget,
@@ -1091,7 +1097,7 @@ impl<'a> GlobalSeekJob<'a> {
         media: &'a [Range<u64>],
         reference: (u32, i64),
         limits: SeekLimits,
-        plans: Option<EncodedEdits<'a>>,
+        plans: Option<EditPlans<'a>>,
         include: impl FnMut(usize) -> bool,
     ) -> Result<Self> {
         Self::build(
@@ -1100,9 +1106,9 @@ impl<'a> GlobalSeekJob<'a> {
             media,
             reference,
             limits,
-            GlobalSeekMode::Projected {
-                plans,
-                projection: TrackProjection::new(tracks.len(), include)?,
+            GlobalSeekMode::Rescaled {
+                edits: plans,
+                tracks: TrackSelection::new(tracks.len(), include)?,
             },
         )
     }
@@ -1116,10 +1122,9 @@ impl<'a> GlobalSeekJob<'a> {
         mode: GlobalSeekMode<'a>,
     ) -> Result<Self> {
         let (track_id, timestamp) = request;
-        let (encoded_edits, projection) = match mode {
-            GlobalSeekMode::Encoded(plans) => (Some(plans), TrackProjection::default()),
-            GlobalSeekMode::Projected { plans, projection } => (plans, projection),
-            _ => (None, TrackProjection::default()),
+        let (encoded_edits, selection) = match mode {
+            GlobalSeekMode::SameBase => (None, TrackSelection::ALL),
+            GlobalSeekMode::Rescaled { edits, tracks } => (edits, tracks),
         };
         if encoded_edits.is_some_and(|plans| plans.len() != tracks.len()) {
             return Err(Error::Invalid("encoded edit track coverage"));
@@ -1131,7 +1136,7 @@ impl<'a> GlobalSeekJob<'a> {
         let reference_index = tracks
             .iter()
             .position(|t| t.track_id == track_id)
-            .filter(|&at| projection.includes(at))
+            .filter(|&at| selection.includes(at))
             .ok_or(Error::Invalid("seek reference track absent"))?;
         let base = MediaClock::from_source(tracks[reference_index].media_base)?.demux_base;
         let mut owned = BudgetVec::new(pool);
@@ -1144,7 +1149,7 @@ impl<'a> GlobalSeekJob<'a> {
             if tracks[..i].iter().any(|t| t.track_id == track.track_id) {
                 return Err(Error::Invalid("duplicate seek track"));
             }
-            if projection.includes(i) {
+            if selection.includes(i) {
                 let track_base = MediaClock::from_source(track.media_base)?.demux_base;
                 if matches!(mode, GlobalSeekMode::SameBase) && track_base != base {
                     return Err(Error::Unsupported("global seek across unequal time bases"));
@@ -1165,7 +1170,7 @@ impl<'a> GlobalSeekJob<'a> {
             media,
             limits,
             encoded_edits,
-            projection,
+            selection,
             reference_index,
             reference_base: base,
             opus_track: None,
@@ -1174,7 +1179,7 @@ impl<'a> GlobalSeekJob<'a> {
             setup.track_context(reference_index),
             timestamp,
         )?);
-        child.keep_resume = setup.projection.is_all();
+        child.keep_resume = setup.selection.is_all();
         Ok(Self {
             setup,
             anchors,
@@ -1197,7 +1202,7 @@ impl<'a> GlobalSeekJob<'a> {
             .as_slice()
             .iter()
             .position(|track| track.track_id == track_id)
-            .filter(|&at| at != setup.reference_index && setup.projection.includes(at))
+            .filter(|&at| at != setup.reference_index && setup.selection.includes(at))
             .ok_or(Error::Invalid("missing secondary Opus track"))?;
         setup.opus_edit(at)?.opus_roll_scope()?;
         setup.opus_track = Some(at);
@@ -1295,7 +1300,7 @@ impl<'a> GlobalSeekJob<'a> {
                             *step = TrackStep::Done;
                             return Ok(BuildStatus::Ready);
                         }
-                        if *at == setup.reference_index || !setup.projection.includes(*at) {
+                        if *at == setup.reference_index || !setup.selection.includes(*at) {
                             *at = at.checked_add(1).ok_or(Error::Overflow)?;
                             continue;
                         }
@@ -1330,7 +1335,7 @@ impl<'a> GlobalSeekJob<'a> {
                         let mut child =
                             Box::new(SeekJob::build(setup.track_context(*at), timestamp)?);
                         child.allow_initial_prefix = true;
-                        child.keep_resume = setup.projection.is_all() && !recovering_opus;
+                        child.keep_resume = setup.selection.is_all() && !recovering_opus;
                         *step = TrackStep::Seek(child);
                     }
                 },
@@ -1352,7 +1357,7 @@ impl<'a> GlobalSeekJob<'a> {
         let setup = self.setup;
         let mut anchors = self.anchors;
         let mut resumes = self.resumes;
-        setup.projection.retain(&mut anchors);
+        setup.selection.retain(&mut anchors);
         let resumes = if resumes.as_slice().iter().all(Option::is_some) {
             let mut kept = BudgetVec::new(&setup.pool);
             kept.try_reserve_exact(resumes.len())?;
@@ -1394,10 +1399,7 @@ impl<'a> GlobalSeekSetup<'a> {
             encoded_edits: self.encoded_edits.map(|plans| &plans[at..at + 1]),
         }
     }
-    fn opus_edit(
-        &self,
-        at: usize,
-    ) -> Result<&'a crate::compat::mov::encoded_edits::EncodedEditPlan> {
+    fn opus_edit(&self, at: usize) -> Result<&'a EncodedEditPlan> {
         self.encoded_edits
             .and_then(|plans| plans[at].as_ref())
             .ok_or(Error::Unsupported("Opus recovery needs an Opus edit"))
@@ -1425,32 +1427,17 @@ impl<'a> GlobalSeekPlan<'a> {
                 self.setup.limits.index.packets,
             );
         }
-        let cursor = if !self.setup.projection.is_all() {
-            PacketCursor::new_projected(
-                &self.setup.pool,
-                self.setup.tracks.as_slice(),
-                self.setup.media,
-                self.setup.limits.index.packets,
-                self.setup.encoded_edits,
-                |index| self.setup.projection.includes(index),
-            )?
-        } else if let Some(plans) = self.setup.encoded_edits {
-            PacketCursor::new_encoded_regular(
-                &self.setup.pool,
-                self.setup.tracks.as_slice(),
-                self.setup.media,
-                self.setup.limits.index.packets,
-                plans,
-            )?
-        } else {
-            PacketCursor::new_complete_source(
-                &self.setup.pool,
-                self.setup.tracks.as_slice(),
-                self.setup.media,
-                self.setup.limits.index.packets,
-            )?
-        };
-        cursor.with_resume_points(self.anchors.as_slice(), self.setup.limits.index.packets)
+        PacketCursor::with_source(
+            &self.setup.pool,
+            self.setup.tracks.as_slice(),
+            self.setup.media,
+            self.setup.limits.index.packets,
+            PacketSource::Complete {
+                edits: self.setup.encoded_edits,
+                tracks: self.setup.selection,
+            },
+        )?
+        .resume_at(self.anchors.as_slice())
     }
 }
 
