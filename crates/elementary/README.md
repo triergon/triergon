@@ -118,10 +118,10 @@ persist until reset.
 marker, MPEG audio, ADTS and AC-3 by two frames from the first byte (the second needs
 only its header), FLAC without its marker by a frame header the next one numbers on
 from. After other bytes, MPEG audio, ADTS and AC-3 need three frames that agree on the
-stream, and FLAC a first frame its CRC-16 confirms. The end of the prefix is never
-taken as the end of the stream: one frame, or one and a second header cut short, is
-`None`, and the readers, which confirm a first frame by the frame after it, do not
-read such a source either.
+stream, and FLAC a first frame its CRC-16 confirms at the next header. The end of the
+prefix is never taken as the end of the stream: one frame, or one and a second header
+cut short, is `None`, and the readers, which confirm a first frame by the frame after
+it, do not read such a source either.
 
 ## Conformance
 
