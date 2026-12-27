@@ -265,23 +265,34 @@ pub enum CompositionTarget {
         source_time: Time,
     },
 }
+/// The requested media time, in the form a sample's presentation ticks compare with.
+#[derive(Clone, Copy, Debug)]
+enum Request {
+    /// The latest tick at or before the request, where whole media ticks are exact
+    /// times and so compare as integers.
+    Ticks(i128),
+    Exact(Time),
+}
+/// The sample presented latest at or before the request among those scanned. Ticks of
+/// one base order as their exact times do, so candidates compare by ticks.
+#[derive(Debug)]
+struct Candidate {
+    sample: Sample,
+    ticks: i128,
+    /// The first later sample with the same presentation time.
+    tied: Option<u64>,
+}
 /// Finds the sample of a track presented latest at or before a media time, scanning
 /// every sample in ordinal order.
 #[derive(Debug)]
 pub struct SourceCompositionLookup<'a> {
     cursor: TrackSampleCursor<'a>,
-    requested: Time,
     media_base: TimeBase,
-    /// The latest tick at or before the request where whole media ticks are
-    /// exact times, so that they compare as integers.
-    latest_tick: Option<i128>,
-    best_tick: Option<i128>,
+    request: Request,
     maximum: u64,
     scanned: u64,
     last_ordinal: Option<u64>,
-    best: Option<Sample>,
-    best_time: Option<Time>,
-    tied: Option<u64>,
+    best: Option<Candidate>,
     unknown: Option<u64>,
     done: bool,
     failed: Option<Error>,
@@ -298,18 +309,15 @@ impl<'a> SourceCompositionLookup<'a> {
     ) -> Result<Self> {
         Ok(Self {
             cursor: TrackSampleCursor::new(source),
-            requested,
             media_base,
-            latest_tick: (media_base.numerator() == 1)
+            request: (media_base.numerator() == 1)
                 .then(|| requested.to_ticks(media_base, Rounding::Floor).ok())
-                .flatten(),
-            best_tick: None,
+                .flatten()
+                .map_or(Request::Exact(requested), Request::Ticks),
             maximum: max_samples,
             scanned: 0,
             last_ordinal: None,
             best: None,
-            best_time: None,
-            tied: None,
             unknown: None,
             done: false,
             failed: None,
@@ -358,41 +366,24 @@ impl<'a> SourceCompositionLookup<'a> {
                 }
                 continue;
             };
-            if let Some(latest) = self.latest_tick {
-                // Ticks of a unit-numerator base order as their times do.
-                if ticks > latest {
-                    continue;
-                }
-                match self.best_tick {
-                    Some(best) if ticks < best => {}
-                    Some(best) if ticks == best => {
-                        if self.tied.is_none() {
-                            self.tied = Some(sample.ordinal);
-                        }
-                    }
-                    _ => {
-                        self.best_tick = Some(ticks);
-                        self.best = Some(sample);
-                        self.tied = None;
-                    }
-                }
+            let later = match self.request {
+                Request::Ticks(latest) => ticks > latest,
+                Request::Exact(time) => Time::from_ticks(ticks, self.media_base)? > time,
+            };
+            if later {
                 continue;
             }
-            let cts = Time::from_ticks(ticks, self.media_base)?;
-            if cts > self.requested {
-                continue;
-            }
-            match self.best_time {
-                Some(best) if cts < best => {}
-                Some(best) if cts == best => {
-                    if self.tied.is_none() {
-                        self.tied = Some(sample.ordinal);
-                    }
+            match &mut self.best {
+                Some(best) if ticks < best.ticks => {}
+                Some(best) if ticks == best.ticks => {
+                    best.tied.get_or_insert(sample.ordinal);
                 }
-                _ => {
-                    self.best_time = Some(cts);
-                    self.best = Some(sample);
-                    self.tied = None;
+                best => {
+                    *best = Some(Candidate {
+                        sample,
+                        ticks,
+                        tied: None,
+                    });
                 }
             }
         }
@@ -413,22 +404,23 @@ impl<'a> SourceCompositionLookup<'a> {
         if let Some(ordinal) = self.unknown {
             return Ok(CompositionTarget::UnknownSourceTime { ordinal });
         }
-        let Some(sample) = self.best.take() else {
+        let Some(Candidate {
+            sample,
+            ticks,
+            tied,
+        }) = self.best.take()
+        else {
             return Ok(CompositionTarget::BeforeFirst);
         };
-        if let Some(ticks) = self.best_tick {
-            self.best_time = Some(Time::from_ticks(ticks, self.media_base)?);
-        }
-        if let Some(second_ordinal) = self.tied {
-            return Ok(CompositionTarget::Ambiguous {
+        let source_time = Time::from_ticks(ticks, self.media_base)?;
+        Ok(match tied {
+            Some(second_ordinal) => CompositionTarget::Ambiguous {
                 first_ordinal: sample.ordinal,
                 second_ordinal,
-                source_time: self
-                    .best_time
-                    .ok_or(Error::Invalid("missing composition candidate time"))?,
-            });
-        }
-        Ok(CompositionTarget::Target(sample))
+                source_time,
+            },
+            None => CompositionTarget::Target(sample),
+        })
     }
 }
 
