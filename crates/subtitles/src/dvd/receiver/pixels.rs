@@ -49,9 +49,9 @@ static SPLATS: Splats = {
 };
 
 /// Fill the rows from the two fields, returning the bounds of the visible
-/// pixels. Lines are decoded one
-/// at a time, alternating between the fields: interleaving the runs of two
-/// lines changes the order in which pixels reach the plane.
+/// pixels. Lines are decoded one at a time, alternating between the fields:
+/// interleaving the runs of two lines changes the order in which pixels reach
+/// the plane.
 // Inlining into the control pass costs up to 0.77% more instructions.
 #[inline(never)]
 fn fill_fields(

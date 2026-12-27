@@ -17,14 +17,18 @@
 //! its end.
 mod epoch;
 mod memory;
+mod options;
 mod palette;
 mod pixels;
+mod presentation;
 mod segment;
 
 use crate::PacketClock;
-use crate::dvb::{Depth, Service, Size};
-use epoch::{Epoch, Region, RegionHoldings};
-use palette::{Census, DEFAULT};
+use crate::dvb::Size;
+use epoch::{Epoch, RegionHoldings};
+use options::Pages;
+use palette::Census;
+use presentation::{Presented, Slot};
 use segment::{
     ClutDefinition, DisplayDefinition, Kind, ObjectData, PageComposition, Placement,
     RegionComposition, Segment, Segments,
@@ -32,37 +36,8 @@ use segment::{
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Backpressure, Budget, BudgetVec, Error, Result, WorkBudget};
 
-/// When a region's palette is replaced by the automatic one (`compute_clut`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AutomaticPalette {
-    /// Never: regions keep their CLUT, or the default CLUT.
-    Never,
-    /// For regions whose CLUT was never defined (`compute_clut` −1).
-    #[default]
-    WithoutClut,
-    /// For every region.
-    Always,
-    /// For regions whose CLUT was never defined, computed when such a region
-    /// is first presented and kept while the region lasts: drawing, filling,
-    /// resizing or changing its depth leaves the palette as it was, and only
-    /// a new epoch (an acquisition point or a mode change) starts it afresh
-    /// (`compute_clut` −2).
-    WithoutClutOnce,
-}
-
-/// The decoder options that change its output.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Options {
-    /// Present each display set at the next page composition, ending where
-    /// that one starts (`compute_edt`).
-    pub end_from_next: bool,
-    /// When regions take the automatic palette (`compute_clut`).
-    pub automatic_palette: AutomaticPalette,
-    /// Decode only the composition and ancillary pages of this service of the
-    /// stream configuration, or of its first service when it has fewer
-    /// (`dvb_substream`). `None` decodes every page.
-    pub service: Option<usize>,
-}
+pub use options::{AutomaticPalette, Options};
+pub use presentation::{Rect, Subtitle};
 
 /// What a [`Decoder::decode`] call did.
 #[derive(Clone, Copy, Debug)]
@@ -88,124 +63,6 @@ impl<'a> Status<'a> {
         match self {
             Self::Ready(subtitle) => Some(subtitle),
             Self::Nothing | Self::Yield | Self::Backpressure(_) => None,
-        }
-    }
-}
-
-/// One presented subtitle; valid until the next call.
-#[derive(Clone, Copy, Debug)]
-pub struct Subtitle<'a> {
-    /// Microseconds; `None` when unknown.
-    pub pts: Option<i64>,
-    // Omitting the constant start adds 0.268% instructions on a DVB object-order stream.
-    /// Milliseconds after `pts` the subtitle shows; always 0.
-    pub start_display_ms: u32,
-    /// Milliseconds after `pts` the subtitle ends: the page's time-out, a
-    /// whole number of seconds, or with [`Options::end_from_next`] one
-    /// millisecond before the next display set, `u32::MAX` when that starts
-    /// within the same millisecond.
-    pub end_display_ms: u32,
-    /// The display size rectangle positions refer to, as the receiver keeps
-    /// it: the first display definition's, or 720 × 576 once a packet held a
-    /// page, a region and an object segment without one; `None` before.
-    pub display_size: Option<Size>,
-    slots: &'a [Slot],
-    epoch: &'a Epoch,
-}
-
-impl<'a> Subtitle<'a> {
-    /// The rectangles, bottom of the page's region list first.
-    pub fn rects(self) -> impl ExactSizeIterator<Item = Rect<'a>> {
-        let epoch = self.epoch;
-        self.slots.iter().map(move |slot| Rect {
-            x: slot.x,
-            y: slot.y,
-            width: slot.width,
-            height: slot.height,
-            palette: &slot.palette[..1 << slot.depth.bits()],
-            colours: &slot.palette,
-            pixels: match slot.region {
-                Some(index) => epoch.region_at(index).pixels(),
-                None => slot.pixels.as_slice(),
-            },
-        })
-    }
-}
-
-/// One region's bitmap on the page.
-#[derive(Clone, Copy, Debug)]
-pub struct Rect<'a> {
-    /// Left edge in display pixels: the region's place on the page plus the
-    /// display window's horizontal offset.
-    pub x: i32,
-    /// Top edge in display pixels: the region's place on the page plus the
-    /// display window's vertical offset.
-    pub y: i32,
-    /// Width in pixels.
-    pub width: u16,
-    /// Height in pixels.
-    pub height: u16,
-    /// ARGB words, alpha in the top byte; `1 << depth` of them.
-    pub palette: &'a [u32],
-    /// The colour of every pixel value, `palette` first. A region recomposed
-    /// at a smaller depth without a fill keeps pixel values past `palette`;
-    /// as in the reference, they are transparent, or under the automatic
-    /// palette take the levels it ranked them at.
-    pub colours: &'a [u32; 256],
-    /// `width * height` indices into `colours`, row by row.
-    pub pixels: &'a [u8],
-}
-
-/// A presented rectangle. Its pixels stay in the region until a later
-/// segment of the same packet changes the epoch; they are copied then.
-#[derive(Debug)]
-struct Slot {
-    x: i32,
-    y: i32,
-    width: u16,
-    height: u16,
-    depth: Depth,
-    palette: [u32; 256],
-    /// The epoch region holding the pixels, or `None` once copied.
-    region: Option<usize>,
-    pixels: BudgetVec<u8>,
-}
-
-/// The pages whose segments are decoded.
-#[derive(Clone, Copy, Debug)]
-enum Pages {
-    All,
-    Service { composition: u16, ancillary: u16 },
-}
-
-impl Pages {
-    /// The configuration holds five bytes per service: composition page,
-    /// ancillary page, subtitling type.
-    fn select(configuration: &[u8], service: Option<usize>) -> Self {
-        let Some(service) = service else {
-            return Self::All;
-        };
-        // A service past the last record selects the first.
-        let record = configuration.chunks_exact(5).nth(service);
-        match record.or(configuration.get(..4)) {
-            Some(&[c0, c1, a0, a1, ..]) => {
-                let (composition, ancillary) = Service::private_pages([c0, c1, a0, a1]);
-                Self::Service {
-                    composition,
-                    ancillary,
-                }
-            }
-            _ => Self::All,
-        }
-    }
-
-    fn admit(self, page: u16) -> bool {
-        match self {
-            Self::All => true,
-            Self::Service {
-                composition,
-                ancillary,
-            } => page == composition || page == ancillary,
         }
     }
 }
@@ -303,23 +160,6 @@ struct Page {
     placements: BudgetVec<Placement>,
     /// The last display definition, whose window offsets the rectangles.
     display: Option<DisplayDefinition>,
-}
-
-/// The display size before any display definition.
-const DEFAULT_DISPLAY: Size = Size {
-    width: 720,
-    height: 576,
-};
-
-/// The subtitle of the current call: its clock and the rectangles in use.
-#[derive(Clone, Copy, Debug)]
-struct Presented {
-    pts: Option<i64>,
-    end_display_ms: u32,
-    rects: usize,
-    /// The subtitle is output; one built only for its automatic palettes is
-    /// not.
-    output: bool,
 }
 
 /// The segment kinds a packet held, for the end-of-packet presentation.
@@ -588,21 +428,6 @@ impl Decoder {
             + bytes(&self.planned)
     }
 
-    /// What the packet presented, once it is decoded.
-    fn status(&self) -> Status<'_> {
-        match self.presented {
-            Some(p) if p.output => Status::Ready(Subtitle {
-                pts: p.pts,
-                start_display_ms: 0,
-                end_display_ms: p.end_display_ms,
-                display_size: self.display_size,
-                slots: &self.slots[..p.rects],
-                epoch: &self.epoch,
-            }),
-            _ => Status::Nothing,
-        }
-    }
-
     /// Decode the segments left in `rest`, each once `work` pays for it, then
     /// present the packet as the receiver does at its end.
     fn run(
@@ -653,9 +478,7 @@ impl Decoder {
         if !work.try_charge(cost) {
             return halt(packet.len(), Halt::Yield, 0);
         }
-        if self.held.display_set() {
-            self.display_size.get_or_insert(DEFAULT_DISPLAY);
-        }
+        self.settle_display_size();
         if presents && let Err(error) = self.present(pts, self.timeout_ms(), true) {
             return halt(packet.len(), Halt::Failed(error), cost);
         }
@@ -771,122 +594,6 @@ impl Decoder {
         for placement in page.regions() {
             if !std::mem::replace(&mut listed[usize::from(placement.region)], true) {
                 push(&mut self.page.placements, placement)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Whether `region` is presented with the automatic palette.
-    fn automatic(&self, region: &Region) -> bool {
-        match self.options.automatic_palette {
-            AutomaticPalette::Never => false,
-            AutomaticPalette::WithoutClut | AutomaticPalette::WithoutClutOnce => {
-                self.epoch.tables(region.clut).is_none()
-            }
-            AutomaticPalette::Always => true,
-        }
-    }
-
-    /// The work of presenting the page now: the automatic palettes to
-    /// compute, and the pixels of its rectangles.
-    fn present_work(&self) -> (u64, u64) {
-        if self.page.version.is_none() || self.presented.is_some() {
-            return (0, 0);
-        }
-        self.page
-            .placements
-            .iter()
-            .filter_map(|placement| self.epoch.drawn_region(placement.region))
-            .fold((0, 0), |(palettes, pixels), (_, region)| {
-                let palette = if self.automatic(region) {
-                    region.automatic_palette_work()
-                } else {
-                    0
-                };
-                (palettes + palette, pixels + region.pixels().len() as u64)
-            })
-    }
-
-    /// Present the page as it stands, unless no page was composed yet or this
-    /// packet presented already. Without `output` the subtitle is built, its
-    /// automatic palettes computed, but not output.
-    fn present(&mut self, pts: Option<i64>, end_display_ms: u32, output: bool) -> Result<()> {
-        if self.page.version.is_none() || self.presented.is_some() {
-            return Ok(());
-        }
-        if self.held.display_set() {
-            self.display_size.get_or_insert(DEFAULT_DISPLAY);
-        }
-        let (dx, dy) = self.page.display.map_or((0, 0), |d| d.offset);
-        let mut count = 0;
-        for placement in self.page.placements.iter().rev() {
-            let Some((index, region)) = self.epoch.drawn_region(placement.region) else {
-                continue;
-            };
-            if count == self.slots.len() {
-                let slot = Slot {
-                    x: 0,
-                    y: 0,
-                    width: 0,
-                    height: 0,
-                    depth: Depth::Two,
-                    palette: [0; 256],
-                    region: None,
-                    pixels: BudgetVec::new(&self.budget),
-                };
-                push_exact(&mut self.slots, slot)?;
-            }
-            let automatic = self.automatic(region);
-            let table = self
-                .epoch
-                .tables(region.clut)
-                .unwrap_or(&DEFAULT)
-                .get(region.depth);
-            let slot = &mut self.slots[count];
-            slot.x = i32::from(placement.x) + i32::from(dx);
-            slot.y = i32::from(placement.y) + i32::from(dy);
-            slot.width = region.width;
-            slot.height = region.height;
-            slot.depth = region.depth;
-            slot.region = Some(index);
-            if automatic {
-                slot.palette = *self.epoch.automatic_palette(index, &mut self.census)?;
-            } else {
-                let (defined, rest) = slot.palette.split_at_mut(table.len());
-                defined.copy_from_slice(table);
-                rest.fill(0);
-            }
-            count += 1;
-        }
-        self.presented = Some(Presented {
-            pts,
-            end_display_ms,
-            rects: count,
-            output,
-        });
-        Ok(())
-    }
-
-    /// The work of [`detach`](Self::detach): the pixels it copies.
-    fn detach_work(&self) -> u64 {
-        let count = self.presented.map_or(0, |p| p.rects);
-        self.slots[..count]
-            .iter()
-            .filter_map(|slot| slot.region)
-            .map(|index| self.epoch.region_at(index).pixels().len() as u64)
-            .sum()
-    }
-
-    /// Copy the presented pixels out of the regions before a segment of the
-    /// same packet changes them.
-    fn detach(&mut self) -> Result<()> {
-        let count = self.presented.map_or(0, |p| p.rects);
-        for slot in &mut self.slots[..count] {
-            if let Some(index) = slot.region {
-                slot.pixels.clear();
-                slot.pixels
-                    .try_extend_from_slice(self.epoch.region_at(index).pixels())?;
-                slot.region = None;
             }
         }
         Ok(())
