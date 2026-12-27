@@ -75,8 +75,8 @@ storing the PCM and use `downmix` for stream-supplied mix levels.
 
 The default ADTS decoder leaves priming discard to the caller. Apply any
 container priming edit to its decoded PCM. To follow a recognised encoder
-delay signature, choose
-`compat::aac::adts_decoder(PrimingPolicy::EncoderSignature)`.
+delay signature, build the decoder with
+`triergon_codec_aac::Decoder::new().with_priming_policy(compat::aac::PrimingPolicy::EncoderSignature)`.
 
 Use `TrackDecoder::aac_access_units_in` to decode raw AAC-LC from its
 AudioSpecificConfig with a fixed layout or a Program Configuration Element.

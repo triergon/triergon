@@ -137,32 +137,6 @@ impl Decoder {
         )
     }
 
-    /// A decoder for the three separate header packets, with the default storage limit.
-    /// Fails if a required header is invalid or its setup exceeds the storage limit.
-    pub fn from_headers(
-        identification: &[u8],
-        comment: &[u8],
-        setup: &[u8],
-    ) -> Result<Decoder, DecodeError> {
-        Decoder::from_headers_with_limits(identification, comment, setup, Limits::default())
-    }
-
-    /// As [`Decoder::from_headers`], with its own pool of `limits.live_storage_bytes`.
-    /// A limit below the pool's own charge also fails.
-    pub fn from_headers_with_limits(
-        identification: &[u8],
-        comment: &[u8],
-        setup: &[u8],
-        limits: Limits,
-    ) -> Result<Decoder, DecodeError> {
-        Decoder::from_headers_in(
-            identification,
-            comment,
-            setup,
-            &Budget::new(limits.live_storage_bytes)?,
-        )
-    }
-
     /// A decoder for the identification, comment and setup header packets as an Ogg
     /// stream carries them, charging the caller's pool.
     pub fn from_headers_in(

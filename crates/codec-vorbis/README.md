@@ -15,7 +15,7 @@ use triergon_codec_vorbis::{AudioFrame, DecodeError, Decoder};
 
 fn decode(configuration: &[u8], packets: &[&[u8]]) -> Result<(), DecodeError> {
     // The identification, comment and setup headers, Xiph-laced (Matroska
-    // CodecPrivate); `Decoder::from_headers` takes the three packets of an Ogg stream.
+    // CodecPrivate); `Decoder::from_headers_in` takes the three packets of an Ogg stream.
     let mut decoder = Decoder::new(configuration)?;
     let mut frame = AudioFrame::default();
     for packet in packets {
@@ -29,7 +29,6 @@ fn decode(configuration: &[u8], packets: &[&[u8]]) -> Result<(), DecodeError> {
 
 `Decoder::with_limits` sets the decoder's own pool; `Decoder::new_in` and
 `Decoder::from_headers_in` charge a caller's `Budget` instead.
-`Decoder::from_headers_with_limits` sets the storage limit for separate headers.
 `examples/decode_vorbis` decodes the first Vorbis track of a file, read through the
 `triergon` facade, to interleaved f32le: the decoder's whole output, without container
 trims. In a chained Ogg file each link's headers either continue the decoder (when they
