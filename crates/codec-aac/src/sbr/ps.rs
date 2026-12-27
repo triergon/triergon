@@ -415,7 +415,7 @@ pub(crate) struct Ps {
     /// Values per envelope index, the time-differential reference: a frame writes the first
     /// entries of its band count in the array of each envelope it codes, the entries above
     /// keep older values; envelope 0 reads the array of the previous frame's last coded
-    /// envelope, `kept_env`, which a frame without coded envelopes also reads (o41, o43).
+    /// envelope, `kept_env`, which a frame without coded envelopes also reads.
     kept_iid: Values,
     kept_icc: Values,
     kept_env: usize,
@@ -1002,7 +1002,7 @@ impl Ps {
         }
         // a frame whose configuration differs from that of the frame read before it (or a
         // repeat of it) restarts the decorrelator and the ducking, and the IPD/OPD smoothing
-        // history starts again from index 0 (o20, o21)
+        // history starts again from index 0
         if self.changed() {
             synth.restart();
             self.phase_history = [[[0; MAX_PAR]; 2]; 2];

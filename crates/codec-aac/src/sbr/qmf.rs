@@ -27,8 +27,8 @@ use triergon_codec::{Budget, BudgetVec, Error};
 
 /// Prototype window c[n], n < 640, of the analysis (c[2n]) and synthesis (c[n]) banks:
 /// ETSI TS 101 980 V1.1.1 Annex I Table I.1 read in reverse order, c[n] = c_DRM[639 - n]
-/// (so c[0] = 0). The DRM table lists the same 640 magnitudes as ISO/IEC 14496-3 Table
-/// 4.A.89 but in the opposite orientation; the two orientations differ in sign at the four
+/// (so c[0] = 0). The DRM table lists the same 640 magnitudes as the ISO/IEC 14496-3
+/// QMF window but in the opposite orientation; the two orientations differ in sign at the four
 /// segment boundaries n = 128, 256, 384, 512 and are not interchangeable. The reversed order
 /// reproduces the FFmpeg 9.0.2 binary's pure-QMF output to 9.5e-8; the forward order with
 /// c[0] = 0 is wrong at every odd output position.

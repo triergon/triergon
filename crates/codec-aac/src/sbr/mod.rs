@@ -1,4 +1,4 @@
-//! Spectral Band Replication (ISO/IEC 14496-3 subpart 4, 4.4.2.8 syntax / 4.6.18 decoding)
+//! Spectral Band Replication (the SBR tool of ISO/IEC 14496-3 subpart 4)
 //! for one SCE or CPE, including the Parametric Stereo extension (ps.rs).
 
 mod freq;
@@ -28,7 +28,7 @@ use tables::NOISE;
 use triergon_bitstream::CachedBitReader;
 use triergon_codec::{Budget, BudgetVec};
 
-/// SBR envelope border classes (Table 4.69).
+/// SBR envelope border classes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 enum FrameClass {
@@ -50,16 +50,16 @@ impl FrameClass {
 }
 
 const NUM_TIME_SLOTS: usize = 16;
-/// t_HFAdj (4.6.18.2): offset of the HF signals in QMF subsamples.
+/// t_HFAdj: offset of the HF signals in QMF subsamples.
 const T_HFADJ: usize = 2;
 /// t_HFGen: history length of the low band buffer in QMF subsamples.
 const T_HFGEN: usize = 8;
 /// Length of the low band buffer: history + 32 current subsamples.
 const XL_LEN: usize = T_HFGEN + 2 * NUM_TIME_SLOTS;
 
-/// limGain (4.6.18.7.5).
+/// limGain.
 const LIM_GAIN: [f32; 4] = [0.70795, 1.0, 1.41254, 10_000_000_000.0];
-/// Smoothing window h_smooth (4.6.18.7.6).
+/// Smoothing window h_smooth.
 #[expect(
     clippy::excessive_precision,
     reason = "the digits the specification prints"
@@ -72,7 +72,7 @@ const H_SMOOTH: [f32; 5] = [
     0.03183050093751,
 ];
 const EPS0: f32 = 1e-12;
-/// Maximum boost factor G_boost,max = 10^(2/10) (1.584893192, 4.6.18.7.5).
+/// Maximum boost factor G_boost,max = 10^(2/10) (1.584893192).
 #[expect(
     clippy::excessive_precision,
     reason = "the digits the specification prints"
@@ -943,7 +943,7 @@ fn prepare_synthesis(ch: &mut Chan, x: &mut [[Cpx; 64]], (kx, m): (usize, usize)
     }
 }
 
-/// sbr_grid() and the derived time borders (4.6.18.3.3).
+/// sbr_grid() and the derived time borders.
 fn parse_grid(br: &mut CachedBitReader<'_>, channel: &mut Chan) -> Result<()> {
     channel.freq_res.fill(false);
     channel.t_env.fill(0);
@@ -1112,7 +1112,7 @@ fn huff(br: &mut CachedBitReader<'_>, v: &Vlc) -> Result<i32> {
         .ok_or(DecodeError::Invalid("SBR Huffman code"))
 }
 
-/// sbr_envelope() with delta decoding (4.6.18.3.4).
+/// sbr_envelope() with delta decoding.
 fn parse_envelope(
     br: &mut CachedBitReader<'_>,
     c: &mut Chan,
@@ -1236,7 +1236,7 @@ fn dequantize_pair(c0: &mut Chan, c1: &mut Chan, ft: &FreqTables) {
     c1.save_envelopes();
 }
 
-/// Chirp factors per noise band (4.6.18.6.2, Table 4.177/4.178).
+/// Chirp factors per noise band.
 fn chirp(c: &mut Chan, n_q: usize) -> [f32; 5] {
     let mut bw = [0f32; 5];
     for i in 0..n_q {
@@ -1265,7 +1265,7 @@ fn chirp(c: &mut Chan, n_q: usize) -> [f32; 5] {
     bw
 }
 
-/// HF generation (4.6.18.6): LPC estimation on the low band and patching.
+/// HF generation: LPC estimation on the low band and patching.
 fn hf_generate(c: &mut Chan, ft: &FreqTables) {
     let bw = chirp(c, ft.noise_bands());
     let s0 = 2 * c.t_env[0] + T_HFADJ;
@@ -1318,7 +1318,7 @@ fn hf_generate(c: &mut Chan, ft: &FreqTables) {
 }
 
 /// The covariances phi(i, j) = sum_{n=0}^{37} x\[n + 2 - i\] conj(x\[n + 2 - j\]) of one
-/// band that the predictor needs (4.6.18.6.2).
+/// band that the predictor needs.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Covariance {
     r01: Cpx,
@@ -1335,7 +1335,7 @@ struct Prediction {
     second: Cpx,
 }
 
-/// Covariance-method second order prediction coefficients (4.6.18.6.2).
+/// Covariance-method second order prediction coefficients.
 fn predictor(sums: &Covariance) -> Prediction {
     let Covariance {
         r01,
@@ -1366,7 +1366,7 @@ fn predictor(sums: &Covariance) -> Prediction {
     }
 }
 
-/// Maps envelope energy, noise and sinusoids to QMF bands (4.6.18.7.2).
+/// Maps envelope energy, noise and sinusoids to QMF bands.
 #[inline]
 fn map_envelopes(
     c: &Chan,
@@ -1395,7 +1395,7 @@ fn map_envelopes(
         for i in 0..ft.high_bands() {
             let mid = (ft.high[i] + ft.high[i + 1]) >> 1;
             // a sinusoid starts at the transient envelope, or continues from the last
-            // envelope of the previous frame (4.6.18.7.2)
+            // envelope of the previous frame
             s_idx[e][mid - kx] = c.add_harmonic[i]
                 && (c.l_a == Transient::None
                     || e as i32 >= c.l_a as i32
@@ -1410,7 +1410,7 @@ fn map_envelopes(
     }
 }
 
-/// Estimates the energy of the generated HF bands (4.6.18.7.3).
+/// Estimates the energy of the generated HF bands.
 #[inline]
 fn estimate_envelope_energies(
     c: &Chan,
@@ -1451,7 +1451,7 @@ fn estimate_envelope_energies(
     }
 }
 
-/// HF adjustment (4.6.18.7): mapping, gains, limiter, smoothing, noise and sinusoids.
+/// HF adjustment: mapping, gains, limiter, smoothing, noise and sinusoids.
 fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
     let kx = ft.kx;
     let m = ft.m;
@@ -1463,7 +1463,7 @@ fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
     let mut e_curr = [[0f32; 64]; 5];
     map_envelopes(c, ft, &mut e_orig_m, &mut q_m, &mut s_idx, &mut s_map);
     estimate_envelope_energies(c, ft, hdr.interpol_freq, &mut e_curr);
-    // gains (4.6.18.7.4) and limiter (4.6.18.7.5)
+    // gains and limiter
     let mut gain = [[0f32; 64]; 5];
     let mut qm = [[0f32; 64]; 5];
     let mut sm = [[0f32; 64]; 5];
@@ -1500,7 +1500,7 @@ fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
     }
 }
 
-/// Apply the limiter and energy boost to one envelope (4.6.18.7.5).
+/// Apply the limiter and energy boost to one envelope.
 #[inline]
 fn limit_gains(
     ft: &FreqTables,
@@ -1546,7 +1546,7 @@ fn limit_gains(
     }
 }
 
-/// Assemble gain, noise and sine components over all envelope time slots (4.6.18.7.6).
+/// Assemble gain, noise and sine components over all envelope time slots.
 fn assemble_high_bands(
     c: &mut Chan,
     ft: &FreqTables,

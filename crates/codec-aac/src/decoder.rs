@@ -42,7 +42,7 @@ impl Framing for RawBlock {
 }
 
 /// The syntactic elements of a raw data block, by their 3-bit `id_syn_ele` (ISO/IEC
-/// 14496-3 Table 4.85).
+/// 14496-3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ElementId {
     Sce = 0,
@@ -1200,7 +1200,7 @@ fn process_channel(
     st.prev_shape = info.window_shape;
 }
 
-/// Assign speakers to the fixed elements of ISO/IEC 14496-3:2009/Amd.4, Table 1.19.
+/// Assign speakers to the fixed elements of the ISO/IEC 14496-3 channel configurations.
 fn fixed_config_slots(cfg: u8, layout: FixedLayout) -> Vec<Slot> {
     use Speaker::{
         BackCenter, BackLeft, BackRight, FrontCenter, FrontLeft, FrontLeftOfCenter, FrontRight,

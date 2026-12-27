@@ -1,4 +1,4 @@
-//! coupling_channel_element() (ISO/IEC 14496-3 4.4.2.1 Table 4.8, decoding 4.6.8.3).
+//! coupling_channel_element() of ISO/IEC 14496-3 and its decoding.
 //!
 //! Dependently switched CCEs are added to their targets' spectra before or after the
 //! target's TNS (cc_domain 0 / 1); independently switched CCEs are added in the time domain

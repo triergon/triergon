@@ -1,5 +1,5 @@
-//! AAC Main profile backward-adaptive prediction (ISO/IEC 14496-3 4.6.7 / ISO/IEC 13818-7
-//! 8.3): one second-order lattice LMS predictor per spectral line, state kept in 16-bit
+//! AAC Main profile backward-adaptive prediction (ISO/IEC 14496-3 and ISO/IEC
+//! 13818-7): one second-order lattice LMS predictor per spectral line, state kept in 16-bit
 //! (bfloat-like) precision with the rounding modes the standard prescribes.
 
 use crate::ics::{BandType, ChannelData, CoreCfg, WindowSequence};
@@ -62,7 +62,7 @@ impl PredState {
             let noise = sfb < info.max_sfb && cd.band_type[sfb] == BandType::Noise;
             for k in info.swb[sfb] as usize..info.swb[sfb + 1] as usize {
                 if noise {
-                    // PNS band: the predictor is reset instead of being run (4.6.13.3)
+                    // PNS band: the predictor is reset instead of being run
                     self.lines[k] = RESET;
                 } else {
                     predict(&mut self.lines[k], &mut cd.coef[k], enable);

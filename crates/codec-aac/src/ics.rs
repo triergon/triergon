@@ -82,7 +82,7 @@ impl BandType {
     }
 }
 
-/// Core audio object types (ISO/IEC 14496-3 Table 1.17).
+/// Core audio object types of ISO/IEC 14496-3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum ObjectType {
@@ -113,7 +113,7 @@ pub(crate) struct Ltp {
     pub(crate) long_used: [bool; MAX_LTP_LONG_SFB],
 }
 
-/// Window family of `ics_info()` (ISO/IEC 14496-3 4.6.11.3.2).
+/// Window family of `ics_info()`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum WindowShape {
@@ -912,7 +912,7 @@ fn decode_bands(
     Ok(())
 }
 
-/// M/S stereo (ISO/IEC 14496-3 4.6.8.1). `mask[g*MAX_SFB+sfb]`.
+/// M/S stereo. `mask[g*MAX_SFB+sfb]`.
 pub(crate) fn apply_ms(l: &mut ChannelData, r: &mut ChannelData, mask: &[bool]) {
     for group in l.info.groups() {
         for band in group.bands() {
@@ -980,7 +980,7 @@ pub(crate) fn apply_intensity(l: &ChannelData, r: &mut ChannelData, inverted: Op
     }
 }
 
-/// TNS synthesis filtering (ISO/IEC 14496-3 4.6.9.3) of the channel spectrum.
+/// TNS synthesis filtering of the channel spectrum.
 pub(crate) fn apply_tns(ch: &mut ChannelData, cfg: &CoreCfg) {
     if let Some(tns) = &ch.tns {
         tns_filter::<true>(tns, &ch.info, cfg, &mut ch.coef);

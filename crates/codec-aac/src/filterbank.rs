@@ -1,10 +1,10 @@
 //! Filterbank: block switching, sine/KBD windows, IMDCT and overlap-add
-//! (ISO/IEC 14496-3 4.6.11), plus the forward MDCT used by LTP.
+//! (the ISO/IEC 14496-3 filterbank tool), plus the forward MDCT used by LTP.
 
 use crate::fft::{DctLength, Mdct};
 use crate::ics::{WindowSequence, WindowShape};
 
-/// Rising half (n < N/2) of the KBD window of length `n2 * 2` (ISO/IEC 14496-3 4.6.11.3.2).
+/// Rising half (n < N/2) of the KBD window of length `n2 * 2`.
 fn kbd_window(n2: usize, alpha: f64) -> Vec<f32> {
     let mut w = vec![0.0; n2];
     triergon_codec::kbd_window(alpha, &mut w);
@@ -195,7 +195,7 @@ impl Filterbank {
         overlap[..1024].copy_from_slice(&buf[1024..2048]);
     }
 
-    /// Forward MDCT (LTP, ISO/IEC 14496-3 4.6.6): windowing of a 2048-sample time block
+    /// Forward MDCT (for long term prediction): windowing of a 2048-sample time block
     /// according to the window sequence/shapes, then MDCT (scaled to the spectral domain).
     pub(crate) fn mdct_windowed(
         &mut self,
