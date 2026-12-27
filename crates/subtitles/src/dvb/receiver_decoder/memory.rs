@@ -311,13 +311,13 @@ impl Decoder {
                         plan.start_epoch();
                     }
                 }
-                Parsed::Region(Some(region)) => {
+                Parsed::Region(region) => {
                     if !plan.compose(&region)? {
                         break;
                     }
                 }
-                Parsed::Region(None) | Parsed::Object(None) | Parsed::Display(None) => break,
-                Parsed::Clut(Some(clut)) => plan.define_clut(clut.id),
+                Parsed::Unreadable => break,
+                Parsed::Clut(clut) => plan.define_clut(clut.id),
                 Parsed::End if !self.options.end_from_next => plan.present(),
                 _ => {}
             }

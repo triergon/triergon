@@ -243,21 +243,23 @@ enum Progress {
 enum Halt {
     /// The work ran out.
     Yield,
-    Cancelled,
-    /// The segment's memory was refused.
-    Refused(Error),
+    /// The call was cancelled, or the segment's memory was refused.
+    Failed(Error),
 }
 
-/// A segment of a selected page as the receiver reads it; `None` where it
-/// cannot be read.
+/// A segment of a selected page as the receiver reads it.
 #[derive(Clone, Copy, Debug)]
 enum Parsed<'a> {
     Page(PageComposition<'a>),
-    Region(Option<RegionComposition<'a>>),
-    Clut(Option<ClutDefinition<'a>>),
-    Object(Option<ObjectData<'a>>),
-    Display(Option<DisplayDefinition>),
+    Region(RegionComposition<'a>),
+    Clut(ClutDefinition<'a>),
+    Object(ObjectData<'a>),
+    Display(DisplayDefinition),
     End,
+    /// A region, object or display definition too short to read, which ends
+    /// the packet.
+    Unreadable,
+    /// A segment the receiver passes over, a CLUT too short to read included.
     Other,
 }
 
@@ -265,10 +267,16 @@ impl<'a> Parsed<'a> {
     fn of(segment: &Segment<'a>) -> Self {
         match segment.kind {
             Kind::PageComposition => Self::Page(PageComposition::parse(segment)),
-            Kind::RegionComposition => Self::Region(RegionComposition::parse(segment.body)),
-            Kind::ClutDefinition => Self::Clut(ClutDefinition::parse(segment)),
-            Kind::ObjectData => Self::Object(ObjectData::parse(segment.body)),
-            Kind::DisplayDefinition => Self::Display(DisplayDefinition::parse(segment.body)),
+            Kind::RegionComposition => {
+                RegionComposition::parse(segment.body).map_or(Self::Unreadable, Self::Region)
+            }
+            Kind::ClutDefinition => ClutDefinition::parse(segment).map_or(Self::Other, Self::Clut),
+            Kind::ObjectData => {
+                ObjectData::parse(segment.body).map_or(Self::Unreadable, Self::Object)
+            }
+            Kind::DisplayDefinition => {
+                DisplayDefinition::parse(segment.body).map_or(Self::Unreadable, Self::Display)
+            }
             Kind::EndOfDisplaySet => Self::End,
             Kind::Other => Self::Other,
         }
@@ -543,9 +551,9 @@ impl Decoder {
         };
         let status = match why {
             Halt::Yield => Ok(Status::Yield),
-            Halt::Cancelled => Err(Error::Cancelled),
-            Halt::Refused(Error::Backpressure(pressure)) => Ok(Status::Backpressure(pressure)),
-            Halt::Refused(error) => {
+            Halt::Failed(Error::Cancelled) => Err(Error::Cancelled),
+            Halt::Failed(Error::Backpressure(pressure)) => Ok(Status::Backpressure(pressure)),
+            Halt::Failed(error) => {
                 work.take(banked.spent().saturating_sub(rest.credit));
                 return Err(error);
             }
@@ -607,7 +615,7 @@ impl Decoder {
         let halt = |at, why, paid| Progress::Halted { at, why, paid };
         let (start, pts) = (rest.offset, rest.pts);
         if cancel.load(Ordering::Relaxed) {
-            return halt(start, Halt::Cancelled, 0);
+            return halt(start, Halt::Failed(Error::Cancelled), 0);
         }
         if !work.try_charge(rest.owed) {
             return halt(start, Halt::Yield, 0);
@@ -620,7 +628,7 @@ impl Decoder {
                 break;
             };
             if cancel.load(Ordering::Relaxed) {
-                return halt(at, Halt::Cancelled, 0);
+                return halt(at, Halt::Failed(Error::Cancelled), 0);
             }
             let Ok(segment) = segment else {
                 return Progress::Done;
@@ -637,8 +645,7 @@ impl Decoder {
             match self.apply(parsed, pts, cancel) {
                 Ok(Flow::Continue) => {}
                 Ok(Flow::Stop) => return Progress::Done,
-                Err(Error::Cancelled) => return halt(at, Halt::Cancelled, cost),
-                Err(error) => return halt(at, Halt::Refused(error), cost),
+                Err(error) => return halt(at, Halt::Failed(error), cost),
             }
         }
         let presents = self.held.display_set() && !self.options.end_from_next;
@@ -650,7 +657,7 @@ impl Decoder {
             self.display_size.get_or_insert(DEFAULT_DISPLAY);
         }
         if presents && let Err(error) = self.present(pts, self.timeout_ms(), true) {
-            return halt(packet.len(), Halt::Refused(error), cost);
+            return halt(packet.len(), Halt::Failed(error), cost);
         }
         self.previous_pts = pts;
         Progress::Done
@@ -675,8 +682,8 @@ impl Decoder {
                     let (palettes, pixels) = self.present_work();
                     palettes + if page.state.starts_epoch() { pixels } else { 0 }
                 }
-                Parsed::Region(Some(region)) => self.epoch.composition_work(region),
-                Parsed::Object(Some(object)) => self.epoch.drawing_work(object),
+                Parsed::Region(region) => self.epoch.composition_work(region),
+                Parsed::Object(object) => self.epoch.drawing_work(object),
                 Parsed::End if !self.options.end_from_next => self.present_work().0,
                 _ => 0,
             }
@@ -697,41 +704,27 @@ impl Decoder {
                 self.compose_page(&page, pts)?;
             }
             Parsed::Region(region) => {
-                let Some(region) = region else {
-                    return Ok(Flow::Stop);
-                };
                 if self.epoch.compose_region(&region)? == Flow::Stop {
                     return Ok(Flow::Stop);
                 }
                 self.held.region = true;
             }
-            Parsed::Clut(clut) => {
-                if let Some(clut) = clut {
-                    self.epoch.define_clut(&clut)?;
-                }
-            }
+            Parsed::Clut(clut) => self.epoch.define_clut(&clut)?,
             Parsed::Object(object) => {
-                let Some(object) = object else {
-                    return Ok(Flow::Stop);
-                };
                 if self.epoch.draw_object(&object, cancel)? == Flow::Stop {
                     return Ok(Flow::Stop);
                 }
                 self.held.object = true;
             }
-            Parsed::Display(display) => match display {
+            Parsed::Display(display) => {
                 // A repeated version changes nothing.
-                Some(display)
-                    if self
-                        .page
-                        .display
-                        .is_some_and(|d| d.version == display.version) => {}
-                Some(display) => {
+                let known = self.page.display.map(|display| display.version);
+                if known != Some(display.version) {
                     self.display_size.get_or_insert(display.size);
                     self.page.display = Some(display);
                 }
-                None => return Ok(Flow::Stop),
-            },
+            }
+            Parsed::Unreadable => return Ok(Flow::Stop),
             Parsed::End if !self.options.end_from_next => {
                 self.present(pts, self.timeout_ms(), true)?;
             }
