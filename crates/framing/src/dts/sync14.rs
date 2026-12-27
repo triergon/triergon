@@ -1,12 +1,12 @@
 //! Normal core frames of a 14-bit DTS stream whose frames fill whole 14-bit words,
 //! delimited by normal-frame syncs at byte-exact frame extents or by source end.
 //! ETSI TS 102 114 V1.2.1 §5.3 and V1.6.1 §5.3–5.4.2.
-use crate::check_limit;
 use crate::dts::framed::{Boundary, FrameSource, Framer, Framing, UNRESOLVED_EXTENT};
 use crate::dts::{
-    Dts14BitPayload, Dts14BitUnpacker, DtsCoreHeader, DtsPackingLimits, DtsSourceIdentity,
-    DtsWordOrder, probe_core_header,
+    DtsCoreHeader, DtsPackedLimits, DtsPackedPayload, DtsPackedPayloadJob, DtsPacking,
+    DtsSourceIdentity, DtsWordOrder, probe_core_header,
 };
+use crate::{BuildStep, check_limit};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
@@ -69,7 +69,7 @@ pub struct Dts14SyncFacts {
 /// and checksums are not checked, and nothing says a decoder accepts it.
 #[derive(Clone, Debug)]
 pub struct Dts14SyncFrame {
-    payload: Dts14BitPayload,
+    payload: DtsPackedPayload,
     facts: Dts14SyncFacts,
 }
 
@@ -80,11 +80,11 @@ impl Dts14SyncFrame {
     }
     /// The unpacked frame: `FSIZE` + 1 bytes that start with the 32-bit `SYNC`.
     pub fn canonical_bytes(&self) -> &Bytes {
-        self.payload.canonical_bytes()
+        self.payload.storage_bytes()
     }
     /// The unpacked payload together with its source words: the two bits each word
     /// leaves unused and the source byte of every payload bit.
-    pub fn payload(&self) -> &Dts14BitPayload {
+    pub fn payload(&self) -> &DtsPackedPayload {
         &self.payload
     }
     /// What the reader measured for the frame.
@@ -302,7 +302,7 @@ impl Framing for Layout {
     type Header = DtsCoreHeader;
     type HeaderFacts = Dts14SyncFacts;
     type Frame = Dts14SyncFrame;
-    type Unpack = Dts14BitUnpacker;
+    type Unpack = DtsPackedPayloadJob;
 
     const SHORT_HEADER_AT_END: bool = false;
     const MEASURE_EXTENT: bool = true;
@@ -389,14 +389,14 @@ impl Framing for Layout {
         source: DtsSourceIdentity,
         raw: Bytes,
     ) -> Result<Self::Unpack> {
-        Dts14BitUnpacker::new(
+        DtsPackedPayloadJob::new(
             pool,
             source,
             raw,
-            self.order,
-            DtsPackingLimits {
+            DtsPacking::Words14(self.order),
+            DtsPackedLimits {
                 maximum_source_bytes: self.limits.maximum_physical_frame_bytes,
-                maximum_output_bytes: self.limits.maximum_canonical_frame_bytes,
+                maximum_storage_bytes: self.limits.maximum_canonical_frame_bytes,
             },
         )
     }
@@ -409,11 +409,10 @@ impl Framing for Layout {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<Self::Frame>> {
-        let Some(payload) = job.poll(work, cancel)? else {
+        let BuildStep::Ready(payload) = job.step(work, cancel)? else {
             return Ok(None);
         };
-        debug_assert_eq!(payload.residual_bits(), 0);
-        debug_assert_eq!(payload.canonical_bytes().len(), data.payload_bytes);
+        debug_assert_eq!(payload.valid_bits(), data.payload_bytes * 8);
         Ok(Some(Dts14SyncFrame {
             payload,
             facts: data,

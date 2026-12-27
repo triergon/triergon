@@ -1,13 +1,13 @@
 //! Core frames of a DTS stream in any word packing, ETSI TS 102 114 §5.3 and
 //! §5.4.2. A frame is the span from one core sync to the next; how its length
 //! relates to `FSIZE` is reported, and neither shows that the coded audio is valid.
-use crate::check_limit;
 use crate::dts::core_frame::{CORE_SYNC, EXTENSION_SYNC};
 use crate::dts::framed::{Boundary, FrameSource, Framer, Framing};
 use crate::dts::{
     DtsCoreField, DtsPackedHeader, DtsPackedLimits, DtsPackedPayload, DtsPackedPayloadJob,
     DtsPacking, DtsSourceIdentity, inspect_header_bits,
 };
+use crate::{BuildStep, check_limit};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
@@ -466,7 +466,7 @@ impl Framing for Layout {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<Self::Frame>> {
-        let Some(payload) = job.poll(work, cancel)? else {
+        let BuildStep::Ready(payload) = job.step(work, cancel)? else {
             return Ok(None);
         };
         let facts = self.facts(data, &payload, source)?;

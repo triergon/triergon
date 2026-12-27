@@ -192,8 +192,8 @@ fn all30_source_cases_preserve_bytes_offsets_boundaries_across_chunk_work_and_eo
                             facts.skipped_interior_syncs,
                             skipped[i].parse::<usize>().unwrap()
                         );
-                        assert_eq!(frame.payload().residual_bits(), 0);
-                        assert_eq!(frame.payload().residual_value(), 0);
+                        assert_eq!(frame.payload().valid_bits(), facts.payload_bytes * 8);
+                        assert_eq!(frame.payload().alignment_zero_bits(), 0);
                         match facts.boundary {
                             Dts14BoundaryEvidence::FollowingNormalSync { physical_offset } => {
                                 assert_eq!(boundaries[i], "sync");
@@ -646,7 +646,10 @@ fn caller_clones_keep_both_full_owners_charged_after_reader_drop_and_cross_threa
                 + frame.canonical_bytes().retained_storage_bytes()
     );
     for i in 0..frame.physical_bytes().len() / 2 {
-        assert_eq!(frame.payload().unused_high_bits(i).unwrap(), (i % 4) as u8);
+        assert_eq!(
+            frame.payload().unused_word_high_bits(i),
+            Ok(Some((i % 4) as u8))
+        );
     }
     drop(frame);
     drop(job);

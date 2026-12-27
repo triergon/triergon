@@ -7,7 +7,7 @@
 //! | Core frames of an aligned stream | [`DtsCoreFrameReader`] |
 //! | Declared core and extension substream sizes | [`probe_frame_extent`], [`probe_extension_substream_extent`] |
 //! | Every header field with its source bits | [`DtsHeaderInspector`], [`inspect_header_bits`] |
-//! | Packed streams as canonical bytes | [`Dts14BitUnpacker`], [`DtsPackedPayloadJob`] |
+//! | Packed records as canonical bytes | [`DtsPackedPayloadJob`], [`DtsPacking`] |
 //! | Frames of a packed stream | [`Dts14SyncReader`], [`Dts14CarrierReader`], [`DtsNormalSourceReader`] |
 
 use triergon_core::SourceId;
@@ -44,11 +44,9 @@ pub use normal::{
     DtsCarrierTail, DtsExtentRelation, DtsNormalBoundary, DtsNormalFacts, DtsNormalLimits,
     DtsNormalSourceFrame, DtsNormalSourceReader,
 };
-pub use packed::{DtsPackedLimits, DtsPackedPayload, DtsPackedPayloadJob, DtsPacking};
+pub use packed::{DtsPackedLimits, DtsPackedPayload, DtsPackedPayloadJob};
 pub use packed_header::{DtsPackedHeader, inspect_header_bits};
-pub use packing::{
-    Dts14BitPayload, Dts14BitUnpacker, DtsPackedBitLocation, DtsPackingLimits, DtsWordOrder,
-};
+pub use packing::{DtsPackedBitLocation, DtsPacking, DtsWordOrder};
 pub use sync14::{
     Dts14BoundaryEvidence, Dts14SyncFacts, Dts14SyncFrame, Dts14SyncLimits, Dts14SyncReader,
 };

@@ -1,11 +1,7 @@
-//! The payload of 14-bit DTS words, the low 14 bits of each 16-bit word (ETSI
-//! TS 102 114 V1.2.1 §5.3), in a byte order the caller names. No length is derived
-//! from `FSIZE`.
-use super::packed::{Tail, UnpackJob};
-use super::{DtsPacking, DtsSourceIdentity};
-use crate::{BuildStep, check_limit};
-use std::sync::atomic::AtomicBool;
-use triergon_core::{Budget, Bytes, Error, Result, WorkBudget};
+//! How a DTS stream stores its bits (ETSI TS 102 114 V1.2.1 §5.3, V1.6.1 §3.4, §5.3).
+use super::DtsSourceIdentity;
+use super::core_frame::CORE_SYNC;
+use triergon_core::{Error, Result};
 
 /// Byte order of the 16-bit words that carry 14-bit DTS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,14 +20,8 @@ impl DtsWordOrder {
         }
     }
 
-    pub(super) fn word_at(self, bytes: &[u8], index: usize, label: &'static str) -> Result<u16> {
-        let at = index.checked_mul(2).ok_or(Error::Overflow)?;
-        let end = at.checked_add(2).ok_or(Error::Overflow)?;
-        let pair = bytes.get(at..end).ok_or(Error::Invalid(label))?;
-        Ok(self.word([pair[0], pair[1]]))
-    }
-
-    pub(super) const fn word_bit_byte(self, bit: usize) -> usize {
+    /// The byte of a stored word that holds its bit `bit`, counted from the lowest.
+    const fn word_bit_byte(self, bit: usize) -> usize {
         match self {
             Self::BigEndian => 1 - bit / 8,
             Self::LittleEndian => bit / 8,
@@ -39,14 +29,140 @@ impl DtsWordOrder {
     }
 }
 
-/// The bounds a [`Dts14BitUnpacker`] enforces.
+/// How the bits of a DTS stream are stored in its bytes (ETSI TS 102 114 §3.4/5.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DtsPackingLimits {
-    /// Largest record accepted, in bytes.
-    pub maximum_source_bytes: usize,
-    /// Largest canonical output accepted, in bytes: 14 bits per source word,
-    /// rounded down to whole bytes.
-    pub maximum_output_bytes: usize,
+pub enum DtsPacking {
+    /// The bitstream as specified: bytes in order, most significant bit first.
+    CanonicalBe,
+    /// 16-bit words stored low byte first: the canonical bytes swapped in pairs.
+    Words16Le,
+    /// 14 payload bits in the low bits of each 16-bit word.
+    Words14(DtsWordOrder),
+}
+impl DtsPacking {
+    pub(super) const fn source_unit_bytes(self) -> usize {
+        if matches!(self, Self::CanonicalBe) {
+            1
+        } else {
+            2
+        }
+    }
+    pub(super) const fn word_payload_bits(self) -> usize {
+        match self {
+            Self::CanonicalBe => 8,
+            Self::Words16Le => 16,
+            Self::Words14(_) => 14,
+        }
+    }
+    pub(super) const fn word_order(self) -> DtsWordOrder {
+        match self {
+            Self::Words14(order) => order,
+            Self::Words16Le => DtsWordOrder::LittleEndian,
+            Self::CanonicalBe => DtsWordOrder::BigEndian,
+        }
+    }
+    /// Number of payload bits in `source_bytes` bytes stored this way. Fails with
+    /// `Truncated` when `source_bytes` is not a whole number of storage units,
+    /// `Overflow` when the count does not fit `usize`.
+    pub fn payload_bits(self, source_bytes: usize) -> Result<usize> {
+        if !source_bytes.is_multiple_of(self.source_unit_bytes()) {
+            return Err(Error::Truncated);
+        }
+        (source_bytes / self.source_unit_bytes())
+            .checked_mul(self.word_payload_bits())
+            .ok_or(Error::Overflow)
+    }
+    pub(crate) fn bit(self, source: &[u8], position: usize) -> Result<u8> {
+        if matches!(self, Self::CanonicalBe) {
+            let byte = *source.get(position / 8).ok_or(Error::Truncated)?;
+            return Ok((byte >> (7 - position % 8)) & 1);
+        }
+        let width = self.word_payload_bits();
+        let at = (position / width).checked_mul(2).ok_or(Error::Overflow)?;
+        let pair = source
+            .get(at..at.checked_add(2).ok_or(Error::Overflow)?)
+            .ok_or(Error::Truncated)?;
+        let value = self.word_order().word([pair[0], pair[1]]);
+        Ok(((value >> (width - 1 - position % width)) & 1) as u8)
+    }
+    /// The packing in which `prefix` begins with the core sync word
+    /// `0x7FFE8001`. The probe allocates nothing and reads at most four bytes,
+    /// six for the 14-bit packings. The two unused high bits of a 14-bit word are
+    /// not examined and stay in the source.
+    ///
+    /// Fails with `Truncated` when `prefix` has fewer than four bytes, or matches the
+    /// start of a 14-bit sync word and ends before its sixth byte; `Invalid` when it
+    /// begins with the sync word in no packing.
+    pub fn detect(prefix: &[u8]) -> Result<Self> {
+        if prefix.len() < 4 {
+            return Err(Error::Truncated);
+        }
+        for packing in [
+            Self::CanonicalBe,
+            Self::Words16Le,
+            Self::Words14(DtsWordOrder::BigEndian),
+            Self::Words14(DtsWordOrder::LittleEndian),
+        ] {
+            let need = if matches!(packing, Self::Words14(_)) {
+                6
+            } else {
+                4
+            };
+            let available = prefix.len().min(need);
+            let complete = available / packing.source_unit_bytes() * packing.source_unit_bytes();
+            let bits = packing.payload_bits(complete)?.min(32);
+            let mut value = 0_u32;
+            for bit in 0..bits {
+                value = (value << 1) | u32::from(packing.bit(prefix, bit)?);
+            }
+            if bits == 32 && value == CORE_SYNC {
+                return Ok(packing);
+            }
+            if bits < 32 && value == (CORE_SYNC >> (32 - bits)) {
+                return Err(Error::Truncated);
+            }
+        }
+        Err(Error::Invalid("DTS source sync packing"))
+    }
+    pub(super) fn locate_bit(
+        self,
+        identity: DtsSourceIdentity,
+        position: usize,
+    ) -> Result<DtsPackedBitLocation> {
+        let (index, msb0) = if matches!(self, Self::CanonicalBe) {
+            (position / 8, (position % 8) as u8)
+        } else {
+            let width = self.word_payload_bits();
+            let word_bit = width - 1 - position % width;
+            let byte = self.word_order().word_bit_byte(word_bit);
+            (
+                (position / width)
+                    .checked_mul(2)
+                    .and_then(|at| at.checked_add(byte))
+                    .ok_or(Error::Overflow)?,
+                (7 - word_bit % 8) as u8,
+            )
+        };
+        Ok(DtsPackedBitLocation {
+            source: identity.source,
+            generation: identity.generation,
+            offset: identity
+                .offset
+                .checked_add(u64::try_from(index).map_err(|_| Error::Overflow)?)
+                .ok_or(Error::Overflow)?,
+            msb0_bit: msb0,
+        })
+    }
+    pub(super) fn frame_sync(self, prefix: &[u8]) -> Result<bool> {
+        if self.payload_bits(prefix.len())? < 38 {
+            return Ok(false);
+        }
+        let mut value = 0_u64;
+        for bit in 0..38 {
+            value = (value << 1) | u64::from(self.bit(prefix, bit)?);
+        }
+        Ok(value >> 6 == u64::from(CORE_SYNC) && matches!(value & 63, 0..=30 | 63))
+    }
 }
 
 /// The place in the packed source of one payload bit. `offset` is a byte offset
@@ -62,182 +178,4 @@ pub struct DtsPackedBitLocation {
     /// Position of the bit in that byte: 0 for the most significant bit to 7 for
     /// the least.
     pub msb0_bit: u8,
-}
-
-/// The payload of one record of 14-bit words: the low 14 bits of every word,
-/// joined most significant bit first. The record is not necessarily a complete
-/// DTS frame. The canonical bytes are whole bytes only; the 0 to 6 payload bits
-/// left over are kept apart, right-aligned, so no payload bit is discarded and
-/// no partial byte is filled with invented bits.
-#[derive(Clone, Debug)]
-pub struct Dts14BitPayload {
-    source: Bytes,
-    canonical: Bytes,
-    identity: DtsSourceIdentity,
-    order: DtsWordOrder,
-    payload_bits: usize,
-    residual_bits: u8,
-    residual_value: u8,
-}
-
-impl Dts14BitPayload {
-    /// The packed record exactly as it was given.
-    pub fn source_bytes(&self) -> &Bytes {
-        &self.source
-    }
-    /// The whole bytes of the payload in bitstream order: `payload_bits() / 8`
-    /// of them.
-    pub fn canonical_bytes(&self) -> &Bytes {
-        &self.canonical
-    }
-    /// Where the record came from, as the caller stated it.
-    pub const fn identity(&self) -> DtsSourceIdentity {
-        self.identity
-    }
-    /// The byte order the record's words were read in.
-    pub const fn word_order(&self) -> DtsWordOrder {
-        self.order
-    }
-    /// Number of payload bits: 14 for every source word.
-    pub const fn payload_bits(&self) -> usize {
-        self.payload_bits
-    }
-    /// Number of payload bits after the last whole byte: `payload_bits() % 8`,
-    /// which is 0, 2, 4 or 6.
-    pub const fn residual_bits(&self) -> u8 {
-        self.residual_bits
-    }
-    /// The last `residual_bits()` payload bits, right-aligned; 0 when there are
-    /// none.
-    pub const fn residual_value(&self) -> u8 {
-        self.residual_value
-    }
-    /// The two bits above the payload in source word `word`, counted from zero: 0 to 3.
-    /// Fails with `Invalid` when the record has no word `word`.
-    pub fn unused_high_bits(&self, word: usize) -> Result<u8> {
-        Ok((self
-            .order
-            .word_at(&self.source, word, "DTS packed word index")?
-            >> 14) as u8)
-    }
-    /// Where payload bit `bit`, counted from zero in bitstream order, lies in the
-    /// packed source. Fails with `Invalid` when `bit` is not below `payload_bits()`.
-    pub fn payload_bit_source(&self, bit: usize) -> Result<DtsPackedBitLocation> {
-        if bit >= self.payload_bits {
-            return Err(Error::Invalid("DTS packed payload bit index"));
-        }
-        DtsPacking::Words14(self.order).locate_bit(self.identity, bit)
-    }
-}
-
-/// Unpacks one complete record of 14-bit DTS words that the caller owns
-/// (ETSI TS 102 114 V1.2.1 §5.3) into canonical bytes, step by step, in either
-/// byte order. The unpacker does not look for a sync word or a frame boundary.
-///
-/// The output is allocated once, at its final size, before the first bit is
-/// written. Every payload bit and every output byte costs one unit of work;
-/// allocating, completing and returning the output cost a few more. After
-/// `Backpressure` or `Allocation` the unpacker keeps its record and progress
-/// and may be stepped again; any other error is returned again by every later
-/// step.
-pub struct Dts14BitUnpacker {
-    identity: DtsSourceIdentity,
-    order: DtsWordOrder,
-    payload_bits: usize,
-    unpack: UnpackJob,
-}
-
-impl std::fmt::Debug for Dts14BitUnpacker {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Dts14BitUnpacker")
-            .field("identity", &self.identity)
-            .field("order", &self.order)
-            .field("payload_bits", &self.payload_bits)
-            .field("position", &self.unpack.position())
-            .field("failure", &self.unpack.failure())
-            .finish_non_exhaustive()
-    }
-}
-
-impl Dts14BitUnpacker {
-    /// An unpacker of `source`, a record of whole 16-bit words in byte order
-    /// `order` that `identity` locates. `source` must be charged to `pool`, and
-    /// the output is charged to it.
-    ///
-    /// Fails with `ForeignPool` when `source` is charged to another pool; `Truncated`
-    /// for an odd number of bytes; `Limit` when the record or its output exceeds
-    /// `limits`, and when the pool's limit cannot hold the record and the output
-    /// together; `Overflow` when the record ends beyond offset `u64::MAX`.
-    pub fn new(
-        pool: &Budget,
-        identity: DtsSourceIdentity,
-        source: Bytes,
-        order: DtsWordOrder,
-        limits: DtsPackingLimits,
-    ) -> Result<Self> {
-        if !source.belongs_to(pool) {
-            return Err(Error::ForeignPool);
-        }
-        check_limit(source.len(), limits.maximum_source_bytes)?;
-        let packing = DtsPacking::Words14(order);
-        let payload_bits = packing.payload_bits(source.len())?;
-        let output_bytes = payload_bits / 8;
-        check_limit(output_bytes, limits.maximum_output_bytes)?;
-        let unpack = UnpackJob::new(
-            pool,
-            source,
-            identity.offset,
-            packing,
-            payload_bits,
-            output_bytes,
-            Tail::Residual,
-        )?;
-        Ok(Self {
-            identity,
-            order,
-            payload_bits,
-            unpack,
-        })
-    }
-
-    /// Advances the unpacking by at most the work left in `work`. `Ready`
-    /// carries the payload once; subsequent steps report `Complete`.
-    ///
-    /// Fails with `Cancelled` when `cancel` is set; `Backpressure` or `Allocation` when
-    /// the output cannot be allocated: after these two, and only these, `step` may be
-    /// called again.
-    pub fn step(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<BuildStep<Dts14BitPayload>> {
-        let complete = self.unpack.complete();
-        Ok(match self.poll(work, cancel)? {
-            Some(payload) => BuildStep::Ready(payload),
-            None if complete => BuildStep::Complete,
-            None => BuildStep::Yield,
-        })
-    }
-
-    /// The payload once it is complete, `None` while the work runs out; the unpacker is
-    /// not polled again after it returned the payload. Fails as [`step`](Self::step)
-    /// does.
-    pub(super) fn poll(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Option<Dts14BitPayload>> {
-        Ok(self
-            .unpack
-            .poll(work, cancel)?
-            .map(|output| Dts14BitPayload {
-                source: output.source,
-                canonical: output.storage,
-                identity: self.identity,
-                order: self.order,
-                payload_bits: self.payload_bits,
-                residual_bits: output.residual_bits,
-                residual_value: output.residual_value,
-            }))
-    }
 }

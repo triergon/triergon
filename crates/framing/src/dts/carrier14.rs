@@ -2,14 +2,13 @@
 //! 14-bit unpacking follows ETSI TS 102 114 5.3. A packet starts only at the 16-bit
 //! words `1FFF E800 07Fx`, the two unused high bits of each word included; that is
 //! narrower than the frame reader's sync, which accepts any value in those bits.
-use crate::check_limit;
 use crate::dts::reader::ReaderState;
 use crate::dts::sync14::header_payload;
 use crate::dts::{
-    Dts14BitPayload, Dts14BitUnpacker, DtsCoreHeader, DtsPackingLimits, DtsSourceIdentity,
-    DtsWordOrder, probe_core_header,
+    DtsCoreHeader, DtsPackedLimits, DtsPackedPayload, DtsPackedPayloadJob, DtsPacking,
+    DtsSourceIdentity, DtsWordOrder, probe_core_header,
 };
-use crate::freeze_whole;
+use crate::{BuildStep, check_limit, freeze_whole};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow, Result,
@@ -78,7 +77,7 @@ pub struct Dts14CarrierProvision {
 #[derive(Clone, Debug)]
 pub struct Dts14CarrierPacket {
     raw: Bytes,
-    payload: Option<Dts14BitPayload>,
+    payload: Option<DtsPackedPayload>,
     /// Source, cursor generation and byte offset of the packet's first byte.
     pub identity: DtsSourceIdentity,
     /// What ended the packet.
@@ -93,11 +92,11 @@ impl Dts14CarrierPacket {
     pub fn source_bytes(&self) -> &Bytes {
         &self.raw
     }
-    /// Whole bytes of the unpacked payload in canonical order: of the frame alone for
+    /// The unpacked payload: of the frame alone for
     /// [`Dts14CarrierSyntax::NormalAndHalfWord`]. Returns `None` for an opaque packet
     /// or another packet ending in half a source word.
-    pub fn canonical_bytes(&self) -> Option<&Bytes> {
-        self.payload.as_ref().map(Dts14BitPayload::canonical_bytes)
+    pub const fn payload(&self) -> Option<&DtsPackedPayload> {
+        self.payload.as_ref()
     }
 }
 /// The packet a [`Dts14CarrierReader`] is reading.
@@ -117,7 +116,7 @@ enum Packet {
     /// Unpacking the packet's 14-bit words.
     Unpack {
         raw: Bytes,
-        unpacker: Dts14BitUnpacker,
+        unpacker: DtsPackedPayloadJob,
     },
     /// The source ended after the last packet.
     Ended(SourceLocation),
@@ -499,25 +498,25 @@ impl Dts14CarrierReader {
                     let raw = raw.clone();
                     // The whole words; a last byte the source ends inside stays raw.
                     let words = raw.slice(0..raw.len() - raw.len() % 2)?;
-                    let unpacker = Dts14BitUnpacker::new(
+                    let unpacker = DtsPackedPayloadJob::new(
                         &self.pool,
                         self.identity(),
                         words,
-                        self.order,
-                        DtsPackingLimits {
+                        DtsPacking::Words14(self.order),
+                        DtsPackedLimits {
                             maximum_source_bytes: self.limits.maximum_packet_bytes,
-                            maximum_output_bytes: self.limits.maximum_packet_bytes,
+                            maximum_storage_bytes: self.limits.maximum_packet_bytes,
                         },
                     )?;
                     self.reader.stage = Packet::Unpack { raw, unpacker };
                 }
                 Packet::Unpack { raw, unpacker } => {
-                    let Some(p) = unpacker.poll(work, cancel)? else {
+                    let BuildStep::Ready(p) = unpacker.step(work, cancel)? else {
                         return Ok(Step::Yield);
                     };
                     // No tail is discarded and no reading of FSIZE is chosen.
-                    let checked = probe_core_header(p.canonical_bytes().as_ref()).and_then(|h| {
-                        if p.residual_bits() != 0 || h.frame_bytes != p.canonical_bytes().len() {
+                    let checked = probe_core_header(p.whole_bytes()).and_then(|h| {
+                        if p.valid_bits() != h.frame_bytes * 8 {
                             Err(Error::Unsupported("DTS carrier unresolved extent/tail"))
                         } else {
                             Ok(h)
@@ -554,7 +553,7 @@ impl Dts14CarrierReader {
     fn publish(
         &mut self,
         raw: Bytes,
-        payload: Option<Dts14BitPayload>,
+        payload: Option<DtsPackedPayload>,
         syntax: Dts14CarrierSyntax,
     ) -> Result<Step<Dts14CarrierPacket>> {
         self.reader.stage = Packet::Reserve;

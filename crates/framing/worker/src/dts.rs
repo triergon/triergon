@@ -8,12 +8,11 @@ use triergon_core::{
 };
 use triergon_framing::BuildStep;
 use triergon_framing::dts::{
-    self, Dts14BitUnpacker, Dts14CarrierLimits, Dts14CarrierReader, Dts14CarrierSyntax,
-    Dts14SyncLimits, Dts14SyncReader, DtsCoreField, DtsCoreFrameLimits, DtsCoreFrameReader,
-    DtsFrameExtentLimits, DtsHeaderInspector, DtsInspection, DtsInspectionSourceStatus,
-    DtsNormalLimits, DtsNormalSourceReader, DtsPackedBitLocation, DtsPackedLimits,
-    DtsPackedPayloadJob, DtsPacking, DtsPackingLimits, DtsSourceIdentity, DtsWordOrder,
-    FieldObservation,
+    self, Dts14CarrierLimits, Dts14CarrierReader, Dts14CarrierSyntax, Dts14SyncLimits,
+    Dts14SyncReader, DtsCoreField, DtsCoreFrameLimits, DtsCoreFrameReader, DtsFrameExtentLimits,
+    DtsHeaderInspector, DtsInspection, DtsInspectionSourceStatus, DtsNormalLimits,
+    DtsNormalSourceReader, DtsPackedBitLocation, DtsPackedLimits, DtsPackedPayloadJob, DtsPacking,
+    DtsSourceIdentity, DtsWordOrder, FieldObservation,
 };
 use triergon_framing::reference_trace::dts::{
     ParserHints, ParserOperation, ParserOperationEvent, ParserOperationLimits, ParserOperationStep,
@@ -332,8 +331,8 @@ fn packed(
                 let (rate, samples) = match packet.syntax {
                     Dts14CarrierSyntax::ExactNormal(header)
                     | Dts14CarrierSyntax::NormalAndHalfWord(header) => (header.core_rate_hz, header.coding_window_samples),
-                    _ => match packet.canonical_bytes() {
-                        Some(bytes) => coded_clock(&dts::inspect_header_bits(bytes.as_ref(), bytes.len() * 8).map_err(error)?, raw.len()),
+                    _ => match packet.payload() {
+                        Some(payload) => coded_clock(&dts::inspect_header_bits(payload.storage_bytes().as_ref(), payload.valid_bits()).map_err(error)?, raw.len()),
                         None => (0, 0),
                     },
                 };
@@ -715,7 +714,7 @@ fn unpack(
     let mut job = match DtsPackedPayloadJob::new(
         &pool,
         identity,
-        raw.clone(),
+        raw,
         format,
         DtsPackedLimits {
             maximum_source_bytes: PACKET_BYTES,
@@ -736,40 +735,15 @@ fn unpack(
         &[bits as u64, bytes.len() as u64],
         bytes,
     )?;
-    if let Ok(order) = order(format) {
-        let mut unpacker = Dts14BitUnpacker::new(
-            &pool,
-            identity,
-            raw,
-            order,
-            DtsPackingLimits {
-                maximum_source_bytes: PACKET_BYTES,
-                maximum_output_bytes: PACKET_BYTES,
-            },
-        )
-        .map_err(error)?;
-        let unpacked =
-            ready(|| unpacker.step(&mut WorkBudget::new(65536), &CANCEL)).map_err(error)?;
-        if unpacked.canonical_bytes().as_ref() != &bytes[..bits / 8]
-            || unpacked.payload_bits() != bits
-        {
-            return Err("DTS unpackers disagree on canonical payload".into());
+    for index in 0..head {
+        let source = payload.source_bit(index).map_err(error)?;
+        let stored = input
+            .get(source.offset as usize)
+            .map(|byte| (byte >> (7 - source.msb0_bit)) & 1);
+        if stored != Some(payload.bit(index).map_err(error)?) {
+            return Err("DTS payload bit differs from the source bit it names".into());
         }
-        for index in 0..head {
-            let source = payload.source_bit(index).map_err(error)?;
-            if source != unpacked.payload_bit_source(index).map_err(error)? {
-                return Err("DTS unpackers disagree on source bits".into());
-            }
-            location(&mut output, index, source)?;
-        }
-    } else {
-        for index in 0..head {
-            location(
-                &mut output,
-                index,
-                payload.source_bit(index).map_err(error)?,
-            )?;
-        }
+        location(&mut output, index, source)?;
     }
     Ok(())
 }

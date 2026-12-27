@@ -110,7 +110,7 @@ use triergon_framing::{
     av1::Av1ObuLimits,
     avc::AvcConfigLimits,
     compat::nal::NalPacketLimits,
-    dts::{Dts14CarrierLimits, Dts14SyncLimits, DtsCoreFrameLimits, DtsPackingLimits},
+    dts::{Dts14CarrierLimits, Dts14SyncLimits, DtsCoreFrameLimits, DtsPackedLimits},
     hevc::HvcConfigLimits,
     nal::{DeclaredConfigLimits, ReaderLimits},
 };
@@ -205,10 +205,10 @@ pub(super) const fn dts_operation_limits() -> ParserOperationLimits {
     }
 }
 
-pub(super) const fn dts_packing_limits() -> DtsPackingLimits {
-    DtsPackingLimits {
+pub(super) const fn dts_packed_limits() -> DtsPackedLimits {
+    DtsPackedLimits {
         maximum_source_bytes: 4096,
-        maximum_output_bytes: 4096,
+        maximum_storage_bytes: 4096,
     }
 }
 
