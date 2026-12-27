@@ -31,25 +31,23 @@ use triergon_subtitles::compat::dvb::{PesParser, PesProgress};
 /// The largest window handed to the framer at once.
 const WINDOW: usize = 64 * 1024;
 
-/// The packets [`for_each_packet`] hands over, as a track, with the codec the
-/// demuxer opens for the stream.
+/// The packets [`for_each_packet`] hands over, as a track.
 pub fn read(
     file: &Path,
     format: PacketFormat,
     selection: Selection,
     ordinal: usize,
-) -> Result<(Track, Option<CodecId>)> {
+) -> Result<Track> {
     let mut packets = Vec::new();
     let stream = for_each_packet(file, format, selection, ordinal, &mut |_, packet| {
         packets.push(packet);
         Ok(())
     })?;
-    let track = Track {
+    Ok(Track {
         configuration: stream.configuration,
-        time_base: TimeBase::new(1, 90_000)?,
+        time_base: TimeBase::HZ_90000,
         packets,
-    };
-    Ok((track, stream.codec))
+    })
 }
 
 /// A selected stream: the codec the demuxer opens for it and its
