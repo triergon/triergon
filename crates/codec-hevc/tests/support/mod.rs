@@ -60,6 +60,12 @@ pub struct SpsOptions {
     pub conformance_window: Option<[u32; 4]>,
     /// long_term_ref_pics_present_flag, with no long-term pictures in the SPS.
     pub long_term_refs: bool,
+    /// sps_max_num_reorder_pics.
+    pub reorder: u32,
+    /// log2_min_luma_coding_block_size_minus3; the CTB is twice the block.
+    pub log2_min_cb_minus3: u32,
+    /// pcm_enabled_flag with 8-bit samples in 8x8 blocks only.
+    pub pcm: bool,
 }
 
 /// Main (8-bit) or Main 10 sequence of `width` x `height` with 16x16 CTBs and a DPB of
@@ -101,17 +107,25 @@ pub fn sps_with(
     b.ue(4); // log2_max_pic_order_cnt_lsb_minus4
     b.flag(true); // sps_sub_layer_ordering_info_present_flag
     b.ue(dpb - 1); // sps_max_dec_pic_buffering_minus1
-    b.ue(0); // sps_max_num_reorder_pics
+    b.ue(options.reorder); // sps_max_num_reorder_pics
     b.ue(0); // sps_max_latency_increase_plus1
-    b.ue(0); // log2_min_luma_coding_block_size_minus3
-    b.ue(1); // log2_diff_max_min_luma_coding_block_size: 16x16 CTBs
+    b.ue(options.log2_min_cb_minus3); // log2_min_luma_coding_block_size_minus3
+    b.ue(1); // log2_diff_max_min_luma_coding_block_size: 16x16 CTBs by default
     b.ue(0); // log2_min_luma_transform_block_size_minus2
     b.ue(1); // log2_diff_max_min_luma_transform_block_size
     b.ue(0); // max_transform_hierarchy_depth_inter
     b.ue(0); // max_transform_hierarchy_depth_intra
-    for _ in 0..4 {
-        // scaling_list_enabled, amp_enabled, sample_adaptive_offset_enabled, pcm_enabled
+    for _ in 0..3 {
+        // scaling_list_enabled, amp_enabled, sample_adaptive_offset_enabled
         b.flag(false);
+    }
+    b.flag(options.pcm); // pcm_enabled_flag
+    if options.pcm {
+        b.put(7, 4); // pcm_sample_bit_depth_luma_minus1
+        b.put(7, 4); // pcm_sample_bit_depth_chroma_minus1
+        b.ue(0); // log2_min_pcm_luma_coding_block_size_minus3
+        b.ue(0); // log2_diff_max_min_pcm_luma_coding_block_size
+        b.flag(false); // pcm_loop_filter_disabled_flag
     }
     b.ue(0); // num_short_term_ref_pic_sets
     b.flag(options.long_term_refs); // long_term_ref_pics_present_flag
@@ -232,6 +246,21 @@ pub fn slice_segment(poc: u32, address: u32, refs: u32) -> Vec<u8> {
         b.flag(false); // num_ref_idx_active_override_flag
         b.ue(0); // five_minus_max_num_merge_cand
     }
+    b.ue(0); // slice_qp_delta (se(v) 0)
+    with_filler(b)
+}
+
+/// The only slice segment of a CRA picture of picture order count `poc`.
+pub fn cra_slice(poc: u32) -> Vec<u8> {
+    let mut b = Bits::default();
+    b.flag(true); // first_slice_segment_in_pic_flag
+    b.flag(false); // no_output_of_prior_pics_flag
+    b.ue(0); // slice_pic_parameter_set_id
+    b.ue(2); // slice_type: I
+    b.put(poc, 8); // slice_pic_order_cnt_lsb
+    b.flag(false); // short_term_ref_pic_set_sps_flag
+    b.ue(0); // num_negative_pics
+    b.ue(0); // num_positive_pics
     b.ue(0); // slice_qp_delta (se(v) 0)
     with_filler(b)
 }
