@@ -97,8 +97,7 @@ struct CurPic {
 
 impl CurPic {
     /// The header of a slice segment that continues this picture: it names the picture's
-    /// PPS (7.4.7.1), is read with the picture's parameter sets whatever was stored under
-    /// their ids since (7.4.2.4.2), and starts after the segments before it (7.4.2.4.5).
+    /// PPS (7.4.7.1), read with its parameter sets, and starts after the segments before it.
     fn next_segment(&self, rbsp: &[u8], h: NalHeader, pps_id: u8) -> Result<SliceHeader> {
         let active = &self.active;
         if active.pps().id != pps_id {
@@ -113,9 +112,8 @@ impl CurPic {
     }
 
     /// Admits the slice segment of `sh` to this picture: its reference picture lists
-    /// over `dpb` and its index in `slices`, which has room for it. A slice counts once
-    /// its state is recorded, so a refused one leaves nothing, neither an index nor a
-    /// header, that later slices of the picture could reach.
+    /// over `dpb` and its index in `slices`. A slice counts once its state is recorded,
+    /// so a refused one leaves nothing that later slices of the picture could reach.
     fn admit(
         &mut self,
         sh: &SliceHeader,
@@ -432,7 +430,6 @@ impl Context {
         let (lists, slice_idx) = cur.admit(&sh, &dpb, &mut self.st.slices)?;
         let active = &cur.active;
         let poc = cur.poc;
-        // The same call for either sample type.
         macro_rules! decode {
             ($frame:expr, $scratch:expr) => {
                 decode_slice_generic(
@@ -604,17 +601,13 @@ impl Context {
         let (w, h) = (sps.width as usize, sps.height as usize);
         let ctb = sps.ctb_size as usize;
         Ok(if sps.high_bit_depth() {
-            let frame = match self.pool.take(w, h) {
-                Some(f) => f,
-                None => Frame::try_new(&self.budget, w, h, 0)?,
-            };
+            let pooled = self.pool.take(w, h);
+            let frame = pooled.map_or_else(|| Frame::try_new(&self.budget, w, h, 0), Ok)?;
             prepare_band(&mut self.scratch16, w, ctb, &self.budget)?;
             AnyFrame::U16(frame)
         } else {
-            let frame = match self.pool.take(w, h) {
-                Some(f) => f,
-                None => Frame::try_new(&self.budget, w, h, 0)?,
-            };
+            let pooled = self.pool.take(w, h);
+            let frame = pooled.map_or_else(|| Frame::try_new(&self.budget, w, h, 0), Ok)?;
             prepare_band(&mut self.scratch8, w, ctb, &self.budget)?;
             AnyFrame::U8(frame)
         })
@@ -674,12 +667,8 @@ impl Context {
     ) -> Result<usize> {
         let (w, h) = (sps.width as usize, sps.height as usize);
         let frame = if sps.high_bit_depth() {
-            AnyFrame::U16(Frame::try_new(
-                &self.budget,
-                w,
-                h,
-                1u16 << (sps.bit_depth_luma - 1),
-            )?)
+            let grey = 1u16 << (sps.bit_depth_luma - 1);
+            AnyFrame::U16(Frame::try_new(&self.budget, w, h, grey)?)
         } else {
             AnyFrame::U8(Frame::try_new(&self.budget, w, h, 128u8)?)
         };
@@ -754,13 +743,11 @@ impl Context {
                 }
             }
         }
-        let col = Arc::new(cur.col);
-
         // C.3.4 and C.5.2.3: marking, storage and additional bumping, in the room
         // `start_picture` reserved.
         let picture = DpbPic {
             frame: cur.frame.share(&self.pool),
-            col,
+            col: Arc::new(cur.col),
             pts: cur.pts,
             info: cur.info,
         };

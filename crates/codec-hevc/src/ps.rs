@@ -332,24 +332,20 @@ fn parse_sub_layer_hrd(r: &mut BitCursor<'_>, cpb_cnt: u32, sub_pic: bool) -> Re
     Ok(())
 }
 
-fn parse_hrd(r: &mut BitCursor<'_>, common: bool, max_sub_layers_minus1: u32) -> Result<()> {
-    let mut nal = false;
-    let mut vcl = false;
+/// hrd_parameters() with its common information (E.2.2); nothing of it is used.
+fn parse_hrd(r: &mut BitCursor<'_>, max_sub_layers_minus1: u32) -> Result<()> {
+    let (nal, vcl) = (r.flag()?, r.flag()?);
     let mut sub_pic = false;
-    if common {
-        nal = r.flag()?;
-        vcl = r.flag()?;
-        if nal || vcl {
-            sub_pic = r.flag()?;
-            if sub_pic {
-                r.skip(8 + 5 + 1 + 5)?;
-            }
-            r.skip(8)?;
-            if sub_pic {
-                r.skip(4)?;
-            }
-            r.skip(15)?;
+    if nal || vcl {
+        sub_pic = r.flag()?;
+        if sub_pic {
+            r.skip(8 + 5 + 1 + 5)?;
         }
+        r.skip(8)?;
+        if sub_pic {
+            r.skip(4)?;
+        }
+        r.skip(15)?;
     }
     for _ in 0..=max_sub_layers_minus1 {
         let fixed_general = r.flag()?;
@@ -405,9 +401,7 @@ fn parse_vui(r: &mut BitCursor<'_>, max_sub_layers_minus1: u32) -> Result<Vui> {
         r.ue()?;
         r.ue()?;
     }
-    r.skip(1)?; // neutral_chroma_indication_flag
-    r.skip(1)?; // field_seq_flag
-    r.skip(1)?; // frame_field_info_present_flag
+    r.skip(3)?; // neutral_chroma_indication, field_seq and frame_field_info_present flags
     if r.flag()? {
         // default_display_window offsets.
         for _ in 0..4 {
@@ -420,16 +414,14 @@ fn parse_vui(r: &mut BitCursor<'_>, max_sub_layers_minus1: u32) -> Result<Vui> {
             r.ue()?;
         }
         if r.flag()? {
-            parse_hrd(r, true, max_sub_layers_minus1)?;
+            parse_hrd(r, max_sub_layers_minus1)?;
         }
     }
     if r.flag()? {
         r.skip(3)?;
-        r.ue()?;
-        r.ue()?;
-        r.ue()?;
-        r.ue()?;
-        r.ue()?;
+        for _ in 0..5 {
+            r.ue()?;
+        }
     }
     Ok(v)
 }
@@ -705,10 +697,9 @@ pub(crate) fn parse_sps(rbsp: &[u8]) -> Result<Sps> {
 fn parse_sps_extensions(r: &mut BitCursor<'_>) -> Result<()> {
     if r.flag()? {
         let range = r.flag()?;
-        let _multilayer = r.flag()?;
-        let _3d = r.flag()?;
+        r.skip(2)?; // multilayer and 3D extension flags
         let scc = r.flag()?;
-        let _ext4 = r.read(4)?;
+        r.skip(4)?; // sps_extension_4bits
         if range {
             let names = [
                 "transform_skip_rotation_enabled_flag (RExt)",
@@ -855,10 +846,9 @@ pub(crate) fn parse_pps(rbsp: &[u8]) -> Result<Pps> {
     let mut scc_ext = false;
     if r.flag()? {
         let range = r.flag()?;
-        let _ml = r.flag()?;
-        let _3d = r.flag()?;
+        r.skip(2)?; // multilayer and 3D extension flags
         let scc = r.flag()?;
-        let _e4 = r.read(4)?;
+        r.skip(4)?; // pps_extension_4bits
         if range {
             // Parsed tolerantly; only refused at activation when the SPS signals a range
             // extensions (or higher) profile. For Main/Main 10 profiles the payload is ignored.

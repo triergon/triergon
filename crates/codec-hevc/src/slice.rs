@@ -179,10 +179,7 @@ pub(crate) fn parse_slice_header(
     let pps: &Pps = active.pps();
     let mut r = BitCursor::new(rbsp);
     let first_slice_segment_in_pic = r.flag()?;
-    let mut no_output_of_prior_pics = false;
-    if hevc::is_irap(nal_unit_type) {
-        no_output_of_prior_pics = r.flag()?;
-    }
+    let no_output_of_prior_pics = hevc::is_irap(nal_unit_type) && r.flag()?;
     r.ue_max(63, "slice_pic_parameter_set_id")?;
     let mut dependent = false;
     let mut segment_address = 0;
