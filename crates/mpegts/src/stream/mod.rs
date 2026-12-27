@@ -137,7 +137,7 @@ pub struct TransportStream {
 // The field order above is load-bearing for the per-carrier loops; a change that moves it
 // shows here first.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<TransportStream>() == 3192 && align_of::<TransportStream>() == 8);
+const _: () = assert!(size_of::<TransportStream>() == 3112 && align_of::<TransportStream>() == 8);
 
 impl TransportStream {
     /// A stream of `format` packets that demultiplexes `program`, with private

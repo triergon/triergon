@@ -385,24 +385,32 @@ fn a_new_pat_version_replaces_an_unfinished_one() {
 }
 
 #[test]
-fn the_older_of_two_unfinished_pat_versions_gives_way() {
+fn a_newer_unfinished_pat_version_replaces_the_unfinished_one_before_any_table() {
     let budget = Budget::new(1 << 20).unwrap();
     let cancel = AtomicBool::new(false);
     let mut collector = PatCollector::new(budget.clone(), ParseLimits::default()).unwrap();
-    for version in 0..3 {
-        collector
-            .submit(pat_section(version, 0, 1, 1, &budget))
-            .unwrap();
-        let step = collector.poll(&mut WorkBudget::new(1024), &cancel).unwrap();
-        assert!(matches!(step, TableStep::Done));
-    }
-    // Version 1 was the latest when version 2 arrived, so it kept its first section.
-    collector.submit(pat_section(1, 1, 1, 2, &budget)).unwrap();
-    let step = collector.poll(&mut WorkBudget::new(1024), &cancel).unwrap();
-    let TableStep::Output(table) = step else {
-        panic!("the retained PAT version did not complete");
+    let mut submit = |section: PatSection| {
+        collector.submit(section).unwrap();
+        collector.poll(&mut WorkBudget::new(1024), &cancel).unwrap()
     };
-    assert_eq!(table.header.version, 1);
+    assert!(matches!(
+        submit(pat_section(0, 0, 1, 1, &budget)),
+        TableStep::Done
+    ));
+    assert!(matches!(
+        submit(pat_section(1, 0, 1, 1, &budget)),
+        TableStep::Done
+    ));
+    // Version 0 starts again: its first section went with the replaced version.
+    assert!(matches!(
+        submit(pat_section(0, 1, 1, 2, &budget)),
+        TableStep::Done
+    ));
+    let TableStep::Output(table) = submit(pat_section(0, 0, 1, 1, &budget)) else {
+        panic!("the restarted PAT version did not complete");
+    };
+    assert_eq!(table.header.version, 0);
+    assert_eq!(table.programs.len(), 2);
 }
 
 #[test]

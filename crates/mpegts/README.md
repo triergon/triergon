@@ -404,8 +404,8 @@ assert_eq!(out.len() % 188, 0);
 
 `ParseLimits` (transport) defaults: section bytes 4096 (3–4096), PES bytes 16 MiB,
 source spans 4096, programs 64, streams 64, descriptors 256.
-The PAT collector retains at most two current versions at once. A third
-replaces the older unfinished one. A padding-stream PES (stream ID 0xBE) on an
+The PAT collector retains the active table and one unfinished version. A section
+of another version replaces the unfinished one. A padding-stream PES (stream ID 0xBE) on an
 elementary PID is skipped. A new PMT version keeps the continuity counter of an
 unchanged PCR PID. Configured count bounds return
 `Error::Policy`. Byte bounds return `Error::Limit`, with the requested and maximum byte counts.
