@@ -37,10 +37,11 @@ The `ass-render-*` modes render a script (MODE `script`) or a stream fixture (`c
 with `triergon_ass::Renderer`, as `harness/reference_ass_render.h` renders it with libass
 (feature `harness/features/ass-render/`): with the fonts its `;@attach`,
 `;@default-family` and `;@default-font` directives name, relative to FONTS, at the frame
-and storage size given, at the times of its `;@frames` directive or `@frames` commands. Fonts are always extracted, and a fixture
-with `;@force`, `;@extract-fonts` or `;@time` is refused. Render options are
-`margins=TOP,BOTTOM,LEFT,RIGHT`, `use-margins=0|1`, `pixel-aspect=NUMBER`,
-`font-scale=NUMBER`, `line-spacing=NUMBER` and `line-position=NUMBER`.
+and storage size given, at the times of its `;@frames` directive or `@frames` commands.
+Fonts are always extracted, and a fixture with `;@force`, `;@extract-fonts` or `;@time`
+is refused. Render options are `margins=TOP,BOTTOM,LEFT,RIGHT`, `use-margins=0|1`,
+`pixel-aspect=NUMBER`, `font-scale=NUMBER`, `line-spacing=NUMBER` and
+`line-position=NUMBER`.
 
 One operation does what a player embedding libass does: it copies the attached fonts into
 its budget, reads the default font file, creates the renderer with a player's cache limits
