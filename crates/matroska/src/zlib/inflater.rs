@@ -238,7 +238,7 @@ impl Build {
                     let count = (lengths.len() - self.at)
                         .min(work.remaining().saturating_add(1).min(32) as usize);
                     if !work.try_charge((count - 1) as u64) {
-                        return Err(Error::Invalid("table work accounting"));
+                        return Err(Error::Internal("table work accounting"));
                     }
                     for &length in &lengths[self.at..self.at + count] {
                         let width = usize::from(length);
@@ -295,7 +295,7 @@ impl Build {
                         .min(work.remaining().saturating_add(1).min(32) as usize);
                     for offset in 0..count {
                         if offset != 0 && !work.try_charge(1) {
-                            return Err(Error::Invalid("table work accounting"));
+                            return Err(Error::Internal("table work accounting"));
                         }
                         let width = usize::from(lengths[self.at]);
                         let symbol = self.at;
@@ -322,7 +322,7 @@ impl Build {
                     let remaining = (last - self.pending_key) / self.pending_stride + 1;
                     let count = remaining.min(work.remaining().saturating_add(1).min(64) as usize);
                     if !work.try_charge((count - 1) as u64) {
-                        return Err(Error::Invalid("table work accounting"));
+                        return Err(Error::Internal("table work accounting"));
                     }
                     for _ in 0..count {
                         tree.quick[self.pending_key] = self.pending_entry;
@@ -753,7 +753,7 @@ impl State {
     #[inline(always)]
     fn charge_batch(count: usize, work: &mut WorkBudget) -> Result<()> {
         if count == 0 || !work.try_charge((count - 1) as u64) {
-            return Err(Error::Invalid("inflate batch work accounting"));
+            return Err(Error::Internal("inflate batch work accounting"));
         }
         Ok(())
     }
@@ -769,9 +769,7 @@ impl State {
         }
         // The generic inline failure wrapper adds up to 2.14670% media instructions.
         if self.failed {
-            return Err(Error::Invalid(
-                "inflater requires explicit replacement after error",
-            ));
+            return Err(Error::Closed);
         }
         // Borrow the immutable source once per step, and keep the bit reader
         // local across phase dispatch. Every return saves the exact cursor;

@@ -132,7 +132,7 @@ impl EpochRestoreJob {
             .reference
             .is_some_and(|reference| reference.track >= configuration.tracks().len())
         {
-            return Err(Error::Invalid("state reference track"));
+            return Err(Error::Internal("state reference track"));
         }
         let remaining = target.remaining;
         let configuration =
@@ -304,9 +304,7 @@ impl EpochRestoreJob {
         cancel: &AtomicBool,
     ) -> Result<ParseStep<RestoredEpoch>> {
         if self.failed {
-            return Err(Error::Invalid(
-                "state reconstruction requires replacement after error",
-            ));
+            return Err(Error::Closed);
         }
         if !self.pool.same_pool(reader.budget()) {
             return Err(Error::ForeignPool);
@@ -418,7 +416,7 @@ impl EpochRestoreJob {
                                     if reference.block < header.data
                                         || end.is_some_and(|end| reference.block >= end)
                                     {
-                                        return Err(Error::Invalid(
+                                        return Err(Error::Internal(
                                             "validated state prefix outside Cluster",
                                         ));
                                     }
@@ -498,7 +496,7 @@ impl EpochRestoreJob {
                             .configuration
                             .tracks()
                             .get(at)
-                            .required("unregistered state block track")?;
+                            .ok_or(Error::Invalid("unregistered state block track"))?;
                         if track.number != number {
                             *lookup = Lookup::Track { number, at: at + 1 };
                             continue;

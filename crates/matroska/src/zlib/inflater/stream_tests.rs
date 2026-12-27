@@ -591,7 +591,7 @@ fn cancelling_an_incomplete_growth_releases_both_capacities_without_a_partial_ev
     assert_eq!(work.spent(), 0);
     assert!(matches!(
         decoder.step(&mut WorkBudget::new(1), &cancel),
-        Err(Error::Invalid(_))
+        Err(Error::Closed)
     ));
     drop(decoder);
     assert_eq!(pool.used(), baseline);

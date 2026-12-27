@@ -47,9 +47,7 @@ impl ColourJob {
         cancel: &AtomicBool,
     ) -> Result<ParseStep<Colour>> {
         if self.failed {
-            return Err(Error::Invalid(
-                "Colour job requires replacement after error",
-            ));
+            return Err(Error::Closed);
         }
         let result = self.advance(work, cancel);
         if result.is_err() {

@@ -641,9 +641,6 @@ impl GroupJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<BlockGroupSource>> {
-        if self.failed {
-            return Err(Error::Invalid("group job requires replacement after error"));
-        }
         crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     fn advance(

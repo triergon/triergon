@@ -42,7 +42,7 @@ impl ElementReader {
     ) -> Result<()> {
         self.input.read_into(&mut [], work, cancel)?;
         if self.failed {
-            return Err(Error::Invalid("reader requires explicit reset after error"));
+            return Err(Error::Closed);
         }
         Ok(())
     }
@@ -92,17 +92,17 @@ impl ElementReader {
         if !matches!(header.id, BLOCK_GROUP | SIMPLE_BLOCK)
             || header.generation != self.generation()
         {
-            return Err(Error::Invalid("invalid replay block identity"));
+            return Err(Error::Internal("invalid replay block identity"));
         }
         let Document::Segment {
             segment,
             cluster: Some(cluster),
         } = self.document
         else {
-            return Err(Error::Invalid("replay block outside Cluster"));
+            return Err(Error::Internal("replay block outside Cluster"));
         };
         if header.start < cluster.start {
-            return Err(Error::Invalid("replay block outside Cluster"));
+            return Err(Error::Internal("replay block outside Cluster"));
         }
         self.check_parent(header, cluster.end)?;
         Ok((cluster, segment))

@@ -212,7 +212,7 @@ impl Stream {
         cancel: &AtomicBool,
     ) -> Result<Option<Step<D::Event, Backpressure>>> {
         let State::VerifyMetadata(job) = &mut self.state else {
-            return Err(Error::Invalid("checksum step outside a metadata checksum"));
+            return Err(Error::Internal("checksum step outside a metadata checksum"));
         };
         let Some(valid) = job.step(work, cancel)? else {
             return Ok(Some(Step::Yield));

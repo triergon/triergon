@@ -98,7 +98,7 @@ impl Seek {
             SeekStage::Validate => match &stream.state {
                 State::Cue { .. } => ReadAhead::Exact,
                 State::Epoch { job, .. } => ReadAhead::Until(job.read_ahead_stop()),
-                _ => return Err(Error::Invalid("missing seek validation job")),
+                _ => return Err(Error::Internal("missing seek validation job")),
             },
             // Metadata ranges retain their exact path.
             _ => ReadAhead::Exact,
@@ -198,7 +198,7 @@ impl ScanSimple {
     }
     pub(super) fn finish(&mut self) -> Result<()> {
         let SimplePhase::Drain(fields) = self.phase else {
-            return Err(Error::Invalid("scan prefix has no completed drain"));
+            return Err(Error::Internal("scan prefix has no completed drain"));
         };
         self.phase = SimplePhase::Complete(fields);
         Ok(())
@@ -259,7 +259,7 @@ impl ScanSimple {
                     .required("missing scan track")?,
                 prefix,
             ),
-            _ => return Err(Error::Invalid("scan prefix already resolved")),
+            _ => return Err(Error::Internal("scan prefix already resolved")),
         };
         let fields = FrameParameters {
             cluster_ticks,
@@ -343,7 +343,7 @@ impl ScanBoundary {
             });
         }
         if self.source != envelope.request().source || self.cluster != location.cluster_offset() {
-            return Err(Error::Invalid(
+            return Err(Error::Internal(
                 "scanned configuration boundary identity changed",
             ));
         }
@@ -636,7 +636,7 @@ impl Operation {
             if recovery.source != stream.envelope.request().source
                 || recovery.generation != stream.generation()
             {
-                return Err(Error::Invalid("subtitle recovery source identity changed"));
+                return Err(Error::Internal("subtitle recovery source identity changed"));
             }
             actual_ns = recovery.actual_ns;
             used_index = recovery.used_index;
@@ -703,7 +703,7 @@ impl Operation {
         }
         if let Some(boundary) = scanned_boundary {
             if !whole_cluster {
-                return Err(Error::Invalid(
+                return Err(Error::Internal(
                     "scanned epoch requires whole Cluster replay",
                 ));
             }
@@ -1169,7 +1169,7 @@ impl Seek {
                             other => return other.waiting(),
                         }
                     }
-                    _ => return Err(Error::Invalid("missing seek validation job")),
+                    _ => return Err(Error::Internal("missing seek validation job")),
                 },
                 SeekStage::InitialConfiguration(receipt) => {
                     stream.envelope.healthy_for_job(work, cancel)?;

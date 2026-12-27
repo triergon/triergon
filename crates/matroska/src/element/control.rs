@@ -121,10 +121,10 @@ impl ElementReader {
         header: ElementHeader,
     ) -> Result<crate::storage::SharedBytes> {
         let Phase::Body(body) = &mut self.phase else {
-            return Err(Error::Invalid("missing compact leaf body"));
+            return Err(Error::Internal("missing compact leaf body"));
         };
         if body.header != header || body.transfer != super::BodyTransfer::Ready {
-            return Err(Error::Invalid("compact leaf identity changed"));
+            return Err(Error::Internal("compact leaf identity changed"));
         }
         let bytes = body.direct.take().required("missing compact leaf owner")?;
         self.phase = Phase::Between;
@@ -153,10 +153,10 @@ impl ElementReader {
         skip: bool,
     ) -> Result<()> {
         let Phase::Body(body) = &mut self.phase else {
-            return Err(Error::Invalid("no pending leaf admission"));
+            return Err(Error::Internal("no pending leaf admission"));
         };
         if body.header != header || body.stage != BodyStage::Pending {
-            return Err(Error::Invalid("pending leaf admission identity changed"));
+            return Err(Error::Internal("pending leaf admission identity changed"));
         }
         if let Some(maximum) = maximum
             && body.remaining > maximum as u64
@@ -173,7 +173,7 @@ impl ElementReader {
     /// four source bytes are needed for even the shortest SimpleBlock prefix.
     pub(crate) fn arm_scan_prefix(&mut self, header: ElementHeader) -> Result<()> {
         let Phase::Body(body) = &mut self.phase else {
-            return Err(Error::Invalid("no scan leaf admission"));
+            return Err(Error::Internal("no scan leaf admission"));
         };
         if body.header != header
             || body.stage != BodyStage::Admitted
@@ -181,7 +181,7 @@ impl ElementReader {
             || header.id != SIMPLE_BLOCK
             || body.scan != ScanBody::Off
         {
-            return Err(Error::Invalid("scan leaf admission identity changed"));
+            return Err(Error::Internal("scan leaf admission identity changed"));
         }
         if body.remaining >= 4 {
             body.scan = ScanBody::FirstSpan;
@@ -196,10 +196,10 @@ impl ElementReader {
     }
     pub(crate) fn scan_prefix_bytes(&self, header: ElementHeader) -> Result<&[u8]> {
         let Phase::Body(body) = &self.phase else {
-            return Err(Error::Invalid("no retained scan prefix"));
+            return Err(Error::Internal("no retained scan prefix"));
         };
         if body.header != header || body.scan != ScanBody::Prefix {
-            return Err(Error::Invalid("scan prefix identity changed"));
+            return Err(Error::Internal("scan prefix identity changed"));
         }
         let bytes = body
             .span
@@ -218,10 +218,10 @@ impl ElementReader {
         cancel: &AtomicBool,
     ) -> Result<bool> {
         let Phase::Body(body) = &mut self.phase else {
-            return Err(Error::Invalid("no pending scan prefix"));
+            return Err(Error::Internal("no pending scan prefix"));
         };
         if body.header != header || body.scan != ScanBody::Prefix {
-            return Err(Error::Invalid("scan prefix identity changed"));
+            return Err(Error::Internal("scan prefix identity changed"));
         }
         if drain && body.remaining == 0 && work.remaining() != 0 {
             // Dropping the completed body releases its retained input before
@@ -251,10 +251,10 @@ impl ElementReader {
     /// Complete a scan drain after the envelope charges its final work unit.
     pub(crate) fn finish_scanned_leaf(&mut self, header: ElementHeader) -> Result<bool> {
         let Phase::Body(body) = &self.phase else {
-            return Err(Error::Invalid("missing scan drain body"));
+            return Err(Error::Internal("missing scan drain body"));
         };
         if body.header != header {
-            return Err(Error::Invalid("scan drain identity changed"));
+            return Err(Error::Internal("scan drain identity changed"));
         }
         if body.scan != ScanBody::Complete {
             return Ok(false);

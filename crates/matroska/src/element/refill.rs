@@ -60,7 +60,7 @@ impl ElementReader {
             || exact.offset != core.offset
             || exact.maximum != core.maximum.min(state.target - state.have)
         {
-            return Err(Error::Invalid("header refill request identity changed"));
+            return Err(Error::Internal("header refill request identity changed"));
         }
         // Zero is the real EOF-probe request, never a manufactured
         // parent/scan EOF. Narrow/malformed-edge canonical hints stay exact.
@@ -96,7 +96,7 @@ impl ElementReader {
             || exact.offset != core.offset
             || exact.maximum != core.maximum.min(body_maximum)
         {
-            return Err(Error::Invalid("discard refill request identity changed"));
+            return Err(Error::Internal("discard refill request identity changed"));
         }
         if exact.maximum == 0 {
             return Ok(None);

@@ -90,7 +90,7 @@ fn packet_replay_prefix(
 ) -> Result<Option<RecoveryCutoff>> {
     if let Some(value) = *prefix {
         if value.source != envelope.request().source || value.generation != envelope.generation() {
-            return Err(Error::Invalid("recovery replay source identity changed"));
+            return Err(Error::Internal("recovery replay source identity changed"));
         }
         let location = location.required("missing recovery block location")?;
         if location.block_offset() >= value.until_block {
@@ -854,7 +854,7 @@ impl Reader {
             return Ok(());
         };
         if !plan.matches_exact(request) {
-            return Err(Error::Invalid("canonical refill request identity changed"));
+            return Err(Error::Internal("canonical refill request identity changed"));
         }
         request.clone_from(plan.expanded());
         Ok(())
@@ -870,7 +870,7 @@ impl Reader {
             return Ok(None);
         };
         if !plan.matches_expanded(request) {
-            return Err(Error::Invalid("canonical header supply identity changed"));
+            return Err(Error::Internal("canonical header supply identity changed"));
         }
         Ok(Some(plan))
     }
@@ -968,7 +968,9 @@ impl Stream {
     }
     /// The track configuration; the input's error until Tracks is read.
     fn configuration(&self) -> Result<&Configuration> {
-        self.configuration.as_ref().required("missing Tracks")
+        self.configuration
+            .as_ref()
+            .ok_or(Error::Invalid("missing Tracks"))
     }
     /// Where the block of the packet just returned lies.
     fn block_location(&self) -> Result<&ReplayLocation> {
@@ -1008,7 +1010,7 @@ impl Stream {
                 available,
             }),
             ParseStep::Finished => Step::End(self.envelope.location()),
-            ParseStep::Event(_) => return Err(Error::Invalid("unexpected job event")),
+            ParseStep::Event(_) => return Err(Error::Internal("unexpected job event")),
         })
     }
     fn scanned_bytes(&self) -> u64 {
@@ -1094,10 +1096,13 @@ impl Stream {
                 self.state = State::Envelope;
             }
             BLOCK_GROUP | SIMPLE_BLOCK => {
-                let configuration = self.configuration.as_ref().required("missing Tracks")?;
+                let configuration = self
+                    .configuration
+                    .as_ref()
+                    .ok_or(Error::Invalid("missing Tracks"))?;
                 let time = self
                     .cluster_time
-                    .required("Block before Cluster Timestamp")?;
+                    .ok_or(Error::Invalid("Block before Cluster Timestamp"))?;
                 self.envelope.refresh_block_replay_location(
                     &mut self.last_location,
                     header,
@@ -1192,7 +1197,7 @@ impl Stream {
                     ),
                 };
             }
-            _ => return Err(Error::Invalid("unexpected collected leaf")),
+            _ => return Err(Error::Internal("unexpected collected leaf")),
         }
         Ok(())
     }
@@ -1227,10 +1232,10 @@ impl Stream {
     #[inline(never)]
     fn promote_simple_packet(&mut self) -> Result<()> {
         let State::Simple(job) = &mut self.state else {
-            return Err(Error::Invalid("missing SimpleBlock promotion"));
+            return Err(Error::Internal("missing SimpleBlock promotion"));
         };
         if !job.needs_batch() {
-            return Err(Error::Invalid("missing SimpleBlock promotion"));
+            return Err(Error::Internal("missing SimpleBlock promotion"));
         }
         let configuration = self
             .configuration
@@ -1322,7 +1327,7 @@ impl Stream {
                 // Dispatching the probe from the seek loop costs up to 0.664% more instructions.
                 State::ScanSimple(job) => {
                     if !scan_prefix {
-                        return Err(Error::Invalid("scan probe outside seek scan"));
+                        return Err(Error::Internal("scan probe outside seek scan"));
                     }
                     let context = ScanContext {
                         configuration: self.configuration.as_ref(),
@@ -1339,7 +1344,7 @@ impl Stream {
                     }
                     if job.draining() {
                         if !job.context_matches(&context) {
-                            return Err(Error::Invalid("scan drain source context changed"));
+                            return Err(Error::Internal("scan drain source context changed"));
                         }
                         if let Some(allowance) = self.scan {
                             self.envelope.set_scan_remaining(allowance.left);
@@ -1368,7 +1373,7 @@ impl Stream {
                                 return self.stalled(step);
                             }
                             EnvelopeProgress::Header(_) => {
-                                return Err(Error::Invalid(
+                                return Err(Error::Internal(
                                     "new header before scan drain completed",
                                 ));
                             }
@@ -1397,7 +1402,7 @@ impl Stream {
                     }
                 }
                 State::Cue { .. } | State::Epoch { .. } => {
-                    return Err(Error::Invalid("range validation outside seek controller"));
+                    return Err(Error::Internal("range validation outside seek controller"));
                 }
                 State::Simple(job) => {
                     let prefix = packet_replay_prefix(
@@ -1599,7 +1604,7 @@ impl Stream {
             catalogue,
         }) = &mut self.state
         else {
-            return Err(Error::Invalid("admission outside its state"));
+            return Err(Error::Internal("admission outside its state"));
         };
         match phase {
             // Checking singleton IDs here and during SeekHead lookup costs up to 0.266% more instructions.
@@ -1738,7 +1743,7 @@ impl Stream {
                 }
                 other => other.waiting(),
             },
-            _ => Err(Error::Invalid("metadata step outside a metadata job")),
+            _ => Err(Error::Internal("metadata step outside a metadata job")),
         }
     }
 
@@ -1793,7 +1798,7 @@ impl Stream {
                 self.seek_targets.push_precharged(entries.as_slice()[*at])?;
                 *at += 1;
             }
-            _ => return Err(Error::Invalid("SeekHead step outside a SeekHead job")),
+            _ => return Err(Error::Internal("SeekHead step outside a SeekHead job")),
         }
         Ok(None)
     }

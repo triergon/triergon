@@ -233,8 +233,7 @@ refutes the chosen cue, the seek scans from the first Cluster instead, within th
 `scan_bytes` allowance, and reports `used_index` as false; damage in the media itself
 still fails the seek. The gap after the last cue is scanned for uncued keyframes. The `MatroskaSeekReceipt` reports `actual_ns`, `used_index`, `scanned_bytes`,
 `preroll_ns`, `discard_until_ns` (decode, but do not present, earlier packets) and
-`replays_from_start` (so one-time start trimming is not repeated). Recovery can fail
-with `missing timed audio duration` if a timed packet has no duration. After any failure
+`replays_from_start` (so one-time start trimming is not repeated). After any failure
 or cancellation the caller must seek or `reset` before reading more packets.
 A preroll search can retry at zero if the preroll target precedes the first
 keyframe. The receipt counts bytes from both scan passes, including bytes read

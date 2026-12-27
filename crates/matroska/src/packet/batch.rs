@@ -469,11 +469,6 @@ impl PacketBatchJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<()>> {
-        if self.failed {
-            return Err(Error::Invalid(
-                "packet batch requires replacement after error",
-            ));
-        }
         crate::step::finish_job_step!(self, ParseStep, self.advance(prefix, work, cancel))
     }
     fn advance(
@@ -776,13 +771,11 @@ impl PacketBatchJob {
     #[inline(always)]
     pub(crate) fn take_ready(&mut self) -> Result<TypedPacket> {
         if self.failed {
-            return Err(Error::Invalid(
-                "packet batch requires replacement after error",
-            ));
+            return Err(Error::Closed);
         }
         if !matches!(self.phase, Phase::Ready) {
             self.failed = true;
-            return Err(Error::Invalid("packet is not ready"));
+            return Err(Error::Internal("packet is not ready"));
         }
         let packet = match self.staged.take(self.publish) {
             Ok(packet) => packet,
@@ -796,13 +789,13 @@ impl PacketBatchJob {
         let configuration = if last {
             let Some(configuration) = self.configuration.take() else {
                 self.failed = true;
-                return Err(Error::Invalid("missing packet configuration"));
+                return Err(Error::Internal("missing packet configuration"));
             };
             configuration
         } else {
             let Some(configuration) = self.configuration.as_ref() else {
                 self.failed = true;
-                return Err(Error::Invalid("missing packet configuration"));
+                return Err(Error::Internal("missing packet configuration"));
             };
             configuration.clone()
         };

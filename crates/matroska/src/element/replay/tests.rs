@@ -167,7 +167,7 @@ fn header_refill_rejects_changed_identity_before_any_io() {
     stale.offset += 1;
     assert!(matches!(
         reader.bounded_header_refill(&stale, 1024),
-        Err(Error::Invalid("header refill request identity changed"))
+        Err(Error::Internal("header refill request identity changed"))
     ));
     let mut widened = exact.clone();
     widened.maximum += 1;
@@ -302,12 +302,12 @@ fn replay_refresh_rejection_preserves_prior_value_and_error_order() {
             },
             None
         ),
-        Err(Error::Invalid("invalid replay block identity"))
+        Err(Error::Internal("invalid replay block identity"))
     ));
     reader.document = Document::Header;
     assert!(matches!(
         reader.refresh_block_replay_location(&mut slot, good, None),
-        Err(Error::Invalid("replay block outside Cluster"))
+        Err(Error::Internal("replay block outside Cluster"))
     ));
     assert_eq!(record(slot.as_ref().unwrap()), expected);
 }

@@ -126,9 +126,6 @@ impl RangeLeafJob {
     ) -> Result<ParseStep<RangeLeaf>> {
         self.identity(input)?;
         input.read_into(&mut [], work, cancel)?;
-        if self.failed {
-            return Err(Error::Closed);
-        }
         crate::step::finish_job_step!(self, ParseStep, self.advance(input, work, cancel))
     }
     fn advance(

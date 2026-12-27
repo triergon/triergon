@@ -158,7 +158,7 @@ impl Configuration {
         let source = self
             .tracks()
             .get(track)
-            .required("unknown configuration track")?
+            .ok_or(Error::Invalid("unknown configuration track"))?
             .source_metadata
             .clone();
         crate::track::extensions::TrackExtensionsJob::new(source, limits, &self.data.pool)
@@ -213,9 +213,7 @@ impl ConfigurationJob {
         cancel: &AtomicBool,
     ) -> Result<ParseStep<Configuration>> {
         if self.failed {
-            return Err(Error::Invalid(
-                "configuration seal requires replacement after error",
-            ));
+            return Err(Error::Closed);
         }
         if let Err(error) = check(cancel) {
             self.failed = true;
@@ -455,7 +453,7 @@ impl StateChangeJob {
             return Err(Error::ForeignPool);
         }
         if track >= base.tracks().len() {
-            return Err(Error::Invalid("unknown state track"));
+            return Err(Error::Internal("unknown state track"));
         }
         base.revision.checked_add(1).ok_or(Error::Overflow)?;
         Ok(Self {
@@ -472,11 +470,6 @@ impl StateChangeJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<Configuration>> {
-        if self.failed {
-            return Err(Error::Invalid(
-                "state change requires replacement after error",
-            ));
-        }
         crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     // Keep CodecState construction out of the frame loop.

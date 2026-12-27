@@ -99,7 +99,7 @@ impl CueValidationJob {
             return Err(Error::Unsupported("seek requires video track"));
         }
         if configuration.tracks()[track].number != cue.track {
-            return Err(Error::Invalid("cue/configuration track mismatch"));
+            return Err(Error::Internal("cue/configuration track mismatch"));
         }
         Ok(Self {
             cue,
@@ -163,9 +163,7 @@ impl CueValidationJob {
         cancel: &AtomicBool,
     ) -> Result<ParseStep<ValidatedCue>> {
         if self.failed {
-            return Err(Error::Invalid(
-                "cue validation requires replacement after error",
-            ));
+            return Err(Error::Closed);
         }
         if !self.pool.same_pool(reader.budget()) {
             return Err(Error::ForeignPool);
@@ -277,7 +275,7 @@ impl CueValidationJob {
                                 BLOCK_GROUP | SIMPLE_BLOCK => {
                                     let ticks = self
                                         .cluster_time
-                                        .required("Block before Cluster Timestamp")?;
+                                        .ok_or(Error::Invalid("Block before Cluster Timestamp"))?;
                                     self.blocks =
                                         self.blocks.checked_add(1).ok_or(Error::Overflow)?;
                                     let replay =

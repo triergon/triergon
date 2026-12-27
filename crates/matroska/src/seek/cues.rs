@@ -5,7 +5,7 @@ use crate::ids::{
     CUE_BLOCK_NUMBER, CUE_CLUSTER_POSITION, CUE_CODEC_STATE, CUE_POINT, CUE_RELATIVE_POSITION,
     CUE_TIME, CUE_TRACK, CUE_TRACK_POSITIONS,
 };
-use crate::step::{ParseStep, Required, check};
+use crate::step::{ParseStep, check};
 use crate::storage::{SharedBytes, copy_vec::CopyVec};
 use crate::{Error, Result};
 use std::sync::atomic::AtomicBool;
@@ -100,19 +100,16 @@ impl CuesJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<SourceOrderedCues>> {
-        if self.failed {
-            return Err(Error::Invalid("Cues job requires replacement after error"));
-        }
         crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     #[inline]
     fn position(&self) -> Result<Position> {
         let track = self.fields[0]
             .filter(|n| *n != 0)
-            .required("missing CueTrack")?;
+            .ok_or(Error::Invalid("missing CueTrack"))?;
         let cluster = self
             .segment
-            .checked_add(self.fields[1].required("missing CueClusterPosition")?)
+            .checked_add(self.fields[1].ok_or(Error::Invalid("missing CueClusterPosition"))?)
             .ok_or(Error::Overflow)?;
         if self.fields[3] == Some(0) {
             return Err(Error::Invalid("zero CueBlockNumber"));
@@ -154,7 +151,7 @@ impl CuesJob {
                 Phase::Point(point) => match point.step(&self.source, work, cancel)? {
                     ChildStep::Yield => return Ok(ParseStep::Yield),
                     ChildStep::End => {
-                        let ticks = self.ticks.required("missing CueTime")?;
+                        let ticks = self.ticks.ok_or(Error::Invalid("missing CueTime"))?;
                         if self.positions.len() == 0 {
                             return Err(Error::Invalid("missing CueTrackPositions"));
                         }

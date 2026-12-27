@@ -113,11 +113,6 @@ impl SimplePacketJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<SimpleProgress> {
-        if self.failed {
-            return Err(Error::Invalid(
-                "packet batch requires replacement after error",
-            ));
-        }
         crate::step::finish_job_step!(
             self,
             SimpleProgress,
@@ -236,7 +231,7 @@ impl SimplePacketJob {
             SimplePhase::Ready => Ok(SimpleProgress::Ready),
             SimplePhase::Done => Ok(SimpleProgress::Finished),
             SimplePhase::Promote => Ok(SimpleProgress::Promote),
-            _ => Err(Error::Invalid("unfinished SimpleBlock phase")),
+            _ => Err(Error::Internal("unfinished SimpleBlock phase")),
         }
     }
     #[cfg(test)]
@@ -264,17 +259,15 @@ impl SimplePacketJob {
     }
     pub(crate) fn take_packet_ready(&mut self) -> Result<Packet> {
         if self.failed {
-            return Err(Error::Invalid(
-                "packet batch requires replacement after error",
-            ));
+            return Err(Error::Closed);
         }
         if !matches!(self.phase, SimplePhase::Ready) {
             self.failed = true;
-            return Err(Error::Invalid("packet is not ready"));
+            return Err(Error::Internal("packet is not ready"));
         }
         let Some(packet) = self.staged.take() else {
             self.failed = true;
-            return Err(Error::Invalid("missing staged packet"));
+            return Err(Error::Internal("missing staged packet"));
         };
         self.phase = SimplePhase::Done;
         Ok(packet)

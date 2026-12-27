@@ -275,7 +275,7 @@ fn compact_envelope_ready_owns_exact_bytes_and_take_is_single_use() {
     wrong.start += 1;
     assert!(matches!(
         reader.take_compact_leaf(wrong),
-        Err(Error::Invalid("compact leaf identity changed"))
+        Err(Error::Internal("compact leaf identity changed"))
     ));
     assert_eq!(pool.used(), held);
     let mut zero = WorkBudget::new(0);

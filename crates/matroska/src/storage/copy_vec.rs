@@ -44,7 +44,7 @@ impl<T: Copy> CopyVec<T> {
     }
     pub(crate) fn truncate(&mut self, len: usize) -> Result<()> {
         if len > self.data.len() {
-            return Err(Error::Invalid("copy arena truncate grows"));
+            return Err(Error::Internal("copy arena truncate grows"));
         }
         if let Some(value) = self.data.as_slice().first().copied() {
             self.data.try_resize(len, value)?;
@@ -56,13 +56,13 @@ impl<T: Copy> CopyVec<T> {
             || self.growth.is_some()
             || self.data.len() == self.data.capacity()
         {
-            return Err(Error::Invalid("copy arena admission missing"));
+            return Err(Error::Internal("copy arena admission missing"));
         }
         self.data.try_push(value).map_err(|e| e.error)
     }
     pub(crate) fn reserve(&mut self, additional: usize) -> Result<()> {
         if self.operation.is_some() {
-            return Err(Error::Invalid("copy arena operation already pending"));
+            return Err(Error::Internal("copy arena operation already pending"));
         }
         self.operation = Some(Operation::Reserve(
             self.len().checked_add(additional).ok_or(Error::Overflow)?,
@@ -71,7 +71,7 @@ impl<T: Copy> CopyVec<T> {
     }
     pub(crate) fn push(&mut self, value: T) -> Result<()> {
         if self.operation.is_some() {
-            return Err(Error::Invalid("copy arena operation already pending"));
+            return Err(Error::Internal("copy arena operation already pending"));
         }
         self.operation = Some(Operation::Push(value));
         Ok(())
@@ -79,7 +79,7 @@ impl<T: Copy> CopyVec<T> {
     /// The completed elements; the arena is left empty, on the same pool.
     pub(crate) fn take(&mut self) -> Result<BudgetVec<T>> {
         if self.operation.is_some() || self.growth.is_some() {
-            return Err(Error::Invalid("copy arena is incomplete"));
+            return Err(Error::Internal("copy arena is incomplete"));
         }
         let empty = BudgetVec::new(self.data.budget());
         Ok(std::mem::replace(&mut self.data, empty))

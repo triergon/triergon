@@ -236,7 +236,7 @@ trait EnvelopeDelivery {
         let bytes = body
             .direct
             .take()
-            .ok_or(Error::Invalid("missing compact leaf owner"))?;
+            .ok_or(Error::Internal("missing compact leaf owner"))?;
         Ok(Self::leaf(body, bytes))
     }
 }
@@ -649,9 +649,6 @@ impl ElementReader {
         cancel: &AtomicBool,
         admit: Admit,
     ) -> Result<ParseStep<D::Event>> {
-        if self.failed {
-            return Err(Error::Invalid("reader requires explicit reset after error"));
-        }
         crate::step::finish_job_step!(self, ParseStep, self.advance::<D>(work, cancel, admit))
     }
     /// Checks cancellation between bounded operations after this uninterrupted
@@ -711,12 +708,12 @@ impl ElementReader {
         let (size, _, unknown) = ebml::vint(&bytes[id_width..width], false)?;
         let start = self.input.position();
         if !matches!(self.input.read_discard(width, work, cancel)?, Step::Ready(n) if n == width) {
-            return Err(Error::Invalid("buffered header length changed"));
+            return Err(Error::Internal("buffered header length changed"));
         }
         self.scan_left -= width as u64;
         Self::check_input_cancel(&mut self.input, cancel)?;
         if !work.try_charge(1) {
-            return Err(Error::Invalid("buffered header work changed"));
+            return Err(Error::Internal("buffered header work changed"));
         }
         Ok(Some(ElementHeader {
             id,
@@ -927,7 +924,7 @@ impl ElementReader {
                                     // Freeze still follows the one-unit
                                     // publication check and recovers on pressure.
                                     None if body.target == 0 => BudgetVec::new(self.input.budget()),
-                                    None => return Err(Error::Invalid("missing body builder")),
+                                    None => return Err(Error::Internal("missing body builder")),
                                 };
                                 match buffer.freeze() {
                                     Ok(bytes) => bytes,
@@ -995,7 +992,7 @@ impl ElementReader {
                             self.input.read_discard(maximum, work, cancel)?,
                             Step::Ready(count) if count == maximum
                         ) {
-                            return Err(Error::Invalid("complete buffered leaf"));
+                            return Err(Error::Internal("complete buffered leaf"));
                         }
                         self.scan_left -= byte_work;
                         body.remaining = 0;

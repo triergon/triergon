@@ -22,13 +22,17 @@ pub(crate) fn finish<T>(
     }
 }
 
+/// Steps a job unless an earlier error closed it.
 macro_rules! finish_job_step {
-    ($job:ident, $step:ident, $advance:expr) => {
+    ($job:ident, $step:ident, $advance:expr) => {{
+        if $job.failed {
+            return Err($crate::Error::Closed);
+        }
         $crate::step::finish($advance, &mut $job.failed, |pressure| $step::Backpressure {
             requested: pressure.requested,
             available: pressure.available,
         })
-    };
+    }};
 }
 pub(crate) use finish_job_step;
 
@@ -72,7 +76,7 @@ impl<T> ParseStep<T> {
                 available,
             }),
             Self::Event(_) | Self::Finished => {
-                return Err(Error::Invalid("unexpected job event"));
+                return Err(Error::Internal("unexpected job event"));
             }
         })
     }
@@ -90,7 +94,7 @@ impl<T> ParseStep<T> {
                 available,
             }),
             Self::NeedInput(_) | Self::Finished => {
-                return Err(Error::Invalid("unexpected job event"));
+                return Err(Error::Internal("unexpected job event"));
             }
         })
     }
@@ -109,7 +113,7 @@ pub(crate) fn pending<T, U>(step: ParseStep<T>) -> Result<ParseStep<U>> {
             available,
         },
         ParseStep::Finished => ParseStep::Finished,
-        ParseStep::Event(_) => return Err(Error::Invalid("unexpected job event")),
+        ParseStep::Event(_) => return Err(Error::Internal("unexpected job event")),
     })
 }
 
@@ -170,7 +174,7 @@ impl<T> Required<T> for Option<T> {
     #[inline(always)]
     fn required(self, reason: &'static str) -> Result<T> {
         let Some(value) = self else {
-            return Err(Error::Invalid(reason));
+            return Err(Error::Internal(reason));
         };
         Ok(value)
     }

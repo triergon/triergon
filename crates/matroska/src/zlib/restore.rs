@@ -403,9 +403,6 @@ impl RestoreJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<SharedBytes>> {
-        if self.failed {
-            return Err(Error::Invalid("restore requires replacement after error"));
-        }
         crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     fn advance(

@@ -249,11 +249,6 @@ impl TrackJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<usize>> {
-        if self.failed {
-            return Err(Error::Invalid(
-                "TrackEntry requires replacement after error",
-            ));
-        }
         crate::step::finish_job_step!(self, ParseStep, self.advance(tracks, work, cancel))
     }
     // Extracting inline TrackEntry and media-field handlers costs up to 0.822% more instructions.
@@ -765,9 +760,6 @@ impl TracksJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<Option<Configuration>>> {
-        if self.failed {
-            return Err(Error::Invalid("Tracks requires replacement after error"));
-        }
         crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     fn advance(

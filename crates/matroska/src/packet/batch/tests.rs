@@ -148,7 +148,7 @@ fn packet_batch_withholds_every_lace_when_the_last_checksum_fails() {
     assert!(failed);
     assert!(matches!(
         job.step(&mut WorkBudget::new(1000), &AtomicBool::new(false)),
-        Err(Error::Invalid(_))
+        Err(Error::Closed)
     ));
 }
 
@@ -272,7 +272,7 @@ fn packet_batch_keeps_pending_output_across_pressure_and_checks_cancel_before_pu
     ));
     assert!(matches!(
         job.step(&mut WorkBudget::new(1000), &AtomicBool::new(false)),
-        Err(Error::Invalid(_))
+        Err(Error::Closed)
     ));
 }
 

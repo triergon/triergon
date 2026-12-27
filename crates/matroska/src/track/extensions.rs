@@ -257,9 +257,7 @@ impl TrackExtensionsJob {
         cancel: &AtomicBool,
     ) -> Result<ParseStep<TrackExtensions>> {
         if self.failed {
-            return Err(Error::Invalid(
-                "track extension job requires replacement after error",
-            ));
+            return Err(Error::Closed);
         }
         if let Some(mut pressure) = self.pressure.take() {
             match pressure.step(self, &self.pool, work, cancel) {

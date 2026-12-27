@@ -282,7 +282,7 @@ impl DuplicateLeaf {
             }
             let following = usize::from(sibling.next);
             if following <= self.next {
-                return Err(Error::Invalid("incomplete metadata sibling"));
+                return Err(Error::Internal("incomplete metadata sibling"));
             }
             self.next = following;
         }
@@ -351,7 +351,7 @@ impl DocumentJob {
             attachment_limit,
         } = limits;
         if !matches!(kind, INFO | ATTACHMENTS | CHAPTERS | TAGS) {
-            return Err(Error::Invalid("metadata document type"));
+            return Err(Error::Internal("metadata document type"));
         }
         if !raw.belongs_to(pool) {
             return Err(Error::ForeignPool);
@@ -459,7 +459,7 @@ impl DocumentJob {
         match self.stack[..self.stack_len].last() {
             None => Ok(NO_CONTEXT),
             Some(Some(Frame::Validate { context, .. })) => Ok(*context),
-            _ => Err(Error::Invalid("missing metadata validation context")),
+            _ => Err(Error::Internal("missing metadata validation context")),
         }
     }
     pub(crate) fn step(
@@ -467,11 +467,6 @@ impl DocumentJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<SharedDocument>> {
-        if self.failed {
-            return Err(Error::Invalid(
-                "metadata job requires replacement after error",
-            ));
-        }
         crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     /// Runs the phases from a local copy of the phase, so that one node's
@@ -748,12 +743,9 @@ impl DocumentJob {
                             seen_uid,
                         })) = self.stack[..self.stack_len].last_mut()
                         else {
-                            return Err(Error::Invalid("missing metadata parse frame"));
+                            return Err(Error::Internal("missing metadata parse frame"));
                         };
                         match cursor.step(raw, work, cancel) {
-                            Err(Error::Invalid("unknown size inside metadata")) => {
-                                return Err(Error::Invalid("unknown metadata child size"));
-                            }
                             Err(error) => return Err(error),
                             Ok(ChildStep::Yield) => return Ok(ParseStep::Yield),
                             Ok(ChildStep::End) => {
@@ -798,7 +790,7 @@ impl DocumentJob {
                         }
                         if let Some(frame) = self.stack[..self.stack_len].last() {
                             let Some(Frame::Validate { end, .. }) = frame else {
-                                return Err(Error::Invalid("missing metadata validation context"));
+                                return Err(Error::Internal("missing metadata validation context"));
                             };
                             if usize::from(*end) <= self.validate {
                                 if !work.try_charge(1) {
@@ -1323,9 +1315,7 @@ impl CatalogueJob {
         cancel: &AtomicBool,
     ) -> Result<ParseStep<CatalogueCommit>> {
         if self.failed {
-            return Err(Error::Invalid(
-                "catalogue job requires replacement after error",
-            ));
+            return Err(Error::Closed);
         }
         if !catalogue.pool.same_pool(&self.pool) {
             return Err(Error::ForeignPool);

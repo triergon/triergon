@@ -216,7 +216,7 @@ pub fn packet_side_data<'a>(
         let slot = result
             .iter_mut()
             .find(|slot| slot.is_none_or(|entry| discriminant(&entry) == discriminant(&value)))
-            .ok_or(Error::Invalid("packet addition projection capacity"))?;
+            .ok_or(Error::Internal("packet addition projection capacity"))?;
         *slot = Some(value);
     }
     Ok(Step::Ready(result))

@@ -50,7 +50,7 @@ impl LaceJob {
             1 => Lacing::Xiph,
             2 => Lacing::Fixed,
             3 => Lacing::Ebml,
-            _ => return Err(Error::Invalid("lace mode")),
+            _ => return Err(Error::Internal("lace mode")),
         };
         let at = range.start;
         Ok(Self {
@@ -78,7 +78,7 @@ impl LaceJob {
     ) -> Result<ParseStep<usize>> {
         // The generic inline failure wrapper adds up to 2.14670% media instructions.
         if self.failed {
-            return Err(Error::Invalid("lace requires replacement after error"));
+            return Err(Error::Closed);
         }
         match self.advance(work, cancel) {
             Ok(ParseStep::Event(())) => Ok(ParseStep::Event(self.count)),
@@ -113,7 +113,7 @@ impl LaceJob {
         cancel: &AtomicBool,
     ) -> Result<Option<Range<usize>>> {
         if self.failed || !matches!(self.phase, Phase::Done) || self.frame >= self.count {
-            return Err(Error::Invalid("missing frame range"));
+            return Err(Error::Internal("missing frame range"));
         }
         let result = self.advance_range(work, cancel);
         if result.is_err() {

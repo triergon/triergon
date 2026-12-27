@@ -137,7 +137,7 @@ impl SeekPlanJob {
         cancel: &AtomicBool,
     ) -> Result<ParseStep<SeekPlan>> {
         if self.failed {
-            return Err(Error::Invalid("seek plan requires replacement after error"));
+            return Err(Error::Closed);
         }
         let result = self.advance(cues, work, cancel);
         if result.is_err() {

@@ -194,7 +194,7 @@ impl<R: Read> BlockingReader<R> {
         while !result.reader.is_ready() {
             match result.poll(&cancel)? {
                 Step::Ready(Event::Packet(_)) => {
-                    return Err(Error::Invalid("packet before stream initialization"));
+                    return Err(Error::Internal("packet before stream initialization"));
                 }
                 Step::End(_) if !result.tracks().is_empty() => return Ok(result),
                 Step::End(_) => return Err(Error::Truncated),
@@ -543,7 +543,7 @@ impl<R: Read> BlockingReader<R> {
                     return Ok(receipt);
                 }
                 Step::Ready(Event::Packet(_)) => {
-                    return Err(Error::Invalid("packet before seek receipt"));
+                    return Err(Error::Internal("packet before seek receipt"));
                 }
                 Step::Ready(Event::Configuration(configuration)) => {
                     crate::ReaderEvent::Configuration(configuration)
@@ -561,7 +561,10 @@ impl<R: Read> BlockingReader<R> {
     }
 
     fn take_seek_events(&mut self) -> Result<Box<SeekEvents>> {
-        let seek = self.seek.as_mut().required("seeking a sequential source")?;
+        let seek = self
+            .seek
+            .as_mut()
+            .ok_or(Error::Invalid("seeking a sequential source"))?;
         if let Some(events) = seek.events.take() {
             return Ok(events);
         }

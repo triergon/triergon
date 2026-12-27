@@ -161,7 +161,7 @@ impl<R: Read> InputFeeder<R> {
         reposition: Option<fn(&mut R, u64) -> io::Result<u64>>,
     ) -> Result<FeedStep> {
         if self.owned.is_none() {
-            return Err(Error::Invalid(
+            return Err(Error::Internal(
                 "widened discard requires an immutable source",
             ));
         }
@@ -212,7 +212,7 @@ impl<R: Read> InputFeeder<R> {
         let mut request = match input.read_into(&mut [0], &mut WorkBudget::new(0), cancel)? {
             Step::NeedInput(request) => request,
             Step::End(_) => return Ok(FeedStep::End),
-            _ => return Err(Error::Invalid("blocking feed with unread input")),
+            _ => return Err(Error::Internal("blocking feed with unread input")),
         };
         if let Some(hint) = requested {
             if hint.source != request.source
@@ -220,7 +220,7 @@ impl<R: Read> InputFeeder<R> {
                 || hint.offset != request.offset
                 || hint.maximum > request.maximum
             {
-                return Err(Error::Invalid("blocking input request identity changed"));
+                return Err(Error::Internal("blocking input request identity changed"));
             }
             request.maximum = hint.maximum;
         }
@@ -238,7 +238,7 @@ impl<R: Read> InputFeeder<R> {
             };
             if let Some(exact) = inline_fallback {
                 if exact == 0 || exact > InputCursor::INLINE_CAPACITY || exact > request.maximum {
-                    return Err(Error::Invalid("invalid exact header fallback"));
+                    return Err(Error::Internal("invalid exact header fallback"));
                 }
                 let maximum = request.maximum.min(self.maximum);
                 let required = maximum
@@ -474,13 +474,13 @@ impl<R: Read> InputFeeder<R> {
             || request.token != current.token
             || request.offset != current.offset
         {
-            return Err(Error::Invalid("blocking replay request identity changed"));
+            return Err(Error::Internal("blocking replay request identity changed"));
         }
         self.discard_stale(request);
         match input.read_into(&mut [0], &mut WorkBudget::new(0), cancel)? {
             Step::Yield => return Ok(()),
             Step::NeedInput(_) | Step::End(_) => (),
-            _ => return Err(Error::Invalid("unexpected replay source state")),
+            _ => return Err(Error::Internal("unexpected replay source state")),
         }
         if self.position != request.offset {
             match reposition(&mut self.reader, request.offset) {
