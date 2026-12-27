@@ -551,10 +551,15 @@ impl Decoder {
         self.prepare_output(out, &layout, rate, samples)?;
         let same = self.last_layout == Some(BlockLayout { layout, dual_mono });
         let last = same.then_some(&*self.last_block);
+        let downmix_codes = if same {
+            self.indep.downmix
+        } else {
+            DownmixCodes::default()
+        };
         repeat_blocks(out, 0..layout.channels(), 0..first.num_blocks, last);
         let mut info = FrameInfo {
             dialnorm,
-            downmix_codes: self.indep.downmix,
+            downmix_codes,
             // The header of the truncated frame is not decoded; repeat the last info.
             downmix: if same {
                 self.last_downmix
@@ -563,7 +568,7 @@ impl Decoder {
                     self.opts.compat,
                     false,
                     first.audio_coding_mode(),
-                    &DownmixCodes::default(),
+                    &downmix_codes,
                 )
             },
             ..FrameInfo::new(first, layout, rate)
@@ -775,6 +780,16 @@ impl AudioDecoder for Decoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_truncated_first_frame_reports_no_earlier_downmix_codes() {
+        let mut decoder = Decoder::new();
+        decoder.indep.downmix.cmixlev = Some(2);
+        decoder.reset();
+        let header = [0x0b, 0x77, 0, 0, 0x1c, 0x40, 0xe1, 0];
+        let info = decoder.decode(&header, &mut AudioFrame::default()).unwrap();
+        assert_eq!(info.downmix_codes, DownmixCodes::default());
+    }
 
     #[test]
     fn a_refused_dependent_substream_leaves_its_slot_empty() {
