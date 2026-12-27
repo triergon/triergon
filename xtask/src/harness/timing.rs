@@ -18,7 +18,7 @@ use super::acceptance::{LINUX_CPU_KEY, active_cpu};
 pub use super::comparison::Work;
 use super::diff::equal;
 use super::linux::py_int;
-use super::validation::{array, field, text};
+use super::validation::text;
 use super::worker::{self, arg, data, ok};
 use crate::files::ExclusiveFile;
 use crate::json::Value;
@@ -48,7 +48,7 @@ pub fn validate_module_absence(
         ]);
     }
     for (index, sample) in raw.iter().enumerate() {
-        let order = array(sample, "order")?;
+        let order = sample.list("order")?;
         if order.len() != 2
             || !order.contains(&Value::str("candidate"))
             || !order.contains(&Value::str("reference"))
@@ -63,7 +63,7 @@ pub fn validate_module_absence(
             ]);
         }
     }
-    let observations = array(clock, "timing_module_observations")?;
+    let observations = clock.list("timing_module_observations")?;
     if stages.len() != observations.len() {
         return Err("timing module observations are incomplete".into());
     }
@@ -71,7 +71,7 @@ pub fn validate_module_absence(
         if text(observation, "stage")? != stage {
             return Err("timing module observation stage mismatch".into());
         }
-        let state = field(observation, "state")?;
+        let state = observation.field("state")?;
         if text(state, "status")?
             != if require_linux {
                 "module-absent"

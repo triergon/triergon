@@ -6,19 +6,12 @@ use super::comparison::{reference_named, reference_record, rule_for};
 use super::{diff, gate_build, provenance};
 use crate::json::Value;
 
-pub(super) fn field<'a>(value: &'a Value, key: &str) -> Result<&'a Value, String> {
-    value.field(key)
-}
-
 pub(crate) fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
-    field(value, key)?
+    value
+        .field(key)?
         .as_str()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("{key} must be a nonempty string"))
-}
-
-pub(super) fn array<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], String> {
-    value.list(key)
 }
 
 pub(super) fn members(value: &Value) -> Result<&[(String, Value)], String> {
@@ -153,19 +146,19 @@ pub(super) fn selected_operation<'a>(
             .unwrap_or("media-worker")
     });
     let operation = if case_operations {
-        let operation = field(case, "operation")?;
+        let operation = case.field("operation")?;
         for key in ["name", "view", "prefix"] {
             text(operation, key)?;
         }
         for key in ["arguments", "candidate_options"] {
-            if array(operation, key)?.iter().any(|v| v.as_str().is_none()) {
+            if operation.list(key)?.iter().any(|v| v.as_str().is_none()) {
                 return Err(format!("operation {key} must contain strings"));
             }
         }
         operation.clone()
     } else if let Some(prefix) = prefix {
         Value::object([
-            ("name", field(contract, "operation")?.clone()),
+            ("name", contract.field("operation")?.clone()),
             ("view", Value::str(format!("playback-{prefix}fold-v1"))),
         ])
     } else {
@@ -174,7 +167,7 @@ pub(super) fn selected_operation<'a>(
             Some("matroska-segment-metadata") => Value::str("catalogue-source-and-native-v1"),
             Some("matroska-colour") => Value::str("colour-source-and-ffmpeg9-v1"),
             _ => match rule {
-                Some(rule) => field(rule, "view")?.clone(),
+                Some(rule) => rule.field("view")?.clone(),
                 None => Value::str("source-frames-ffmpeg9-clock-v1"),
             },
         };
@@ -207,7 +200,7 @@ pub(super) fn current_workers(root: &Path, identity: &Value) -> Result<(PathBuf,
     let candidate = root.join(gate_build::release_dir()?).join("media-worker");
     let reference = root.join("target/harness/ffmpeg-worker");
     for (role, path) in [("candidate", &candidate), ("reference", &reference)] {
-        if crate::files::sha256(path)? != hash(field(identity, "binaries")?, role)? {
+        if crate::files::sha256(path)? != hash(identity.field("binaries")?, role)? {
             return Err(format!(
                 "{role} worker changed since build identity; rebuild"
             ));
@@ -217,7 +210,7 @@ pub(super) fn current_workers(root: &Path, identity: &Value) -> Result<(PathBuf,
         .join("target/harness")
         .canonicalize()
         .map_err(|e| e.to_string())?;
-    for (_, record) in members(field(identity, "comparison_references")?)? {
+    for (_, record) in members(identity.field("comparison_references")?)? {
         let path = root
             .join(text(record, "path")?)
             .canonicalize()
@@ -247,13 +240,13 @@ pub(crate) fn candidate_worker(
     {
         return Err("candidate must name a worker".into());
     }
-    let record = field(field(identity, "additional_candidates")?, name)?;
+    let record = identity.field("additional_candidates")?.field(name)?;
     let path = root.join(gate_build::release_dir()?).join(name);
     let actual = crate::files::sha256(&path)?;
     if actual != hash(record, "sha256")? {
         return Err(format!("{name} changed since build identity; rebuild"));
     }
-    let recorded = field(record, "selected_graph")?;
+    let recorded = record.field("selected_graph")?;
     let current = super::build::candidate_graph(root, name)?;
     require_same(recorded, &current, "candidate source graph")?;
     Ok(path)
@@ -406,7 +399,7 @@ mod tests {
         for role in ["candidate", "reference"] {
             for value in [Value::Null, Value::Bool(true), Value::str("not-a-hash")] {
                 let mut changed = identity.clone();
-                let mut binaries = field(&changed, "binaries").unwrap().clone();
+                let mut binaries = changed.field("binaries").unwrap().clone();
                 put(&mut binaries, role, value).unwrap();
                 put(&mut changed, "binaries", binaries).unwrap();
                 assert!(current_workers(root, &changed).is_err(), "{role}");

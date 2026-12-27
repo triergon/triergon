@@ -18,8 +18,7 @@ use std::path::{Path, PathBuf};
 use crate::harness::worker::Finished;
 use crate::harness::{provenance, report, reuse};
 use crate::isobmff_bench::{
-    self as bench, Build, Case, Collection, ITERATIONS, Options, SuiteKind, field, integer, number,
-    strings, text,
+    self as bench, Build, Case, Collection, ITERATIONS, Options, SuiteKind, field, integer, strings,
 };
 use crate::json::{self, Value};
 
@@ -74,34 +73,34 @@ fn is_range_plan(case: &Case) -> bool {
 /// One registered case, checked against the suite's rules.
 fn parse(value: &Value, index: usize) -> R<Case> {
     let invalid = |what: &str| format!("case {index}: {what}");
-    if number(value, "index")? != index as i128 {
+    if value.integer("index")? != index as i128 {
         return Err("case indices must be complete and ordered".into());
     }
     let input = value.get("input").ok_or_else(|| invalid("missing input"))?;
-    let refusal = match text(value, "outcome")? {
+    let refusal = match value.text("outcome")? {
         "output" => false,
         "refusal" => true,
         _ => return Err(invalid("unknown outcome")),
     };
-    if number(value, "reference_exit_code_in_trace")? != i128::from(refusal) {
+    if value.integer("reference_exit_code_in_trace")? != i128::from(refusal) {
         return Err(invalid("inconsistent refusal exit code"));
     }
-    let directory = match text(input, "directory")? {
+    let directory = match input.text("directory")? {
         FIXTURES => FIXTURES,
         OPEN_INDEX_FIXTURES => OPEN_INDEX_FIXTURES,
         _ => return Err(invalid("input outside the suite's fixture directories")),
     };
     let candidate_options = strings(value, "candidate_leading_arguments")?;
-    let range_plan = match text(value, "request")? {
+    let range_plan = match value.text("request")? {
         "seek" => false,
         "range-plan" => true,
         _ => return Err(invalid("unknown request")),
     };
     let case = Case {
         index,
-        label: text(value, "case")?.into(),
-        schedule: text(value, "schedule")?.into(),
-        mode: text(value, "mode")?.into(),
+        label: value.text("case")?.into(),
+        schedule: value.text("schedule")?.into(),
+        mode: value.text("mode")?.into(),
         operation_name: "isobmff-seek",
         view: if range_plan {
             "range-plan-source-packets"
@@ -109,9 +108,9 @@ fn parse(value: &Value, index: usize) -> R<Case> {
             "ordered-trace-and-packet-fold"
         },
         directory,
-        input: text(input, "path")?.into(),
-        input_sha: text(input, "sha256")?.into(),
-        input_bytes: usize::try_from(number(input, "bytes")?).map_err(|e| e.to_string())?,
+        input: input.text("path")?.into(),
+        input_sha: input.text("sha256")?.into(),
+        input_bytes: usize::try_from(input.integer("bytes")?).map_err(|e| e.to_string())?,
         refusal,
         arguments: strings(value, "arguments")?,
         candidate_options,
@@ -193,19 +192,21 @@ fn check_work(case: &Case) -> R<()> {
             return Err("invalid candidate work projection".into());
         }
         for key in ["packets", "bytes", "digest"] {
-            u64::try_from(number(&candidate, key)?).map_err(|e| e.to_string())?;
+            u64::try_from(candidate.integer(key)?).map_err(|e| e.to_string())?;
         }
     }
     for role in [true, false] {
         let one =
-            u64::try_from(number(&case.work(role, false), "digest")?).map_err(|e| e.to_string())?;
+            u64::try_from(case.work(role, false).integer("digest")?).map_err(|e| e.to_string())?;
         let digest =
             (0..ITERATIONS).fold(0u64, |total, _| total.wrapping_mul(31).wrapping_add(one));
         let timed = case.work(role, true);
-        if number(&timed, "digest")? != i128::from(digest)
+        if timed.integer("digest")? != i128::from(digest)
             || ["packets", "bytes"].iter().any(|key| {
-                number(&timed, key).ok()
-                    != number(&case.work(role, false), key)
+                timed.integer(key).ok()
+                    != case
+                        .work(role, false)
+                        .integer(key)
                         .ok()
                         .map(|v| v * i128::from(ITERATIONS))
             })

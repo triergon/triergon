@@ -57,19 +57,11 @@ const PHYSICAL_OPERATIONS: usize = 956;
 const EXPLICIT_REFUSALS: usize = 48;
 const REFERENCE_REFUSAL: i128 = -1_094_995_529;
 
-pub(crate) fn text<'a>(value: &'a Value, key: &str) -> R<&'a str> {
-    value.text(key)
-}
-
 pub(crate) fn integer(value: &Value) -> Option<i128> {
     match value {
         Value::Number(number) => number.as_i128(),
         _ => None,
     }
-}
-
-pub(crate) fn number(value: &Value, key: &str) -> R<i128> {
-    value.integer(key)
 }
 
 pub(crate) fn strings(value: &Value, key: &str) -> R<Vec<String>> {
@@ -175,7 +167,7 @@ pub(crate) fn schedule_arguments(schedule: &str) -> Option<[&'static str; 4]> {
 
 impl Case {
     fn parse(value: &Value, index: usize) -> R<Self> {
-        if number(value, "index")? != index as i128 {
+        if value.integer("index")? != index as i128 {
             return Err("case indices must be complete and ordered".into());
         }
         let input = value.get("input").ok_or("missing input")?;
@@ -186,25 +178,25 @@ impl Case {
             ),
             None => return Err("missing alias disposition".into()),
         };
-        let refusal = match text(value, "outcome")? {
+        let refusal = match value.text("outcome")? {
             "output" => false,
             "refusal" => true,
             _ => return Err("unknown outcome".into()),
         };
-        if number(value, "reference_exit_code_in_trace")? != i128::from(refusal) {
+        if value.integer("reference_exit_code_in_trace")? != i128::from(refusal) {
             return Err("inconsistent refusal exit code".into());
         }
         let case = Self {
             index,
-            label: text(value, "case")?.into(),
-            schedule: text(value, "schedule")?.into(),
-            mode: text(value, "mode")?.into(),
+            label: value.text("case")?.into(),
+            schedule: value.text("schedule")?.into(),
+            mode: value.text("mode")?.into(),
             operation_name: "isobmff-open-index",
             view: "ordered-trace-and-packet-fold",
             directory: FIXTURES,
-            input: text(input, "path")?.into(),
-            input_sha: text(input, "sha256")?.into(),
-            input_bytes: usize::try_from(number(input, "bytes")?).map_err(|e| e.to_string())?,
+            input: input.text("path")?.into(),
+            input_sha: input.text("sha256")?.into(),
+            input_bytes: usize::try_from(input.integer("bytes")?).map_err(|e| e.to_string())?,
             refusal,
             arguments: strings(value, "arguments")?,
             candidate_options: strings(value, "candidate_leading_arguments")?,
@@ -242,16 +234,16 @@ impl Case {
                 return Err(format!("invalid work metadata at {index}"));
             }
             for key in ["packets", "bytes", "digest"] {
-                u64::try_from(number(&work, key)?).map_err(|e| e.to_string())?;
+                u64::try_from(work.integer(key)?).map_err(|e| e.to_string())?;
             }
             if case.work(true, timed) != Self::projected_work(&work)? {
                 return Err(format!("invalid candidate work projection at {index}"));
             }
             if case.refusal
-                && (number(&work, "open_refusal_code")? != REFERENCE_REFUSAL
-                    || number(&work, "open_refusals")? != i128::from(iterations)
-                    || number(&work, "packets")? != 0
-                    || number(&work, "bytes")? != 0)
+                && (work.integer("open_refusal_code")? != REFERENCE_REFUSAL
+                    || work.integer("open_refusals")? != i128::from(iterations)
+                    || work.integer("packets")? != 0
+                    || work.integer("bytes")? != 0)
             {
                 return Err(format!("invalid refusal at {index}"));
             }
@@ -262,20 +254,20 @@ impl Case {
     /// The manifest's public fields identify the same inputs and operation.
     pub(crate) fn registered_as(&self, value: &Value) -> R<bool> {
         let id = self.id();
-        Ok(text(value, "id")? == id
-            && text(value, "profile")? == id
-            && text(value, "sha256")? == self.input_sha
-            && text(value, "file")? == self.input
+        Ok(value.text("id")? == id
+            && value.text("profile")? == id
+            && value.text("sha256")? == self.input_sha
+            && value.text("file")? == self.input
             && value.get("operation") == Some(&self.operation_record()))
     }
 
     pub(crate) fn reference_work_matches(&self, work: &Value, iterations: u32) -> R<bool> {
-        Ok(number(work, "schema")? == 1
-            && number(work, "elapsed_ns")? == 0
-            && number(work, "iterations")? == i128::from(iterations)
-            && text(work, "input_sha256")? == self.input_sha
-            && number(work, "input_bytes")? == self.input_bytes as i128
-            && text(work, "contract_sha256")? == WORK_CONTRACT)
+        Ok(work.integer("schema")? == 1
+            && work.integer("elapsed_ns")? == 0
+            && work.integer("iterations")? == i128::from(iterations)
+            && work.text("input_sha256")? == self.input_sha
+            && work.integer("input_bytes")? == self.input_bytes as i128
+            && work.text("contract_sha256")? == WORK_CONTRACT)
     }
 
     /// The common work fields, in the reference's recorded order.
@@ -811,7 +803,7 @@ pub(crate) fn native() -> bool {
 
 fn sampling_matches(raw: &Value, pairs: usize, seed: u64) -> bool {
     timing::planned_pairs(raw) == Some(pairs as i128)
-        && number(raw, "seed").ok() == Some(i128::from(seed))
+        && raw.integer("seed").ok() == Some(i128::from(seed))
 }
 
 pub(crate) struct Options {
@@ -960,7 +952,7 @@ impl Build {
         let reference_record = comparison::reference_named(&identity, REFERENCE)?;
         let candidate = build::candidate_worker(root, &identity, CANDIDATE)?;
         let reference = root
-            .join(text(&reference_record, "path")?)
+            .join(reference_record.text("path")?)
             .canonicalize()
             .map_err(|e| e.to_string())?;
         let refusals = gate_build::pair_refusals(root, &candidate, &reference);
@@ -987,9 +979,9 @@ impl Build {
             ("reference", Value::str(crate::files::sha256(&reference)?)),
         ]);
         if workers.get("candidate").and_then(Value::as_str)
-            != Some(text(candidate_record, "sha256")?)
+            != Some(candidate_record.text("sha256")?)
             || workers.get("reference").and_then(Value::as_str)
-                != Some(text(&reference_record, "sha256")?)
+                != Some(reference_record.text("sha256")?)
         {
             return Err("selected worker changed since build identity".into());
         }
@@ -1060,7 +1052,7 @@ pub(crate) fn measure_time(
         time = Value::object([
             (
                 "status",
-                Value::str(text(&raw, "status").unwrap_or("invalid")),
+                Value::str(raw.text("status").unwrap_or("invalid")),
             ),
             ("pass", Value::Bool(pass)),
             ("ratio", raw.get("ratio").cloned().unwrap_or(Value::Null)),
@@ -1139,7 +1131,7 @@ pub(crate) fn measure_memory(
         memory_result = Value::object([
             (
                 "status",
-                Value::str(text(&raw, "status").unwrap_or("invalid")),
+                Value::str(raw.text("status").unwrap_or("invalid")),
             ),
             ("pass", Value::Bool(pass)),
             (

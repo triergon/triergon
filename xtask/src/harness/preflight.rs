@@ -333,7 +333,9 @@ impl Options {
 /// A reference the build identity holds and that is on disk with its hash: a
 /// profile `build-workers` skipped, because it was not prepared, has none.
 fn built_reference(root: &Path, identity: &Value, name: &str) -> R<String> {
-    let record = validation::field(validation::field(identity, "comparison_references")?, name)
+    let record = identity
+        .field("comparison_references")?
+        .field(name)
         .map_err(|_| "not built: prepare its reference and rebuild the workers".to_owned())?;
     let path = root.join(validation::text(record, "path")?);
     if crate::files::sha256(&path)? != validation::hash(record, "sha256")? {
@@ -353,11 +355,11 @@ fn workers(root: &Path, identity: &Value) -> R<String> {
         return Err(format!("not the gate build: {}", refusals.join("; ")));
     }
     validation::current_workers(root, identity)?;
-    let candidates = validation::members(validation::field(identity, "additional_candidates")?)?;
+    let candidates = validation::members(identity.field("additional_candidates")?)?;
     for (name, _) in candidates {
         validation::candidate_worker(root, identity, name)?;
     }
-    let references = validation::members(validation::field(identity, "comparison_references")?)?;
+    let references = validation::members(identity.field("comparison_references")?)?;
     Ok(format!(
         "{} candidates and {} references current",
         candidates.len() + 1,
@@ -826,7 +828,7 @@ fn module_absent() -> R<String> {
 /// Kernel-bound memory needs the module loaded under a current proof.
 fn kernel_proof(root: &Path) -> R<String> {
     let identity = json::read(&root.join("target/harness/identity.json"))?;
-    let instrumentation = validation::field(&identity, "instrumentation")?;
+    let instrumentation = identity.field("instrumentation")?;
     let profile = linux::load_kernel_profile(
         root,
         validation::text(instrumentation, "observer_sha256")?,

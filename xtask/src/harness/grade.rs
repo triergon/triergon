@@ -12,8 +12,7 @@ use super::gate_build;
 use super::reuse;
 use super::timing::{self, GATE_PAIRS};
 use super::validation::{
-    self, array, external_contract, field, hash, members, put, require_same, selected_operation,
-    text,
+    self, external_contract, hash, members, put, require_same, selected_operation, text,
 };
 use crate::json::{self, Value};
 use crate::sha256;
@@ -243,24 +242,24 @@ fn identities(timed: &Value, memory: &Value) -> R<()> {
             "reference_build",
             "instrumentation",
         ] {
-            field(identity, key)?;
+            identity.field(key)?;
         }
         if identity.integer("schema")? == 2 {
-            field(identity, "selected_graph")?;
+            identity.field("selected_graph")?;
         } else {
-            field(identity, "source_hashes")?;
-            field(identity, "build_input_hashes")?;
+            identity.field("source_hashes")?;
+            identity.field("build_input_hashes")?;
         }
         for role in ["candidate", "reference"] {
-            hash(field(identity, "binaries")?, role)?;
+            hash(identity.field("binaries")?, role)?;
         }
     }
     let (a, b) = (
-        field(timed, "instrumentation")?,
-        field(memory, "instrumentation")?,
+        timed.field("instrumentation")?,
+        memory.field("instrumentation")?,
     );
     if let Some(proof) = a.get("rss_kernel_bound") {
-        require_same(proof, field(b, "rss_kernel_bound")?, "kernel proof pin")?;
+        require_same(proof, b.field("rss_kernel_bound")?, "kernel proof pin")?;
     }
     require_same(
         &without(a, &["rss_kernel_bound"])?,
@@ -370,8 +369,8 @@ impl Binding<'_> {
             }
             text(report, "target")?;
             match kind {
-                Shape::Corpus => field(field(report, "environment")?, "cpus")?,
-                Shape::External => field(report, "cpus")?,
+                Shape::Corpus => report.field("environment")?.field("cpus")?,
+                Shape::External => report.field("cpus")?,
             };
         }
         for key in [
@@ -386,15 +385,15 @@ impl Binding<'_> {
         }
         // Each report keeps its own CPU record: timing runs alone on one CPU,
         // memory side by side on several, which changes no observation.
-        identities(field(timed, "identity")?, field(memory, "identity")?)?;
+        identities(timed.field("identity")?, memory.field("identity")?)?;
         Ok(kind)
     }
 
     fn expected(&self, report: &Value, kind: Shape) -> R<Vec<Value>> {
         if kind == Shape::Corpus {
-            return Ok(array(self.manifest, "cases")?.to_vec());
+            return Ok(self.manifest.list("cases")?.to_vec());
         }
-        let id = text(field(report, "case")?, "id")?;
+        let id = text(report.field("case")?, "id")?;
         let matching: Vec<_> = self
             .external_specs()?
             .iter()
@@ -449,7 +448,7 @@ fn membership<'a>(expected: &[Value], actual: &'a [Value]) -> R<BTreeMap<&'a str
         if hash(actual, "input_sha256")? != hash(row, "sha256")? {
             return Err(format!("{id}: input hash mismatch"));
         }
-        require_same(field(actual, "profile")?, field(row, "profile")?, "profile")?;
+        require_same(actual.field("profile")?, row.field("profile")?, "profile")?;
         match (row.get("entities"), actual.get("input_entities")) {
             (Some(expected), Some(reported)) => require_same(reported, expected, "input entities")?,
             (None, None) => {}
@@ -489,7 +488,7 @@ fn aliases(expected: &[Value], actual: &BTreeMap<&str, &Value>, partial: bool) -
             "expected_time_outputs",
             "expected_memory_outputs",
         ] {
-            require_same(field(spec, key)?, field(prior, key)?, "alias operation")?;
+            require_same(spec.field(key)?, prior.field(key)?, "alias operation")?;
         }
         for key in ["timing", "memory"] {
             same_field(row, previous, key)?;
@@ -506,8 +505,8 @@ fn aliases(expected: &[Value], actual: &BTreeMap<&str, &Value>, partial: bool) -
         }
         for key in ["candidate_trace", "reference_trace"] {
             require_same(
-                field(field(row, key)?, "stdout_sha256")?,
-                field(field(previous, key)?, "stdout_sha256")?,
+                row.field(key)?.field("stdout_sha256")?,
+                previous.field(key)?.field("stdout_sha256")?,
                 "alias trace",
             )?;
         }
@@ -530,7 +529,7 @@ fn unmeasured_output(timed: &Value, memory: &Value) -> R<()> {
     if has_measurement(timed)
         || has_measurement(memory)
         || !super::acceptance::parity_passes(timed)
-        || text(field(timed, "parity")?, "comparison")? != "output"
+        || text(timed.field("parity")?, "comparison")? != "output"
     {
         return Err("part requires matching output parity without measurements".into());
     }
@@ -568,9 +567,9 @@ fn part_selection(
             .collect(),
     );
     for report in [timed, memory] {
-        require_same(field(report, "part")?, &part, "ISO BMFF part")?;
+        require_same(report.field("part")?, &part, "ISO BMFF part")?;
         require_same(
-            field(report, "selection")?,
+            report.field("selection")?,
             &encoded,
             "ISO BMFF part selection",
         )?;
@@ -585,7 +584,7 @@ fn selected(row: &Value, expected: &Value, contract: &Value, identity: &Value) -
         return Err("reference worker differs from the contract".into());
     }
     require_same(
-        field(row, "reference")?,
+        row.field("reference")?,
         &reference_summary(&resolved.reference),
         "reference",
     )?;
@@ -596,7 +595,7 @@ fn selected(row: &Value, expected: &Value, contract: &Value, identity: &Value) -
         return Err("candidate worker differs from the contract".into());
     }
     require_same(
-        field(row, "operation")?,
+        row.field("operation")?,
         &resolved.operation,
         "contract operation",
     )?;
@@ -628,7 +627,7 @@ fn selected(row: &Value, expected: &Value, contract: &Value, identity: &Value) -
 }
 
 fn samples(measurement: &Value, minimum: i128, failed_memory: bool) -> R<&[Value]> {
-    let raw = array(measurement, "samples")?;
+    let raw = measurement.list("samples")?;
     // Failed memory summaries can retain complete raw pairs without reporting a
     // count. Validate their actual membership without inventing summary fields.
     // A qualified memory row or any timing row must still declare its count.
@@ -651,31 +650,33 @@ fn work(value: &Value, fields: &[String]) -> R<Value> {
 }
 
 fn memory_binding(memory: &Value, identity: &Value, workers: &Value, linux: bool) -> R<()> {
-    let certificate = field(memory, "certificate")?;
+    let certificate = memory.field("certificate")?;
     require_same(
-        field(certificate, "worker_hashes")?,
+        certificate.field("worker_hashes")?,
         workers,
         "memory workers",
     )?;
-    let instrumentation = field(identity, "instrumentation")?;
+    let instrumentation = identity.field("instrumentation")?;
     for key in ["observer_sha256", "probe_sha256"] {
-        require_same(field(certificate, key)?, field(instrumentation, key)?, key)?;
+        require_same(certificate.field(key)?, instrumentation.field(key)?, key)?;
     }
     if linux {
         // Match memory::evaluate: the standard total resident peak does not
         // need a kernel proof. A certificate opt-in or any kernel-backed RSS
         // observation must retain the original proof binding; acceptance
         // recomputes its live kernel/boot validity and every sample below.
-        if !super::memory::kernel_used(certificate, array(memory, "samples")?) {
+        if !super::memory::kernel_used(certificate, memory.list("samples")?) {
             return Ok(());
         }
         if certificate.get("kernel_rss_required") != Some(&Value::Bool(true)) {
             return Err("memory kernel RSS proof is required".into());
         }
-        let profile = field(field(certificate, "kernel_rss_certificate")?, "profile")?;
-        let pin = field(instrumentation, "rss_kernel_bound")?;
+        let profile = certificate
+            .field("kernel_rss_certificate")?
+            .field("profile")?;
+        let pin = instrumentation.field("rss_kernel_bound")?;
         for key in ["proof_path", "proof_sha256"] {
-            require_same(field(profile, key)?, field(pin, key)?, key)?;
+            require_same(profile.field(key)?, pin.field(key)?, key)?;
         }
     }
     Ok(())
@@ -721,7 +722,7 @@ fn join_case(
     let annotation = unmeasured.annotation(id);
     if unmeasured.causes(id).next().is_some() {
         require_same(
-            field(timed, "not_measured")?,
+            timed.field("not_measured")?,
             &annotation,
             "not measured bounds",
         )?;
@@ -748,8 +749,8 @@ fn join_case(
             require_same(&previous, &value, &format!("retained {key} measurement"))?;
         }
         require_same(
-            field(&value, "input_sha256")?,
-            field(timed, "input_sha256")?,
+            value.field("input_sha256")?,
+            timed.field("input_sha256")?,
             "measurement input hash",
         )?;
         Ok(Some(value))
@@ -764,7 +765,7 @@ fn join_case(
             .and_then(|h| h.get("system"))
             .and_then(Value::as_str)
             == Some("Linux");
-    let parity = field(timed, "parity")?;
+    let parity = timed.field("parity")?;
     let check_work = |output: &Value, iterations: i128| -> R<()> {
         for expected in [
             expected.get("expected"),
@@ -794,14 +795,14 @@ fn join_case(
         if text(clock, "status")? != "measured" || clock.integer("iterations")? < 1 {
             return Err("timing is not measured".into());
         }
-        if !validation::iterations_valid(contract, field(clock, "iterations")?) {
+        if !validation::iterations_valid(contract, clock.field("iterations")?) {
             return Err("iterations do not match the contract".into());
         }
         timing::validate(
             clock,
             &timing::Expected {
                 worker_hashes: &workers,
-                input_sha256: Some(field(timed, "input_sha256")?),
+                input_sha256: Some(timed.field("input_sha256")?),
                 minimum_pairs: minimum.max(GATE_PAIRS as i128),
                 work: &timing::Work {
                     fields: fields.clone(),
@@ -819,7 +820,9 @@ fn join_case(
             return Err("measurements do not match expected_time_outputs".into());
         }
         let output = work(
-            field(field(&array(clock, "samples")?[0], "reference")?, "data")?,
+            clock.list("samples")?[0]
+                .field("reference")?
+                .field("data")?,
             &fields,
         )?;
         let iterations = clock.integer("iterations")?;
@@ -858,7 +861,7 @@ fn join_case(
             }
             for role in selection.roles() {
                 require_same(
-                    &work(field(field(sample, role)?, "work")?, &fields)?,
+                    &work(sample.field(role)?.field("work")?, &fields)?,
                     &output,
                     "memory output",
                 )?;
@@ -892,13 +895,13 @@ fn additional_case<'a>(report: &'a Value, memory: &Value, binding: &Binding<'_>)
         return Err("additional report must contain one external case".into());
     }
     require_same(
-        field(report, "identity")?,
-        field(memory, "identity")?,
+        report.field("identity")?,
+        memory.field("identity")?,
         "additional report source/build identity",
     )?;
     require_same(
-        field(report, "target")?,
-        field(memory, "target")?,
+        report.field("target")?,
+        memory.field("target")?,
         "additional report target",
     )?;
     if hash(report, "contract_sha256")? != binding.contract_sha {
@@ -912,7 +915,7 @@ fn additional_case<'a>(report: &'a Value, memory: &Value, binding: &Binding<'_>)
             return Err(format!("additional report {key} mismatch"));
         }
     }
-    field(report, "case")
+    report.field("case")
 }
 
 fn validate_additional(
@@ -1033,7 +1036,7 @@ fn grade(root: &Path, options: &Options) -> R<i32> {
         (&options.timing, &timed),
         (&options.memory, &memory),
     )?;
-    let identity = field(&memory, "identity")?;
+    let identity = memory.field("identity")?;
     let target = text(&memory, "target")?;
     let fold_fields = super::comparison::work_fields(&contract)?;
     let unmeasured = super::bounds::Unmeasured::read(&contract, &manifest, target)?;
@@ -1190,7 +1193,7 @@ fn grade(root: &Path, options: &Options) -> R<i32> {
     let mut report = without(&memory, &["cases", "case"])?;
     for (key, value) in [
         ("collection_status", Value::str("complete")),
-        ("contract_id", field(&contract, "id")?.clone()),
+        ("contract_id", contract.field("id")?.clone()),
         ("corpus_manifest_sha256", Value::str(manifest_sha)),
         ("additional_cases", Value::Array(additional)),
         ("acceptance", verdict.clone()),
