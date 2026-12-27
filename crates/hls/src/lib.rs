@@ -27,9 +27,9 @@ mod transport;
 /// The PES feed the readers assemble from and its carriage types: the crate's
 /// only use of the crate that hosts the feed.
 mod feed {
-    pub(crate) use triergon_playback::compat::pes::{AdmittedCarriage, ProgramTrack};
     pub(crate) use triergon_playback::pes_feed::{
-        Feed, FeedEvent, FeedSignal, ProgressiveFeed, SegmentFeed, SegmentProfile,
+        AdmittedCarriage, Feed, FeedEvent, FeedSignal, ProgramTrack, ProgressiveFeed, SegmentFeed,
+        SegmentProfile,
     };
 }
 

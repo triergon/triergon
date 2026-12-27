@@ -83,7 +83,8 @@ pub(crate) enum Delivery {
     Progressive = 2,
     /// Demux PES only, to an AVC and AAC segment reader.
     AvcAacFeed = 3,
-    /// Demux PES only, to a media segment reader (HLS audio carriage rules).
+    /// Demux PES only, to a media segment reader: a private-data stream with a
+    /// DVB audio descriptor is audio in any descriptor namespace.
     MediaFeed = 4,
     /// Source events of a declared program, plus demux PES of the selected PIDs.
     Program = 5,

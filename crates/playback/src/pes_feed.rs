@@ -1,5 +1,6 @@
 //! The PES feed of a single-program TS188 source, which the progressive and
-//! segment readers of `triergon-hls` assemble access units from.
+//! segment readers of `triergon-hls` assemble access units from. The module
+//! exports every type a feed's caller names.
 //!
 //! A feed consumes the validated carriers of its tracks directly and delivers
 //! completed PES packets with their demux clock; it delivers only the rare
@@ -12,6 +13,7 @@ use triergon_core::source::SourceReply;
 use triergon_core::{InputCursor, WorkBudget};
 use triergon_mpegts::{ParseLimits, clock::SourceTimePolicy, psi::DescriptorNamespace};
 
+pub use crate::compat::pes::{AdmittedCarriage, ProgramTrack};
 use crate::engine::ts::feed::InPlace;
 pub use crate::engine::ts::feed::{FeedEvent, FeedSignal};
 pub use triergon_mpegts::compat::pes::{FeedPacket, PesFacts, PesInput, SpentLists};
