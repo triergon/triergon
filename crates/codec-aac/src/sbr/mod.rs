@@ -1163,13 +1163,13 @@ fn parse_envelope(
                     };
                     c.env_q[e][k]
                 };
-                c.env_q[e + 1][j] = base + d;
+                c.env_q[e + 1][j] = base.saturating_add(d);
             }
         } else {
             c.env_q[e + 1][0] = delta * br.read(bits) as i32;
             for j in 1..n {
                 let d = delta * (huff(br, f)? - lav);
-                c.env_q[e + 1][j] = c.env_q[e + 1][j - 1] + d;
+                c.env_q[e + 1][j] = c.env_q[e + 1][j - 1].saturating_add(d);
             }
         }
     }
@@ -1194,13 +1194,13 @@ fn parse_noise(
         if c.df_noise[n] {
             for j in 0..ft.noise_bands() {
                 let d = delta * (huff(br, t)? - lav);
-                c.noise_q[n + 1][j] = c.noise_q[n][j] + d;
+                c.noise_q[n + 1][j] = c.noise_q[n][j].saturating_add(d);
             }
         } else {
             c.noise_q[n + 1][0] = delta * br.read(5) as i32;
             for j in 1..ft.noise_bands() {
                 let d = delta * (huff(br, f)? - lav);
-                c.noise_q[n + 1][j] = c.noise_q[n + 1][j - 1] + d;
+                c.noise_q[n + 1][j] = c.noise_q[n + 1][j - 1].saturating_add(d);
             }
         }
     }
@@ -1679,6 +1679,43 @@ mod tests {
             assert!(!sbr.accepted_payload());
             assert!(!running.tables_changed);
         }
+    }
+
+    #[test]
+    fn time_differences_saturate_instead_of_overflowing() {
+        let header = Header {
+            start_freq: 2,
+            stop_freq: 14,
+            freq_scale: 0,
+            alter_scale: false,
+            noise_bands: 1,
+            ..Header::default()
+        };
+        let bands = freq::compute(&header, 48_000).unwrap();
+        let mut moved = false;
+        for (fill, carried) in [
+            (0x00, i32::MAX),
+            (0x00, i32::MIN),
+            (0xff, i32::MAX),
+            (0xff, i32::MIN),
+        ] {
+            let data = [fill; 256];
+            let mut channel = Chan::new(&Budget::new(1 << 20).unwrap()).unwrap();
+            channel.num_env = 1;
+            channel.num_noise = 1;
+            channel.df_env[0] = true;
+            channel.df_noise[0] = true;
+            channel.env_q[0] = [carried; 49];
+            channel.noise_q[0] = [carried; 5];
+            let mut reader = CachedBitReader::new(&data);
+            parse_envelope(&mut reader, &mut channel, &bands, false, false).unwrap();
+            parse_noise(&mut reader, &mut channel, &bands, false).unwrap();
+            assert_eq!(channel.env_q[1][0].signum(), carried.signum());
+            assert_eq!(channel.noise_q[1][0].signum(), carried.signum());
+            moved |= channel.env_q[1][0] != carried;
+        }
+        // one of the two constant streams codes a non-zero difference in each direction
+        assert!(moved);
     }
 
     #[test]

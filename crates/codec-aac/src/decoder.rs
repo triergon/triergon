@@ -878,7 +878,7 @@ impl Core {
             return Ok(());
         }
         let end = br.position() + count * 8;
-        if (br.left() as usize) < count * 8 {
+        if br.left() < (count * 8) as isize {
             return Err(DecodeError::Invalid("fill element overrun"));
         }
         let ext = br.read(4);
