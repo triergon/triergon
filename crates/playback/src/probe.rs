@@ -41,7 +41,7 @@ enum ProbeState {
 
 /// Selects the container format of a source from its first bytes alone, within
 /// work budgets. Three sync bytes one packet apart tell TS188 from M2TS192; a source
-/// that ends first is decided by the bytes it holds ([`detect_container_whole`]).
+/// that ends first is decided by the bytes it holds.
 #[derive(Debug)]
 pub struct Probe<S: Source> {
     input: InputCursor,
@@ -235,7 +235,7 @@ pub const SELECTION: signature::Policy = signature::Policy {
 /// The container format a prefix starts with under [`SELECTION`]; `None` when it
 /// matches none or is too short to say. If none match after 580 bytes, check for
 /// a displaced transport grid. Fails with `Invalid` if both transport spacings fit.
-pub fn detect_container(prefix: &[u8]) -> Result<Option<Format>> {
+pub(crate) fn detect_container(prefix: &[u8]) -> Result<Option<Format>> {
     Ok(detect_container_signature(prefix, &SELECTION, false)?.and_then(format))
 }
 
@@ -244,7 +244,7 @@ pub fn detect_container(prefix: &[u8]) -> Result<Option<Format>> {
 /// source holds, two at least (one packet and all or part of a second). Fails with
 /// `Invalid` for a source both packet sizes fit. A displaced grid is checked
 /// after the aligned signatures fail.
-pub fn detect_container_whole(source: &[u8]) -> Result<Option<Format>> {
+pub(crate) fn detect_container_whole(source: &[u8]) -> Result<Option<Format>> {
     Ok(detect_container_signature(source, &SELECTION, true)?.and_then(format))
 }
 

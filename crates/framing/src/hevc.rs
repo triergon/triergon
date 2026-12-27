@@ -89,7 +89,7 @@ pub const fn is_slice(t: u8) -> bool {
 /// ([`is_slice`]) starts a picture by its `first_slice_segment_in_pic_flag`
 /// instead, and is `false` here.
 #[inline]
-pub const fn begins_access_unit(t: u8) -> bool {
+pub(crate) const fn begins_access_unit(t: u8) -> bool {
     matches!(t, VPS..=EOB | PREFIX_SEI | 41..=44 | 48..=55)
 }
 

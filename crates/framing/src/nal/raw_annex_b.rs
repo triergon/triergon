@@ -201,7 +201,7 @@ impl<'a> RawAnnexBStorage<'a> {
 /// begins another one. For H.264 that is a unit of type 6 to 9 or 14 to 18
 /// (7.4.1.2.3) and the first slice of another primary coded picture (7.4.1.2.4),
 /// told apart with the parameter sets the stream carries. For H.265 it is a
-/// base-layer unit for which [`hevc::begins_access_unit`] holds and a
+/// base-layer unit of type 32 to 37, 39, 41 to 44 or 48 to 55 and a
 /// base-layer slice with `first_slice_segment_in_pic_flag` set (7.4.2.4.4); a
 /// unit of only its two header bytes that ends the stream begins nothing, as in
 /// FFmpeg's parser. Every byte of the source belongs to one access unit, zero
