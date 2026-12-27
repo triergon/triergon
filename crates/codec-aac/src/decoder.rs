@@ -30,7 +30,8 @@ pub(crate) trait Framing {
     ) -> Result<Located>;
     /// Checks a block that has reached its END element and byte alignment.
     fn close(core: &Core, br: &CachedBitReader<'_>, walk: &Walk) -> Result<()>;
-    fn finish(core: &mut Core, frame: &mut AudioFrame);
+    /// Transforms the block's channels and delivers them to `frame`.
+    fn finish(core: &mut Core, frame: &mut AudioFrame) -> Result<()>;
 }
 
 /// The audible elements a block has coded so far: by kind, and in all.
@@ -68,8 +69,9 @@ impl Framing for AdtsBlock {
         Ok(())
     }
 
-    fn finish(core: &mut Core, _frame: &mut AudioFrame) {
+    fn finish(core: &mut Core, frame: &mut AudioFrame) -> Result<()> {
         core.finish_adts();
+        core.emit_planes(frame)
     }
 }
 
@@ -98,8 +100,9 @@ impl Framing for RawBlock {
         Ok(())
     }
 
-    fn finish(core: &mut Core, frame: &mut AudioFrame) {
+    fn finish(core: &mut Core, frame: &mut AudioFrame) -> Result<()> {
         core.finish_raw(frame);
+        Ok(())
     }
 }
 
@@ -795,41 +798,39 @@ impl Core {
 
     /// Decodes one ADTS frame, header included, into `out`.
     pub(crate) fn decode_adts(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<()> {
-        self.decode_with::<AdtsBlock>(out, |core, out| core.adts_frame(au, out))
+        out.clear();
+        self.transact(out, |core, out| core.adts_frame(au, out))
     }
 
-    /// Decodes the single raw data block of a container sample into `out`.
+    /// Decodes the single raw data block of a container sample into `out`, whose reserved
+    /// planes it overwrites.
     pub(crate) fn decode_raw(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<()> {
-        self.decode_with::<RawBlock>(out, |core, out| {
+        out.samples_per_channel = 0;
+        let coupling_elements = self.cce.len();
+        let result = self.transact(out, |core, out| {
             if au.len() > crate::RawLcDecoder::MAX_ACCESS_UNIT_BYTES {
                 return Err(DecodeError::Policy("raw AAC access unit"));
             }
             core.decode_blocks::<RawBlock>(au, 1, false, out)
-        })
+        });
+        if result.is_err() {
+            self.cce.truncate(coupling_elements);
+        }
+        result
     }
 
     /// Runs `decode`; a refusal empties `out` and restores the delay and noise state.
-    fn decode_with<F: Framing>(
+    fn transact(
         &mut self,
         out: &mut AudioFrame,
         decode: impl FnOnce(&mut Self, &mut AudioFrame) -> Result<()>,
     ) -> Result<()> {
-        if F::RAW {
-            // The raw decoder overwrites the entire reserved frame on success.
-            out.samples_per_channel = 0;
-        } else {
-            out.clear();
-        }
         let (random, skip_samples) = (self.random, self.skip_samples);
-        let coupling_elements = self.cce.len();
         let result = decode(self, out);
         if result.is_err() {
             self.decode_info = DecodeInfo::default();
             self.random = random;
             self.skip_samples = skip_samples;
-            if F::RAW {
-                self.cce.truncate(coupling_elements);
-            }
             out.clear();
         }
         result
@@ -876,9 +877,6 @@ impl Core {
                 usize::from(blocks - block),
                 per_block_crc,
             )?;
-            if !F::RAW {
-                self.emit_planes(out)?;
-            }
         }
         if self.skip_samples > 0 {
             let samples = out.planes.first().map_or(0, Vec::len);
@@ -1053,8 +1051,7 @@ impl Core {
             }
             br.skip(16);
         }
-        F::finish(self, out);
-        Ok(())
+        F::finish(self, out)
     }
 
     /// fill_element(): an SBR payload for `last_elem`, the element it follows, or an
