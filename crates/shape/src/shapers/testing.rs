@@ -74,7 +74,7 @@ pub(super) fn syllables<C: Copy, S: Copy>(
 ) -> Vec<(usize, S)> {
     let mut out = Vec::new();
     while !text.is_empty() {
-        let (found, _) = machine.longest(text.iter().copied().map(&code));
+        let found = machine.longest(text.iter().copied().map(&code));
         let (len, kind) = found.expect("every category matches a rule");
         out.push((len, kinds[usize::from(kind)]));
         text = &text[len..];
