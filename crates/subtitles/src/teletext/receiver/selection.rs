@@ -79,9 +79,8 @@ impl SubtitlePages {
     }
 
     pub(super) fn observe(&mut self, header: &Header) {
-        let control = header.control;
         let (word, bit) = Self::bit(header.page);
-        if control.subtitle && control.suppress_header && !control.newsflash {
+        if header.control.marks_subtitle() {
             self.0[word] |= bit;
         } else {
             self.0[word] &= !bit;

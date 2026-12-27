@@ -145,8 +145,7 @@ impl PageMemory {
     pub(super) fn begin(&mut self, header: &Header) -> Result<()> {
         let control = header.control;
         let follows_dropped = self.last_dropped == Some(header.page);
-        let subtitle = control.subtitle && control.suppress_header && !control.newsflash;
-        let keeps_previous = !(control.erase || follows_dropped && subtitle);
+        let keeps_previous = !(control.erase || follows_dropped && control.marks_subtitle());
         if keeps_previous && let Some(index) = self.find((header.page, header.subcode)) {
             self.record(|memory| {
                 memory.clock += 1;

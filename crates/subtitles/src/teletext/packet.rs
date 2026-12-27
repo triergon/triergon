@@ -78,16 +78,20 @@ pub(crate) struct Control {
     pub subtitle: bool,
     /// C7: do not display the header row.
     pub suppress_header: bool,
-    /// C8: the page content changed.
-    pub update: bool,
-    /// C9: the page interrupts a sequence of pages in numerical order.
-    pub interrupted: bool,
     /// C10: do not display rows 1 to 24.
     pub inhibit_display: bool,
     /// C11: the service transmits its magazines serially.
     pub serial: bool,
     /// C12 to C14, the national option character subset (C12 most significant).
     pub national_option: u8,
+}
+
+impl Control {
+    /// Whether the receiver treats the page as a subtitle: C6 and C7 without
+    /// C5.
+    pub(crate) fn marks_subtitle(self) -> bool {
+        self.subtitle && self.suppress_header && !self.newsflash
+    }
 }
 
 /// The page header packet X/0.
@@ -177,8 +181,6 @@ fn parse_header(magazine: Magazine, data: &[u8; 40]) -> Option<Header> {
         newsflash: bit(s4, 2),
         subtitle: bit(s4, 3),
         suppress_header: bit(c7_10, 0),
-        update: bit(c7_10, 1),
-        interrupted: bit(c7_10, 2),
         inhibit_display: bit(c7_10, 3),
         serial: bit(c11_14, 0),
         national_option: (c11_14 >> 1 & 1) << 2 | (c11_14 >> 2 & 1) << 1 | c11_14 >> 3,
