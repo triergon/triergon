@@ -80,7 +80,8 @@ fn validate_quicktime_data_handler(raw: &BoxView) -> Result<()> {
     }
     Ok(())
 }
-/// Limits for one [`MovieOpen`], in addition to the input cursor's memory budget.
+/// Limits for one [`MovieOpen`], in addition to the input cursor's memory budget. A count
+/// past its limit is `Error::Policy`; a root box over `metadata_bytes` is `Error::Limit`.
 #[derive(Clone, Copy, Debug)]
 pub struct OpenLimits {
     /// Largest root box read into memory (`ftyp`, `moov`, `moof`), in bytes; default
@@ -196,10 +197,7 @@ impl Walk {
             Next::Item(raw) => {
                 self.seen = self.seen.checked_add(1).ok_or(Error::Overflow)?;
                 if self.seen > l.format.max_boxes {
-                    return Err(Error::Limit {
-                        requested: self.seen as usize,
-                        maximum: l.format.max_boxes as usize,
-                    });
+                    return Err(Error::Policy("movie boxes"));
                 }
                 self.pending = Some((raw, track));
                 Ok(false)
@@ -210,10 +208,7 @@ impl Walk {
         let kind = raw.header().kind;
         if kind == *b"trak" {
             if self.parts.len() == l.tracks {
-                return Err(Error::Limit {
-                    requested: self.parts.len() + 1,
-                    maximum: l.tracks,
-                });
+                return Err(Error::Policy("tracks"));
             }
             let index = self.parts.len();
             self.parts.try_reserve_exact(1)?;
@@ -235,10 +230,7 @@ impl Walk {
             self.movie = Some(MovieHeader::parse(&raw)?);
         } else if kind == *b"trex" {
             if self.trex.len() == l.tracks {
-                return Err(Error::Limit {
-                    requested: self.trex.len() + 1,
-                    maximum: l.tracks,
-                });
+                return Err(Error::Policy("trex boxes"));
             }
             let trex = Trex::parse(&raw)?;
             if self.trex.iter().any(|seen| seen.track_id == trex.track_id) {
@@ -295,10 +287,7 @@ impl Walk {
     }
     fn descend(&mut self, raw: BoxView, track: Option<usize>, l: OpenLimits) -> Result<()> {
         if self.frames.len() == l.depth {
-            return Err(Error::Limit {
-                requested: self.frames.len() + 1,
-                maximum: l.depth,
-            });
+            return Err(Error::Policy("movie box depth"));
         }
         push(
             &mut self.frames,
@@ -630,10 +619,7 @@ impl TrackIndexing<'_> {
                 Next::Yield => return Ok(OpenStep::Yield),
                 Next::Item(raw) => {
                     if self.references.len() >= self.limits.max_descriptions as usize {
-                        return Err(Error::Limit {
-                            requested: self.references.len() + 1,
-                            maximum: self.limits.max_descriptions as usize,
-                        });
+                        return Err(Error::Policy("data references"));
                     }
                     *pending = Some(raw.header().kind == *b"url " && raw.payload() == [0, 0, 0, 1]);
                     return Ok(OpenStep::Yield);
@@ -1007,7 +993,7 @@ impl MovieOpen {
             || limits.depth > 32
             || limits.roots == 0
         {
-            return Err(Error::Invalid("MP4 adapter open limits"));
+            return Err(Error::Invalid("movie open limits"));
         }
         let pool = input.budget().clone();
         let reader = box_reader(
@@ -1073,10 +1059,7 @@ impl MovieOpen {
                                 data.top_count =
                                     data.top_count.checked_add(1).ok_or(Error::Overflow)?;
                                 if data.top_count > data.limits.roots {
-                                    return Err(Error::Limit {
-                                        requested: data.top_count,
-                                        maximum: data.limits.roots,
-                                    });
+                                    return Err(Error::Policy("root boxes"));
                                 }
                                 *pending = PendingRoot::Header(header);
                                 return Ok(OpenStep::Yield);
@@ -1096,10 +1079,7 @@ impl MovieOpen {
                             }
                             if h.kind == *b"mdat" {
                                 if data.media.len() >= data.limits.roots {
-                                    return Err(Error::Limit {
-                                        requested: data.media.len() + 1,
-                                        maximum: data.limits.roots,
-                                    });
+                                    return Err(Error::Policy("media boxes"));
                                 }
                                 if matches!(data.mode, OpenMode::Progressive) && data.moov.is_none()
                                 {
@@ -1301,10 +1281,7 @@ impl OpenData {
 
     fn accept_metadata(&mut self, raw: &BoxView) -> Result<BoxHeader> {
         if self.roots.len() >= self.limits.roots {
-            return Err(Error::Limit {
-                requested: self.roots.len() + 1,
-                maximum: self.limits.roots,
-            });
+            return Err(Error::Policy("root boxes"));
         }
         let brand = match &raw.header().kind {
             b"moov" if self.moov.is_some() => {
@@ -1312,10 +1289,7 @@ impl OpenData {
             }
             b"moof" => {
                 if self.moofs.len() >= self.limits.fragments {
-                    return Err(Error::Limit {
-                        requested: self.moofs.len() + 1,
-                        maximum: self.limits.fragments,
-                    });
+                    return Err(Error::Policy("movie fragments"));
                 }
                 reserve_index_entry(&mut self.moofs)?;
                 None
@@ -1424,12 +1398,21 @@ mod tests {
     }
 
     fn open(file: &[u8], pool: &Budget, source: SourceId) -> Result<(MovieOpen, InputCursor)> {
+        open_within(file, pool, source, OpenLimits::default())
+    }
+
+    fn open_within(
+        file: &[u8],
+        pool: &Budget,
+        source: SourceId,
+        limits: OpenLimits,
+    ) -> Result<(MovieOpen, InputCursor)> {
         let caps = SourceCapabilities {
             length: Some(file.len() as u64),
             random_access: true,
         };
         let mut input = InputCursor::new(pool, source, caps, 4096)?;
-        let mut opener = MovieOpen::new(&input, OpenLimits::default())?;
+        let mut opener = MovieOpen::new(&input, limits)?;
         let cancel = AtomicBool::new(false);
         loop {
             match opener.advance(&mut input, &mut WorkBudget::new(256), &cancel)? {
@@ -1470,6 +1453,30 @@ mod tests {
         assert_eq!(
             opener.finish(&input).unwrap_err(),
             Error::Invalid("movie already taken")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_count_past_an_open_limit_is_a_policy_error() -> Result<()> {
+        let file = include_bytes!("../tests/fixtures/f-trex-defaults.mp4");
+        let pool = Budget::new(1 << 20)?;
+        let refused = |limits| open_within(file, &pool, SourceId(1), limits).unwrap_err();
+        let limits = OpenLimits::default();
+        assert_eq!(
+            refused(OpenLimits { roots: 1, ..limits }),
+            Error::Policy("root boxes")
+        );
+        assert_eq!(
+            refused(OpenLimits { depth: 1, ..limits }),
+            Error::Policy("movie box depth")
+        );
+        assert_eq!(
+            refused(OpenLimits {
+                fragments: 0,
+                ..limits
+            }),
+            Error::Policy("movie fragments")
         );
         Ok(())
     }
