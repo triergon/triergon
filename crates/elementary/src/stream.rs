@@ -88,10 +88,9 @@ impl TrackInfo for Track {
     fn codec(&self) -> CodecId {
         self.facts.codec
     }
-    /// FLAC: `fLaC`, STREAMINFO and the VORBIS_COMMENT block when the stream has one
-    /// (FFmpeg keeps STREAMINFO as extradata and applies the comment's channel mask),
-    /// empty for a stream without STREAMINFO. Empty for the other formats, whose frames
-    /// describe themselves.
+    /// FLAC: `fLaC`, STREAMINFO and the VORBIS_COMMENT block when the stream has one,
+    /// whose channel mask a decoder applies; empty for a stream without STREAMINFO.
+    /// Empty for the other formats, whose frames describe themselves.
     fn configuration(&self) -> &[u8] {
         &self.facts.configuration
     }

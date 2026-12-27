@@ -271,6 +271,8 @@ pub struct Reader<F: Format> {
     retained: usize,
     announce: bool,
     next_pts: i64,
+    /// The open track's time base, held here so each packet reads it without asking
+    /// whether a track is open.
     packet_time_base: TimeBase,
     audio_start: Option<u64>,
     audio_end: Option<u64>,
@@ -685,6 +687,7 @@ impl<F: Format> Reader<F> {
     }
 
     /// Search for a confirmed header without consuming the input in the view.
+    // One copy serves the opening and the recovery search, which intact frames skip.
     #[inline(never)]
     fn scan_headers(
         &mut self,

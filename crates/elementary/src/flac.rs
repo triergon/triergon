@@ -96,7 +96,8 @@ pub struct FlacClock(u32);
 
 impl FrameClock<FlacFrameHeader> for FlacClock {
     fn first_sample(self, header: &FlacFrameHeader) -> u64 {
-        // The coded number is at most 36 bits and the block size at most 65536.
+        // At most 52 bits: the coded number has at most 36 and the block size is at most
+        // 65536.
         header.number * u64::from(self.0)
     }
 }
@@ -149,20 +150,23 @@ impl Flac {
         Ok(())
     }
 
+    /// Keep the whole points of a SEEKTABLE body; bytes after them are ignored.
     fn read_seek_table(&mut self, body: &[u8]) -> Result<()> {
-        let points = body.chunks_exact(SEEK_POINT_BYTES);
+        let (points, _) = body.as_chunks::<SEEK_POINT_BYTES>();
         if points.len() > self.seek_point_limit {
             return Ok(());
         }
-        for point in points {
-            let sample = u64::from_be_bytes(point[..8].try_into().map_err(|_| Error::Truncated)?);
+        for [position @ .., high, low] in points {
+            // The sample and offset fields, 64 bits each.
+            let position = u128::from_be_bytes(*position);
+            let sample = (position >> 64) as u64;
             if sample == u64::MAX {
                 continue;
             }
             let entry = FlacSeekPoint {
                 sample,
-                offset: u64::from_be_bytes(point[8..16].try_into().map_err(|_| Error::Truncated)?),
-                samples: u16::from_be_bytes([point[16], point[17]]),
+                offset: position as u64,
+                samples: u16::from_be_bytes([*high, *low]),
             };
             self.seek_points
                 .try_push(entry)
@@ -266,9 +270,7 @@ impl Syntax for Flac {
     }
 
     fn first_sample(&self, header: &FlacFrameHeader) -> Option<u64> {
-        header
-            .number
-            .checked_mul(u64::from(self.frame_clock(header).0))
+        Some(self.frame_clock(header).first_sample(header))
     }
 
     fn prelude(&mut self, view: &[u8], at_end: bool) -> Result<Prelude> {
