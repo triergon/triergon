@@ -1,14 +1,20 @@
-//! Constructors that name one kind of [`PacketSource`] or [`CompleteSource`] each.
+//! Constructors that each name one packet source or one view of an encoded track.
 use super::{
     cursor::{
         CompleteSource, DemuxTrack, EditPlans, FrontMedia, PacketCursor, PacketLimits,
         PacketSource, ResumePoint, TrackSelection,
     },
+    encoded_edits::{EncodedEditContext, EncodedEditJob, EncodedEditLimits, EncodedEditView},
+    encoded_metadata::EncodedSelection,
+    encoded_stream::{EncodedEntryView, EncodedStream, EncodedStreamJob},
     index::{GlobalSeekJob, SeekLimits},
 };
-use crate::{fragment::Trex, interleave::ForwardRegularMdat, payload::TerminalMdat};
+use crate::{
+    config::ConfigurationLimits, fragment::Trex, interleave::ForwardRegularMdat,
+    movie::TrackHeader, payload::TerminalMdat, table::SampleTable,
+};
 use std::ops::Range;
-use triergon_core::{Budget, Result};
+use triergon_core::{Budget, InputCursor, Result};
 
 impl<'a> PacketCursor<'a> {
     /// A cursor over a [partial source](PacketSource::Partial).
@@ -160,5 +166,125 @@ impl<'a> GlobalSeekJob<'a> {
             tracks: TrackSelection::new(tracks.len(), include)?,
         };
         Self::with_source(pool, tracks, media, reference, limits, source)
+    }
+}
+
+impl<'a> EncodedStreamJob<'a> {
+    /// Reads the first description under [`EncodedEntryView::Regular`].
+    pub fn new(
+        header: &'a TrackHeader,
+        table: &SampleTable,
+        input: &InputCursor,
+        major_brand: Option<[u8; 4]>,
+        limits: ConfigurationLimits,
+    ) -> Result<Self> {
+        let selection = EncodedSelection {
+            major_brand,
+            description: 1,
+            limits,
+        };
+        Self::with_view(header, table, input, selection, EncodedEntryView::Regular)
+    }
+
+    /// Reads a description under [`EncodedEntryView::Metadata`].
+    pub fn new_description_with_metadata(
+        header: &'a TrackHeader,
+        table: &SampleTable,
+        input: &InputCursor,
+        selection: EncodedSelection,
+    ) -> Result<Self> {
+        Self::with_view(header, table, input, selection, EncodedEntryView::Metadata)
+    }
+
+    /// Reads a description under [`EncodedEntryView::Contexts`].
+    pub fn new_description_with_contexts(
+        header: &'a TrackHeader,
+        table: &SampleTable,
+        input: &InputCursor,
+        selection: EncodedSelection,
+    ) -> Result<Self> {
+        Self::with_view(header, table, input, selection, EncodedEntryView::Contexts)
+    }
+
+    /// Reads a description under [`EncodedEntryView::RangePlayback`].
+    pub fn new_range_playback(
+        header: &'a TrackHeader,
+        table: &SampleTable,
+        input: &InputCursor,
+        selection: EncodedSelection,
+    ) -> Result<Self> {
+        Self::with_view(
+            header,
+            table,
+            input,
+            selection,
+            EncodedEntryView::RangePlayback,
+        )
+    }
+}
+
+impl<'a> EncodedEditJob<'a> {
+    /// Plans an edit under [`EncodedEditView::DependencyTable`].
+    pub fn new_with_dependency_table(
+        context: EncodedEditContext<'a>,
+        configs: &[EncodedStream],
+        input: &InputCursor,
+        limits: EncodedEditLimits,
+    ) -> Result<Self> {
+        Self::with_view(
+            context,
+            configs,
+            input,
+            limits,
+            EncodedEditView::DependencyTable,
+        )
+    }
+
+    /// Plans an edit under [`EncodedEditView::RecoveryGroups`].
+    pub fn new_with_recovery_groups(
+        context: EncodedEditContext<'a>,
+        configs: &[EncodedStream],
+        input: &InputCursor,
+        limits: EncodedEditLimits,
+    ) -> Result<Self> {
+        Self::with_view(
+            context,
+            configs,
+            input,
+            limits,
+            EncodedEditView::RecoveryGroups,
+        )
+    }
+
+    /// Plans an edit under [`EncodedEditView::RecoveryContexts`].
+    pub fn new_with_recovery_contexts(
+        context: EncodedEditContext<'a>,
+        configs: &[EncodedStream],
+        input: &InputCursor,
+        limits: EncodedEditLimits,
+    ) -> Result<Self> {
+        Self::with_view(
+            context,
+            configs,
+            input,
+            limits,
+            EncodedEditView::RecoveryContexts,
+        )
+    }
+
+    /// Plans an edit under [`EncodedEditView::RangePlayback`].
+    pub fn new_range_playback(
+        context: EncodedEditContext<'a>,
+        configs: &[EncodedStream],
+        input: &InputCursor,
+        limits: EncodedEditLimits,
+    ) -> Result<Self> {
+        Self::with_view(
+            context,
+            configs,
+            input,
+            limits,
+            EncodedEditView::RangePlayback,
+        )
     }
 }

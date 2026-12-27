@@ -5,7 +5,7 @@ use triergon_core::{
 use triergon_isobmff::{
     CursorStatus,
     compat::mov::{
-        edits::{EncodedEditJob, EncodedEditLimits, EncodedEditPlan},
+        edits::{EncodedEditJob, EncodedEditLimits, EncodedEditPlan, EncodedEditView},
         encoded::EncodedStream,
         packets::{PacketCursor, PacketLimits, PacketSource},
         seek::{IndexCursor, IndexLimits},
@@ -22,11 +22,12 @@ impl Source {
         configs: &'a [EncodedStream],
         i: &InputCursor,
     ) -> EncodedEditJob<'a> {
-        EncodedEditJob::new_with_recovery_groups(
+        EncodedEditJob::with_view(
             self.context(&configs[0]),
             configs,
             i,
             EncodedEditLimits::default(),
+            EncodedEditView::RecoveryGroups,
         )
         .unwrap()
     }
@@ -345,11 +346,12 @@ fn dependency_view_retains_the_roll_description() {
     let s = Source::new(BASE);
     let mut i = s.input();
     let configs = s.configs(&mut i);
-    let mut old = EncodedEditJob::new_with_dependency_table(
+    let mut old = EncodedEditJob::with_view(
         s.context(&configs[0]),
         &configs,
         &i,
         EncodedEditLimits::default(),
+        EncodedEditView::DependencyTable,
     )
     .unwrap();
     let plan = finish(&mut old, &mut i, 1).unwrap();
@@ -591,11 +593,12 @@ fn configured_sample_limit_still_bounds_source_scan() {
     let s = Source::new(BASE);
     let mut i = s.input();
     let configs = s.configs(&mut i);
-    let mut j = EncodedEditJob::new_with_recovery_groups(
+    let mut j = EncodedEditJob::with_view(
         s.context(&configs[0]),
         &configs,
         &i,
         EncodedEditLimits { max_samples: 1 },
+        EncodedEditView::RecoveryGroups,
     )
     .unwrap();
     assert_eq!(

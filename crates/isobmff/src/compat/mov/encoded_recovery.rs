@@ -120,7 +120,8 @@ impl RecoveryObservation {
     }
 }
 
-#[derive(Debug)]
+/// What a [`RecoveryWalk`] keeps of a table's groups.
+#[derive(Clone, Debug)]
 pub(crate) enum RecoveryResult {
     Facts(RecoveryFacts),
     Context(RecoveryObservation),

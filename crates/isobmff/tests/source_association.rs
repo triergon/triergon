@@ -13,8 +13,8 @@ use triergon_isobmff::{
     CursorStatus, Limits, Next,
     boxes::BoxView,
     compat::mov::{
-        edits::{EncodedEditContext, EncodedEditJob, EncodedEditLimits},
-        encoded::{EncodedInitial, EncodedSelection, EncodedStreamJob},
+        edits::{EncodedEditContext, EncodedEditJob, EncodedEditLimits, EncodedEditView},
+        encoded::{EncodedEntryView, EncodedInitial, EncodedSelection, EncodedStreamJob},
         packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource},
     },
     config::ConfigurationLimits,
@@ -103,7 +103,7 @@ impl Source {
         table: &SampleTable,
         input: &mut InputCursor,
     ) -> triergon_isobmff::compat::mov::encoded::EncodedStream {
-        let mut job = EncodedStreamJob::new_description_with_metadata(
+        let mut job = EncodedStreamJob::with_view(
             &self.header,
             table,
             input,
@@ -112,6 +112,7 @@ impl Source {
                 description: 1,
                 limits: ConfigurationLimits::default(),
             },
+            EncodedEntryView::Metadata,
         )
         .unwrap();
         for _ in 0..10000 {
@@ -235,7 +236,7 @@ fn packet_cursor_rejects_plan_at_relocated_metadata_origin() {
     let mut input = s.input();
     let config = s.encoded(&shifted, &mut input);
     let configs = [config.clone()];
-    let mut job = EncodedEditJob::new_with_dependency_table(
+    let mut job = EncodedEditJob::with_view(
         EncodedEditContext {
             table: &shifted,
             edits: s.edits.as_ref().unwrap(),
@@ -246,6 +247,7 @@ fn packet_cursor_rejects_plan_at_relocated_metadata_origin() {
         &configs,
         &input,
         EncodedEditLimits::default(),
+        EncodedEditView::DependencyTable,
     )
     .unwrap();
     while job

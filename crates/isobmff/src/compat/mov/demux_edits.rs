@@ -4,9 +4,11 @@
 use crate::{
     BuildStatus, CursorStatus,
     compat::mov::{
-        encoded_edits::{EncodedEditContext, EncodedEditJob, EncodedEditLimits, EncodedEditPlan},
+        encoded_edits::{
+            EncodedEditContext, EncodedEditJob, EncodedEditLimits, EncodedEditPlan, EncodedEditView,
+        },
         encoded_metadata::EncodedSelection,
-        encoded_stream::{EncodedStream, EncodedStreamJob},
+        encoded_stream::{EncodedEntryView, EncodedStream, EncodedStreamJob},
     },
     config::ConfigurationLimits,
     media_kind,
@@ -200,7 +202,7 @@ impl<'a> DemuxEditsJob<'a> {
                     let stream = match job {
                         None if !edited_media(t) => None,
                         None => {
-                            match EncodedStreamJob::new_range_playback(
+                            match EncodedStreamJob::with_view(
                                 t.header(),
                                 t.table(),
                                 &self.input,
@@ -209,6 +211,7 @@ impl<'a> DemuxEditsJob<'a> {
                                     description: t.table().descriptions()[0].index,
                                     limits: ConfigurationLimits::default(),
                                 },
+                                EncodedEntryView::RangePlayback,
                             ) {
                                 Ok(admission) => *job = Some(Box::new(admission)),
                                 Err(error) => {
@@ -266,11 +269,12 @@ impl<'a> DemuxEditsJob<'a> {
                                 media_base: t.header().time_base()?,
                                 movie_base: movie.header().time_base()?,
                             };
-                            match EncodedEditJob::new_range_playback(
+                            match EncodedEditJob::with_view(
                                 context,
                                 std::slice::from_ref(stream),
                                 &self.input,
                                 EncodedEditLimits::default(),
+                                EncodedEditView::RangePlayback,
                             ) {
                                 Ok(planning) => *job = Some(Box::new(planning)),
                                 Err(error) => {

@@ -9,7 +9,7 @@ use triergon_isobmff::{
     CursorStatus, Limits,
     compat::mov::{
         edits::{EncodedEditContext, EncodedEditJob, EncodedEditPlan},
-        encoded::{EncodedSelection, EncodedStream, EncodedStreamJob},
+        encoded::{EncodedEntryView, EncodedSelection, EncodedStream, EncodedStreamJob},
         packets::{DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence, PacketSource},
     },
     config::ConfigurationLimits,
@@ -80,7 +80,7 @@ impl Source {
         .unwrap()
     }
     pub(crate) fn configs(&self, i: &mut InputCursor) -> Vec<EncodedStream> {
-        let mut j = EncodedStreamJob::new_description_with_metadata(
+        let mut j = EncodedStreamJob::with_view(
             &self.header,
             &self.table,
             i,
@@ -89,6 +89,7 @@ impl Source {
                 description: 1,
                 limits: ConfigurationLimits::default(),
             },
+            EncodedEntryView::Metadata,
         )
         .unwrap();
         for _ in 0..20000 {

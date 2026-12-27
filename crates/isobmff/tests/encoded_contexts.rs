@@ -7,8 +7,10 @@ use triergon_core::{
 use triergon_isobmff::{
     CursorStatus, Limits,
     compat::mov::{
-        edits::{EncodedEditContext, EncodedEditJob, EncodedEditLimits, EncodedEditPlan},
-        encoded::{EncodedSelection, EncodedStream, EncodedStreamJob},
+        edits::{
+            EncodedEditContext, EncodedEditJob, EncodedEditLimits, EncodedEditPlan, EncodedEditView,
+        },
+        encoded::{EncodedEntryView, EncodedSelection, EncodedStream, EncodedStreamJob},
         packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource},
     },
     config::ConfigurationLimits,
@@ -84,7 +86,7 @@ impl Source {
         .unwrap()
     }
     fn configs(&self, i: &mut InputCursor) -> Vec<EncodedStream> {
-        let mut j = EncodedStreamJob::new_description_with_contexts(
+        let mut j = EncodedStreamJob::with_view(
             &self.header,
             &self.table,
             i,
@@ -93,6 +95,7 @@ impl Source {
                 description: 1,
                 limits: ConfigurationLimits::default(),
             },
+            EncodedEntryView::Contexts,
         )
         .unwrap();
         for _ in 0..20000 {
@@ -115,11 +118,12 @@ impl Source {
         }
     }
     fn job<'a>(&'a self, configs: &'a [EncodedStream], i: &InputCursor) -> EncodedEditJob<'a> {
-        EncodedEditJob::new_with_recovery_contexts(
+        EncodedEditJob::with_view(
             self.context(&configs[0]),
             configs,
             i,
             EncodedEditLimits::default(),
+            EncodedEditView::RecoveryContexts,
         )
         .unwrap()
     }
@@ -184,7 +188,7 @@ fn rows(
 
 fn strict_config(s: &Source) -> Result<EncodedStream, Error> {
     let mut i = s.input();
-    let job = EncodedStreamJob::new_description_with_metadata(
+    let job = EncodedStreamJob::with_view(
         &s.header,
         &s.table,
         &i,
@@ -193,12 +197,13 @@ fn strict_config(s: &Source) -> Result<EncodedStream, Error> {
             description: 1,
             limits: ConfigurationLimits::default(),
         },
+        EncodedEntryView::Metadata,
     )?;
     finish_config(job, &mut i)
 }
 fn range_config(s: &Source) -> Result<EncodedStream, Error> {
     let mut i = s.input();
-    let job = EncodedStreamJob::new_range_playback(
+    let job = EncodedStreamJob::with_view(
         &s.header,
         &s.table,
         &i,
@@ -207,6 +212,7 @@ fn range_config(s: &Source) -> Result<EncodedStream, Error> {
             description: 1,
             limits: ConfigurationLimits::default(),
         },
+        EncodedEntryView::RangePlayback,
     )?;
     finish_config(job, &mut i)
 }
@@ -226,11 +232,12 @@ fn strict_plan(s: &Source) -> Result<EncodedEditPlan, Error> {
     let mut i = s.input();
     let config = strict_config(s)?;
     let configs = [config];
-    let mut j = EncodedEditJob::new_with_recovery_groups(
+    let mut j = EncodedEditJob::with_view(
         s.context(&configs[0]),
         &configs,
         &i,
         EncodedEditLimits::default(),
+        EncodedEditView::RecoveryGroups,
     )?;
     finish(&mut j, &mut i, 1)
 }
@@ -390,7 +397,7 @@ recovery_case!(
 fn wave_work_zero_cancel_and_request_generation_stay_checked() {
     let s = Source::new(include_bytes!("fixtures/encoded-metadata/qt-v1-wave.mov"));
     let mut i = s.input();
-    let mut j = EncodedStreamJob::new_description_with_contexts(
+    let mut j = EncodedStreamJob::with_view(
         &s.header,
         &s.table,
         &i,
@@ -399,6 +406,7 @@ fn wave_work_zero_cancel_and_request_generation_stay_checked() {
             description: 1,
             limits: ConfigurationLimits::default(),
         },
+        EncodedEntryView::Contexts,
     )
     .unwrap();
     let used = s.pool.used();
@@ -414,7 +422,7 @@ fn wave_work_zero_cancel_and_request_generation_stay_checked() {
             .unwrap_err(),
         Error::Cancelled
     );
-    let mut j = EncodedStreamJob::new_description_with_contexts(
+    let mut j = EncodedStreamJob::with_view(
         &s.header,
         &s.table,
         &i,
@@ -423,6 +431,7 @@ fn wave_work_zero_cancel_and_request_generation_stay_checked() {
             description: 1,
             limits: ConfigurationLimits::default(),
         },
+        EncodedEntryView::Contexts,
     )
     .unwrap();
     i.reset(0).unwrap();
@@ -446,7 +455,7 @@ fn foreign_pool_is_not_recovery_or_wave_policy() {
     )
     .unwrap();
     assert!(matches!(
-        EncodedStreamJob::new_description_with_contexts(
+        EncodedStreamJob::with_view(
             &s.header,
             &s.table,
             &i,
@@ -454,7 +463,8 @@ fn foreign_pool_is_not_recovery_or_wave_policy() {
                 major_brand: Some(s.brand),
                 description: 1,
                 limits: ConfigurationLimits::default()
-            }
+            },
+            EncodedEntryView::Contexts
         ),
         Err(Error::ForeignPool)
     ));
@@ -466,7 +476,7 @@ fn later_real_esds_fault_is_not_hidden_by_earlier_allowed_wave_fault() {
     b[at + 4] = 1;
     let s = Source::new(&b);
     let mut i = s.input();
-    let mut j = EncodedStreamJob::new_description_with_contexts(
+    let mut j = EncodedStreamJob::with_view(
         &s.header,
         &s.table,
         &i,
@@ -475,6 +485,7 @@ fn later_real_esds_fault_is_not_hidden_by_earlier_allowed_wave_fault() {
             description: 1,
             limits: ConfigurationLimits::default(),
         },
+        EncodedEntryView::Contexts,
     )
     .unwrap();
     let mut error = None;
@@ -501,7 +512,7 @@ fn configuration_and_group_limits_are_never_converted_to_demux_context() {
         max_config_bytes: 1,
         ..ConfigurationLimits::default()
     };
-    let mut j = EncodedStreamJob::new_description_with_contexts(
+    let mut j = EncodedStreamJob::with_view(
         &s.header,
         &s.table,
         &i,
@@ -510,6 +521,7 @@ fn configuration_and_group_limits_are_never_converted_to_demux_context() {
             description: 1,
             limits,
         },
+        EncodedEntryView::Contexts,
     )
     .unwrap();
     let mut rejected = false;
@@ -529,11 +541,12 @@ fn configuration_and_group_limits_are_never_converted_to_demux_context() {
     ));
     let mut i = s.input();
     let configs = s.configs(&mut i);
-    let mut limited = EncodedEditJob::new_with_recovery_contexts(
+    let mut limited = EncodedEditJob::with_view(
         s.context(&configs[0]),
         &configs,
         &i,
         EncodedEditLimits { max_samples: 1 },
+        EncodedEditView::RecoveryContexts,
     )
     .unwrap();
     assert!(matches!(

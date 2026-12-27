@@ -22,7 +22,7 @@ pub mod mov {
     pub(crate) mod field_recovery;
     pub(crate) mod front_movie;
     pub(crate) mod index;
-    mod named_sources;
+    mod named_constructors;
     pub(crate) mod pcm_packets;
     pub(crate) mod physical_read;
     pub(crate) mod view;
@@ -60,7 +60,7 @@ pub mod mov {
         pub use super::edit_list::{DurationBasis, EditCursor, EditLimits, EditOccurrence};
         pub use super::encoded_edits::{
             EncodedEditContext, EncodedEditJob, EncodedEditLimits, EncodedEditPlan,
-            fragment_aac::FragmentAacTrimJob,
+            EncodedEditView, fragment_aac::FragmentAacTrimJob,
         };
         pub use crate::movie::ProjectedEdit;
     }
@@ -91,12 +91,12 @@ pub mod mov {
         //!
         //! [`EncodedStreamJob`] reads one sample entry and returns an [`EncodedStream`]:
         //! the demuxer's stream view, the source description and the metadata it reads
-        //! from the movie. Its constructors select what it admits: `new` the first
-        //! description, `new_description` one of several, `new_description_with_metadata`
-        //! QuickTime sound entries and legacy metadata, `new_description_with_contexts`
-        //! the receiver's reading of a `wave` box. An
-        //! [`EncodedEditJob`](super::edits::EncodedEditJob) from
-        //! `new_with_recovery_groups` adds the `roll` and `prol` groups of the table.
+        //! from the movie. An [`EncodedEntryView`] selects which entries it admits: ISO
+        //! entries only, QuickTime sound entries and legacy metadata, the demuxer's reading
+        //! of a faulty `wave` box, or everything range playback reads. The
+        //! [`EncodedEditView`](super::edits::EncodedEditView) of an
+        //! [`EncodedEditJob`](super::edits::EncodedEditJob) selects the side tables it
+        //! reads, among them the `roll` and `prol` groups.
         //!
         //! [`EncodedInitial`] and [`EncodedConfigSequence`] follow the configuration of a
         //! track with more than one description.
@@ -109,7 +109,9 @@ pub mod mov {
             LanguageSource,
         };
         pub use super::encoded_recovery::{RecoveryFacts, RecoveryGroup, RecoveryObservation};
-        pub use super::encoded_stream::{EncodedEntryKind, EncodedStream, EncodedStreamJob};
+        pub use super::encoded_stream::{
+            EncodedEntryKind, EncodedEntryView, EncodedStream, EncodedStreamJob,
+        };
         pub use crate::quicktime::SoundV1Source;
     }
 

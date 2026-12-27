@@ -3,7 +3,7 @@ use triergon_core::{Error, InputCursor, SourceFailure, WorkBudget};
 use triergon_isobmff::{
     CursorStatus, Next,
     compat::mov::{
-        edits::{EncodedEditJob, EncodedEditLimits, EncodedEditPlan},
+        edits::{EncodedEditJob, EncodedEditLimits, EncodedEditPlan, EncodedEditView},
         encoded::EncodedStream,
         packets::{PacketCursor, PacketLimits, PacketSource},
         seek::{IndexCursor, IndexLimits},
@@ -19,11 +19,12 @@ impl Source {
         configs: &'a [EncodedStream],
         i: &InputCursor,
     ) -> EncodedEditJob<'a> {
-        EncodedEditJob::new_with_dependency_table(
+        EncodedEditJob::with_view(
             self.context(&configs[0]),
             configs,
             i,
             EncodedEditLimits::default(),
+            EncodedEditView::DependencyTable,
         )
         .unwrap()
     }
@@ -155,11 +156,12 @@ fn old_source_profile_remains_explicitly_unsupported() {
     let s = Source::new(BASE);
     let mut i = s.input();
     let configs = s.configs(&mut i);
-    let mut j = EncodedEditJob::new_with_configs(
+    let mut j = EncodedEditJob::with_view(
         s.context(&configs[0]),
         &configs,
         &i,
         EncodedEditLimits::default(),
+        EncodedEditView::Regular,
     )
     .unwrap();
     assert_eq!(

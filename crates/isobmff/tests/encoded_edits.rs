@@ -10,11 +10,11 @@ use triergon_isobmff::{
     compat::mov::{
         edits::{
             EditCursor, EditLimits, EncodedEditContext, EncodedEditJob, EncodedEditLimits,
-            EncodedEditPlan,
+            EncodedEditPlan, EncodedEditView,
         },
         encoded::{
-            EncodedConfigSequence, EncodedEntryKind, EncodedSelection, EncodedStream,
-            EncodedStreamJob,
+            EncodedConfigSequence, EncodedEntryKind, EncodedEntryView, EncodedSelection,
+            EncodedStream, EncodedStreamJob,
         },
         packets::{CompleteSource, DemuxTrack, PacketCursor, PacketLimits, PacketSource},
         seek::{GlobalSeekJob, IndexCursor, IndexLimits, SeekLimits},
@@ -108,12 +108,16 @@ impl Source {
         .unwrap()
     }
     fn stream(&self, i: &mut InputCursor) -> EncodedStream {
-        let mut j = EncodedStreamJob::new(
+        let mut j = EncodedStreamJob::with_view(
             &self.header,
             &self.table,
             i,
-            Some(*b"isom"),
-            ConfigurationLimits::default(),
+            EncodedSelection {
+                major_brand: Some(*b"isom"),
+                description: 1,
+                limits: ConfigurationLimits::default(),
+            },
+            EncodedEntryView::Regular,
         )
         .unwrap();
         for _ in 0..100000 {
@@ -215,7 +219,7 @@ fn range_config(
     limits: ConfigurationLimits,
 ) -> Result<EncodedStream, Error> {
     let cancel = AtomicBool::new(false);
-    let mut stream = EncodedStreamJob::new_range_playback(
+    let mut stream = EncodedStreamJob::with_view(
         &p.header,
         &p.table,
         input,
@@ -224,6 +228,7 @@ fn range_config(
             description: 1,
             limits,
         },
+        EncodedEntryView::RangePlayback,
     )?;
     for _ in 0..10000 {
         if stream.poll(input, &mut WorkBudget::new(1), &cancel)? == CursorStatus::Ready {
@@ -241,7 +246,7 @@ fn range_plan(p: &Source, major: [u8; 4]) -> Result<EncodedEditPlan, Error> {
         &mut input,
         ConfigurationLimits::default(),
     )?];
-    let mut edit = EncodedEditJob::new_range_playback(
+    let mut edit = EncodedEditJob::with_view(
         EncodedEditContext {
             table: &p.table,
             edits: &p.edits,
@@ -252,6 +257,7 @@ fn range_plan(p: &Source, major: [u8; 4]) -> Result<EncodedEditPlan, Error> {
         &configs,
         &input,
         EncodedEditLimits::default(),
+        EncodedEditView::RangePlayback,
     )?;
     complete(&mut edit, &mut input, 1)
 }
@@ -580,20 +586,22 @@ fn range_playback_uses_the_coded_frame_clock_for_aac_programs() {
     };
     let pressure = source.pool.reserve(source.pool.available()).unwrap();
     assert!(matches!(
-        EncodedEditJob::new_range_playback(
+        EncodedEditJob::with_view(
             context(),
             &configs,
             &input,
-            EncodedEditLimits::default()
+            EncodedEditLimits::default(),
+            EncodedEditView::RangePlayback
         ),
         Err(Error::Backpressure { .. })
     ));
     drop(pressure);
-    let mut job = EncodedEditJob::new_range_playback(
+    let mut job = EncodedEditJob::with_view(
         context(),
         &configs,
         &input,
         EncodedEditLimits::default(),
+        EncodedEditView::RangePlayback,
     )
     .unwrap();
     let plan = complete(&mut job, &mut input, 1).unwrap();
@@ -1230,12 +1238,16 @@ fn encoded_views_refuse_caller_supplied_dts_range_configurations() {
     );
     let mut input = source.input();
     let limits = ConfigurationLimits::default();
-    let mut reference = EncodedStreamJob::new(
+    let mut reference = EncodedStreamJob::with_view(
         &source.header,
         &source.table,
         &input,
-        Some(*b"isom"),
-        limits,
+        EncodedSelection {
+            major_brand: Some(*b"isom"),
+            description: 1,
+            limits: limits,
+        },
+        EncodedEntryView::Regular,
     )
     .unwrap();
     let cancel = AtomicBool::new(false);
@@ -1258,10 +1270,34 @@ fn encoded_views_refuse_caller_supplied_dts_range_configurations() {
     #[allow(clippy::large_stack_arrays)] // A handful of jobs in a test.
     for admission in [
         EncodedEditJob::new(context(), &input, limits),
-        EncodedEditJob::new_with_configs(context(), &configs, &input, limits),
-        EncodedEditJob::new_with_dependency_table(context(), &configs, &input, limits),
-        EncodedEditJob::new_with_recovery_groups(context(), &configs, &input, limits),
-        EncodedEditJob::new_with_recovery_contexts(context(), &configs, &input, limits),
+        EncodedEditJob::with_view(
+            context(),
+            &configs,
+            &input,
+            limits,
+            EncodedEditView::Regular,
+        ),
+        EncodedEditJob::with_view(
+            context(),
+            &configs,
+            &input,
+            limits,
+            EncodedEditView::DependencyTable,
+        ),
+        EncodedEditJob::with_view(
+            context(),
+            &configs,
+            &input,
+            limits,
+            EncodedEditView::RecoveryGroups,
+        ),
+        EncodedEditJob::with_view(
+            context(),
+            &configs,
+            &input,
+            limits,
+            EncodedEditView::RecoveryContexts,
+        ),
     ] {
         assert!(matches!(
             admission,
@@ -1878,7 +1914,7 @@ fn without_sdtp_keeps_existing_aac_roll_observation() {
     let expected = rows(&p, p.plan(1).unwrap());
     let mut input = p.input();
     let configs = [p.stream(&mut input)];
-    let mut job = EncodedEditJob::new_with_dependency_table(
+    let mut job = EncodedEditJob::with_view(
         EncodedEditContext {
             table: &p.table,
             edits: &p.edits,
@@ -1889,6 +1925,7 @@ fn without_sdtp_keeps_existing_aac_roll_observation() {
         &configs,
         &input,
         EncodedEditLimits::default(),
+        EncodedEditView::DependencyTable,
     )
     .unwrap();
     let actual = rows(&p, complete(&mut job, &mut input, 1).unwrap());
