@@ -41,10 +41,10 @@ impl Substream {
         // Channel bandwidth codes.
         for ch in 0..nfch {
             if self.expstr[ch][blk] != ExpStrategy::Reuse {
-                if self.chincpl[ch] && cplinu {
+                if self.coupling.channels[ch] && cplinu {
                     self.endmant[ch] = self.coupling.start;
                 } else if eac3
-                    && self.chinspx[ch]
+                    && self.spectral.channels[ch]
                     && let Some(range) = self.spectral.range
                 {
                     self.endmant[ch] = spx_band_start(range.start.get());

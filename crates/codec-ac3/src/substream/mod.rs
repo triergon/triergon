@@ -115,16 +115,22 @@ struct FrameConfig {
 const _: () = assert!(size_of::<Option<FrameConfig>>() == 4);
 
 #[derive(Debug, Default)]
-#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct SpectralExtension {
     range: Option<SpectralRange>,
-    #[cfg(target_pointer_width = "64")]
-    _range_padding: usize,
+    /// Channels that use the extension.
+    channels: [bool; 5],
+    /// Sub-bands that continue the band below them.
+    band_structure: [bool; 18],
     bands: usize,
     band_lengths: [usize; 18],
+    /// The channel's next coordinates are sent without a flag.
+    first_coordinates: [bool; 5],
     coordinates: [[f32; 18]; 5],
     noise_blend: [[f32; 18]; 5],
     signal_blend: [[f32; 18]; 5],
+    /// Channels whose band borders are attenuated, and by which code.
+    attenuated: [bool; 5],
+    attenuation_codes: [u8; 5],
 }
 
 /// Band boundaries of active spectral extension. Its first band is always positive.
@@ -136,22 +142,48 @@ struct SpectralRange {
 }
 
 #[derive(Debug, Default)]
-#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct Coupling {
-    subbands: usize,
-    bands: usize,
-    /// Coupling coordinates in Q29 (1.0 = 2^29); every coordinate is exact in it.
-    coordinates: [[i32; 18]; 5],
+    /// Whether each block of an E-AC-3 syncframe sends a strategy and uses coupling.
+    new_strategy: [bool; 6],
+    active_blocks: [bool; 6],
+    /// The current block uses coupling.
+    // Folding this flag into the bin range adds 3.5% instructions on stereo AC-3.
+    active: bool,
+    /// Channels in coupling.
+    channels: [bool; 5],
+    /// First coupled sub-band (`cplbegf`).
+    // Deriving it from the bin range adds 5.9% instructions on stereo AC-3.
+    begin_code: i32,
+    /// First coupled bin and the end of the coupled bins.
     start: usize,
     end: usize,
+    subbands: usize,
+    bands: usize,
+    /// Sub-bands that continue the band below them.
+    band_structure: [bool; 18],
+    /// This E-AC-3 syncframe has set the band structure.
+    band_structure_set: bool,
+    /// Band of each coupled sub-band.
+    band_of_subband: [u8; 18],
+    /// The channel's next coordinates, and the next leak codes, are sent without a flag.
+    first_coordinates: [bool; 5],
+    first_leak: bool,
+    /// Coupling coordinates in Q29 (1.0 = 2^29); every coordinate is exact in it.
+    coordinates: [[i32; 18]; 5],
+    uses_phase_flags: bool,
+    phase_flags: [bool; 18],
+    #[cfg(feature = "reference-trace")]
+    phase_flags_in_use_bit: Option<usize>,
 }
 
 #[derive(Debug, Default)]
-#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct BitAllocation {
     params: BaParams,
     coarse_offset: u8,
     fine_offset: [u8; NCH],
+    /// Offsets an E-AC-3 syncframe sends once for all its blocks.
+    frame_coarse_offset: u8,
+    frame_fine_offset: u8,
     fast_gain: [u8; NCH],
     coupling_leak: CouplingLeak,
 }
@@ -184,8 +216,8 @@ impl Aht {
     }
 }
 
+/// Which optional fields the blocks of an E-AC-3 syncframe carry (Annex E 2.3.2).
 #[derive(Clone, Copy, Debug, Default)]
-#[cfg_attr(target_pointer_width = "64", repr(C))]
 struct AudioFrameFields {
     block_switches: bool,
     dither_flags: bool,
@@ -193,34 +225,46 @@ struct AudioFrameFields {
     fast_gain: bool,
     delta_allocation: bool,
     skip_fields: bool,
-    #[cfg(target_pointer_width = "64")]
-    _padding: u8,
 }
 
+/// Decoding state of one substream.
 #[derive(Debug)]
-#[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(crate) struct Substream {
-    #[cfg(feature = "reference-trace")]
-    phsflginu_pos: Option<usize>,
-    // Preserve the following state offsets in 64-bit builds without tracing.
-    #[cfg(all(not(feature = "reference-trace"), target_pointer_width = "64"))]
-    _trace_padding: [usize; 2],
+    pub stream_type: StreamType,
+    pub audio_coding_mode: AudioCodingMode,
+    pub nfchans: usize,
+    pub lfeon: bool,
+    pub num_blocks: usize,
+    pub dialnorm: u8,
     pub downmix: DownmixCodes,
     pub features: FrameFeatures,
-    dba: [Dba; NCH],
-    pub nfchans: usize,
+    configuration: Option<FrameConfig>,
     /// Index into the hearing-threshold table (fscod, or fscod2 for reduced rates).
     hth_idx: usize,
-    pub num_blocks: usize,
+    /// Bit-allocation rate shift for AC-3 bsid 9/10. Zero at the full rate.
+    rate_shift: u32,
+    /// Present for an E-AC-3 syncframe.
+    audio_frame: Option<AudioFrameFields>,
+    snr_offsets: SnrOffsets,
+    blksw: [bool; 5],
+    dithflag: [bool; 5],
     dynrng: [f32; 2],
     spectral: SpectralExtension,
     coupling: Coupling,
     nrematbd: usize,
+    rematflg: [bool; 4],
+    /// Exponent strategy per channel (fbw, CPL, LFE) per block.
+    expstr: [[ExpStrategy; 6]; NCH],
     exps: [[u8; 256]; NCH],
-    endmant: [usize; NCH],
     strtmant: [usize; NCH],
-    bap: [[u8; 256]; NCH],
+    endmant: [usize; NCH],
+    allocation: BitAllocation,
+    dba: [Dba; NCH],
+    /// Bit allocation stages to re-run per channel.
+    ba_rerun: [BaRerun; NCH],
     ba_cache: [BaCache; NCH],
+    bap: [[u8; 256]; NCH],
+    aht: [Aht; NCH],
     /// AHT: dequantized and inverse-DCT'd mantissas [ch][blk][bin] (before exponents).
     aht_coef: [[[f32; 256]; 6]; NCH],
     /// Current block transform coefficients as Q23 integers after the exponent shift.
@@ -231,58 +275,7 @@ pub(crate) struct Substream {
     coef_end: [usize; NCH],
     /// Overlap-add delay lines per coded channel (index CPL unused).
     pub delay: [[f32; 256]; NCH],
-    rematflg: [bool; 4],
-    configuration: Option<FrameConfig>,
-    /// Bit-allocation rate shift for AC-3 bsid 9/10. Zero at the full rate.
-    rate_shift: u32,
-    // Using only derived coupling bin bounds adds 5.863119% instructions on stereo AC-3.
-    cplbegf: i32,
-    cplendf: i32,
-    cplstre_blk: [bool; 6],
-    cplinu_blk: [bool; 6],
-    spxbndstrc: [bool; 18],
-    cplbndstrc: [bool; 18],
-    phsflg: [bool; 18],
-    /// Exponent strategy per channel (fbw, CPL, LFE) per block.
-    expstr: [[ExpStrategy; 6]; NCH],
-    /// Coupling band index of each coupling sub-band (relative to cplbegf).
-    cpl_sb_band: [u8; 18],
-    #[cfg(target_pointer_width = "64")]
-    _syntax_padding: u8,
-    pub lfeon: bool,
-    audio_frame: Option<AudioFrameFields>,
-    aht: [Aht; NCH],
-    // Preserve the offsets of the following fields on 64-bit targets.
-    #[cfg(target_pointer_width = "64")]
-    _aht_padding: [u8; NCH],
-    chinspxatten: [bool; 5],
-    firstspxcos: [bool; 5],
-    firstcplcos: [bool; 5],
-    firstcplleak: bool,
-    cplbndstrc_set_in_frame: bool,
-    blksw: [bool; 5],
-    dithflag: [bool; 5],
-    #[cfg(target_pointer_width = "64")]
-    _spx_padding: u8,
-    chinspx: [bool; 5],
-    // Niche-encoded coupling bounds add 3.515078% instructions on stereo AC-3.
-    cplinu: bool,
-    chincpl: [bool; 5],
-    phsflginu: bool,
-    pub stream_type: StreamType,
-    /// Bit allocation stages to re-run per channel.
-    ba_rerun: [BaRerun; NCH],
-    pub audio_coding_mode: AudioCodingMode,
-    pub dialnorm: u8,
-    snr_offsets: SnrOffsets,
-    frmcsnroffst: u8,
-    frmfsnroffst: u8,
-    spxattencod: [u8; 5],
-    allocation: BitAllocation,
 }
-
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<Substream>() == 80_512);
 
 /// Output routing for one substream: coded channel -> plane index.
 pub(crate) type PlaneMap = [Option<usize>; NCH];
@@ -311,8 +304,6 @@ impl Substream {
             fast_gain: false,
             delta_allocation: true,
             skip_fields: true,
-            #[cfg(target_pointer_width = "64")]
-            _padding: 0,
         })
     }
 
@@ -326,71 +317,41 @@ impl Substream {
     )]
     pub(crate) fn new() -> Self {
         Substream {
-            #[cfg(target_pointer_width = "64")]
-            _syntax_padding: 0,
             stream_type: StreamType::Independent,
             audio_coding_mode: AudioCodingMode::DualMono,
-            lfeon: false,
             nfchans: 0,
-            hth_idx: 0,
-            rate_shift: 0,
+            lfeon: false,
             num_blocks: 6,
             dialnorm: 0,
             downmix: DownmixCodes::default(),
+            features: FrameFeatures::default(),
             configuration: None,
+            hth_idx: 0,
+            rate_shift: 0,
             audio_frame: None,
             snr_offsets: SnrOffsets::Frame,
-            cplstre_blk: [false; 6],
-            cplinu_blk: [false; 6],
-            expstr: [[ExpStrategy::Reuse; 6]; NCH],
-            aht: [Aht::Off; NCH],
-            #[cfg(target_pointer_width = "64")]
-            _aht_padding: [0; NCH],
-            frmcsnroffst: 0,
-            frmfsnroffst: 0,
-            chinspxatten: [false; 5],
-            spxattencod: [0; 5],
-            firstspxcos: [true; 5],
-            firstcplcos: [true; 5],
-            firstcplleak: true,
-            cplbndstrc_set_in_frame: false,
             blksw: [false; 5],
             dithflag: [false; 5],
             dynrng: [1.0; 2],
-            #[cfg(target_pointer_width = "64")]
-            _spx_padding: 0,
-            chinspx: [false; 5],
             spectral: SpectralExtension::default(),
-            spxbndstrc: [false; 18],
-            cplinu: false,
-            chincpl: [false; 5],
-            phsflginu: false,
-            #[cfg(feature = "reference-trace")]
-            phsflginu_pos: None,
-            #[cfg(all(not(feature = "reference-trace"), target_pointer_width = "64"))]
-            _trace_padding: [0; 2],
-            cplbegf: 0,
-            cplendf: 0,
-            cplbndstrc: [false; 18],
             coupling: Coupling::default(),
-            cpl_sb_band: [0; 18],
-            phsflg: [false; 18],
-            rematflg: [false; 4],
             nrematbd: 0,
+            rematflg: [false; 4],
+            expstr: [[ExpStrategy::Reuse; 6]; NCH],
             exps: [[0; 256]; NCH],
-            endmant: [0; NCH],
             strtmant: [0; NCH],
-            bap: [[0; 256]; NCH],
-            ba_rerun: [BaRerun::Psd; NCH],
-            ba_cache: Default::default(),
+            endmant: [0; NCH],
             allocation: BitAllocation::default(),
             dba: [Dba::default(); NCH],
+            ba_rerun: [BaRerun::Psd; NCH],
+            ba_cache: Default::default(),
+            bap: [[0; 256]; NCH],
+            aht: [Aht::Off; NCH],
             aht_coef: [[[0.0; 256]; 6]; NCH],
             icoef: [[0; 256]; NCH],
             coef: [[0.0; 256]; NCH],
             coef_end: [0; NCH],
             delay: [[0.0; 256]; NCH],
-            features: FrameFeatures::default(),
         }
     }
 
@@ -499,11 +460,11 @@ mod noise_tests {
     fn coupled_bins_draw_at_the_first_channel_even_if_it_suppresses_noise() {
         let mut sub = Substream::new();
         sub.nfchans = 2;
-        sub.cplinu = true;
+        sub.coupling.active = true;
         sub.coupling.start = 37;
         sub.coupling.end = 49;
         sub.coupling.subbands = 1;
-        sub.chincpl[..2].fill(true);
+        sub.coupling.channels[..2].fill(true);
         sub.endmant[..2].fill(37);
         sub.dithflag[1] = true;
         sub.coupling.coordinates[0][0] = 1 << 26;
@@ -534,7 +495,7 @@ mod noise_tests {
         let mut sub = Substream::new();
         sub.audio_frame = Some(AudioFrameFields::default());
         sub.nfchans = 2;
-        sub.chinspx[..2].fill(true);
+        sub.spectral.channels[..2].fill(true);
         sub.spectral.range = Some(SpectralRange {
             start: NonZeroUsize::MIN,
             end: 2,

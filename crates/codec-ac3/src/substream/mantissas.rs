@@ -62,7 +62,7 @@ impl Substream {
         let mut coupling_read = false;
         for ch in 0..self.nfchans {
             self.unpack_channel::<NCH>(br, ch, blk, rng, options, &mut grouped);
-            if self.cplinu && self.chincpl[ch] && !coupling_read {
+            if self.coupling.active && self.coupling.channels[ch] && !coupling_read {
                 // Coupling data follow the first channel that uses them.
                 self.unpack_channel::<CPL>(br, CPL, blk, rng, options, &mut grouped);
                 coupling_read = true;

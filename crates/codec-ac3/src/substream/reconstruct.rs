@@ -16,7 +16,7 @@ impl Substream {
         let mut top = [0; NCH];
         for ch in 0..nfch {
             let end = self.endmant[ch];
-            top[ch] = if self.cplinu && self.chincpl[ch] {
+            top[ch] = if self.coupling.active && self.coupling.channels[ch] {
                 let (lo, hi) = (self.coupling.start, self.coupling.end);
                 if end < lo {
                     self.icoef[ch][end..lo].fill(0);
@@ -27,7 +27,7 @@ impl Substream {
             };
         }
         top[LFE] = 7;
-        if self.cplinu {
+        if self.coupling.active {
             if rng.compatible() {
                 self.decouple::<true>(rng, noise);
             } else {
@@ -75,7 +75,7 @@ impl Substream {
             && let Some(range) = self.spectral.range
         {
             for ch in 0..nfch {
-                if self.chinspx[ch] {
+                if self.spectral.channels[ch] {
                     let end = self.apply_spx(ch, range, rng, noise);
                     self.coef_end[ch] = self.coef_end[ch].max(end);
                 }
@@ -86,9 +86,9 @@ impl Substream {
     /// Reconstructs the coupling bands (7.4.3) and dithers unallocated bins (7.3.4).
     #[inline(always)]
     fn decouple<const REFERENCE: bool>(&mut self, rng: &mut Rng, noise: NoiseMode) {
-        let begin = self.cplbegf as usize * 12 + 37;
+        let begin = self.coupling.begin_code as usize * 12 + 37;
         for ch in 0..self.nfchans {
-            if !self.chincpl[ch] {
+            if !self.coupling.channels[ch] {
                 continue;
             }
             let dither = self.dithflag[ch] && (REFERENCE || noise == NoiseMode::Normal);
@@ -108,11 +108,13 @@ impl Substream {
         begin: usize,
         rng: &mut Rng,
     ) {
-        let phase = ch == 1 && self.audio_coding_mode == AudioCodingMode::Stereo && self.phsflginu;
+        let phase = ch == 1
+            && self.audio_coding_mode == AudioCodingMode::Stereo
+            && self.coupling.uses_phase_flags;
         for sb in 0..self.coupling.subbands {
-            let band = usize::from(self.cpl_sb_band[sb]);
+            let band = usize::from(self.coupling.band_of_subband[sb]);
             let coordinate = i64::from(self.coupling.coordinates[ch][band]);
-            let flip = phase && self.phsflg[band];
+            let flip = phase && self.coupling.phase_flags[band];
             let first = begin + sb * 12;
             for bin in first..first + 12 {
                 self.icoef[ch][bin] = if !(REFERENCE && DITHER) && self.bap[CPL][bin] == 0 {
@@ -164,8 +166,8 @@ impl Substream {
             rms[bnd] = (energy / bandsize as f32).sqrt();
         }
         // Band border notch filter.
-        if self.chinspxatten[ch] {
-            let code = self.spxattencod[ch] as usize;
+        if self.spectral.attenuated[ch] {
+            let code = self.spectral.attenuation_codes[ch] as usize;
             let att = SPX_ATTENUATION[code];
             let notch = |tc: &mut [f32; 256], border: usize| {
                 tc[border - 2] *= att[0];
@@ -271,7 +273,7 @@ mod tests {
     fn dither_for_uncoded_coupled_bins_uses_each_channel_flag() {
         let mut stream = Substream::new();
         stream.nfchans = 2;
-        stream.chincpl[..2].fill(true);
+        stream.coupling.channels[..2].fill(true);
         stream.dithflag[0] = true;
         stream.coupling.subbands = 1;
         stream.icoef[CPL][37] = 400;

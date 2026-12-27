@@ -36,7 +36,7 @@ impl Substream {
         }
 
         let new_cpl_strategy = self.parse_cpl_use(br, blk, trace)?;
-        let cplinu = self.cplinu;
+        let cplinu = self.coupling.active;
         self.features.coupling |= cplinu;
         if cplinu {
             self.parse_cpl_coords(br, blk, new_cpl_strategy, trace);
@@ -127,10 +127,10 @@ impl Substream {
     }
 
     fn rematrix_bands(&self) -> usize {
-        if self.cplinu {
-            if self.cplbegf == 0 {
+        if self.coupling.active {
+            if self.coupling.begin_code == 0 {
                 2
-            } else if self.cplbegf < 3 {
+            } else if self.coupling.begin_code < 3 {
                 3
             } else {
                 4

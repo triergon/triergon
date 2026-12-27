@@ -283,8 +283,8 @@ impl Substream {
         }
         self.read_hybrid_transform_flags(br, ahte, ncplblks);
         if self.snr_offsets == SnrOffsets::Frame {
-            self.frmcsnroffst = br.read(6) as u8;
-            self.frmfsnroffst = br.read(4) as u8;
+            self.allocation.frame_coarse_offset = br.read(6) as u8;
+            self.allocation.frame_fine_offset = br.read(4) as u8;
         }
         if let Some(t) = trace.cur() {
             t.transproc_data_bit = Some(br.position());
@@ -298,12 +298,12 @@ impl Substream {
                 }
             }
         }
-        self.chinspxatten = [false; 5];
+        self.spectral.attenuated = [false; 5];
         if spxattene {
             for ch in 0..nfch {
-                self.chinspxatten[ch] = br.bit();
-                if self.chinspxatten[ch] {
-                    self.spxattencod[ch] = br.read(5) as u8;
+                self.spectral.attenuated[ch] = br.bit();
+                if self.spectral.attenuated[ch] {
+                    self.spectral.attenuation_codes[ch] = br.read(5) as u8;
                 }
             }
         }
@@ -315,11 +315,11 @@ impl Substream {
             }
             br.skip((nblk - 1) * (4 + lg));
         }
-        self.firstspxcos = [true; 5];
-        self.firstcplcos = [true; 5];
-        self.firstcplleak = true;
-        self.cplbndstrc_set_in_frame = false;
-        self.spxbndstrc[..17].copy_from_slice(&DEF_SPX_BNDSTRC);
+        self.spectral.first_coordinates = [true; 5];
+        self.coupling.first_coordinates = [true; 5];
+        self.coupling.first_leak = true;
+        self.coupling.band_structure_set = false;
+        self.spectral.band_structure[..17].copy_from_slice(&DEF_SPX_BNDSTRC);
         Ok(())
     }
 
@@ -327,23 +327,26 @@ impl Substream {
     #[inline(always)]
     fn read_coupling_strategy(&mut self, br: &mut BitReader<'_>, nblk: usize) -> usize {
         if self.audio_coding_mode.has_front_pair() {
-            self.cplstre_blk[0] = true;
-            self.cplinu_blk[0] = br.bit();
+            self.coupling.new_strategy[0] = true;
+            self.coupling.active_blocks[0] = br.bit();
             for blk in 1..nblk {
-                self.cplstre_blk[blk] = br.bit();
-                self.cplinu_blk[blk] = if self.cplstre_blk[blk] {
+                self.coupling.new_strategy[blk] = br.bit();
+                self.coupling.active_blocks[blk] = if self.coupling.new_strategy[blk] {
                     br.bit()
                 } else {
-                    self.cplinu_blk[blk - 1]
+                    self.coupling.active_blocks[blk - 1]
                 };
             }
         } else {
             // Annex E Table E1.3 implies no coupling in mono and dual mono.
-            self.cplinu = false;
-            self.cplstre_blk = [false; 6];
-            self.cplinu_blk = [false; 6];
+            self.coupling.active = false;
+            self.coupling.new_strategy = [false; 6];
+            self.coupling.active_blocks = [false; 6];
         }
-        self.cplinu_blk[..nblk].iter().filter(|&&c| c).count()
+        self.coupling.active_blocks[..nblk]
+            .iter()
+            .filter(|&&c| c)
+            .count()
     }
 
     /// Explicit or frame-coded exponent strategy of each channel and block.
@@ -358,7 +361,7 @@ impl Substream {
     ) {
         if expstre {
             for blk in 0..nblk {
-                self.expstr[CPL][blk] = if self.cplinu_blk[blk] {
+                self.expstr[CPL][blk] = if self.coupling.active_blocks[blk] {
                     ExpStrategy::from_code(br.read(2))
                 } else {
                     ExpStrategy::Reuse
@@ -393,7 +396,9 @@ impl Substream {
         self.aht = [Aht::Off; NCH];
         if ahte {
             let ncplregs = (0..6)
-                .filter(|&b| self.cplstre_blk[b] || self.expstr[CPL][b] != ExpStrategy::Reuse)
+                .filter(|&b| {
+                    self.coupling.new_strategy[b] || self.expstr[CPL][b] != ExpStrategy::Reuse
+                })
                 .count();
             if ncplblks == 6 && ncplregs == 1 {
                 self.aht[CPL] = Aht::when(br.bit());
