@@ -53,7 +53,8 @@ jobs:
       part: parity
 
   # Each shard compares a disjoint share of the required contracts using the
-  # workers from the same build.
+  # workers from the same build, on x86_64. A result the contract's registry does not
+  # settle fails its shard. The gate runs the same comparisons on 32-bit ARMv7.
   parity:
     name: Parity ${{ matrix.shard }}/${{ strategy.job-total }}
     needs: parity-build

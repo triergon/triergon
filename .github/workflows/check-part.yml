@@ -134,6 +134,26 @@ jobs:
             !target/harness
             !target/tmp
           key: ${{ steps.target-key.outputs.prefix }}${{ github.sha }}
+      # Before the fixtures, so that a failure there keeps the builds.
+      - name: Pack reference builds
+        id: pack
+        if: >-
+          inputs.part == 'parity' && steps.prepare.outcome == 'success' &&
+          steps.references.outputs.cache-hit != 'true'
+        run: |
+          read -r -a references <<< "$REFERENCES"
+          cargo xtask references pack "${references[@]}"
+          # Keep only the packs of the current keys.
+          cargo xtask references keys "${references[@]}" |
+            awk '{ print ".research/reference-cache/" $1 "/" $2 ".tar.zst" }' > "$RUNNER_TEMP/packs"
+          find .research/reference-cache -type f | grep -vxF -f "$RUNNER_TEMP/packs" | xargs -r rm -v
+          du -sh .research/reference-cache
+      - name: Save reference builds
+        if: steps.pack.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .research/reference-cache
+          key: ${{ steps.references-key.outputs.key }}
       - name: Prepare pinned fixtures
         id: parity-fixtures
         if: inputs.part == 'parity'
@@ -178,25 +198,6 @@ jobs:
           compression-level: 0
           overwrite: true
           retention-days: 30
-      - name: Pack reference builds
-        id: pack
-        if: >-
-          always() && inputs.part == 'parity' && steps.prepare.outcome == 'success' &&
-          steps.references.outputs.cache-hit != 'true'
-        run: |
-          read -r -a references <<< "$REFERENCES"
-          cargo xtask references pack "${references[@]}"
-          # Keep only the packs of the current keys.
-          cargo xtask references keys "${references[@]}" |
-            awk '{ print ".research/reference-cache/" $1 "/" $2 ".tar.zst" }' > "$RUNNER_TEMP/packs"
-          find .research/reference-cache -type f | grep -vxF -f "$RUNNER_TEMP/packs" | xargs -r rm -v
-          du -sh .research/reference-cache
-      - name: Save reference builds
-        if: always() && steps.pack.outcome == 'success'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: .research/reference-cache
-          key: ${{ steps.references-key.outputs.key }}
       - name: Keep only the downloads this run used
         id: downloads
         if: always()
