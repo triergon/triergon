@@ -417,10 +417,7 @@ fn seek_work_yields_cancel_is_sticky_and_range_limit_is_not_a_poll_limit() {
     };
     assert!(matches!(
         plan(source, request, &media, limited, 1),
-        Err(Error::Limit {
-            requested: 4,
-            maximum: 3
-        })
+        Err(Error::Policy("seek range samples"))
     ));
 }
 

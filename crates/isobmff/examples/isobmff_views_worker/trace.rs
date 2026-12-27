@@ -108,7 +108,8 @@ fn complete(result: Result<()>, out: &mut Output<'_, '_>) -> std::result::Result
             | Error::Unsupported(_)
             | Error::Truncated
             | Error::Overflow
-            | Error::Limit { .. }),
+            | Error::Limit { .. }
+            | Error::Policy(_)),
         ) => {
             if out.trace.is_some() {
                 eprintln!("{error:?}");

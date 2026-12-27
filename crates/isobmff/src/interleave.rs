@@ -431,7 +431,7 @@ impl<'a> PhysicalSampleCursor<'a> {
     }
     /// A merge with optional `media_extents` and a chosen timing policy; only under
     /// [`TimingRunPolicy::Strict`] is a table with surplus timing runs refused.
-    /// `Error::Limit` above `max_tracks`; `Error::Invalid` for a repeated track ID or,
+    /// `Error::Policy` above `max_tracks`; `Error::Invalid` for a repeated track ID or,
     /// under the strict policy, a table whose timing runs are not exact.
     pub fn with_timing_policy(
         budget: &Budget,
@@ -441,10 +441,7 @@ impl<'a> PhysicalSampleCursor<'a> {
         timing_policy: TimingRunPolicy,
     ) -> Result<Self> {
         if tracks.len() > limits.max_tracks {
-            return Err(Error::Limit {
-                requested: tracks.len(),
-                maximum: limits.max_tracks,
-            });
+            return Err(Error::Policy("physical merge tracks"));
         }
         // Constructor work is bounded by the caller's explicit track policy.
         // Detect duplicates before allocating any retained per-track storage.
@@ -603,12 +600,11 @@ impl<'a> PhysicalSampleCursor<'a> {
                         Next::Item(sample) => {
                             self.validated =
                                 self.validated.checked_add(1).ok_or(Error::Overflow)?;
-                            if self.validated > self.limits.max_samples {
-                                return Err(Error::Limit {
-                                    requested: crate::limit_field(self.validated),
-                                    maximum: crate::limit_field(self.limits.max_samples),
-                                });
-                            }
+                            crate::require_count(
+                                self.validated,
+                                self.limits.max_samples,
+                                "physical merge samples",
+                            )?;
                             let start = sample.range.start;
                             let end = sample.range.end;
                             let ordinal = NonZeroU64::new(sample.ordinal)

@@ -44,6 +44,6 @@ traf trun-conflicting-flags.bin invalid 1 null
 
 traf trun-range-overflow.bin overflow 1 null
 
-traf trun-negative-range-underflow.bin overflow 1 null
+traf trun-negative-range-underflow.bin invalid 1 null
 
 traf trun-caller-end-overflow.bin overflow 1 170141183460469231731687303715884105726

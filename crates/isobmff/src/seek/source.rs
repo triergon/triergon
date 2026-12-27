@@ -30,7 +30,7 @@ pub struct SourceSeekRequest {
 }
 
 /// Bounds on the work of a [`SourceSeekPlanner`]; exceeding one fails with
-/// `Error::Limit`.
+/// `Error::Policy`.
 #[derive(Clone, Copy, Debug)]
 pub struct SourceSeekLimits {
     /// Most fragment indexes the track may have; 4096 by default.
@@ -81,21 +81,9 @@ pub struct SourceSeekLanding {
     pub validated_samples: u64,
 }
 
-fn count_limit(count: usize, maximum: usize) -> Result<()> {
+fn count_limit(count: usize, maximum: usize, name: &'static str) -> Result<()> {
     if count > maximum {
-        return Err(Error::Limit {
-            requested: count,
-            maximum,
-        });
-    }
-    Ok(())
-}
-fn sample_limit(count: u64, maximum: u64) -> Result<()> {
-    if count > maximum {
-        return Err(Error::Limit {
-            requested: crate::limit_field(count),
-            maximum: crate::limit_field(maximum),
-        });
+        return Err(Error::Policy(name));
     }
     Ok(())
 }
@@ -257,7 +245,7 @@ pub struct SourceSeekPlanner<'a> {
 impl<'a> SourceSeekPlanner<'a> {
     /// A planner for `request` on `source`, whose samples must lie in
     /// `media_extents`, absolute byte ranges of the file's media. Fails with
-    /// `Error::Invalid` for a zero target ordinal, and `Error::Limit` for more
+    /// `Error::Invalid` for a zero target ordinal, and `Error::Policy` for more
     /// fragments or extents than `limits` allow.
     pub fn new(
         source: SourceTrack<'a>,
@@ -268,8 +256,16 @@ impl<'a> SourceSeekPlanner<'a> {
         if request.target_ordinal == 0 {
             return Err(Error::Invalid("zero seek sample ordinal"));
         }
-        count_limit(source.fragment_indexes().len(), limits.max_fragments)?;
-        count_limit(media_extents.len(), limits.max_media_extents)?;
+        count_limit(
+            source.fragment_indexes().len(),
+            limits.max_fragments,
+            "seek fragment indexes",
+        )?;
+        count_limit(
+            media_extents.len(),
+            limits.max_media_extents,
+            "seek media extents",
+        )?;
         let next_ordinal = source
             .regular_index()
             .map_or(0, SampleTable::sample_count)
@@ -300,7 +296,7 @@ impl<'a> SourceSeekPlanner<'a> {
     /// sample precedes the target or a planned ordinal lies in a gap between
     /// fragments, `Error::Invalid` for a reversed extent, fragments with overlapping
     /// ordinals, a target past the indexed samples or a planned sample outside every
-    /// extent, and `Error::Limit` past `limits`. An error is kept and returned by every
+    /// extent, and `Error::Policy` past `limits`. An error is kept and returned by every
     /// later poll.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<BuildStatus> {
         if let Some(error) = self.failed {
@@ -397,7 +393,11 @@ impl<'a> SourceSeekPlanner<'a> {
                             return Ok(BuildStatus::Yield);
                         }
                         let probes = self.sync_probes.checked_add(1).ok_or(Error::Overflow)?;
-                        sample_limit(probes, self.limits.max_sync_scan_samples)?;
+                        crate::require_count(
+                            probes,
+                            self.limits.max_sync_scan_samples,
+                            "seek sync scan samples",
+                        )?;
                         // A validated regular stss uses <=32 probes, not a walk
                         // from the source's first sample. Fragments use bounded
                         // source flag lookups, retaining their locator progress.
@@ -443,7 +443,11 @@ impl<'a> SourceSeekPlanner<'a> {
                             .checked_sub(self.range_start)
                             .and_then(|value| value.checked_add(1))
                             .ok_or(Error::Overflow)?;
-                        sample_limit(range_count, self.limits.max_range_samples)?;
+                        crate::require_count(
+                            range_count,
+                            self.limits.max_range_samples,
+                            "seek range samples",
+                        )?;
                         self.range_ordinal = self.range_start;
                         self.phase = Phase::Ranges {
                             target: target.clone(),
@@ -465,9 +469,10 @@ impl<'a> SourceSeekPlanner<'a> {
                                 .sync_probes
                                 .checked_add(between)
                                 .ok_or(Error::Overflow)?;
-                            sample_limit(
-                                probes.min(self.limits.max_sync_scan_samples.saturating_add(1)),
+                            crate::require_count(
+                                probes,
                                 self.limits.max_sync_scan_samples,
+                                "seek sync scan samples",
                             )?;
                             self.sync_probes = probes;
                             self.sync_ordinal = sync;

@@ -299,7 +299,7 @@ pub struct SourceCompositionLookup<'a> {
 }
 impl<'a> SourceCompositionLookup<'a> {
     /// A lookup for the media time `requested` on `source`, whose samples count in
-    /// `media_base`. Polling fails with `Error::Limit` past `max_samples` scanned
+    /// `media_base`. Polling fails with `Error::Policy` past `max_samples` scanned
     /// samples.
     pub fn new(
         source: SourceTrack<'a>,
@@ -425,7 +425,7 @@ impl<'a> SourceCompositionLookup<'a> {
 }
 
 /// Bounds on the work of a [`MovieSourceSeekPlanner`]; exceeding one fails with
-/// `Error::Limit`. The defaults allow 4096 edits, 1,000,000 scanned samples and 4096
+/// `Error::Policy`. The defaults allow 4096 edits, 1,000,000 scanned samples and 4096
 /// recovery scopes, with the default [`SourceSeekLimits`] and [`RecoveryLimits`].
 #[derive(Clone, Copy, Debug)]
 pub struct MovieSeekLimits {
@@ -621,7 +621,7 @@ pub struct MovieSourceSeekPlanner<'a> {
     phase: Phase<'a>,
 }
 impl<'a> MovieSourceSeekPlanner<'a> {
-    /// A planner for the movie time `requested`. Fails with `Error::Limit` for more
+    /// A planner for the movie time `requested`. Fails with `Error::Policy` for more
     /// recovery scopes than `limits` allow, and as [`MovieEditLocator::new`].
     pub fn new(
         context: MovieSourceSeekContext<'a>,
@@ -629,10 +629,7 @@ impl<'a> MovieSourceSeekPlanner<'a> {
         limits: MovieSeekLimits,
     ) -> Result<Self> {
         if context.recovery_scopes.len() > limits.max_recovery_scopes {
-            return Err(Error::Limit {
-                requested: context.recovery_scopes.len(),
-                maximum: limits.max_recovery_scopes,
-            });
+            return Err(Error::Policy("seek recovery scopes"));
         }
         let edit =
             MovieEditLocator::new(context.edits, context.clocks, requested, limits.max_edits)?;

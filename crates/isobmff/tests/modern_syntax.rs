@@ -155,7 +155,7 @@ const FRAGMENTS: &[FragmentCase] = &[
         origin: None,
         size: 4,
         duration: 2,
-        expected: Err(Failure::Overflow),
+        expected: Err(Failure::Invalid),
         tfdt: None,
     },
     FragmentCase {

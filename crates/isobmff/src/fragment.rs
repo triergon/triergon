@@ -1277,5 +1277,9 @@ fn implicit_data_end(implicit_safe: bool, count: u64, end: u64) -> Result<u64> {
 
 fn add_offset(base: u64, delta: i32) -> Result<u64> {
     base.checked_add_signed(i64::from(delta))
-        .ok_or(Error::Overflow)
+        .ok_or(if delta < 0 {
+            Error::Invalid("run data offset before the source start")
+        } else {
+            Error::Overflow
+        })
 }

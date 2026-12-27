@@ -67,12 +67,6 @@ pub(crate) fn require_count(value: u64, maximum: u64, name: &'static str) -> Res
     Ok(())
 }
 
-/// A 64-bit count as an `Error::Limit` field; one past the address width reads as the
-/// widest value, so a 32-bit target reports the limit and not an overflow.
-pub(crate) fn limit_field(count: u64) -> usize {
-    usize::try_from(count).unwrap_or(usize::MAX)
-}
-
 #[inline]
 pub(crate) fn require_input_generation(
     cursor: &triergon_core::InputCursor,
@@ -121,13 +115,7 @@ pub(crate) fn require_bound_input(
 
 #[cfg(test)]
 mod tests {
-    use super::{Error, limit_field, require_count};
-
-    #[test]
-    fn a_count_past_the_address_width_reports_the_widest_value() {
-        assert_eq!(limit_field(7), 7);
-        assert_eq!(limit_field(u64::MAX), usize::MAX);
-    }
+    use super::{Error, require_count};
 
     #[test]
     fn counts_larger_than_addressable_memory_report_the_named_policy() {
