@@ -400,3 +400,34 @@ fn resent_parameter_sets_and_a_new_sequence_after_its_end_are_accepted() {
         .collect();
     assert_eq!(sizes, [64, 64, 64, 64, 128, 128]);
 }
+
+/// A flushed decoder stands as a new one: the next sequence decodes to the same
+/// pictures in both, whatever the flushed one decoded before.
+#[test]
+fn a_flushed_decoder_decodes_the_next_sequence_as_a_new_one_does() {
+    let drain = |decoder: &mut Decoder| {
+        decoder.flush();
+        std::iter::from_fn(|| decoder.receive())
+            .map(|picture| {
+                let mut samples = Vec::new();
+                picture.planes[0].write_raw(&mut samples);
+                (picture.width, picture.height, samples)
+            })
+            .collect::<Vec<_>>()
+    };
+    let sequence = |decoder: &mut Decoder, size| {
+        let _ = decoder.send(&support::idr_access_unit(size, size, 8, 2), None);
+        for poc in 1..3 {
+            let _ = decoder.send_nal(&bare_nal(1, &slice_segment(poc, 0, 1)), None);
+        }
+    };
+    let mut flushed = Decoder::new();
+    sequence(&mut flushed, 64);
+    assert_eq!(drain(&mut flushed).len(), 3);
+    let mut new = Decoder::new();
+    sequence(&mut flushed, 128);
+    sequence(&mut new, 128);
+    let pictures = drain(&mut new);
+    assert_eq!(pictures.len(), 3);
+    assert_eq!(drain(&mut flushed), pictures);
+}

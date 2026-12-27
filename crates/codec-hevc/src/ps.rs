@@ -437,7 +437,6 @@ fn parse_vui(r: &mut BitCursor<'_>, max_sub_layers_minus1: u32) -> Result<Vui> {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Sps {
     pub(crate) id: u8,
-    pub(crate) max_sub_layers_minus1: u32,
     pub(crate) profile_idc: u8,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -662,7 +661,6 @@ pub(crate) fn parse_sps(rbsp: &[u8]) -> Result<Sps> {
     let conf_win = conf_win.map(|offset| offset * sub as u32);
     Ok(Sps {
         id,
-        max_sub_layers_minus1,
         profile_idc,
         width,
         height,

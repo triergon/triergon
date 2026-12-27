@@ -306,15 +306,16 @@ impl Decoder {
         self.ctx.out.pop_front()
     }
 
-    /// End of stream: complete the current picture and output every remaining one. Units
-    /// sent afterwards find no earlier picture to refer to, so decoding resumes at the
-    /// next random access point.
+    /// End of stream: complete the current picture and output every remaining one. The
+    /// decoder then stands as after [`Decoder::reset`], but for the pictures still to be
+    /// received: the next unit starts a new sequence and finds no earlier picture to
+    /// refer to, so decoding resumes at the next random access point.
     /// A picture that cannot be stored is discarded and the decoded picture buffer still drains.
     pub fn flush(&mut self) {
         // Drain stored pictures even if storing the partial picture failed.
         let _finish = self.ctx.finish_picture();
         self.ctx.dpb.flush(output(&mut self.ctx.out));
-        // Nothing is left to refer to: the stream is joined again at its next IRAP.
+        // As after `reset`: the stream is joined again at its next IRAP.
         self.ctx.sequence_sps = None;
         self.ctx.entry = SequenceEntry::AwaitingIrap;
     }
@@ -431,31 +432,26 @@ impl Context {
         let (lists, slice_idx) = cur.admit(&sh, &dpb, &mut self.st.slices)?;
         let active = &cur.active;
         let poc = cur.poc;
+        // The same call for either sample type.
+        macro_rules! decode {
+            ($frame:expr, $scratch:expr) => {
+                decode_slice_generic(
+                    active,
+                    &sh,
+                    $frame,
+                    &mut self.st,
+                    &dpb,
+                    &lists,
+                    $scratch,
+                    rbsp,
+                    slice_idx,
+                    poc,
+                )
+            };
+        }
         match &mut cur.frame {
-            AnyFrame::U8(f) => decode_slice_generic::<u8>(
-                active,
-                &sh,
-                f,
-                &mut self.st,
-                &dpb,
-                &lists,
-                &mut self.scratch8,
-                rbsp,
-                slice_idx,
-                poc,
-            ),
-            AnyFrame::U16(f) => decode_slice_generic::<u16>(
-                active,
-                &sh,
-                f,
-                &mut self.st,
-                &dpb,
-                &lists,
-                &mut self.scratch16,
-                rbsp,
-                slice_idx,
-                poc,
-            ),
+            AnyFrame::U8(f) => decode!(f, &mut self.scratch8),
+            AnyFrame::U16(f) => decode!(f, &mut self.scratch16),
         }
     }
 
@@ -653,14 +649,11 @@ impl Context {
         let st_after = short_term(&rps.st_after, st_after_found)?;
         let mut lt_curr = Vec::new();
         for (&(p, msb), &found) in rps.lt_curr.iter().zip(lt_curr_found) {
-            let stored = if found {
-                position(&self.dpb, |d| {
-                    d.marking(Parity::Top) == Marking::LongTerm
-                        && names_long_term(d, p, msb, max_lsb)
-                })
-            } else {
-                None
-            };
+            let stored = position(&self.dpb, |d| {
+                found
+                    && d.marking(Parity::Top) == Marking::LongTerm
+                    && names_long_term(d, p, msb, max_lsb)
+            });
             let i = match stored {
                 Some(i) => i,
                 None => self.generate_missing(sps, p, Marking::LongTerm, info.clone())?,
@@ -886,23 +879,9 @@ fn ref_pic_lists(
         } else {
             (&cur.st_after, &cur.st_before)
         };
-        while temp.len() < n {
-            for &i in a {
-                if temp.len() < n {
-                    temp.push((i, false));
-                }
-            }
-            for &i in b {
-                if temp.len() < n {
-                    temp.push((i, false));
-                }
-            }
-            for &i in &cur.lt_curr {
-                if temp.len() < n {
-                    temp.push((i, true));
-                }
-            }
-        }
+        let short_term = a.iter().chain(b).map(|&i| (i, false));
+        let order = short_term.chain(cur.lt_curr.iter().map(|&i| (i, true)));
+        temp.extend(order.cycle().take(n));
         for r in 0..sh.num_ref_idx[l] as usize {
             let entry = sh.list_entry[l]
                 .as_ref()
