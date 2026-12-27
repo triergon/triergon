@@ -4,6 +4,7 @@
 //! carriers or selected AVC diagnostics ([`PesFaultPacket`]).
 //! It keeps the original carrier and follows one program through PAT and PMT
 //! changes ([`PatSelection`], [`PmtBindingJob`]).
+use crate::compat::check_cancel;
 use crate::compat::pes::fault::{
     FaultStep, PesFaultKind, PesFaultPacket, TransportFaultJob, has_clock_envelope,
 };
@@ -16,7 +17,7 @@ use crate::psi::stream_type;
 use crate::transport::OPCR_WITHOUT_PCR;
 use crate::transport::{RejectedTransport, TransportPacket};
 use crate::{AssemblyStep, PacketFormat, ParseLimits, SourceEpochs};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Error, Refused, Result, WorkBudget};
 
 mod lifecycle;

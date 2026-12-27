@@ -4,6 +4,7 @@
 //!
 //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 
+use super::check_cancel;
 use super::input::{check_token, confirm_end};
 use super::pes::{
     DemuxBoundary, DemuxPacket, DemuxPayloadKind, DemuxSpan, RecoveredPes, SourceContext,
@@ -18,7 +19,7 @@ use crate::transport::{
     OPCR_WITHOUT_PCR, PCR_ENCODING, SCRAMBLED_PAYLOAD, SYNC_BYTE, TRANSPORT_ERROR_INDICATOR,
 };
 use crate::{AssemblyStep, PacketFormat, ParseLimits};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, BudgetVec, Error, InputCursor, InputToken, Result, SourceLocation, Step, WorkBudget,
 };
@@ -689,14 +690,6 @@ impl OpaqueRecovery {
             observations: std::mem::replace(&mut self.observations, BudgetVec::new(&self.budget)),
             bytes: self.bytes,
         })
-    }
-}
-
-fn check_cancel(cancel: &AtomicBool) -> Result<()> {
-    if cancel.load(Ordering::Relaxed) {
-        Err(Error::Cancelled)
-    } else {
-        Ok(())
     }
 }
 

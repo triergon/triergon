@@ -106,9 +106,7 @@ impl<'a> PatSelection<'a> {
         cancel: &AtomicBool,
     ) -> Result<TableStep<Option<PatRoute>>> {
         loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             if matches!(self.step, PatStep::Done) {
                 return Ok(TableStep::Done);
             }
@@ -244,9 +242,7 @@ impl<'a> PatSelection<'a> {
                         context: self.context,
                         programs: *programs,
                     });
-                    if cancel.load(Ordering::Relaxed) {
-                        return Err(Error::Cancelled);
-                    }
+                    check_cancel(cancel)?;
                     self.step = PatStep::Done;
                     return Ok(TableStep::Output(route));
                 }
@@ -382,9 +378,7 @@ impl<'a> PmtBindingJob<'a> {
         cancel: &AtomicBool,
     ) -> Result<TableStep<PmtBinding>> {
         loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             if matches!(self.step, BindStep::Done) {
                 return Ok(TableStep::Done);
             }
@@ -534,9 +528,7 @@ impl<'a> PmtBindingJob<'a> {
                         scope,
                         context: self.context,
                     };
-                    if cancel.load(Ordering::Relaxed) {
-                        return Err(Error::Cancelled);
-                    }
+                    check_cancel(cancel)?;
                     if matches!(self.mode, Mode::Rebind(_)) {
                         self.observer.inner.commit_pmt_scope(scope);
                         if self.observer.mode == RecoveryMode::SelectedFaults {

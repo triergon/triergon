@@ -3,6 +3,7 @@
 // the strict source Timeline, rather than compatibility timestamps, binds it.
 use super::{SourceContext, TransportFaultRecovery};
 use crate::PacketFormat;
+use crate::compat::check_cancel;
 use crate::compat::input::{check_token, confirm_end};
 use crate::compat::pes::observer::{DemuxBoundary, DemuxPacket};
 use crate::pes::stream_id;
@@ -12,7 +13,7 @@ use crate::stream::{FaultKind, MediaEntityEnd, ObservedTrace, TraceEvent, TraceF
 use crate::transport::TransportPacket;
 use crate::transport::carrier::TS188_BYTES;
 use crate::transport::{SYNC, SYNC_BYTE};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{Error, InputCursor, InputToken, Refused, Result, SourceLocation, WorkBudget};
 
 /// A final unusable carrier was excluded after nonempty finite packet output.
@@ -157,9 +158,7 @@ impl TransportFaultRecovery {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if let Some(error) = self.fault {
             return Err(error);
         }
@@ -388,9 +387,7 @@ impl TransportFaultRecovery {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if let Some(error) = self.fault {
             return Err(error);
         }
@@ -450,9 +447,7 @@ impl TransportFaultRecovery {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if let Some(error) = self.fault {
             return Err(error);
         }

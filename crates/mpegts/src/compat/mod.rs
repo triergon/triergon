@@ -89,3 +89,14 @@ pub mod pes;
 pub mod stream;
 
 pub mod input;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use triergon_core::{Error, Result};
+
+pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}

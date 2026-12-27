@@ -1,6 +1,7 @@
 //! The confirmation that an input carried only control traffic (H.222.0 (08/2023) §§2.4.3.3
 //! and 2.4.4 tell control PIDs and sections from PES payload). Any other payload needs a
 //! scoped [`DemuxObserver`](super::DemuxObserver) and rules the confirmation out.
+use crate::compat::check_cancel;
 use crate::compat::input::confirm_end;
 use crate::compat::pes::observer::SourceContext;
 use crate::pes::START_CODE_PREFIX;
@@ -10,7 +11,7 @@ use crate::stream::entity::{ObservedTrace, TraceOrigin};
 use crate::stream::{FaultKind, MediaEntityEnd, TraceEvent};
 use crate::transport::{TransportInspection, TransportInspector, TransportPacket, pid};
 use crate::{AssemblyStep, PacketFormat, ParseLimits};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, Result, SourceId, SourceLocation, WorkBudget,
 };
@@ -81,13 +82,6 @@ pub struct PacketCompletion {
     source_finished: Option<SourceContext>,
     confirmation: Option<NoMediaConfirmation>,
     pat_pid_seen: bool,
-}
-fn check_cancel(cancel: &AtomicBool) -> Result<()> {
-    if cancel.load(Ordering::Relaxed) {
-        Err(Error::Cancelled)
-    } else {
-        Ok(())
-    }
 }
 impl PacketCompletion {
     /// A TS188 completion for `program`, charging its evidence to `budget`; see

@@ -2,6 +2,7 @@
 //! §§2.4.3.3, 2.4.3.6), each reported beside the source view's own refusal, and the
 //! confirmation that an input held no packet once every carrier is accounted for.
 use super::{SourceContext, TransportFaultRecovery};
+use crate::compat::check_cancel;
 use crate::compat::input::{check_token, confirm_end};
 use crate::compat::pes::observer::DemuxScope;
 use crate::pes::{HeaderTarget, PacketPrefix, stream_id};
@@ -12,7 +13,7 @@ use crate::stream::{
 use crate::transport::carrier::TS188_BYTES;
 use crate::transport::{CarrierHeader, TransportPacket, pid};
 use crate::{PacketFormat, ParseLimits};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, Bytes, Error, InputCursor, InputToken, Result, SourceLocation, Step, WorkBudget,
 };
@@ -343,9 +344,7 @@ impl MalformedInputCompletion {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<MalformedSourceEvent<'a>>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         self.identity(input)?;
         Ok(match self.stream.poll(input, work, cancel)? {
             Step::Ready(event) => {
@@ -439,9 +438,7 @@ impl MalformedInputCompletion {
         if self.pending.is_some() {
             return Err(Error::Invalid("malformed PES diagnostic missing"));
         }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         // poll_source issues this carrier from the bound stream's strict decode.
         let selected = self.scope.is_some_and(|scope| scope.pid == packet.pid);
         if selected && self.after_discard && packet.payload.is_some() && !packet.payload_unit_start
@@ -655,9 +652,7 @@ impl MalformedInputCompletion {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<MalformedSourceDisposition>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         let quarantined = self.stream.clock_is_quarantined();
         if !quarantined && let Some(observer) = observer.as_ref() {
             if !observer.inner.recovery_budget().same_pool(input.budget()) {
@@ -794,9 +789,7 @@ impl MalformedInputCompletion {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<MediaEntityEnd>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         self.identity(input)?;
         if self.end.is_some() || self.pending.is_some() {
             return Err(Error::Invalid(
@@ -835,9 +828,7 @@ impl MalformedInputCompletion {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<NoPacketsConfirmation>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         self.identity(input)?;
         let end = self
             .end
