@@ -3,6 +3,8 @@
 //! Computed through an N/2-point complex FFT: `z[m] = (x[2m] + i x[N-1-2m]) e^{-i pi (m + 1/4)/N}`,
 //! `Z = FFT(z)`, `Z'[m] = Z[m] e^{-i pi m / N}`, `y[2m] = Re Z'[m]`, `y[N-1-2m] = -Im Z'[m]`.
 //! Each output pair goes straight to the synthesis bank's two half-history vectors.
+//!
+//! `triergon_codec::mdct` runs its FFT stages in another order, which rounds differently.
 
 const MAX_M: usize = 32;
 
@@ -39,7 +41,7 @@ impl Dct4 {
         Self { pre, post, tw, rev }
     }
 
-    /// Transform `x` (N = 2 M, the size the transform was built for), handing each
+    /// Transforms `x` (N = 2 M, the size the transform was built for), handing each
     /// output pair `(k, y[k], y[N-1-k])` for even `k` to `emit`.
     ///
     /// Inlining the transform adds 2.86% instructions on DTS 6.1.
