@@ -20,10 +20,15 @@ pub use options::{Options, ifo_palette};
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Largest subpicture unit, in bytes, including what reassembly buffers.
+    /// A value above `usize::MAX / 16` counts as that.
     pub max_unit: usize,
     /// Largest decoded area, in pixels. A larger area gives `Error::Policy`.
     pub max_pixels: usize,
 }
+
+/// The largest unit any limit allows: a position in it counted in bits, the
+/// zeros read past its end included, fits `usize`.
+const MAX_UNIT: usize = usize::MAX / 16;
 
 impl Default for Limits {
     fn default() -> Self {
@@ -209,7 +214,10 @@ impl Decoder {
     pub fn new(pool: &Budget, options: Options, limits: Limits) -> Self {
         Self {
             options,
-            limits,
+            limits: Limits {
+                max_unit: limits.max_unit.min(MAX_UNIT),
+                ..limits
+            },
             pending: BudgetVec::new(pool),
             plane: BudgetVec::new(pool),
             colours: Colours::default(),

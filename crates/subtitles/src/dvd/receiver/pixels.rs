@@ -147,24 +147,24 @@ impl Line {
 #[derive(Clone, Copy)]
 struct BitCursor<'a> {
     unit: &'a [u8],
-    /// Bits consumed from the start of the unit.
-    position: u64,
+    /// Bits consumed from the start of the unit; [`MAX_UNIT`](super::MAX_UNIT)
+    /// keeps it in range.
+    position: usize,
 }
 
 impl<'a> BitCursor<'a> {
+    /// A cursor at `byte`, or at the end of the unit when that lies past it.
     fn new(unit: &'a [u8], byte: usize) -> Self {
         Self {
             unit,
-            position: (byte as u64) * 8,
+            position: byte.min(unit.len()) * 8,
         }
     }
 
     /// The next 16 bits, not consumed.
     #[inline]
     fn peek(&self) -> u16 {
-        let Ok(at) = usize::try_from(self.position / 8) else {
-            return 0;
-        };
+        let at = self.position / 8;
         let word = match self.unit.get(at..).and_then(<[u8]>::first_chunk::<4>) {
             Some(&word) => u32::from_be_bytes(word),
             None => self.word_past_end(at),
@@ -181,7 +181,7 @@ impl<'a> BitCursor<'a> {
     }
 
     fn skip(&mut self, count: u32) {
-        self.position += u64::from(count);
+        self.position += count as usize;
     }
 
     /// Up to 16 bits.
@@ -193,7 +193,7 @@ impl<'a> BitCursor<'a> {
 
     /// Whether the next bit starts within the unit.
     fn within_unit(&self) -> bool {
-        self.position / 8 < self.unit.len() as u64
+        self.position / 8 < self.unit.len()
     }
 
     /// Skip to the next byte boundary.
