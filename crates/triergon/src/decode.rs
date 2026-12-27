@@ -1,7 +1,11 @@
 //! A container source decoded to pictures and PCM.
-use crate::session::{AudioSession, PcmBlock, Published, QueueLimits, SessionState, VideoSession};
+use crate::session::{
+    AudioSession, PcmBlock, Published, QueueLimits, SessionState, VideoSession, audio_codec,
+    video_codec,
+};
 use crate::{
-    Blocking, Budget, ContainerReader, Error, Result, SeekReceipt, SeekRequest, TrackFeed, TrackId,
+    Blocking, Budget, ContainerReader, Error, PacketInfo, Result, SeekReceipt, SeekRequest,
+    TrackFeed, TrackId, TrackInfo,
 };
 use std::io::Read;
 
@@ -21,6 +25,8 @@ enum Stage {
     Reading,
     /// The source has ended and both sessions were told so.
     Ended,
+    /// An error was returned; every later call returns it until a seek succeeds.
+    Failed(Error),
 }
 
 enum Ready {
@@ -55,6 +61,11 @@ enum Ready {
 /// can be decoded from the packets read so far, and reads another packet only
 /// when there is none. Drive [`TrackFeed`] and the sessions yourself to follow
 /// a clock, choose other tracks or bound the work of one call.
+///
+/// The tracks are chosen when the first packet arrives: the first listed of each
+/// kind. A kind still without a track takes the first decodable track whose
+/// packet arrives later, as a transport stream announces tracks. Once chosen, a
+/// track is kept to the end.
 #[derive(Debug)]
 pub struct MediaDecoder<R, S> {
     source: Blocking<R, S>,
@@ -65,6 +76,8 @@ pub struct MediaDecoder<R, S> {
     audio_feed: Option<TrackFeed<AudioSession>>,
     pcm: PcmBlock,
     stage: Stage,
+    /// Whether the last read took a packet from the source before it failed.
+    packet_taken: bool,
 }
 
 impl<R: ContainerReader, S: Read> MediaDecoder<R, S> {
@@ -96,6 +109,7 @@ impl<R: ContainerReader, S: Read> MediaDecoder<R, S> {
             audio_feed: None,
             pcm: PcmBlock::default(),
             stage: Stage::Opening,
+            packet_taken: false,
         }
     }
 
@@ -120,8 +134,13 @@ impl<R: ContainerReader, S: Read> MediaDecoder<R, S> {
     /// outputs are decoded from the landing point, which can precede the target.
     /// Take the track from [`video_track`](Self::video_track) or
     /// [`audio_track`](Self::audio_track), known after the first output.
+    ///
+    /// A seek works at any time: before the first output, in mid-stream, after
+    /// the end, and after an error, which a successful seek clears. A refused
+    /// seek leaves a decoder that had not failed as it was.
     pub fn seek(&mut self, request: SeekRequest) -> Result<SeekReceipt> {
         let receipt = self.source.seek(request)?;
+        self.pcm.samples.clear();
         self.video.reset();
         self.audio.reset();
         if let Some(feed) = &mut self.video_feed {
@@ -130,7 +149,7 @@ impl<R: ContainerReader, S: Read> MediaDecoder<R, S> {
         if let Some(feed) = &mut self.audio_feed {
             feed.reset();
         }
-        if self.stage == Stage::Ended {
+        if self.stage != Stage::Opening {
             self.stage = Stage::Reading;
         }
         Ok(receipt)
@@ -139,11 +158,23 @@ impl<R: ContainerReader, S: Read> MediaDecoder<R, S> {
     /// The next picture or PCM block, or `None` once the source has ended and both
     /// decoders are drained.
     ///
-    /// Fails with the reader's or a decoder's error, and with `Unsupported` when
-    /// the source holds no track that has a software decoder. After an error the
-    /// decoder is not usable.
+    /// Fails with the reader's error, with a decoder's as soon as its session has
+    /// failed, and at the end with `Unsupported` when the source held no track that
+    /// has a software decoder. Every later call returns the same error until a
+    /// [`seek`](Self::seek) succeeds, except `Backpressure` from reading the
+    /// source, which may be retried once the pool has room. After `None`, later
+    /// calls return `None`.
     pub fn next_output(&mut self) -> Result<Option<Output<'_>>> {
-        Ok(match self.advance()? {
+        let ready = match self.stage {
+            Stage::Failed(error) => Err(error),
+            _ => self.advance(),
+        };
+        if let Err(error) = ready
+            && !(matches!(error, Error::Backpressure(_)) && !self.packet_taken)
+        {
+            self.stage = Stage::Failed(error);
+        }
+        Ok(match ready? {
             Some(Ready::Picture) => self.video.latest().map(Output::Picture),
             Some(Ready::Pcm) => Some(Output::Pcm(&self.pcm)),
             None => None,
@@ -166,33 +197,51 @@ impl<R: ContainerReader, S: Read> MediaDecoder<R, S> {
             if !self.pcm.samples.is_empty() {
                 return Ok(Some(Ready::Pcm));
             }
+            if let Some(error) = self.failure() {
+                return Err(error);
+            }
             if self.stage != Stage::Ended {
-                self.read()
-                    .map_err(|error| self.failure().unwrap_or(error))?;
+                self.read()?;
             } else if self.audio.state() != SessionState::Running {
-                // After end of stream a session leaves `Running` once drained.
-                return self.failure().map_or(Ok(None), Err);
+                // After end of stream a session leaves `Running` once drained;
+                // the video session drained when its last `step` returned false.
+                if self.video_feed.is_none() && self.audio_feed.is_none() {
+                    return Err(Error::Unsupported("no decodable track"));
+                }
+                return Ok(None);
             }
         }
     }
 
     /// Reads one packet into the session of its track, or ends both sessions.
     fn read(&mut self) -> Result<()> {
+        self.packet_taken = false;
         let Some(packet) = self.source.next_packet()? else {
             self.video.finish();
             self.audio.finish();
             self.stage = Stage::Ended;
             return Ok(());
         };
+        self.packet_taken = true;
+        let reader = self.source.reader();
         if self.stage == Stage::Opening {
-            // The track list is complete once the first packet arrives.
-            let reader = self.source.reader();
+            // The track list of a file is complete once its first packet arrives.
             self.video_feed = TrackFeed::first_video(&self.pool, reader, &mut self.video)?;
             self.audio_feed = TrackFeed::first_audio(&self.pool, reader, &mut self.audio)?;
-            if self.video_feed.is_none() && self.audio_feed.is_none() {
-                return Err(Error::Unsupported("no decodable track"));
-            }
             self.stage = Stage::Reading;
+        }
+        let late = (0..reader.track_count())
+            .filter_map(|index| reader.track(index))
+            .find(|track| track.id() == packet.track());
+        if self.video_feed.is_none()
+            && let Some(track) = late.filter(|track| video_codec(track.codec()).is_some())
+        {
+            self.video_feed = Some(TrackFeed::video(&self.pool, track, &mut self.video)?);
+        }
+        if self.audio_feed.is_none()
+            && let Some(track) = late.filter(|track| audio_codec(track.codec()).is_some())
+        {
+            self.audio_feed = Some(TrackFeed::audio(&self.pool, track, &mut self.audio)?);
         }
         if let Some(feed) = &mut self.video_feed
             && feed.feed(&packet, &mut self.video)?

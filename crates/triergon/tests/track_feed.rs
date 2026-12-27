@@ -112,3 +112,76 @@ fn a_media_decoder_decodes_again_from_a_seek_after_the_end() -> TestResult {
     assert_eq!(pictures(&mut media)?, 8);
     Ok(())
 }
+
+#[test]
+fn a_media_decoder_restarts_from_a_seek_in_mid_stream() -> TestResult {
+    let media = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/playback/tests/fixtures/mkv-feed/three-tracks.mkv");
+    let pool = Budget::new(128 << 20)?;
+    let mut media = MediaDecoder::new(triergon::open_seekable(File::open(media)?, &pool)?, &pool);
+    let mut early = 0;
+    while early < 3 {
+        let output = media.next_output()?.ok_or("three pictures")?;
+        early += usize::from(matches!(output, Output::Picture(_)));
+    }
+    media.seek(SeekRequest {
+        track: media.video_track().ok_or("video track")?,
+        target: Time::new(0, 1)?,
+        policy: SeekPolicy::PreviousRandomAccess,
+    })?;
+    let (mut pictures, mut samples) = (0, 0);
+    while let Some(output) = media.next_output()? {
+        match output {
+            Output::Picture(_) => pictures += 1,
+            Output::Pcm(block) => samples += block.samples.len() / 2,
+        }
+    }
+    assert_eq!(
+        pictures, 8,
+        "every picture again, none left over from before the seek"
+    );
+    assert!(samples >= 48_000);
+    Ok(())
+}
+
+/// A source whose transport fails after `left` bytes.
+struct FailsAfter<R> {
+    inner: R,
+    left: usize,
+}
+
+impl<R: std::io::Read> std::io::Read for FailsAfter<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.left == 0 {
+            return Err(std::io::ErrorKind::ConnectionReset.into());
+        }
+        let count = buffer.len().min(self.left);
+        let read = self.inner.read(&mut buffer[..count])?;
+        self.left -= read;
+        Ok(read)
+    }
+}
+
+#[test]
+fn a_media_decoder_repeats_its_error_on_every_later_call() -> TestResult {
+    let media = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/playback/tests/fixtures/mkv-feed/three-tracks.mkv");
+    let pool = Budget::new(128 << 20)?;
+    let source = FailsAfter {
+        inner: File::open(media)?,
+        left: 8192,
+    };
+    let mut media = MediaDecoder::new(triergon::open(source, &pool)?, &pool);
+    let error = loop {
+        match media.next_output() {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err("the source failed, it did not end".into()),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(error, Error::Io(std::io::ErrorKind::ConnectionReset));
+    for _ in 0..3 {
+        assert_eq!(media.next_output().err(), Some(error));
+    }
+    Ok(())
+}
