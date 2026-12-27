@@ -4,7 +4,7 @@ mod common;
 
 use common::{configuration, frame, rice_residual, subframe_header, verbatim};
 use triergon_codec::{AudioDecoder, Concealment};
-use triergon_codec_flac::compat::ffmpeg::CrcPolicy;
+use triergon_codec_flac::CrcPolicy;
 use triergon_codec_flac::{AudioFrame, Budget, DecodeError, Decoder, Limits};
 
 fn decoder(channels: u8, bits: u8) -> Decoder {

@@ -10,7 +10,6 @@
     clippy::expect_used
 )]
 
-pub mod compat;
 mod error;
 mod frame;
 mod layout;
