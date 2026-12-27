@@ -171,8 +171,9 @@ impl<'a> Invocation<'a> {
         }
     }
 
-    /// The input file, refused when its metadata reports more than `limit` bytes.
-    /// This preserves the invocation's `input limit` diagnostic before the read.
+    /// The input file, refused when it holds more than `limit` bytes: by its
+    /// metadata before the read, and after at most `limit + 1` bytes when it has
+    /// grown since or reports no length.
     ///
     /// # Errors
     ///
@@ -181,7 +182,7 @@ impl<'a> Invocation<'a> {
         if std::fs::metadata(self.path)?.len() > limit {
             return Err("input limit".into());
         }
-        Ok(std::fs::read(self.path)?)
+        Ok(table::read_bounded(std::fs::File::open(self.path)?, limit)?.ok_or("input limit")?)
     }
 }
 
@@ -680,7 +681,9 @@ fn write_result(
         refusal.is_none()
     );
     for (key, value) in fields {
-        line.push_str(&format!(",\"{key}\":{value}"));
+        line.push(',');
+        push_quoted(&mut line, key);
+        line.push_str(&format!(":{value}"));
     }
     if let Some(detail) = unsupported {
         line.push_str(",\"unsupported\":");
@@ -700,6 +703,46 @@ fn write_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_result_line_carries_every_optional_member_in_order() -> Result<()> {
+        let mut totals = Totals {
+            packets: 2,
+            bytes: 3,
+            digest: 4,
+            refusal: None,
+        };
+        let mut line = Vec::new();
+        write_result(&mut line, "demo", 5, 6, &totals, &[], None)?;
+        assert_eq!(
+            String::from_utf8(line)?,
+            "{\"schema\":1,\"operation\":\"demo\",\"iterations\":5,\"packets\":2,\"bytes\":3,\"digest\":4,\"elapsed_ns\":6,\"eof\":true}\n"
+        );
+        totals.refusal = Some(Box::new(Refusal {
+            reason: "a \"b\"".into(),
+            cause: RefusalCause::from_json("{\"packet\":1}".into()),
+        }));
+        let mut line = Vec::new();
+        write_result(&mut line, "demo", 1, 0, &totals, &[("peak", 7)], Some("x"))?;
+        assert_eq!(
+            String::from_utf8(line)?,
+            "{\"schema\":1,\"operation\":\"demo\",\"iterations\":1,\"packets\":2,\"bytes\":3,\"digest\":4,\"elapsed_ns\":0,\"eof\":false,\"peak\":7,\"unsupported\":\"x\",\"refusal\":\"a \\\"b\\\"\",\"cause\":{\"packet\":1}}\n"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_input_longer_than_its_metadata_reports_is_refused_at_the_limit() {
+        let invocation = Invocation {
+            mode: Mode::Fold,
+            path: "/dev/zero",
+            iterations: 1,
+            arguments: &[],
+        };
+        let error = invocation.input(16).unwrap_err();
+        assert_eq!(error.to_string(), "input limit");
+    }
 
     #[test]
     fn repeated_refusals_execute_every_operation() -> Result<()> {
