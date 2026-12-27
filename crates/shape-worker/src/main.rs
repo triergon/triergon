@@ -324,7 +324,7 @@ fn resolve(
     starts: &[usize],
     base: BaseDirection,
     brackets: bool,
-) -> Result<(Vec<Direction>, Vec<Level>, Vec<usize>)> {
+) -> triergon_core::Result<(Vec<Direction>, Vec<Level>, Vec<usize>)> {
     let classes: Vec<BidiClass> = text.iter().map(|&c| BidiClass::of(c)).collect();
     let pairs: Option<Vec<Option<Bracket>>> =
         brackets.then(|| text.iter().map(|&c| Bracket::of(c)).collect());
@@ -371,7 +371,11 @@ fn shape_bidi(
             sink.record(Record::BidiLineError(index))?;
             continue;
         };
-        let (directions, levels, map) = resolve(&mut resolver, &text, &starts, base, brackets)?;
+        let Ok((directions, levels, map)) = resolve(&mut resolver, &text, &starts, base, brackets)
+        else {
+            sink.record(Record::BidiLineError(index))?;
+            continue;
+        };
         sink.record(Record::BidiLine(text.len()))?;
         for direction in directions {
             sink.record(Record::Paragraph(direction == Direction::RightToLeft))?;
@@ -401,8 +405,13 @@ fn shape_simple(
         };
         let classes: Vec<BidiClass> = text.iter().map(|&c| BidiClass::of(c)).collect();
         let mut levels = vec![Level::default(); text.len()];
-        resolver.resolve(&classes, None, base, &mut levels)?;
-        bidi::shape_simple(&mut text, &classes, &levels)?;
+        let shaped = resolver
+            .resolve(&classes, None, base, &mut levels)
+            .and_then(|_| bidi::shape_simple(&mut text, &classes, &levels));
+        if shaped.is_err() {
+            sink.record(Record::SimpleLineError(index))?;
+            continue;
+        }
         sink.record(Record::SimpleLine(text.len()))?;
         for c in &text {
             sink.record(Record::Char(u32::from(*c)))?;
@@ -538,4 +547,40 @@ extern "C" fn main(
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
     triergon_worker_entry::enter(worker_main)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BaseDirection, Budget, Dump, shape_bidi, shape_simple};
+
+    /// A short line, one that needs more storage than the budget has, and the
+    /// short line again.
+    fn lines() -> Vec<u8> {
+        let long = vec!["0041"; 4096].join(" ");
+        format!("0041\n{long}\n0041\n").into_bytes()
+    }
+
+    #[test]
+    fn a_line_the_resolver_refuses_is_recorded_and_the_next_one_read() {
+        let budget = Budget::new(8192).unwrap();
+        let base = BaseDirection::LeftToRight;
+        let mut dump = Dump(Vec::new());
+        shape_bidi(&lines(), &budget, base, true, &mut dump).unwrap();
+        let resolved = "line 1\nparagraph 0\nlevel 0\nmap 0\n";
+        assert_eq!(
+            String::from_utf8(dump.0).unwrap(),
+            format!("{resolved}line-error 1\n{resolved}")
+        );
+    }
+
+    #[test]
+    fn a_line_simple_shaping_refuses_is_recorded_and_the_next_one_read() {
+        let budget = Budget::new(1024).unwrap();
+        let mut dump = Dump(Vec::new());
+        shape_simple(&lines(), &budget, BaseDirection::LeftToRight, &mut dump).unwrap();
+        assert_eq!(
+            String::from_utf8(dump.0).unwrap(),
+            "line 1\nchar 65\nline-error 1\nline 1\nchar 65\n"
+        );
+    }
 }
