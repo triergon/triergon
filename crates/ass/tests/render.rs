@@ -575,6 +575,24 @@ fn a_frame_is_bounded_by_its_work_setting_and_charged_linearly() {
     }
 }
 
+/// Each image a vector clip cuts is copied and multiplied, also when the
+/// drawing, the clip and the composite come from the caches.
+#[test]
+fn vector_clips_charge_the_pixels_of_every_image_they_cut() {
+    const SQUARE: &str = "m 0 0 l 640 0 640 360 0 360";
+    const FRAME: u64 = 1280 / 16 * 720;
+    let budget = Budget::new(256 << 20).unwrap();
+    let clip = format!("\\clip({SQUARE})");
+    let events = |count: usize, clip: &str| {
+        let event = "Dialogue: 0,0:00:00.00,0:00:02.00,Default,";
+        let tags = format!("{{\\an7\\pos(0,0)\\bord0\\shad0{clip}\\p1}}");
+        format!("{event}{tags}{SQUARE}\n").repeat(count)
+    };
+    assert!(renders_within(&budget, &events(40, ""), 20 * FRAME));
+    assert!(renders_within(&budget, &events(4, &clip), 20 * FRAME));
+    assert!(!renders_within(&budget, &events(40, &clip), 20 * FRAME));
+}
+
 /// A frame refused past its work bound keeps no collision record: the next
 /// frame places events as if it had not been asked for.
 #[test]

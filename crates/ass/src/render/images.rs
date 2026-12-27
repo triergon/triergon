@@ -3,13 +3,13 @@
 
 use std::sync::Arc;
 
-use triergon_core::{Budget, BudgetVec, Error, Result};
+use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 use triergon_raster::compat::libass::{Clip, ClipFrame, Colour, PlacedBitmap};
 use triergon_raster::{Bitmap, Limits, Rect};
 
 use super::bitmaps::{Combined, Composited, SharedBitmap};
 use super::kept::Kept;
-use crate::{Karaoke, Rgba};
+use crate::{Karaoke, Rgba, charge};
 
 /// What an image draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -260,6 +260,7 @@ pub(super) fn text_images(
     with_shadows: bool,
     mask: Option<&ClipMask>,
     budget: &Budget,
+    work: &mut WorkBudget,
     out: &mut BudgetVec<Image>,
 ) -> Result<()> {
     let start = out.len();
@@ -318,7 +319,7 @@ pub(super) fn text_images(
     }
     if let Some(mask) = mask {
         for image in &mut out.as_mut_slice()[start..] {
-            apply_vector_clip(image, mask, budget)?;
+            apply_vector_clip(image, mask, budget, work)?;
         }
     }
     Ok(())
@@ -326,8 +327,14 @@ pub(super) fn text_images(
 
 /// Multiplies `image` by the vector clip (or its inverse) where they
 /// overlap, into new pixels; a regular clip leaves an empty image where they
-/// do not.
-fn apply_vector_clip(image: &mut Image, mask: &ClipMask, budget: &Budget) -> Result<()> {
+/// do not. The new pixels are charged a unit for each 16 of a row, as the
+/// rasterizer charges the bitmaps it composites.
+fn apply_vector_clip(
+    image: &mut Image,
+    mask: &ClipMask,
+    budget: &Budget,
+    work: &mut WorkBudget,
+) -> Result<()> {
     // The sums below cannot overflow: images end within the frame or its content
     // area, whose sides are `i32`, and the rasterizer places and sizes a clip
     // within its outline bounds.
@@ -356,6 +363,7 @@ fn apply_vector_clip(image: &mut Image, mask: &ClipMask, budget: &Budget) -> Res
         (left, top, w as usize, h as usize)
     };
     let (column, row) = ((x - ax) as usize, (y - ay) as usize);
+    charge(work, width.div_ceil(16).saturating_mul(height))?;
     let mut pixels = Bitmap::new(budget, width, height, &Limits::default())?;
     for (dst, src) in pixels.rows_mut().zip(image.rows().skip(row)) {
         dst[..width].copy_from_slice(&src[column..column + width]);

@@ -211,6 +211,7 @@ impl Pipeline {
             !opaque_background,
             mask.as_ref(),
             &self.budget,
+            work,
             &mut self.event_images,
         )
     }
