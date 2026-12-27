@@ -153,7 +153,7 @@ impl Script {
         let mut work = options.limits.work();
         script.process_text(data, &mut work)?;
         for (i, event) in script.events.as_mut_slice().iter_mut().enumerate() {
-            event.read_order = i as i32;
+            event.read_order = i32::try_from(i).unwrap_or(i32::MAX);
         }
         if script.info.script_type == ScriptType::Unknown {
             return Err(Error::Invalid("no script type"));
@@ -349,9 +349,10 @@ impl Script {
         &self.limits
     }
 
-    /// The index into [`Script::styles`] of the style an event or `\r` names:
-    /// leading `*` removed, `Default` in any case, the last style with exactly
-    /// that name, else the default style.
+    /// The index into [`Script::styles`] of the style an event names: leading
+    /// `*` removed, `Default` in any case, the last style with exactly that
+    /// name, else the default style. (`\r` takes only an exact name, and
+    /// otherwise returns to the event's style.)
     pub fn lookup_style(&self, name: &[u8]) -> usize {
         let start = name.iter().position(|&c| c != b'*').unwrap_or(name.len());
         let name = &name[start..];

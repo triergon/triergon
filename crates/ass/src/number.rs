@@ -250,7 +250,9 @@ pub(crate) fn hex_tag_value(s: &[u8]) -> i32 {
 }
 
 /// Truncation toward zero, with x86's result, `i32::MIN`, for NaN and values
-/// outside the range.
+/// outside the range. The two-argument times of `\t`, `\be`, karaoke durations
+/// and animated colours and alphas convert this way; the crate's other
+/// conversions saturate (`as i32`).
 pub(crate) fn dtoi32(value: f64) -> i32 {
     if value.is_nan() || value <= f64::from(i32::MIN) || value >= f64::from(i32::MAX) + 1.0 {
         i32::MIN

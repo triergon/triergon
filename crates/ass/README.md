@@ -75,7 +75,7 @@ let font = Bytes::try_from_vec(&budget, std::fs::read("Arimo-Regular.ttf")?)
     .map_err(|refused| refused.error)?;
 let fonts = Fonts {
     attached: vec![font],
-    default_family: Some(b"Arimo".to_vec()),
+    default_family: Some("Arimo".into()),
     default_font: None,
 };
 let (width, height) = (1920, 1080);
@@ -118,13 +118,14 @@ type nor a styles section is `Error::Invalid`, as libass returns no track.
 **Styles.** `Format:` field names in any order and case (a missing format line
 selects the dialect's standard one); missing trailing fields keep zero values.
 Scripts start with libass's default style. Each successfully added `Default`
-style becomes the default. Colours are `&HAABBGGRR` integers, byte-swapped to `Rgba`; v4+ alignment is converted
-from numpad numbering, and SSA's `AlphaLevel` and back colour are converted as
-libass converts them. Values keep their meaning in their types: `Bold`, `Italic`
+style becomes the default. Colours are `&HAABBGGRR` integers, byte-swapped to
+`Rgba`; v4+ alignment is converted from numpad numbering, and SSA's `AlphaLevel`
+and back colour are converted as libass converts them. Values keep their meaning in their types: `Bold`, `Italic`
 and `BorderStyle` keep the integer libass keeps (glyph runs split where it
 changes), underline and strike-out are booleans, `Alignment` is its horizontal
-and vertical part, and `WrapStyle` and `Justify` are the values libass names. `Encoding::charset`
-returns no charset for `-1`, which determines bidi direction by paragraph.
+and vertical part, and `WrapStyle` and `Justify` are the values libass names.
+`Encoding::charset` returns no charset for `-1`, which determines bidi direction
+by paragraph.
 
 **Events.** `Dialogue:` lines with the event format (or the dialect's standard
 one), up to `Text`, which takes the rest of the line; `Comment:` lines are
@@ -140,7 +141,8 @@ does. `prune_events` frees the identifiers of the events it removes.
 
 **Embedded fonts.** `[Fonts]` with `fontname:` lines and SSA's uuencode variant,
 in a whole script, a codec private or more data. Fonts are kept with
-`Options::extract_fonts`.
+`Options::extract_fonts`; one the budget refuses to decode stays pending for the
+next text read.
 
 **Style overrides.** `Options::style_overrides` are `[Style.]Field=Value` items as
 `ass_process_force_style` applies them after a whole script or a codec private:
@@ -189,16 +191,12 @@ selective style overrides), in the frame and storage size and margins of its
   selected for a character its text charmap does not map is tried through each
   of its charmaps in turn, as libass tries it; that retry is
   `Error::Unsupported` for a face with charmaps `triergon-font` does not read,
-  as is a lookup through a charmap whose codes libass converts. Allocation
-  and budget errors while opening fonts propagate. Shared faces retain their
-  allocation's charge for as long as they are held.
-  The renderer reserves the bytes of the default family before copying it.
-  Family names, request lists and registration tables charge their allocated
-  capacity. Refused embedded registration can be retried with the same script.
+  as is a lookup through a charmap whose codes libass converts. A font file
+  that cannot be read is skipped, but an exhausted budget or work bound is an
+  error, after which the same script can be rendered again.
 - **Shaping.** Scripts per character, runs of one face, script and style,
   FriBidi levels per run (or per paragraph for `\fe-1`), and OpenType shaping of
   each run with libass's font functions and features through `triergon-shape`.
-  Adding a new vertical font description charges work for each entry it shifts.
 - **Layout.** Outlines at 256 pixels with libass's synthetic bold and oblique and
   its underline and strike-out lines, scaled to the glyph's size; letter spacing;
   wrapping, whitespace trimming and line metrics; karaoke; the visual order of
@@ -235,17 +233,9 @@ first, never an entry the previous frame's images still hold, so eviction never
 changes a change value. Requested fonts and the faces they gathered are kept up to
 `CacheLimits::fonts` font descriptions (10,000 by default); libass keeps them
 all, so a caller that wants libass's behaviour sets it to `usize::MAX`. Shaping
-plans are kept up to 256. Their entry and index capacity remains charged when
-the plans are cleared. Renderers can share a parsed script, and each keeps its
-own collision placements across frames. New placements become visible to
-subsequent frames after a successful render. Cache and collision storage are
-charged to the renderer's budget. An index charges for its allocated buckets,
-including empty ones. During resizing, both allocations stay charged until
-the index releases the old one. Images keep their shared cache values
-charged when they outlive the renderer. A lent value's charge also covers
-the allocation until the cache releases its weak reference. The release
-queue reserves one record per slot and keeps its charge as long as those
-values can use it.
+plans are kept up to 256. Everything kept is charged to the renderer's budget, and
+images keep their pixels charged when they outlive the renderer. Renderers can
+share a parsed script; each keeps its own collision placements across frames.
 
 ## Target-dependent results
 
@@ -259,12 +249,14 @@ convention asks:
 - Values libass reads through `strtol` (event times, a packet's ReadOrder,
   `Banner` and `Scroll` parameters, booleans) and the karaoke split's `lrint`
   follow each target's `long` width, through `core::ffi::c_long`.
-- The other conversions of a `double` to `int` whose out-of-range result C
-  leaves to the target (`\pbo`, an animated `\clip` or `\iclip`, `\fade`'s
-  alpha, an effect's delay, a drawing coordinate in 26.6, and the renderer's
-  `lrint`s, `lround`s and `(int)` casts) saturate at `int`'s range with NaN as
-  0, as libass on 32-bit ARM with GCC converts. An out-of-range drawing
-  coordinate therefore discards the drawing. A coordinate landing exactly on
+- C leaves the result of converting an out-of-range `double` to `int` to the
+  target, and the crate uses two rules, each the same on every target. The
+  times of a `\t` with two of them, `\be`, the durations of `\k`, `\kf`, `\ko`
+  and `\kt`, and animated colours and alphas give `INT_MIN`, also for NaN, as
+  x86 converts. `\pbo`, an animated `\clip` or `\iclip`, `\fade`'s alpha, an
+  effect's delay, a drawing coordinate in 26.6, and the renderer's `lrint`s,
+  `lround`s and `(int)` casts saturate at `int`'s range with NaN as 0, as
+  libass on 32-bit ARM with GCC converts. An out-of-range drawing coordinate therefore discards the drawing. A coordinate landing exactly on
   `INT_MIN`, which libass built with GCC accepts through `abs(INT_MIN)`
   overflow, is rejected.
 - Collision handling sorts the placed boxes as libass does on glibc (`qsort`,
@@ -280,23 +272,25 @@ convention asks:
 
 A `Script` charges its styles, events, strings, format lines, fonts and ReadOrder
 bitmap to its `Budget`; an `Outline` charges its points to its own. `Limits`
-bounds the work of one call (`work`, default 2²⁸ units: input bytes and lines, including line delimiters and byte order marks,
-format fields, style lookups, ReadOrder scans, tags, glyphs and drawing commands and points;
-a `Context` takes one call's work for its whole walk), the styles held
-(`styles`, default 2¹⁶) and the events held (`events`, default 2²²). Exceeding
+bounds the styles held (`styles`, default 2¹⁶), the events held (`events`,
+default 2²²) and the work of one call (`work`, default 2²⁸ units, spent on input
+bytes, fields, lookups, tags, glyphs and drawing points; a `Context` takes one
+call's work for its whole walk). Exceeding
 one is `Error::Policy`; an exhausted budget is `Error::Limit` or
 `Error::Backpressure`. Evaluating an event allocates nothing. A packet that
 returns an error can be retried with the same ReadOrder.
 
 A `Renderer` charges its glyph lists, outlines, plans, fonts, bitmaps, images
-and scratch to its `Budget`. A refused font description leaves no
-entry in the renderer. `Settings::work` bounds the work of a whole frame,
+and scratch to its `Budget`. `Settings::work` bounds the work of a whole frame,
 by default `Settings::DEFAULT_WORK` (2²⁸ units), shared by every stage of every
 shown event: evaluation, font selection, shaping, outlines, layout, drawing and
-collision handling. The charge grows linearly with the events and their text.
+collision handling, and by the parsing of a script's embedded fonts at its first
+frame. The attached fonts are parsed by `Renderer::new` within a bound of their
+own. The charge grows linearly with the events and their text.
 Where libass would go on drawing, running out is `Error::Policy`; a caller that
 wants libass's unbounded behaviour raises the setting. Shaping and bidi also run
-under the limits of their crates. Malformed input is read as libass reads it,
+under the limits of their crates, as does loading a glyph: one that exceeds the
+font's work limit fails the frame. Malformed input is read as libass reads it,
 skipping what it skips, and never panics.
 
 ## Features

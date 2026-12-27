@@ -2,6 +2,9 @@
 //! An entry a frame still holds leaves the use queue but remains charged and findable.
 //! Bitmap keys keep their outlines alive; composite keys keep the bitmap keys rather
 //! than the bitmaps, which may leave their cache while the composite is displayed.
+//! An image may carry a cached value to another thread and outlive the renderer, so a
+//! value holds its own charge behind a lock and reports its release through one. The
+//! allocation of a value the cache lent out stays charged until its weak reference goes.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use std::hash::{BuildHasher, Hash, Hasher, RandomState};
@@ -224,7 +227,7 @@ struct Entry<K, T> {
     key: K,
     hash: u64,
     value: Value<T>,
-    /// What libass counts for it.
+    /// What it counts towards the limit.
     size: usize,
     /// A lent entry is outside the use queue.
     older: Option<SlotId>,
@@ -518,8 +521,8 @@ impl<K: CacheKey, T> Cache<K, T> {
         Some(found)
     }
 
-    /// Inserts a new key, counting its record unless its value is counted
-    /// as one. Overflow or a budget refusal leaves existing entries intact.
+    /// Inserts a new key that counts `size` towards the limit. Overflow or a
+    /// budget refusal leaves existing entries intact.
     pub(super) fn insert(&mut self, key: K, value: T, size: usize) -> Result<Kept<T>> {
         let charge = self.slots.budget().reserve(Self::NODE_BYTES)?;
         let at = self.add(key, size)?;
@@ -546,17 +549,9 @@ impl<K: CacheKey, T> Cache<K, T> {
     fn add(&mut self, key: K, size: usize) -> Result<SlotId> {
         let hash = self.hasher.hash_one(key.view());
         debug_assert!(self.find(&key.view()).is_none(), "a key kept twice");
-        let size = if size == 1 {
-            Some(1)
-        } else {
-            size.checked_add(COUNTS.entry)
-        };
-        let total = size
-            .and_then(|size| self.size.checked_add(size).map(|total| (size, total)))
-            .ok_or(Error::Overflow)?;
+        let total = self.size.checked_add(size).ok_or(Error::Overflow)?;
         let at = self.reserve()?;
-        let (size, total) = total;
-        self.take_slot(at);
+        self.take_slot(at)?;
         self.index.insert(hash, at);
         self.slots[at.index()] = SlotState::Used(Entry {
             key,
@@ -647,14 +642,13 @@ impl<K: CacheKey, T> Cache<K, T> {
         Ok(at)
     }
 
-    fn take_slot(&mut self, at: SlotId) {
+    fn take_slot(&mut self, at: SlotId) -> Result<()> {
         if let Some(SlotState::Free { next }) = self.slots.get(at.index()) {
             self.free = *next;
-            return;
+            return Ok(());
         }
         let free = SlotState::Free { next: None };
-        // Reserved in `reserve`.
-        let _ = self.slots.try_push(free);
+        self.slots.try_push(free).map_err(|e| e.error)
     }
 
     fn find(&self, key: &K::View<'_>) -> Option<SlotId> {
@@ -740,103 +734,15 @@ impl<K: CacheKey, T> Cache<K, T> {
     }
 }
 
-/// Byte counts used to choose when cached bitmaps and composites leave.
-pub(super) const COUNTS: Counts = Counts::new(size_of::<usize>());
-
-pub(super) struct Counts {
-    entry: usize,
-    bitmap_key: usize,
-    bitmap: usize,
-    outline: usize,
-    composite_key: usize,
-    composite: usize,
-    glyph: usize,
-}
-
-impl Counts {
-    const fn new(word: usize) -> Self {
-        let bitmap = 16 + 2 * word;
-        Self {
-            entry: 8 * word,
-            bitmap_key: word + 32,
-            bitmap,
-            outline: (13 * word + 28).next_multiple_of(word),
-            composite_key: 24 + 2 * word,
-            composite: 3 * bitmap,
-            glyph: 2 * word + 16,
-        }
-    }
-
-    pub(super) const fn bitmap(&self, pixels: usize, points: usize, segments: usize) -> usize {
-        (self.bitmap_key + self.bitmap + self.outline)
-            .saturating_add(pixels)
-            .saturating_add(points.saturating_mul(8))
-            .saturating_add(segments)
-    }
-
-    pub(super) const fn composite(&self, glyphs: usize, pixels: usize) -> usize {
-        (self.composite_key + self.composite)
-            .saturating_add(glyphs.saturating_mul(self.glyph))
-            .saturating_add(pixels)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use triergon_core::Budget;
 
     use std::hash::BuildHasher;
 
-    use super::{
-        Bucket, COUNTS, CacheKey, Counts, Found, Index, Kept, KeyHasher, Release, ReleaseLog,
-        SlotId,
-    };
+    use super::{Bucket, CacheKey, Found, Index, Kept, KeyHasher, Release, ReleaseLog, SlotId};
 
     type Cache<T = u32> = super::Cache<u32, T>;
-
-    #[test]
-    fn entry_counts_hold_for_both_word_sizes() {
-        let layouts = [
-            (8, [64, 40, 32, 136, 40, 96, 32]),
-            (4, [32, 36, 24, 80, 32, 72, 24]),
-        ];
-        for (
-            word,
-            [
-                entry,
-                bitmap_key,
-                bitmap,
-                outline,
-                composite_key,
-                composite,
-                glyph,
-            ],
-        ) in layouts
-        {
-            let counts = Counts::new(word);
-            assert_eq!(counts.entry, entry);
-            assert_eq!(counts.bitmap_key, bitmap_key);
-            assert_eq!(counts.bitmap, bitmap);
-            assert_eq!(counts.outline, outline);
-            assert_eq!(counts.composite_key, composite_key);
-            assert_eq!(counts.composite, composite);
-            assert_eq!(counts.glyph, glyph);
-            assert_eq!(
-                counts.bitmap(100, 3, 2),
-                bitmap_key + bitmap + outline + 100 + 24 + 2
-            );
-            assert_eq!(
-                counts.composite(2, 100),
-                composite_key + composite + 2 * glyph + 100
-            );
-        }
-    }
-
-    #[test]
-    fn counts_saturate() {
-        assert_eq!(COUNTS.bitmap(usize::MAX, usize::MAX, 1), usize::MAX);
-        assert_eq!(COUNTS.composite(usize::MAX, 1), usize::MAX);
-    }
 
     #[test]
     fn keys_hash_alike_within_a_cache_and_apart_by_any_word() {
@@ -880,8 +786,8 @@ mod tests {
             cache.insert(key, key, 100).unwrap();
         }
         assert_eq!(found(&mut cache, 0), Some(0));
-        cache.cut(2 * (100 + COUNTS.entry));
-        assert_eq!(cache.size(), 2 * (100 + COUNTS.entry));
+        cache.cut(200);
+        assert_eq!(cache.size(), 200);
         assert!(found(&mut cache, 1).is_none() && found(&mut cache, 2).is_none());
         assert!(found(&mut cache, 0).is_some() && found(&mut cache, 3).is_some());
     }
@@ -889,12 +795,12 @@ mod tests {
     #[test]
     fn an_insertion_past_the_limit_cuts_as_the_frame_cut_does() {
         let mut cache = cache();
-        cache.cut(2 * (100 + COUNTS.entry));
+        cache.cut(200);
         let held = cache.insert(0, 0, 100).unwrap();
         for key in 1..4 {
             cache.insert(key, key, 100).unwrap();
         }
-        assert_eq!(cache.size(), 2 * (100 + COUNTS.entry));
+        assert_eq!(cache.size(), 200);
         assert!(found(&mut cache, 1).is_none() && found(&mut cache, 2).is_none());
         assert!(found(&mut cache, 3).is_some());
         let Some(Found::Value(again)) = cache.get(0) else {
@@ -912,7 +818,7 @@ mod tests {
         // The cut passes the held entry and takes the free ones after it
         // until the size fits, which the held one alone does not.
         cache.cut(0);
-        assert_eq!((cache.len(), cache.size()), (1, 100 + COUNTS.entry));
+        assert_eq!((cache.len(), cache.size()), (1, 100));
         drop(held);
         cache.settle();
         assert_eq!((cache.len(), cache.size()), (0, 0));
@@ -1064,7 +970,7 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_counted_as_one_takes_no_item_record() {
+    fn entries_count_only_the_size_they_were_given() {
         let mut cache = cache();
         for key in 0..3 {
             cache.insert(key, key, 1).unwrap();
@@ -1080,7 +986,7 @@ mod tests {
         let mut cache: Cache = cache();
         cache.insert_absent(0, 10).unwrap();
         assert!(matches!(cache.get(0), Some(Found::Absent)));
-        assert_eq!((cache.len(), cache.size()), (1, 10 + COUNTS.entry));
+        assert_eq!((cache.len(), cache.size()), (1, 10));
         cache.cut(0);
         assert!(cache.get(0).is_none());
     }
@@ -1165,7 +1071,7 @@ mod tests {
         let held = cache.insert(0, bitmap, 64 * 64).unwrap();
         let charged = budget.used();
         cache.cut(0);
-        assert_eq!(cache.size(), 64 * 64 + COUNTS.entry);
+        assert_eq!(cache.size(), 64 * 64);
         assert_eq!(budget.used(), charged);
         drop(held);
         cache.settle();

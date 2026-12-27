@@ -28,8 +28,8 @@ pub struct Fonts {
     /// before the fonts a script embeds.
     pub attached: Vec<Bytes>,
     /// The family tried when the requested one has no face for a character
-    /// (`ass_set_fonts`' default family), as bytes for the font-name matcher.
-    pub default_family: Option<Vec<u8>>,
+    /// (`ass_set_fonts`' default family).
+    pub default_family: Option<String>,
     /// The font file whose first face is used when neither the requested nor
     /// the default family has one for a character (`ass_set_fonts`' default
     /// font).
@@ -157,7 +157,7 @@ pub(super) struct Library {
     /// How many of each script's embedded fonts are registered, by the
     /// script's identity.
     embedded: Table<(u64, usize)>,
-    default_family: Option<Charged<Box<[u8]>>>,
+    default_family: Option<Charged<Box<str>>>,
     default_font: DefaultFont,
     fonts: Table<(FontId, RequestedFont)>,
     next_font: u64,
@@ -448,8 +448,7 @@ impl Library {
         // What matching reads of a face is three fields of the parsed font, so
         // each search reads them as it reaches the face, without storage.
         let infos = || self.faces.iter().map(|face| FaceInfo::new(&face.font));
-        let by_family = |family: &[u8]| {
-            let family = std::str::from_utf8(family).ok()?;
+        let by_family = |family: &str| {
             let request = Request {
                 family,
                 weight: desc.weight,
@@ -458,9 +457,11 @@ impl Library {
             };
             select(infos(), &request).map(Choice::Registered)
         };
-        let requested = (!desc.family.is_empty())
-            .then(|| by_family(desc.family))
-            .flatten();
+        // A script's family is any bytes; one that is not UTF-8 names no face.
+        let requested = std::str::from_utf8(desc.family)
+            .ok()
+            .filter(|family| !family.is_empty())
+            .and_then(by_family);
         let default = matches!(
             self.default_font,
             DefaultFont::Unopened(_) | DefaultFont::Opened(_)
@@ -520,7 +521,7 @@ mod tests {
     #[test]
     fn the_default_family_is_reserved_before_copying() {
         let fonts = Fonts {
-            default_family: Some(b"Arial".to_vec()),
+            default_family: Some("Arial".into()),
             ..Fonts::default()
         };
         let control = Budget::control_storage_bytes();

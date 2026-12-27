@@ -227,7 +227,7 @@ struct Case {
     data: Vec<u8>,
     stream: bool,
     attach: Vec<PathBuf>,
-    default_family: Option<Vec<u8>>,
+    default_family: Option<String>,
     default_font: Option<PathBuf>,
     setup: Setup,
     /// A whole script's frame times; a stream names its own.
@@ -296,36 +296,11 @@ impl Case {
         let fixture = Fixture::read(&self.data, true);
         let mut script = Script::new(budget, &options).map_err(|e| format!("{e:?}"))?;
         for command in &fixture.commands {
-            let done = match command {
-                Command::Private(text) => script.process_codec_private(text),
-                Command::Data(text) => script.process_data(text),
-                Command::Styles(text) => script.process_styles(text),
-                Command::Chunk {
-                    start,
-                    duration,
-                    packet,
-                } => script.process_chunk(packet, *start, *duration),
-                Command::Flush => {
-                    script.flush_events();
-                    Ok(())
+            if let Command::Frames(frames) = command {
+                for now in frames.times().take(200) {
+                    frame(&mut renderer, &script, now, out);
                 }
-                Command::Prune(deadline) => {
-                    script.prune_events(*deadline);
-                    Ok(())
-                }
-                Command::CheckReadOrder(check) => {
-                    script.set_check_read_order(*check);
-                    Ok(())
-                }
-                Command::Frames(frames) => {
-                    for now in frames.times().take(200) {
-                        frame(&mut renderer, &script, now, out);
-                    }
-                    Ok(())
-                }
-                Command::Dump => Ok(()),
-            };
-            if let Err(error) = done {
+            } else if let Err(error) = command.apply(&mut script) {
                 let _ = writeln!(out, "command {error:?}");
             }
         }
@@ -419,7 +394,9 @@ fn fixture_cases(
                 data: data.clone(),
                 stream,
                 attach: fixture.attach.iter().map(|p| font(p)).collect(),
-                default_family: fixture.default_family.map(<[u8]>::to_vec),
+                default_family: fixture
+                    .default_family
+                    .and_then(|name| String::from_utf8(name.to_vec()).ok()),
                 default_font: fixture.default_font.map(font),
                 setup: Setup::player(size),
                 times: listed.clone(),
@@ -485,7 +462,7 @@ fn random_cases(fonts: &Path, count: u64, rng: &mut Rng) -> Vec<Case> {
                 } else {
                     attach[..2].to_vec()
                 },
-                default_family: rng.chance(80).then(|| b"Arimo".to_vec()),
+                default_family: rng.chance(80).then(|| "Arimo".into()),
                 default_font: rng
                     .chance(80)
                     .then(|| fonts.join("dejavu-fonts-ttf-2.37/ttf/DejaVuSans.ttf")),

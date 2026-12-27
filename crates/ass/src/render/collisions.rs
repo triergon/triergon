@@ -230,6 +230,8 @@ impl Fixed {
         Ok(())
     }
 
+    /// Adds a box and sorts them all again: where tops lie 2³¹ or more apart,
+    /// merging one box in would leave another order.
     fn insert(&mut self, rect: Rect, work: &mut WorkBudget) -> Result<()> {
         self.push(rect)?;
         self.sort(work)

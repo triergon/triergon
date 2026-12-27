@@ -440,6 +440,7 @@ impl Layout {
     /// The shown characters' extent, and the lines'.
     fn measure_text_box(&self, shaped: &Shaped) -> TextBox {
         let y_min = -self.lines.lines[0].asc;
+        // The start values remain where no character is shown, as in libass.
         let (mut x_min, mut x_max) = (32000.0_f64, -32000.0_f64);
         for ((laid, cluster), advance) in self
             .chars
@@ -571,7 +572,7 @@ fn measure_glyph(
         let Some(value) = sources.outlines.drawing(&drawing, sources.limits, work)? else {
             return Ok(unmeasured);
         };
-        let w = drawing.pixel_scale();
+        let w = crate::drawing_scale(drawing.scale);
         let scale = [
             style.scale[0] * w * room.scales.screen[0] / room.geometry.par,
             style.scale[1] * w * room.scales.screen[1],

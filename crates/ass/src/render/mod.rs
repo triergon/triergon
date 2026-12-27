@@ -171,8 +171,8 @@ impl Renderer {
     ///
     /// # Errors
     ///
-    /// Returns budget errors for storage, `Policy` past a work limit, or
-    /// `Unsupported` when a selected font requires unsupported character
+    /// Returns budget errors for storage; `Policy` past [`Settings::work`] or
+    /// when one glyph exceeds the work limit of its font; or `Unsupported` when a selected font requires unsupported character
     /// mapping, AAT layout, or default glyph hinting. The previous frame is
     /// kept for comparison after an error.
     pub fn render(&mut self, script: &Script, now: Timestamp) -> Result<Frame<'_>> {
@@ -436,7 +436,7 @@ impl Pipeline {
         let Some(outline) = self.outlines.drawing(&drawing, script.limits(), work)? else {
             return Ok(None);
         };
-        let w = drawing.pixel_scale();
+        let w = crate::drawing_scale(drawing.scale);
         let margins = geometry.canvas.settings.margins;
         let matrix = Matrix([
             [

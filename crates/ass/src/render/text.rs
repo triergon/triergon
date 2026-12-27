@@ -36,15 +36,6 @@ pub(super) struct DrawingText<'s> {
     pub(super) baseline: i32,
 }
 
-impl DrawingText<'_> {
-    /// Pixels per drawing unit at its `\p` level: 1 / 2^(level - 1), and 0
-    /// where libass's shift gives no positive power of two.
-    pub(super) fn pixel_scale(&self) -> f64 {
-        let base = 1_i32.wrapping_shl(self.scale.wrapping_sub(1) as u32);
-        if base > 0 { 1.0 / f64::from(base) } else { 0.0 }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Drawing {
     text: Range<usize>,

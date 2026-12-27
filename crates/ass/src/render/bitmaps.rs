@@ -15,9 +15,10 @@ use triergon_raster::{
 };
 
 use super::CacheLimits;
-use super::cache::{COUNTS, Cache, CacheKey, Found, Kept};
+use super::cache::{Cache, CacheKey, Found, Kept};
 use super::outlines::{KeptOutline, Outlines};
 use super::placement::{GlyphDrawing, PlacedRun, Placer, Runs};
+use crate::compat::libass::COUNTS;
 use crate::{Colours, Karaoke, charge};
 
 /// Work per bitmap lookup or glyph in a composite key, before drawing.

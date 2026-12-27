@@ -176,19 +176,8 @@ pub fn run_stream(
     let mut script = Script::new(budget, options)?;
     for command in commands {
         match command {
-            Command::Private(text) => script.process_codec_private(text)?,
-            Command::Data(text) => script.process_data(text)?,
-            Command::Styles(text) => script.process_styles(text)?,
-            Command::Chunk {
-                start,
-                duration,
-                packet,
-            } => script.process_chunk(packet, *start, *duration)?,
             Command::Dump => record_script(sink, &script)?,
-            Command::Flush => script.flush_events(),
-            Command::Prune(deadline) => script.prune_events(*deadline),
-            Command::CheckReadOrder(check) => script.set_check_read_order(*check),
-            Command::Frames(_) => {}
+            command => command.apply(&mut script)?,
         }
     }
     record_script(sink, &script)?;
@@ -301,7 +290,7 @@ impl Walker {
     /// every glyph is 10 pixels plus its index mod 3 wide, spaces invisible.
     fn karaoke(&mut self, sink: &mut impl Values, elapsed: i64) -> Result<()> {
         let mut last_kind = self.glyphs.first().and_then(|g| g.karaoke.mark.kind);
-        let mut x = 0;
+        let mut x = 0_i32;
         self.karaoke.clear();
         for (i, g) in self.glyphs.iter().enumerate() {
             let kind = g.karaoke.mark.kind;
@@ -320,7 +309,7 @@ impl Walker {
                 advance,
                 ..g.karaoke
             });
-            x += advance;
+            x = x.wrapping_add(advance);
         }
         let mut syllables = Syllables::new(&self.karaoke, elapsed).peekable();
         for (i, (glyph, walked)) in self.karaoke.iter().zip(&self.glyphs).enumerate() {

@@ -239,41 +239,6 @@ fn overlap(origin: i32, length: usize, frame_length: usize) -> (usize, usize, us
     (start, skipped, count)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn straight_alpha_blend_clips_and_preserves_padding() -> Result<()> {
-        let budget = Budget::new(4096)?;
-        let mut bitmap = Bitmap::new(&budget, 3, 2, &Limits::default())?;
-        for (row, coverage) in bitmap.rows_mut().zip([[255; 3], [0, 128, 255]]) {
-            row.copy_from_slice(&coverage);
-        }
-        let image = Image {
-            kind: ImageKind::Fill,
-            x: -1,
-            y: -1,
-            colour: Rgba(0xff00_007f),
-            width: 3,
-            height: 2,
-            column: 0,
-            row: 0,
-            stride: bitmap.stride(),
-            source: Source::Own(Arc::new(bitmap)),
-        };
-        let mut frame = [0, 0, 255, 128, 10, 20, 30, 0, 11, 22, 33, 44];
-        assert_eq!(
-            image.blend_rgba(&mut frame[..7], 2, 1, 12),
-            Err(Error::Truncated)
-        );
-        assert_eq!(frame, [0, 0, 255, 128, 10, 20, 30, 0, 11, 22, 33, 44]);
-        image.blend_rgba(&mut frame, 2, 1, 12)?;
-        assert_eq!(frame, [102, 0, 153, 160, 255, 0, 0, 128, 11, 22, 33, 44]);
-        Ok(())
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Clipping {
     pub clip: Clip,
@@ -364,6 +329,9 @@ pub(super) fn text_images(
 /// overlap, into new pixels; a regular clip leaves an empty image where they
 /// do not.
 fn apply_vector_clip(image: &mut Image, mask: &ClipMask, budget: &Budget) -> Result<()> {
+    // The sums below cannot overflow: images end within the frame or its content
+    // area, whose sides are `i32`, and the rasterizer places and sizes a clip
+    // within its outline bounds.
     let (ax, ay) = (image.x, image.y);
     let (aw, ah) = (image.width as i32, image.height as i32);
     let clip = &*mask.bitmap.bitmap;
@@ -449,7 +417,40 @@ pub(super) fn drop_transparent(images: &mut BudgetVec<Image>) {
             kept += 1;
         }
     }
-    while images.len() > kept {
-        images.pop();
+    images.truncate(kept);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn straight_alpha_blend_clips_and_preserves_padding() -> Result<()> {
+        let budget = Budget::new(4096)?;
+        let mut bitmap = Bitmap::new(&budget, 3, 2, &Limits::default())?;
+        for (row, coverage) in bitmap.rows_mut().zip([[255; 3], [0, 128, 255]]) {
+            row.copy_from_slice(&coverage);
+        }
+        let image = Image {
+            kind: ImageKind::Fill,
+            x: -1,
+            y: -1,
+            colour: Rgba(0xff00_007f),
+            width: 3,
+            height: 2,
+            column: 0,
+            row: 0,
+            stride: bitmap.stride(),
+            source: Source::Own(Arc::new(bitmap)),
+        };
+        let mut frame = [0, 0, 255, 128, 10, 20, 30, 0, 11, 22, 33, 44];
+        assert_eq!(
+            image.blend_rgba(&mut frame[..7], 2, 1, 12),
+            Err(Error::Truncated)
+        );
+        assert_eq!(frame, [0, 0, 255, 128, 10, 20, 30, 0, 11, 22, 33, 44]);
+        image.blend_rgba(&mut frame, 2, 1, 12)?;
+        assert_eq!(frame, [102, 0, 153, 160, 255, 0, 0, 128, 11, 22, 33, 44]);
+        Ok(())
     }
 }

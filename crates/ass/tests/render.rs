@@ -883,21 +883,6 @@ fn extreme_style_overrides_render_or_fail_without_panicking() {
     }
 }
 
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n.max(1) as u64) as usize
-    }
-}
-
 #[test]
 fn mutated_events_render_or_fail_without_panicking() {
     const SYNTAX: &[u8] = b"{}()\\,.-0123456789mnlbspcABC tkfrNh&H";
@@ -907,7 +892,7 @@ fn mutated_events_render_or_fail_without_panicking() {
                   Dialogue: 0,0:00:00.00,0:00:02.00,Default,{\\an5\\fscx300\\fsp5\\u1\\s1\\3a&H80&}CAB\n";
     let budget = Budget::new(256 << 20).unwrap();
     let mut renderer = renderer(&budget);
-    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let mut rng = fonts::Rng(0x2545_f491_4f6c_dd1d);
     for round in 0..300 {
         let mut text = events.as_bytes().to_vec();
         for _ in 0..1 + rng.below(6) {
