@@ -8,6 +8,7 @@ use super::alloc::{
 use super::block_len;
 use super::pvq::{self, MAX_BAND, Spread};
 use super::tables::{BANDS, EBANDS, LOG_N};
+use crate::compat::ffmpeg::Policy;
 use crate::range::{RangeDecoder, ilog};
 use core::f32::consts::FRAC_1_SQRT_2;
 use core::ops::Range;
@@ -874,8 +875,14 @@ pub(super) struct AntiCollapse<'a> {
 }
 
 /// Insert history-limited noise in transient blocks that received no pulses
-/// (RFC 6716 section 4.3.5), one channel after the other from one generator.
-pub(super) fn anti_collapse(p: &AntiCollapse<'_>, x: &mut [f32], frame: usize, mut seed: u32) {
+/// (RFC 6716 section 4.3.5).
+pub(super) fn anti_collapse(
+    p: &AntiCollapse<'_>,
+    x: &mut [f32],
+    frame: usize,
+    mut seed: u32,
+    policy: Policy,
+) {
     let blocks = 1 << p.lm;
     let full = ((1u16 << blocks) - 1) as u8;
     let mut fill = |c: usize, i: usize| {
@@ -912,9 +919,17 @@ pub(super) fn anti_collapse(p: &AntiCollapse<'_>, x: &mut [f32], frame: usize, m
         }
         pvq::renormalise(band, 1.0);
     };
-    for c in 0..p.channels {
+    if policy == Policy::Reference {
+        for c in 0..p.channels {
+            for i in p.bands.clone() {
+                fill(c, i);
+            }
+        }
+    } else {
         for i in p.bands.clone() {
-            fill(c, i);
+            for c in 0..p.channels {
+                fill(c, i);
+            }
         }
     }
 }
@@ -924,7 +939,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn anti_collapse_draws_channel_by_channel() {
+    fn anti_collapse_draws_in_the_selected_order() {
         let params = AntiCollapse {
             bands: 0..2,
             lm: 2,
@@ -935,18 +950,24 @@ mod tests {
             pulses: &[0; BANDS],
             collapse: &[[0; 2]; BANDS],
         };
-        let mut shape = [0.0; 16];
-        anti_collapse(&params, &mut shape, 8, 1);
+        let signs = |policy| {
+            let mut shape = [0.0; 16];
+            anti_collapse(&params, &mut shape, 8, 1, policy);
+            shape.map(f32::is_sign_positive)
+        };
         let [first, second, third, fourth] = [
             [false, true, false, false],
             [false, true, true, false],
             [true; 4],
             [false, false, true, true],
         ];
-        // The second band of the first channel draws before the first band of the second.
         assert_eq!(
-            shape.map(f32::is_sign_positive),
+            signs(Policy::Reference),
             [first, second, third, fourth].concat().as_slice()
+        );
+        assert_eq!(
+            signs(Policy::Specification),
+            [first, third, second, fourth].concat().as_slice()
         );
     }
 

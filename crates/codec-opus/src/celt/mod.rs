@@ -12,6 +12,7 @@ mod pvq;
 mod synthesis;
 mod tables;
 
+use crate::compat::ffmpeg::Policy;
 use crate::range::RangeDecoder;
 use alloc::{AllocationRequest, BITRES, band_width};
 use bands::{AntiCollapse, BandParams, NORM_LEN};
@@ -98,6 +99,7 @@ pub(crate) struct FrameLayout {
 pub(crate) struct CeltDecoder {
     /// Output channels.
     channels: usize,
+    policy: Policy,
     /// Post-filtered output; the newest frame ends the buffer.
     history: [[f32; HISTORY]; 2],
     overlap: [[f32; OVERLAP]; 2],
@@ -116,6 +118,7 @@ impl CeltDecoder {
     pub(crate) fn new(channels: usize) -> CeltDecoder {
         CeltDecoder {
             channels,
+            policy: Policy::default(),
             history: [[0.0; HISTORY]; 2],
             overlap: [[0.0; OVERLAP]; 2],
             energy: [[0.0; BANDS]; 2],
@@ -129,7 +132,13 @@ impl CeltDecoder {
 
     /// Drop all signal history.
     pub(crate) fn reset(&mut self) {
+        let policy = self.policy;
         *self = Self::new(self.channels);
+        self.policy = policy;
+    }
+
+    pub(crate) fn set_policy(&mut self, policy: Policy) {
+        self.policy = policy;
     }
 
     /// Decode one frame from `rc` (which a hybrid frame shares with SILK) into
@@ -222,7 +231,7 @@ impl CeltDecoder {
                 pulses: &allocation.pulses,
                 collapse: &collapse,
             };
-            bands::anti_collapse(&noise, &mut work.shapes, MAX_FRAME, self.seed);
+            bands::anti_collapse(&noise, &mut work.shapes, MAX_FRAME, self.seed, self.policy);
         }
 
         if header.silence {

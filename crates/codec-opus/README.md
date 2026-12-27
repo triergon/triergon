@@ -81,8 +81,11 @@ The `AudioDecoder` report marks packets that contain a frame without coded data.
   20 ms narrowband frame produces 936 samples. A subsequent rate change releases
   the held samples and produces 984. A fade into a redundant frame that reaches
   those samples finishes when they are released.
-- Anti-collapse noise comes from one generator, drawn for all bands of the first
-  channel before the second.
+- The default anti-collapse path draws noise for both channels of each band
+  before moving to the next band. Reference mode draws noise across the bands
+  of the first channel before moving to the second. Which order the RFC's normative
+  decoder uses is unresolved: comparing both with the recorded outputs of the RFC 8251
+  test vectors settles it.
 - The default SILK policy delays mono by one internal-rate sample and carries the delayed
   side sample into a mid-only frame (RFC 6716 section 4.2.8). For reference PCM,
   `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` delays mono by two

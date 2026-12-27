@@ -137,7 +137,7 @@ impl Decoder {
         })
     }
 
-    /// Selects SILK arithmetic, delays and mode transitions.
+    /// Selects SILK arithmetic, delays, mode transitions and CELT noise order.
     #[must_use]
     pub fn with_policy(mut self, policy: Policy) -> Self {
         self.policy = policy;
