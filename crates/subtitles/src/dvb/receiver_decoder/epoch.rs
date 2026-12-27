@@ -1,6 +1,7 @@
 //! Regions, CLUTs and objects of the current epoch, and how the region,
 //! CLUT and object segments change them.
-use super::palette::{self, Census, DEFAULT, Tables};
+use super::automatic::{self, Census};
+use super::palette::{self, DEFAULT, Tables};
 use super::pixels::{self, Canvas, Pen};
 use super::segment::{
     ClutDefinition, ObjectCoding, ObjectData, ObjectPlacement, RegionComposition,
@@ -69,7 +70,7 @@ impl Region {
             self.pixels = BudgetVec::try_filled(self.pixels.budget(), 0, size)?;
         } else {
             self.pixels.try_resize(size, 0)?;
-            self.pixels.as_mut_slice().fill(0);
+            self.pixels.fill(0);
         }
         self.drawn = false;
         self.values = 1;
@@ -77,22 +78,42 @@ impl Region {
     }
 }
 
+/// A vector's length and capacity.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Extent {
+    pub(super) len: usize,
+    pub(super) capacity: usize,
+}
+
+impl Extent {
+    pub(super) fn of<T>(vec: &BudgetVec<T>) -> Self {
+        Self {
+            len: vec.len(),
+            capacity: vec.capacity(),
+        }
+    }
+
+    /// A vector allocated for exactly `len` elements.
+    pub(super) fn exact(len: usize) -> Self {
+        Self { len, capacity: len }
+    }
+}
+
 /// The vectors an epoch holds, for [`memory`](super::memory) to plan a
-/// packet's allocations against: each one's length and capacity.
+/// packet's allocations against.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Holdings {
-    pub(super) region_slots: (usize, usize),
-    pub(super) clut_slots: (usize, usize),
+    pub(super) regions: Extent,
+    pub(super) cluts: Extent,
     pub(super) object_set: bool,
 }
 
-/// One region's allocations: its pixel count and capacity, and its object
-/// placements' count and capacity, and the bound of its pixel values.
+/// One region's allocations: its pixels and its object placements.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RegionHoldings {
     pub(super) id: u8,
-    pub(super) pixels: (usize, usize),
-    pub(super) objects: (usize, usize),
+    pub(super) pixels: Extent,
+    pub(super) objects: Extent,
     /// Every pixel value is below this.
     pub(super) values: usize,
 }
@@ -127,7 +148,6 @@ impl ObjectSet {
 
     fn contains(&self, id: u16) -> bool {
         self.words
-            .as_slice()
             .get(usize::from(id / 64))
             .is_some_and(|word| word >> (id % 64) & 1 == 1)
     }
@@ -142,13 +162,13 @@ impl ObjectSet {
 
     /// Insert `id` into a [reserved](Self::reserve) set.
     fn insert(&mut self, id: u16) {
-        if let Some(word) = self.words.as_mut_slice().get_mut(usize::from(id / 64)) {
+        if let Some(word) = self.words.get_mut(usize::from(id / 64)) {
             *word |= 1 << (id % 64);
         }
     }
 
     fn clear(&mut self) {
-        self.words.as_mut_slice().fill(0);
+        self.words.fill(0);
     }
 }
 
@@ -187,7 +207,6 @@ impl Epoch {
     /// Region `id` and its index, when an object has been drawn into it.
     pub(super) fn drawn_region(&self, id: u8) -> Option<(usize, &Region)> {
         self.regions
-            .as_slice()
             .iter()
             .enumerate()
             .find(|(_, r)| r.id == id)
@@ -209,8 +228,8 @@ impl Epoch {
 
     pub(super) fn holdings(&self) -> Holdings {
         Holdings {
-            region_slots: (self.regions.len(), self.regions.capacity()),
-            clut_slots: (self.cluts.len(), self.cluts.capacity()),
+            regions: Extent::of(&self.regions),
+            cluts: Extent::of(&self.cluts),
             object_set: !self.objects.words.is_empty(),
         }
     }
@@ -218,8 +237,8 @@ impl Epoch {
     pub(super) fn region_holdings(&self) -> impl Iterator<Item = RegionHoldings> + '_ {
         self.regions.iter().map(|region| RegionHoldings {
             id: region.id,
-            pixels: (region.pixels.len(), region.pixels.capacity()),
-            objects: (region.objects.len(), region.objects.capacity()),
+            pixels: Extent::of(&region.pixels),
+            objects: Extent::of(&region.objects),
             values: region.values,
         })
     }
@@ -229,7 +248,7 @@ impl Epoch {
     }
 
     pub(super) fn region_at(&self, index: usize) -> &Region {
-        &self.regions.as_slice()[index]
+        &self.regions[index]
     }
 
     /// Region `index`'s automatic palette, recomputed when it no longer holds:
@@ -240,10 +259,10 @@ impl Epoch {
         index: usize,
         census: &mut Census,
     ) -> Result<&[u32; 256]> {
-        let region = &mut self.regions.as_mut_slice()[index];
+        let region = &mut self.regions[index];
         if !region.automatic_current {
             let width = usize::from(region.width);
-            palette::automatic(
+            automatic::palette(
                 region.pixels.as_slice(),
                 width,
                 census,
@@ -256,11 +275,7 @@ impl Epoch {
 
     /// The CLUT `id`, if one was defined in this epoch.
     pub(super) fn tables(&self, id: u8) -> Option<&Tables> {
-        self.cluts
-            .as_slice()
-            .iter()
-            .find(|c| c.id == id)
-            .map(|c| &c.tables)
+        self.cluts.iter().find(|c| c.id == id).map(|c| &c.tables)
     }
 
     /// The work of [`compose_region`](Self::compose_region): one unit per
@@ -271,7 +286,6 @@ impl Epoch {
         };
         let resized = self
             .regions
-            .as_slice()
             .iter()
             .find(|r| r.id == composition.id)
             .is_none_or(|r| (r.width, r.height) != (composition.width, composition.height));
@@ -294,13 +308,9 @@ impl Epoch {
             self.objects.reserve()?;
         }
         let mut created = None;
-        let existing = self
-            .regions
-            .as_slice()
-            .iter()
-            .position(|r| r.id == composition.id);
+        let existing = self.regions.iter().position(|r| r.id == composition.id);
         let region = if let Some(index) = existing {
-            &mut self.regions.as_mut_slice()[index]
+            &mut self.regions[index]
         } else {
             self.regions.try_reserve_exact(1)?;
             created.insert(Region::new(composition.id, &self.budget))
@@ -319,7 +329,7 @@ impl Epoch {
             .max(usize::from(composition.depth.maximum()) + 1);
         region.clut = composition.clut;
         if composition.fill {
-            region.pixels.as_mut_slice().fill(composition.background);
+            region.pixels.fill(composition.background);
         }
         region.objects.clear();
         for placement in composition.objects() {
@@ -334,13 +344,8 @@ impl Epoch {
 
     /// Create or update a CLUT; a repeated version changes nothing.
     pub(super) fn define_clut(&mut self, definition: &ClutDefinition<'_>) -> Result<()> {
-        let index = match self
-            .cluts
-            .as_slice()
-            .iter()
-            .position(|c| c.id == definition.id)
-        {
-            Some(index) if self.cluts.as_slice()[index].version == definition.version => {
+        let index = match self.cluts.iter().position(|c| c.id == definition.id) {
+            Some(index) if self.cluts[index].version == definition.version => {
                 return Ok(());
             }
             Some(index) => index,
@@ -354,7 +359,7 @@ impl Epoch {
                 self.cluts.len() - 1
             }
         };
-        let clut = &mut self.cluts.as_mut_slice()[index];
+        let clut = &mut self.cluts[index];
         clut.version = definition.version;
         store_entries(&mut clut.tables, definition);
         Ok(())
@@ -369,7 +374,6 @@ impl Epoch {
         if !self.objects.contains(object.id) {
             return 0;
         }
-        let bottom = if bottom.is_empty() { top } else { bottom };
         let mut work = 0;
         for region in self.regions.as_slice() {
             let (width, height) = (u64::from(region.width), u64::from(region.height));
@@ -405,7 +409,6 @@ impl Epoch {
         let ObjectCoding::Pixels { top, bottom } = object.coding else {
             return Ok(Flow::Stop);
         };
-        let bottom = if bottom.is_empty() { top } else { bottom };
         let keep_automatic = self.keep_automatic;
         for region in self.regions.as_mut_slice() {
             let width = usize::from(region.width);

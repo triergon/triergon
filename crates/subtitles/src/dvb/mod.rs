@@ -11,8 +11,7 @@ pub(crate) mod pes_parser;
 pub(crate) mod receiver_decoder;
 
 pub use boundary::{
-    ClockOrigin, ClockValue, ConfigurationSource, PacketIdentity, PacketSourceFacts, PacketTiming,
-    SourceConfiguration,
+    ClockOrigin, ClockValue, ConfigurationSource, DvbPacket, PacketEnvelope, PacketIdentity,
+    PacketSourceFacts, PacketTiming, Service, SourceConfiguration,
 };
-pub use boundary::{DvbPacket, PacketEnvelope, Service};
 pub use model::{Depth, Size};

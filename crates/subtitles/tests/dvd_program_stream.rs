@@ -5,7 +5,7 @@
 mod support;
 
 use support::{pack, padding, pes, pts_bytes, sector, subpicture};
-use triergon_core::Budget;
+use triergon_core::{Budget, Error};
 use triergon_subtitles::compat::dvd::{SubpictureParser, SubpictureStreams, mp4_configuration};
 use triergon_subtitles::dvd::program_stream::{Pes, Unit, Units};
 
@@ -140,6 +140,30 @@ fn the_parser_joins_packets_into_units() {
     );
     // An unfinished unit never comes out.
     assert_eq!(parse(&[(&a[..30], Some(90000))]), []);
+}
+
+#[test]
+fn a_packet_the_pool_refuses_leaves_the_parser_as_it_was() {
+    let refused = [&[0x10, 0][..], &[7; 1000]].concat();
+    let next = [0, 6, 0, 4, 1, 2];
+    let pool = Budget::new(16384).unwrap();
+    let mut parser = SubpictureParser::new(&pool);
+    let pressure = pool.reserve(pool.available() - 500).unwrap();
+    assert!(matches!(
+        parser.push(&refused, Some(90000)),
+        Err(Error::Backpressure { .. })
+    ));
+    // Left out, the packet starts no unit for the next one to continue.
+    let unit = parser.push(&next, Some(180000)).unwrap().unwrap();
+    assert_eq!((unit.pts, unit.data), (Some(180000), &next[..]));
+
+    // Pushed again once there is room, it starts its unit.
+    parser.push(&refused, Some(270000)).unwrap_err();
+    drop(pressure);
+    assert_eq!(parser.push(&refused, Some(270000)).unwrap(), None);
+    let rest = [7; 0x1000 - 1002];
+    let unit = parser.push(&rest, None).unwrap().unwrap();
+    assert_eq!((unit.pts, unit.data.len()), (Some(270000), 0x1000));
 }
 
 #[test]

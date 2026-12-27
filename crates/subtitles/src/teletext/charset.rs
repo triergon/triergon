@@ -6,6 +6,8 @@
 //! code points common to teletext software (`U+E606`.., `U+E800`).
 
 /// A national option subset of the Latin G0 set (EN 300 706 table 36).
+/// The reference prints the letter at 0x5C of Lettish/Lithuanian as `ȩ`, with a
+/// cedilla.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NationalSubset {
     English,
@@ -321,6 +323,8 @@ mod tests {
         let english = CharacterSet::from_designation(16).expect("English");
         assert_eq!(english.g0_char(0x23), '£');
         assert_eq!(english.g0_char(0x7F), '■');
+        let lettish = CharacterSet::from_designation(35).expect("Lettish/Lithuanian");
+        assert_eq!(lettish.g0_char(0x5C), '\u{229}');
         assert_eq!(CharacterSet::from_designation(7), None);
     }
 

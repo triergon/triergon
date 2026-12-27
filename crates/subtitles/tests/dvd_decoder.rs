@@ -811,7 +811,8 @@ fn an_extended_field_offset_must_fit_the_unit() {
     let mut unit = extended(&[vec![1; 16], vec![1; 16]], &commands);
     assert!(shows(&unit).is_some());
     let top_field = unit.len() - 10;
-    for offset in [0x2000_000a_u32, u32::MAX] {
+    // The end of the unit, and offsets whose bit position overflows 32 bits.
+    for offset in [unit.len() as u32, 0x2000_000a, u32::MAX] {
         unit[top_field..top_field + 4].copy_from_slice(&offset.to_be_bytes());
         assert!(shows(&unit).is_none());
     }

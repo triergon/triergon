@@ -98,11 +98,7 @@ impl VobSubIndex {
                     let Some(substream) = track else {
                         continue;
                     };
-                    let known = index
-                        .streams
-                        .as_slice()
-                        .iter()
-                        .position(|&s| s == substream);
+                    let known = index.streams.iter().position(|&s| s == substream);
                     let stream = if let Some(stream) = known {
                         stream
                     } else {
@@ -146,7 +142,6 @@ impl VobSubIndex {
     /// The units of stream `stream`, in the order the reference reads them.
     pub fn entries(&self, stream: usize) -> impl Iterator<Item = VobSubEntry> + '_ {
         self.entries
-            .as_slice()
             .iter()
             .filter(move |(s, _)| *s == stream)
             .map(|(_, entry)| *entry)
@@ -260,7 +255,8 @@ impl SubpictureParser {
         }
     }
 
-    /// Add one PES packet's subpicture data.
+    /// Add one PES packet's subpicture data. A packet the pool has no room for
+    /// changes nothing, so it can be pushed again or left out.
     pub fn push<'a>(
         &'a mut self,
         data: &'a [u8],
@@ -293,10 +289,6 @@ impl SubpictureParser {
                 self.state = UnitState::AwaitingSize(first_pts);
                 return Ok(None);
             };
-            self.state = UnitState::Collecting {
-                expected,
-                pts: first_pts,
-            };
             expected
         };
         if self.unit.len() + data.len() > expected.get() {
@@ -306,6 +298,10 @@ impl SubpictureParser {
         }
         self.unit.try_extend_from_slice(data)?;
         if self.unit.len() < expected.get() {
+            self.state = UnitState::Collecting {
+                expected,
+                pts: first_pts,
+            };
             return Ok(None);
         }
         self.state = UnitState::Idle;
