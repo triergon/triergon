@@ -240,6 +240,8 @@ pub struct SourceSeekPlanner<'a> {
     limits: SourceSeekLimits,
     phase: Phase,
     extent: usize,
+    /// Extents the pending sample was found to lie outside.
+    extents_tried: usize,
     fragment: usize,
     next_ordinal: u64,
     lookup: Option<IndexedLookup<'a>>,
@@ -280,6 +282,7 @@ impl<'a> SourceSeekPlanner<'a> {
             limits,
             phase: Phase::Extents,
             extent: 0,
+            extents_tried: 0,
             fragment: 0,
             next_ordinal,
             lookup: None,
@@ -490,20 +493,30 @@ impl<'a> SourceSeekPlanner<'a> {
                                 return Err(Error::Invalid("seek range lookup exhausted"));
                             }
                             Next::Item(sample) => {
-                                // The lookup stays to continue to the next sample.
-                                self.extent = 0;
+                                // The lookup stays to continue to the next sample. The
+                                // search starts at the extent that held the last sample,
+                                // which holds this one too in most files, and goes round.
+                                self.extents_tried = 0;
+                                if self.extent >= self.media.len() {
+                                    self.extent = 0;
+                                }
                                 self.pending.insert(sample)
                             }
                         },
                     };
-                    let Some(extent) = self.media.get(self.extent) else {
+                    let Some(extent) = self
+                        .media
+                        .get(self.extent)
+                        .filter(|_| self.extents_tried < self.media.len())
+                    else {
                         return Err(Error::Invalid("seek sample outside media extents"));
                     };
                     if !work.try_charge(1) {
                         return Ok(BuildStatus::Yield);
                     }
                     if sample.require_within(extent.clone()).is_err() {
-                        self.extent = self.extent.checked_add(1).ok_or(Error::Overflow)?;
+                        self.extents_tried += 1;
+                        self.extent = (self.extent + 1) % self.media.len();
                         continue;
                     }
                     self.validated = self.validated.checked_add(1).ok_or(Error::Overflow)?;
