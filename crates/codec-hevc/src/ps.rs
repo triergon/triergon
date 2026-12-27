@@ -88,7 +88,8 @@ pub(crate) fn parse_st_rps(
                 out.num_negative = count as u8;
             }
         }
-        if count > max_dec_pic_buffering_minus1 as usize {
+        // 7.4.8 bounds the coded counts by the buffer size, not a predicted set's.
+        if count > 16 {
             return Err(DecodeError::Invalid("too many RPS entries"));
         }
         out.num_positive = count as u8 - out.num_negative;
@@ -1143,6 +1144,16 @@ mod tests {
         assert_eq!((set.num_negative, set.num_positive), (2, 0));
         assert_eq!(set.delta_poc[..2], [-1, -2]);
         assert_eq!(set.used[..2], [true, true]);
+    }
+
+    /// A candidate set predicted from one that fills a buffer of three pictures has one
+    /// entry more than the buffer holds beside the current picture; only a set a slice
+    /// uses is held to the buffer.
+    #[test]
+    fn a_predicted_set_may_outgrow_the_decoded_picture_buffer() {
+        let reference = reference_set(&[-1, -2], &[]);
+        let set = parse_st_rps(&mut BitCursor::new(&[0b1111_1100]), 1, 2, &[reference], 2);
+        assert_eq!(set.map(|set| set.num_negative), Ok(3));
     }
 
     /// deltaRps +1 moves the entry at -1 onto the current picture, which no list takes,

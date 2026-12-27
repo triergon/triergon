@@ -250,6 +250,21 @@ pub fn slice_segment(poc: u32, address: u32, refs: u32) -> Vec<u8> {
     with_filler(b)
 }
 
+/// The only slice segment of a CRA picture of picture order count `poc`.
+pub fn cra_slice(poc: u32) -> Vec<u8> {
+    let mut b = Bits::default();
+    b.flag(true); // first_slice_segment_in_pic_flag
+    b.flag(false); // no_output_of_prior_pics_flag
+    b.ue(0); // slice_pic_parameter_set_id
+    b.ue(2); // slice_type: I
+    b.put(poc, 8); // slice_pic_order_cnt_lsb
+    b.flag(false); // short_term_ref_pic_set_sps_flag
+    b.ue(0); // num_negative_pics
+    b.ue(0); // num_positive_pics
+    b.ue(0); // slice_qp_delta (se(v) 0)
+    with_filler(b)
+}
+
 /// One NAL unit without its start code, as `Decoder::send_nal` takes it.
 pub fn bare_nal(nal_unit_type: u8, rbsp: &[u8]) -> Vec<u8> {
     let mut stream = Vec::new();

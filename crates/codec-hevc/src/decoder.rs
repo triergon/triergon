@@ -306,7 +306,9 @@ impl Decoder {
         self.ctx.out.pop_front()
     }
 
-    /// End of stream: complete the current picture and output every remaining one.
+    /// End of stream: complete the current picture and output every remaining one. Units
+    /// sent afterwards find no earlier picture to refer to, so decoding resumes at the
+    /// next random access point.
     /// A picture that cannot be stored is discarded and the decoded picture buffer still drains.
     pub fn flush(&mut self) {
         self.ctx.flush();
@@ -368,6 +370,9 @@ impl Context {
         // Drain stored pictures even if storing the partial picture failed.
         let _finish = self.finish_picture();
         self.dpb.flush(output(&mut self.out));
+        // Nothing is left to refer to: the stream is joined again at its next IRAP.
+        self.sequence_sps = None;
+        self.entry = SequenceEntry::AwaitingIrap;
     }
 
     fn reset(&mut self) {

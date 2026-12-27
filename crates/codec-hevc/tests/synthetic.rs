@@ -228,17 +228,7 @@ fn an_sps_change_within_a_coded_video_sequence_is_refused() {
 
     // A CRA picture with the new SPS starts a sequence, as an IDR picture would.
     let _ = decoder.send_nal(&bare_nal(33, &sps(128, 128, 8, 2)), None);
-    let mut b = support::Bits::default();
-    b.flag(true); // first_slice_segment_in_pic_flag
-    b.flag(false); // no_output_of_prior_pics_flag
-    b.ue(0); // slice_pic_parameter_set_id
-    b.ue(2); // slice_type: I
-    b.put(2, 8); // slice_pic_order_cnt_lsb
-    b.flag(false); // short_term_ref_pic_set_sps_flag
-    b.ue(0); // num_negative_pics
-    b.ue(0); // num_positive_pics
-    b.ue(0); // slice_qp_delta (se(v) 0)
-    let cra = bare_nal(21, &support::with_filler(b));
+    let cra = bare_nal(21, &support::cra_slice(2));
     assert_ne!(decoder.send_nal(&cra, None), changed);
     let trailing = bare_nal(1, &slice_segment(3, 0, 1));
     assert_ne!(decoder.send_nal(&trailing, None), changed);
@@ -350,4 +340,63 @@ fn a_pcm_block_is_no_smaller_than_a_coding_block() {
         decoder.send_nal(&bare_nal(33, &sps), None),
         Err(DecodeError::Invalid("PCM size"))
     );
+}
+
+/// After the end of a stream nothing is left to refer to: a trailing picture is skipped
+/// and decoding resumes at the next random access point.
+#[test]
+fn decoding_resumes_at_a_random_access_point_after_a_flush() {
+    let mut decoder = Decoder::new();
+    let _ = decoder.send(&access_unit(), None);
+    decoder.flush();
+    assert!(decoder.receive().is_some());
+    assert_eq!(
+        decoder.send_nal(&bare_nal(1, &slice_segment(1, 0, 1)), None),
+        Ok(())
+    );
+    decoder.flush();
+    assert!(decoder.receive().is_none());
+    let _ = decoder.send(&access_unit(), None);
+    decoder.flush();
+    assert!(decoder.receive().is_some());
+}
+
+/// Parameter sets sent again unchanged before every picture, an end of sequence, then
+/// a CRA picture with a leading picture and another SPS under the same id: all valid.
+#[test]
+fn resent_parameter_sets_and_a_new_sequence_after_its_end_are_accepted() {
+    let refusals = [
+        "SPS changed within a coded video sequence",
+        "PPS changed within a picture",
+        "slice_segment_address",
+        "num_negative_pics",
+    ];
+    let mut decoder = Decoder::new();
+    let send = |decoder: &mut Decoder, nal_unit_type, rbsp: &[u8]| {
+        let result = decoder.send_nal(&bare_nal(nal_unit_type, rbsp), None);
+        if let Err(DecodeError::Invalid(what)) = result {
+            assert!(!refusals.contains(&what), "{what}");
+        }
+    };
+    send(&mut decoder, 33, &sps(64, 64, 8, 2));
+    send(&mut decoder, 34, &pps());
+    send(&mut decoder, 19, &idr_slice());
+    for poc in 1..4 {
+        send(&mut decoder, 33, &sps(64, 64, 8, 2));
+        send(&mut decoder, 34, &pps());
+        send(&mut decoder, 1, &slice_segment(poc, 0, 1));
+        send(&mut decoder, 34, &pps());
+        send(&mut decoder, 1, &slice_segment(poc, 8, 1));
+    }
+    send(&mut decoder, 36, &[0x80]); // end of sequence
+    send(&mut decoder, 33, &sps(128, 128, 8, 2));
+    send(&mut decoder, 34, &pps());
+    send(&mut decoder, 21, &support::cra_slice(4));
+    send(&mut decoder, 8, &slice_segment(3, 0, 1)); // RASL, skipped
+    send(&mut decoder, 1, &slice_segment(5, 0, 1));
+    decoder.flush();
+    let sizes: Vec<_> = std::iter::from_fn(|| decoder.receive())
+        .map(|picture| picture.width)
+        .collect();
+    assert_eq!(sizes, [64, 64, 64, 64, 128, 128]);
 }

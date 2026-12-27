@@ -32,7 +32,8 @@ fn decode_stream(stream: &[u8]) -> Result<(), DecodeError> {
 ```
 
 `send_nal` takes one NAL unit without start code, with a timestamp for any picture it
-starts. `reset` drops the DPB and any partial picture.
+starts. After `flush`, decoding resumes at the next random access point. `reset` drops
+the DPB and any partial picture.
 `Decoder::with_limits(Limits { live_storage_bytes })` sets the storage budget;
 `Decoder::new_in` charges a caller's `Budget` instead. `receive` returns a shared
 [owned picture](../pixel/README.md). `Picture::view()` borrows its cropped planes without
