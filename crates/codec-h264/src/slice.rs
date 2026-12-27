@@ -71,34 +71,11 @@ pub(crate) enum ListModification {
     LongTerm(u32),
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct WeightEntry {
-    pub(crate) luma: Option<(i32, i32)>,
-    pub(crate) chroma: [Option<(i32, i32)>; 2],
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct PredictionWeights {
-    pub(crate) entries: Box<[[WeightEntry; 32]; 2]>,
+    /// The weight and offset of every entry, the unit weight where the slice codes none.
+    pub(crate) entries: Box<WeightTable>,
     pub(crate) log2_denom: [u32; 2],
-}
-
-/// The explicit weights of a slice with the unit weight for each entry it leaves out, and
-/// the logarithms of the luma and chroma denominators.
-pub(crate) fn expand_weights(table: Option<&PredictionWeights>) -> (Box<WeightTable>, [u32; 2]) {
-    let mut weights: Box<WeightTable> = Box::new([[[(0, 0); 3]; 32]; 2]);
-    let Some(table) = table else {
-        return (weights, [0; 2]);
-    };
-    let log_wd = table.log2_denom;
-    for (expanded, entries) in weights.iter_mut().zip(table.entries.iter()) {
-        for (out, entry) in expanded.iter_mut().zip(entries) {
-            out[0] = entry.luma.unwrap_or((1 << log_wd[0], 0));
-            out[1] = entry.chroma[0].unwrap_or((1 << log_wd[1], 0));
-            out[2] = entry.chroma[1].unwrap_or((1 << log_wd[1], 0));
-        }
-    }
-    (weights, log_wd)
 }
 
 /// Reference picture marking syntax (7.3.3.3).
@@ -448,16 +425,21 @@ fn read_prediction_weights(
     } else {
         0
     };
-    let mut w = Box::new([[WeightEntry::default(); 32]; 2]);
+    let unit = [
+        (1 << luma_log2_wd, 0),
+        (1 << chroma_log2_wd, 0),
+        (1 << chroma_log2_wd, 0),
+    ];
+    let mut w: Box<WeightTable> = Box::new([[unit; 32]; 2]);
     let nlists = if slice_type == SliceType::B { 2 } else { 1 };
     for list in 0..nlists {
         for entry in w[list].iter_mut().take(num_ref_idx_active[list] as usize) {
             if r.bit() {
-                entry.luma = Some(weight(r, "luma weight")?);
+                entry[0] = weight(r, "luma weight")?;
             }
             if chroma && r.bit() {
-                for c in &mut entry.chroma {
-                    *c = Some(weight(r, "chroma weight")?);
+                for c in &mut entry[1..] {
+                    *c = weight(r, "chroma weight")?;
                 }
             }
         }

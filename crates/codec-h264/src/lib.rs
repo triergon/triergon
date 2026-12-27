@@ -935,7 +935,7 @@ impl Decoder {
         &mut self,
         sps: &Sps,
         pps: &Pps,
-        sh: SliceHeader,
+        mut sh: SliceHeader,
         len: usize,
     ) -> Result<(), DecodeError> {
         let Some(active) = self.active.as_mut() else {
@@ -966,7 +966,10 @@ impl Decoder {
             SliceType::B if pps.weighted_bipred_idc == 2 => Wp::Implicit,
             _ => Wp::Default,
         };
-        let (weights, log_wd) = slice::expand_weights(sh.weights.as_ref());
+        let (weights, log_wd) = match sh.weights.take() {
+            Some(table) => (table.entries, table.log2_denom),
+            None => (Box::new([[[(0, 0); 3]; 32]; 2]), [0; 2]),
+        };
         let col = if sh.slice_type == SliceType::B {
             // A list holds short-term and long-term references (a frame's two fields alike).
             ref_list[1].first().map(|r| ColInfo {
