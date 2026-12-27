@@ -367,6 +367,51 @@ impl HintDict {
             self.blue_fuzz = 1;
         }
     }
+
+    /// Whether the em box takes the place of the zones: in ideographic fonts
+    /// without BlueValues, or with two zones outside it.
+    fn uses_em_box(&self) -> bool {
+        let blue = &self.blue_values;
+        let below = |i: usize| blue.values[i] < i64::from(EM_BOX_BOTTOM.0);
+        let above = |i: usize| blue.values[i] > i64::from(EM_BOX_TOP.0);
+        self.language_group == 1
+            && (blue.count == 0
+                || (blue.count == 4 && below(0) && below(1) && above(2) && above(3)))
+    }
+
+    /// The scale below which overshoot is suppressed: BlueScale, but no more
+    /// than makes the highest zone a pixel high.
+    fn blue_scale(&self, max_height: Number) -> HintScale {
+        let blue_scale = HintScale(div_fix(self.blue_scale, 1000 << 16) as i32);
+        if max_height > Number::ZERO {
+            let most = div_fix(crate::fixed::ONE, i64::from(max_height.0));
+            if i64::from(blue_scale.0) > most {
+                return HintScale(most as i32);
+            }
+        }
+        blue_scale
+    }
+}
+
+/// The ghost edges at the em box, moved outward by one so that real hints at
+/// the em box do not clash.
+fn em_box(scale: HintScale) -> [Edge; 2] {
+    let edge = |ghost, cs: CharCoord, outward| {
+        let ds = scale.position(cs).rounded().shifted(outward);
+        Edge::synthetic(ghost, cs, ds, scale)
+    };
+    [
+        edge(
+            EdgeFlags::GHOST_BOTTOM,
+            EM_BOX_BOTTOM.shifted(Number(-1)),
+            DeviceDelta::HALF_PIXEL.neg(),
+        ),
+        edge(
+            EdgeFlags::GHOST_TOP,
+            EM_BOX_TOP.shifted(Number(1)),
+            DeviceDelta::HALF_PIXEL,
+        ),
+    ]
 }
 
 /// A blue zone: a range of heights whose stem edges align to its flat edge.
@@ -378,6 +423,35 @@ struct Zone {
     flat: CharCoord,
     device_flat: DeviceCoord,
     is_bottom: bool,
+}
+
+impl Zone {
+    /// Moves the flat edge to the family's nearest, if that is within a pixel.
+    fn align_to_family(&mut self, dict: &HintDict, units_per_pixel: Number) {
+        let flat = self.flat;
+        let mut closest = units_per_pixel;
+        // Whether `edge` is the flat edge already, which ends the search.
+        let mut consider = |edge: CharCoord| {
+            let distance = flat.distance_from(edge).wrapping_abs();
+            if distance < closest {
+                self.flat = edge;
+                closest = distance;
+            }
+            closest == Number::ZERO
+        };
+        let family = &dict.family_blues;
+        if self.is_bottom {
+            dict.family_other_blues
+                .pairs()
+                .any(|(_, top)| consider(top));
+            // The first FamilyBlues zone is a bottom zone.
+            if family.count >= 2 {
+                consider(CharCoord(family.values[1] as i32));
+            }
+        } else {
+            family.pairs().skip(1).any(|(bottom, _)| consider(bottom));
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -402,112 +476,26 @@ impl Blues {
             fuzz: Number::from_integer(dict.blue_fuzz as i32),
             em_box: None,
         };
-        let blue = &dict.blue_values;
-        let below = |i: usize| blue.values[i] < i64::from(EM_BOX_BOTTOM.0);
-        let above = |i: usize| blue.values[i] > i64::from(EM_BOX_TOP.0);
-        if dict.language_group == 1
-            && (blue.count == 0
-                || (blue.count == 4 && below(0) && below(1) && above(2) && above(3)))
-        {
-            // Outward by one so that real hints at the em box do not clash.
-            let (bottom, top) = (
-                EM_BOX_BOTTOM.shifted(Number(-1)),
-                EM_BOX_TOP.shifted(Number(1)),
-            );
-            blues.em_box = Some([
-                Edge::synthetic(
-                    EdgeFlags::GHOST_BOTTOM,
-                    bottom,
-                    scale
-                        .position(bottom)
-                        .rounded()
-                        .shifted(DeviceDelta::HALF_PIXEL.neg()),
-                    scale,
-                ),
-                Edge::synthetic(
-                    EdgeFlags::GHOST_TOP,
-                    top,
-                    scale
-                        .position(top)
-                        .rounded()
-                        .shifted(DeviceDelta::HALF_PIXEL),
-                    scale,
-                ),
-            ]);
+        if dict.uses_em_box() {
+            blues.em_box = Some(em_box(scale));
             return blues;
         }
-        // The first BlueValues zone is a bottom zone, the others top zones;
-        // all OtherBlues are bottom zones. Zones of negative height are dropped.
-        let mut max_height = Number::ZERO;
-        let zones = blue
-            .pairs()
-            .enumerate()
-            .map(|(i, zone)| (zone, i == 0))
-            .chain(dict.other_blues.pairs().map(|zone| (zone, true)));
-        for ((bottom, top), is_bottom) in zones {
-            let height = top.distance_from(bottom);
-            if height < Number::ZERO {
-                continue;
-            }
-            max_height = max_height.max(height);
-            blues.zones.push(Zone {
-                bottom,
-                top,
-                flat: if is_bottom { top } else { bottom },
-                device_flat: DeviceCoord::ZERO,
-                is_bottom,
-            });
-        }
-        // A family edge within a pixel replaces a zone's flat edge.
+        let max_height = blues.add_zones(dict);
         let units_per_pixel = scale.character_units_per_pixel();
-        let family = &dict.family_blues;
         for zone in blues.zones.as_mut_slice() {
-            let flat = zone.flat;
-            let mut closest = Number(i32::MAX);
-            let mut consider = |edge: CharCoord, zone: &mut Zone| {
-                let diff = flat.distance_from(edge).wrapping_abs();
-                let closer = diff < closest && diff < units_per_pixel;
-                if closer {
-                    zone.flat = edge;
-                    closest = diff;
-                }
-                closer && diff == Number::ZERO
-            };
-            if zone.is_bottom {
-                for (_, edge) in dict.family_other_blues.pairs() {
-                    if consider(edge, zone) {
-                        break;
-                    }
-                }
-                // The first FamilyBlues zone is a bottom zone.
-                if family.count >= 2 {
-                    consider(CharCoord(family.values[1] as i32), zone);
-                }
-            } else {
-                for (edge, _) in family.pairs().skip(1) {
-                    if consider(edge, zone) {
-                        break;
-                    }
-                }
-            }
+            zone.align_to_family(dict, units_per_pixel);
         }
-        let mut blue_scale = HintScale(div_fix(dict.blue_scale, 1000 << 16) as i32);
-        if max_height > Number::ZERO {
-            let most = div_fix(crate::fixed::ONE, i64::from(max_height.0));
-            if i64::from(blue_scale.0) > most {
-                blue_scale = HintScale(most as i32);
-            }
-        }
-        // Below BlueScale, overshoot is suppressed and zones are boosted, by
-        // up to 0.6 of a pixel (39322 in 16.16), kept below one half.
-        let mut boost = 0;
-        if scale < blue_scale {
-            blues.suppress_overshoot = true;
+        let blue_scale = dict.blue_scale(max_height);
+        blues.suppress_overshoot = scale < blue_scale;
+        // Where overshoot is suppressed zones are boosted, by up to 0.6 of a
+        // pixel (39322 in 16.16), kept below one half.
+        let boost = if blues.suppress_overshoot {
             let six_tenths = 39322;
-            boost = (six_tenths - mul_div(six_tenths, i64::from(scale.0), i64::from(blue_scale.0)))
-                as i32;
-            boost = boost.min(0x7fff);
-        }
+            let less = mul_div(six_tenths, i64::from(scale.0), i64::from(blue_scale.0));
+            ((six_tenths - less) as i32).min(0x7fff)
+        } else {
+            0
+        };
         for zone in blues.zones.as_mut_slice() {
             let device = scale.position_wide(zone.flat);
             let boosted = if zone.is_bottom {
@@ -518,6 +506,32 @@ impl Blues {
             zone.device_flat = DeviceCoord(boosted as i32).rounded();
         }
         blues
+    }
+
+    /// Adds the zones of BlueValues, of which the first is a bottom zone and
+    /// the others top zones, and of OtherBlues, all bottom zones, but for
+    /// those of negative height. Returns the greatest height.
+    fn add_zones(&mut self, dict: &HintDict) -> Number {
+        let mut max_height = Number::ZERO;
+        let blues = dict.blue_values.pairs().enumerate();
+        let zones = blues
+            .map(|(i, zone)| (zone, i == 0))
+            .chain(dict.other_blues.pairs().map(|zone| (zone, true)));
+        for ((bottom, top), is_bottom) in zones {
+            let height = top.distance_from(bottom);
+            if height < Number::ZERO {
+                continue;
+            }
+            max_height = max_height.max(height);
+            self.zones.push(Zone {
+                bottom,
+                top,
+                flat: if is_bottom { top } else { bottom },
+                device_flat: DeviceCoord::ZERO,
+                is_bottom,
+            });
+        }
+        max_height
     }
 
     /// Whether a zone captures the bottom edge of a stem, or its top edge,

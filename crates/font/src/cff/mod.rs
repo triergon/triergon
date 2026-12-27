@@ -24,10 +24,10 @@ use crate::read::{Reader, slice};
 use crate::sfnt::Table;
 use crate::work::charge;
 use crate::{GlyphId, Limits};
-use charset::{Charset, SidIndex};
 pub(crate) use charset::Encoding;
 #[cfg(test)]
 pub(crate) use charset::EncodingKind;
+use charset::{Charset, SidIndex};
 use dict::{
     CFF_PRIVATE_STACK, CFF_TOP_STACK, CFF2_PRIVATE_STACK, CFF2_TOP_STACK, Entry, Kind, Weights, op,
 };

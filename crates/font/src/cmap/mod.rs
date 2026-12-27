@@ -34,16 +34,15 @@
 //!   found out of order are searched linearly, in table order, up to the
 //!   first that holds the code or starts after it; others by binary search,
 //!   which among overlapping segments takes the first in table order that
-//!   holds the code and has glyphs. An `idRangeOffset` of 0xFFFF marks a
-//!   segment without glyphs. A glyph array entry of 0 is unmapped; any other
-//!   has `idDelta` added modulo 65536. A final 0xFFFF segment whose glyph
-//!   array lies past the table maps to glyph 0.
+//!   holds the code. An `idRangeOffset` of 0xFFFF, which validation allows
+//!   only a final segment for 0xFFFF alone, marks it without glyphs, and such
+//!   a segment whose glyph array lies past the table maps to glyph 0. A glyph
+//!   array entry of 0 is unmapped; any other has `idDelta` added modulo 65536.
 //! - **Format 2.** A single byte maps through the first subheader, and only
 //!   when its key is zero; a two-byte code through its high byte's
 //!   subheader, which may not be the first. Codes above 0xFFFF are unmapped.
-//! - **Formats 8, 12 and 13.** A binary search over the groups
-//!   ([`bsearch`]); a format 8 or 12 glyph that overflows 32 bits is
-//!   unmapped. Format 8's `is32` bitmap is not read.
+//! - **Formats 8, 12 and 13.** A binary search over the groups; a format 8 or 12
+//!   glyph that overflows 32 bits is unmapped. Format 8's `is32` bitmap is not read.
 //! - **Iteration.** [`Charmap::mappings`] documents its order, which for
 //!   formats 2, 4 and 8 is the walk from each code to the next mapped one.
 //! - **Variation sequences.** [`VariationSequences::variant`] documents the
@@ -51,14 +50,21 @@
 //!   Unicode platform's encoding 5 and that passes validation, and
 //!   [`VariationSequences::format14`] reads one another reader selects.
 
+mod groups;
+mod high_byte;
+mod segment_delta;
+mod variations;
+
 use crate::GlyphId;
 use crate::cff::Encoding;
 use crate::name::Platform;
 use crate::postscript::UnicodeMap;
-use crate::read::{Reader, bsearch, slice, u16_at, u24_at, u32_at};
+use crate::read::{Reader, slice, u16_at, u32_at};
 use crate::sfnt::Table;
 use crate::work::charge;
+use segment_delta::{SegmentDelta, SegmentOrder, SegmentState};
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
+pub use variations::{Variant, VariationSequences};
 
 /// The last Unicode scalar value; mapping iteration stops there.
 const MAX_CODE: u32 = 0x10_ffff;
@@ -142,19 +148,19 @@ impl CmapFormat {
         let limit = table.len();
         let fits = |ok: bool| ok.then_some(());
         match self {
-            Self::SegmentDelta => return segment_delta_valid(table, steps),
+            Self::SegmentDelta => return segment_delta::valid(table, steps),
             Self::ByteEncoding => {
                 let length = short(2)?;
                 fits(length <= limit && length >= 262)
             }
-            Self::HighByte => high_byte_valid(table, steps),
+            Self::HighByte => high_byte::valid(table, steps),
             Self::Mixed => {
                 fits(limit >= 16 + 8192)?;
                 let length = long(4)?;
                 fits(length <= limit && length >= 16 + 8192)?;
                 let groups = long(8204)?;
                 fits(groups <= (limit - 8208) / 12)?;
-                ascending_groups(table, 8208, groups, steps)
+                groups::ascend(table, 8208, groups, steps)
             }
             Self::Trimmed => {
                 fits(limit >= 10)?;
@@ -170,7 +176,7 @@ impl CmapFormat {
                 fits(limit >= 16)?;
                 let (length, groups) = (long(4)?, long(12)?);
                 fits(length <= limit && length >= 16 && (length - 16) / 12 >= groups)?;
-                ascending_groups(table, 16, groups, steps)
+                groups::ascend(table, 16, groups, steps)
             }
         }
         .map(|()| SegmentOrder::Sorted)
@@ -200,136 +206,6 @@ impl CharmapKind {
             Self::GlyphNames | Self::CffEncoding => None,
         }
     }
-}
-
-/// Groups of formats 8, 12 and 13 at `at` ascend without overlapping.
-fn ascending_groups(table: &[u8], at: usize, groups: usize, steps: &mut Visits) -> Option<()> {
-    // Counted here and added once, so the count stays in a register.
-    let cap = groups.min(usize::try_from(steps.0?).unwrap_or(usize::MAX));
-    let mut read = 0;
-    let mut last = None;
-    let ascending = (0..cap).all(|g| {
-        read += 1;
-        let Some((start, end)) = u32_at(table, at + 12 * g).zip(u32_at(table, at + 4 + 12 * g))
-        else {
-            return false;
-        };
-        let ascends = start <= end && last.is_none_or(|last| start > last);
-        last = Some(end);
-        ascends
-    });
-    steps.spend(read + usize::from(ascending && cap < groups))?;
-    ascending.then_some(())
-}
-
-/// Validates a format 2 subtable: the keys and the subheaders they reach fit
-/// the table, and each subheader's glyph array lies within the subtable after
-/// the subheaders.
-fn high_byte_valid(table: &[u8], steps: &mut Visits) -> Option<()> {
-    let fits = |ok: bool| ok.then_some(());
-    fits(table.len() >= 4)?;
-    let length = usize::from(u16_at(table, 2)?);
-    fits(length <= table.len() && length >= 6 + 512)?;
-    let subheaders = (0..256)
-        .map(|n| u16_at(table, 6 + 2 * n).map(|key| usize::from(key >> 3)))
-        .try_fold(0, |most, key| key.map(|key| most.max(key)))?;
-    let glyph_ids = 518 + (subheaders + 1) * 8;
-    fits(glyph_ids <= table.len())?;
-    steps.spend(256 + subheaders)?;
-    for n in 0..=subheaders {
-        let header = HighByteHeader::at(table, 518 + 8 * n);
-        if header.count == 0 || header.offset == 0 {
-            continue;
-        }
-        let ids = header.array;
-        fits(ids >= glyph_ids && ids + 2 * header.count as usize <= length)?;
-    }
-    Some(())
-}
-
-/// Validates a format 14 subtable or, `extended`, a format 15 one with
-/// three-byte glyphs: the selector records ascend and their default and
-/// non-default tables fit and ascend below U+110000.
-fn variations_valid(table: &[u8], extended: bool, steps: &mut Visits) -> Option<()> {
-    let fits = |ok: bool| ok.then_some(());
-    let long = |at: usize| u32_at(table, at).and_then(|n| usize::try_from(n).ok());
-    let record = if extended { 6 } else { 5 };
-    fits(table.len() >= 10)?;
-    let (length, selectors) = (long(2)?, long(6)?);
-    fits(length <= table.len() && length >= 10 && (length - 10) / 11 >= selectors)?;
-    let mut last_selector = 1;
-    for n in 0..selectors {
-        steps.spend(1)?;
-        let at = 10 + 11 * n;
-        let selector = u24_at(table, at)?;
-        let (defaults, mappings) = (long(at + 3)?, long(at + 7)?);
-        fits(defaults < length && mappings < length && selector >= last_selector)?;
-        last_selector = selector + 1;
-        if defaults != 0 {
-            let ranges = long(defaults)?;
-            fits(ranges <= table.len().checked_sub(defaults + 4)? / 4)?;
-            let mut last = 0;
-            for i in 0..ranges {
-                steps.spend(1)?;
-                let at = defaults + 4 + 4 * i;
-                let (base, count) = (u24_at(table, at)?, u32::from(*table.get(at + 3)?));
-                fits(base + count < 0x11_0000 && base >= last)?;
-                last = base + count + 1;
-            }
-        }
-        if mappings != 0 {
-            let count = long(mappings)?;
-            fits(count <= table.len().checked_sub(mappings + 4)? / record)?;
-            let mut last = 0;
-            for i in 0..count {
-                steps.spend(1)?;
-                let code = u24_at(table, mappings + 4 + record * i)?;
-                fits(code < 0x11_0000 && code >= last)?;
-                last = code + 1;
-            }
-        }
-    }
-    Some(())
-}
-
-/// Validates a format 4 subtable: the segment arrays fit the rest of the
-/// `cmap` table, no segment starts after it ends, and glyph-array offsets
-/// stay within the table, but for a final 0xFFFF segment. Returns the order
-/// of its segments.
-fn segment_delta_valid(table: &[u8], steps: &mut Visits) -> Option<SegmentOrder> {
-    let limit = table.len();
-    let fits = |ok: bool| ok.then_some(());
-    // The subtable is measured to the end of `cmap`, whatever its length says.
-    fits(limit >= 16)?;
-    let segments = usize::from(u16_at(table, 6)? / 2);
-    fits(limit >= 16 + 8 * segments)?;
-    steps.spend(segments)?;
-    let (starts, offsets) = (16 + 2 * segments, 16 + 6 * segments);
-    let glyph_ids = offsets + 2 * segments;
-    let (mut order, mut last_start, mut last_end) = (SegmentOrder::Sorted, 0, 0);
-    for n in 0..segments {
-        let end = usize::from(u16_at(table, 14 + 2 * n)?);
-        let start = usize::from(u16_at(table, starts + 2 * n)?);
-        let offset = usize::from(u16_at(table, offsets + 2 * n)?);
-        fits(start <= end)?;
-        // Overlapping segments pass at the default level, ordered or not.
-        if n > 0 && start <= last_end {
-            order = order.max(if last_start > start || last_end > end {
-                SegmentOrder::Unsorted
-            } else {
-                SegmentOrder::Overlapping
-            });
-        }
-        (last_start, last_end) = (start, end);
-        let sentinel = n == segments - 1 && start == 0xffff && end == 0xffff;
-        if offset == 0xffff {
-            fits(sentinel)?;
-        } else if offset != 0 && !sentinel {
-            let array = offsets + 2 * n + offset;
-            fits(array >= glyph_ids && array + 2 * (end - start + 1) <= limit)?;
-        }
-    }
-    Some(order)
 }
 
 /// What a platform and encoding number mean, for cmap subtables and name
@@ -418,7 +294,7 @@ impl Kept {
     /// table); `steps` counts the records read.
     fn of(sub: &[u8], steps: &mut Visits) -> Self {
         match u16_at(sub, 0) {
-            Some(n @ (14 | 15)) => variations_valid(sub, n == 15, steps)
+            Some(n @ (14 | 15)) => variations::valid(sub, n == 15, steps)
                 .map_or(Self::None, |()| Self::Variations { extended: n == 15 }),
             number => number
                 .and_then(CmapFormat::from_number)
@@ -578,7 +454,7 @@ impl Subtable {
                 let code = usize::try_from(code).ok().filter(|&c| c < 256)?;
                 table.get(6 + code).map(|&g| u32::from(g))
             }
-            CmapFormat::HighByte => Some(u32::from(high_byte(table, code))),
+            CmapFormat::HighByte => Some(u32::from(high_byte::glyph(table, code))),
             CmapFormat::SegmentDelta => {
                 Some(SegmentDelta::new(table, self.order, glyph_count).char_index(code))
             }
@@ -587,12 +463,12 @@ impl Subtable {
                 let count = u32::from(u16_at(table, 8)?);
                 trimmed(table, 10, first, count, code)
             }
-            CmapFormat::Mixed => groups(mixed_groups(table)?, code, true),
+            CmapFormat::Mixed => groups::glyph(groups::after_bitmap(table)?, code, true),
             CmapFormat::TrimmedArray => {
                 trimmed(table, 20, u32_at(table, 12)?, u32_at(table, 16)?, code)
             }
-            CmapFormat::SegmentedCoverage => groups(table, code, true),
-            CmapFormat::ManyToOne => groups(table, code, false),
+            CmapFormat::SegmentedCoverage => groups::glyph(table, code, true),
+            CmapFormat::ManyToOne => groups::glyph(table, code, false),
         }
     }
 
@@ -607,7 +483,7 @@ impl Subtable {
         steps: &mut Visits,
     ) -> Option<(u32, u32)> {
         match self.format {
-            CmapFormat::HighByte => high_byte_next(table, code, steps),
+            CmapFormat::HighByte => high_byte::next_mapping(table, code, steps),
             CmapFormat::SegmentDelta => {
                 let (code, glyph) = SegmentDelta::new(table, self.order, glyph_count).char_next(
                     &mut resume.segment,
@@ -616,7 +492,9 @@ impl Subtable {
                 );
                 (glyph != 0).then_some((code, glyph))
             }
-            CmapFormat::Mixed => mixed_next(table, code, glyph_count, &mut resume.group, steps),
+            CmapFormat::Mixed => {
+                groups::next_mapping(table, code, glyph_count, &mut resume.group, steps)
+            }
             _ => None,
         }
     }
@@ -951,743 +829,11 @@ fn next_step(
     }
 }
 
-/// How a Unicode variation sequence maps, in a `cmap` format 14 or 15 subtable.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Variant {
-    /// To the base character's glyph in the face's Unicode charmap.
-    Default,
-    /// To this glyph.
-    Glyph(GlyphId),
-    /// Not at all.
-    None,
-}
-
-/// A `cmap` variation-sequence subtable: format 14, or the format 15 variant
-/// whose mappings name three-byte glyphs.
-/// [`Font::variation_sequences`](crate::Font::variation_sequences) gives the
-/// face's; [`Self::format14`] reads one another reader selects.
-#[derive(Clone, Copy, Debug)]
-pub struct VariationSequences<'f> {
-    table: &'f [u8],
-    extended: bool,
-}
-
-impl<'f> VariationSequences<'f> {
-    pub(crate) const fn new(table: &'f [u8], extended: bool) -> Self {
-        Self { table, extended }
-    }
-
-    /// The sequences of the format 14 subtable starting `table`, read to the
-    /// end of the `cmap` table, for a reader that selects the subtable by
-    /// its own rule.
-    pub const fn format14(table: &'f [u8]) -> Self {
-        Self::new(table, false)
-    }
-
-    /// How `c` followed by `selector` maps: the selector's record, then its
-    /// default ranges, then its mappings, where glyph 0 is none, each found
-    /// by binary search ([`bsearch`], whose result on the ascending tables
-    /// validation keeps does not depend on the probes). An offset of zero is
-    /// no table, as is one whose entries run past the end of the `cmap`
-    /// table, and a glyph beyond 65535 is none. FreeType 2.15.0 and HarfBuzz
-    /// 14.6.0 both read a subtable they keep this way.
-    pub fn variant(&self, c: u32, selector: u32) -> Variant {
-        let table = self.table;
-        let u24 = |t: &[u8], at: usize| u24_at(t, at).unwrap_or(0);
-        let long = |t: &[u8], at: usize| u32_at(t, at).map_or(0, |n| n as usize);
-        // Entries of `size` bytes after a 32-bit count at `at`, if they fit.
-        let entries = |t: &[u8], at: usize, size: usize| {
-            let count = long(t, at);
-            (count <= t.len().saturating_sub(at + 4) / size).then_some(count)
-        };
-        let records = entries(table, 6, 11).unwrap_or(0);
-        let Some(record) = bsearch(records, |i| u24(table, 10 + 11 * i).cmp(&selector)) else {
-            return Variant::None;
-        };
-        let at = 10 + 11 * record;
-        let part = |offset: usize| (offset != 0).then(|| table.get(offset..)).flatten();
-        if let Some(defaults) = part(long(table, at + 3)) {
-            let count = entries(defaults, 0, 4).unwrap_or(0);
-            let found = bsearch(count, |i| {
-                let first = u24(defaults, 4 + 4 * i);
-                let last = first + u32::from(defaults.get(4 + 4 * i + 3).copied().unwrap_or(0));
-                if c < first {
-                    std::cmp::Ordering::Greater
-                } else if c > last {
-                    std::cmp::Ordering::Less
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            });
-            if found.is_some() {
-                return Variant::Default;
-            }
-        }
-        let Some(mappings) = part(long(table, at + 7)) else {
-            return Variant::None;
-        };
-        let record = if self.extended { 6 } else { 5 };
-        let count = entries(mappings, 0, record).unwrap_or(0);
-        let glyph = bsearch(count, |i| u24(mappings, 4 + record * i).cmp(&c)).map(|i| {
-            let at = 4 + record * i + 3;
-            if self.extended {
-                u24(mappings, at)
-            } else {
-                u32::from(u16_at(mappings, at).unwrap_or(0))
-            }
-        });
-        match glyph.map(u16::try_from) {
-            Some(Ok(glyph)) if glyph != 0 => Variant::Glyph(GlyphId(glyph)),
-            _ => Variant::None,
-        }
-    }
-}
-
 /// Formats 6 and 10: `count` glyph words for codes from `first`, at `array`.
 fn trimmed(table: &[u8], array: usize, first: u32, count: u32, code: u32) -> Option<u32> {
     let index = code.checked_sub(first).filter(|&i| i < count)?;
     let at = array + 2 * usize::try_from(index).ok()?;
     u16_at(table, at).map(u32::from)
-}
-
-/// The order of a format 4 subtable's segments, as validation finds it,
-/// which decides how they are searched; `Sorted` for the other formats.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum SegmentOrder {
-    /// Ascending without overlaps: searched by bisection.
-    Sorted,
-    /// Ascending, some overlapping: by bisection, then for the first that
-    /// holds the code.
-    Overlapping,
-    /// Some starts or ends descend: searched in table order.
-    Unsorted,
-}
-
-/// Where stepping through a format 4 subtable continues from: the last code
-/// it gave and the segment that code is in.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct SegmentState {
-    charcode: u32,
-    gindex: u32,
-    range: usize,
-    start: u32,
-    end: u32,
-    delta: i32,
-    /// Where the segment's glyph array starts in the subtable, if it has one.
-    values: Option<usize>,
-}
-
-impl SegmentState {
-    const NO_CODE: u32 = u32::MAX;
-}
-
-impl Default for SegmentState {
-    fn default() -> Self {
-        Self {
-            charcode: Self::NO_CODE,
-            gindex: 0,
-            range: 0,
-            start: 0,
-            end: 0,
-            delta: 0,
-            values: None,
-        }
-    }
-}
-
-/// A format 4 subtable: a linear search through segments validation found
-/// unsorted, else a binary search, which for overlapping segments takes the
-/// first that holds the code and has glyphs. The arrays are read to the end
-/// of the `cmap` table, which bounds glyph arrays; reads past it give zero.
-#[derive(Clone, Copy, Debug)]
-struct SegmentDelta<'a> {
-    table: &'a [u8],
-    segments: usize,
-    order: SegmentOrder,
-    glyph_count: u32,
-}
-
-impl<'a> SegmentDelta<'a> {
-    fn new(table: &'a [u8], order: SegmentOrder, glyph_count: u32) -> Self {
-        let segments = usize::from(u16_at(table, 6).unwrap_or(0) >> 1);
-        Self {
-            table,
-            segments,
-            order,
-            glyph_count,
-        }
-    }
-
-    fn word(&self, at: usize) -> u32 {
-        u16_at(self.table, at).map_or(0, u32::from)
-    }
-
-    fn short(&self, at: usize) -> i32 {
-        i32::from(self.word(at) as u16 as i16)
-    }
-
-    /// Repairs a last segment 0xFFFF..0xFFFF whose glyph array lies past the
-    /// table: delta 1 and no array. `at` is its offset word.
-    fn last_fix(
-        &self,
-        i: usize,
-        start: u32,
-        end: u32,
-        at: usize,
-        delta: &mut i32,
-        offset: &mut u32,
-    ) {
-        if i + 1 >= self.segments
-            && start == 0xffff
-            && end == 0xffff
-            && *offset != 0
-            && at + *offset as usize + 2 > self.table.len()
-        {
-            *delta = 1;
-            *offset = 0;
-        }
-    }
-
-    /// A glyph array entry adjusted by `delta`: zero for an empty entry or
-    /// one past the glyph count.
-    fn array_glyph(&self, at: usize, delta: i32) -> u32 {
-        match self.word(at) {
-            0 => 0,
-            g => match (g as i32).wrapping_add(delta) as u32 & 0xffff {
-                g if g >= self.glyph_count => 0,
-                g => g,
-            },
-        }
-    }
-
-    const fn delta_glyph(code: u32, delta: i32) -> u32 {
-        (code as i32).wrapping_add(delta) as u32 & 0xffff
-    }
-
-    /// A glyph within the face, or zero after jumping to the next wrap of
-    /// the 16-bit glyph index. A segment with no wrap left yields `None`.
-    fn next_delta_glyph(&self, code: &mut u32, end: u32, delta: i32) -> Option<u32> {
-        let glyph = Self::delta_glyph(*code, delta);
-        if glyph < self.glyph_count {
-            return Some(glyph);
-        }
-        let (start, last) = (*code as i32 + delta, end as i32 + delta);
-        let boundary = if start < 0 { 0 } else { 0x1_0000 };
-        if start >= boundary || last < boundary {
-            return None;
-        }
-        *code = (boundary - delta) as u32;
-        Some(0)
-    }
-
-    /// The glyph of `code`, zero for none.
-    fn char_index(&self, code: u32) -> u32 {
-        if code >= 0x1_0000 {
-            0
-        } else if self.order == SegmentOrder::Unsorted {
-            self.linear::<false>(code, &mut Visits(None)).1
-        } else {
-            self.binary::<false>(code, &mut Visits(None)).1
-        }
-    }
-
-    /// The code after `code` that maps, and its glyph (zero at the end).
-    /// `steps` counts the segments and codes it passes over.
-    fn char_next(&self, state: &mut SegmentState, code: u32, steps: &mut Visits) -> (u32, u32) {
-        if code >= 0xffff {
-            return (code, 0);
-        }
-        if self.order == SegmentOrder::Unsorted {
-            return self.linear::<true>(code, steps);
-        }
-        if code == state.charcode {
-            self.next(state, steps);
-            let gindex = state.gindex;
-            return (if gindex != 0 { state.charcode } else { code }, gindex);
-        }
-        let (charcode, gindex, mid, end) = self.binary::<true>(code, steps);
-        if self.segments == 0 {
-            return (code, 0);
-        }
-        // Where the search stopped is the nearest segment to the code.
-        let mid = if charcode > end { mid + 1 } else { mid };
-        if mid == self.segments && charcode > end {
-            return (code, 0);
-        }
-        if !self.set_range(state, mid, steps) {
-            return (if gindex != 0 { charcode } else { code }, gindex);
-        }
-        state.charcode = charcode;
-        let gindex = if gindex != 0 {
-            state.gindex = gindex;
-            gindex
-        } else {
-            self.next(state, steps);
-            state.gindex
-        };
-        (if gindex != 0 { state.charcode } else { code }, gindex)
-    }
-
-    /// Searches the segments in table order for `code`, or with `next` for
-    /// the first mapped code after it: the code found and its glyph, zero
-    /// for none.
-    fn linear<const NEXT: bool>(&self, code: u32, steps: &mut Visits) -> (u32, u32) {
-        let n = self.segments;
-        if n == 0 {
-            return (code, 0);
-        }
-        let mut charcode = code + u32::from(NEXT);
-        let mut gindex = 0;
-        'segments: for i in 0..n {
-            if NEXT && steps.spend(1).is_none() {
-                return (code, 0);
-            }
-            let end = self.word(14 + 2 * i);
-            let start = self.word(16 + 2 * n + 2 * i);
-            if charcode < start {
-                if NEXT {
-                    charcode = start;
-                } else {
-                    break;
-                }
-            }
-            while charcode <= end {
-                if NEXT && steps.spend(1).is_none() {
-                    return (code, 0);
-                }
-                let at = 16 + 6 * n + 2 * i;
-                let mut delta = self.short(16 + 4 * n + 2 * i);
-                let mut offset = self.word(at);
-                self.last_fix(i, start, end, at, &mut delta, &mut offset);
-                if offset == 0xffff {
-                    continue 'segments;
-                }
-                if offset != 0 {
-                    let r = at + offset as usize + 2 * (charcode - start) as usize;
-                    if NEXT && r > self.table.len() {
-                        continue 'segments;
-                    }
-                    gindex = self.array_glyph(r, delta);
-                } else if NEXT {
-                    let Some(glyph) = self.next_delta_glyph(&mut charcode, end, delta) else {
-                        continue 'segments;
-                    };
-                    gindex = glyph;
-                } else {
-                    gindex = Self::delta_glyph(charcode, delta);
-                }
-                if NEXT && gindex == 0 {
-                    if charcode >= 0xffff {
-                        break 'segments;
-                    }
-                    charcode += 1;
-                    continue;
-                }
-                break 'segments;
-            }
-        }
-        (if NEXT { charcode } else { code }, gindex)
-    }
-
-    /// Searches the segments by bisection for `code`, or with `next` for the
-    /// code after it: the code, its glyph, and the segment and end the search
-    /// stopped at, from which stepping goes on.
-    fn binary<const NEXT: bool>(&self, code: u32, steps: &mut Visits) -> (u32, u32, usize, u32) {
-        let n = self.segments;
-        if n == 0 {
-            return (code, 0, 0, 0);
-        }
-        let n2 = 2 * n;
-        let mut charcode = code + u32::from(NEXT);
-        let mut gindex = 0;
-        let (mut min, mut max) = (0, n);
-        let (mut mid, mut end);
-        // Reads segment `i`, leaving `p` at its offset word.
-        let read = |i: usize, p: &mut usize| {
-            *p = 14 + 2 * i;
-            let end = self.word(*p);
-            *p += 2 + n2;
-            let start = self.word(*p);
-            *p += n2;
-            let delta = self.short(*p);
-            *p += n2;
-            (end, start, delta, self.word(*p))
-        };
-        loop {
-            if NEXT && steps.spend(1).is_none() {
-                return (code, 0, 0, 0);
-            }
-            mid = (min + max) >> 1;
-            let mut p = 14 + 2 * mid;
-            end = self.word(p);
-            p += 2 + n2;
-            let mut start = self.word(p);
-            if charcode < start {
-                max = mid;
-            } else if charcode > end {
-                min = mid + 1;
-            } else {
-                p += n2;
-                let mut delta = self.short(p);
-                p += n2;
-                let mut offset = self.word(p);
-                self.last_fix(mid, start, end, p, &mut delta, &mut offset);
-                if self.order == SegmentOrder::Overlapping {
-                    // The first segment holding the code, whose glyphs are
-                    // not missing.
-                    max = mid;
-                    if offset == 0xffff {
-                        mid = max + 1;
-                    }
-                    let mut i = max;
-                    while i > 0 {
-                        if NEXT && steps.spend(1).is_none() {
-                            return (code, 0, 0, 0);
-                        }
-                        let old = p;
-                        let mut q = 14 + 2 * (i - 1);
-                        let prev_end = self.word(q);
-                        if charcode > prev_end {
-                            p = old;
-                            break;
-                        }
-                        (end, start, delta, offset) = read(i - 1, &mut q);
-                        p = q;
-                        if offset != 0xffff {
-                            mid = i - 1;
-                        }
-                        i -= 1;
-                    }
-                    if mid == max + 1 {
-                        if i != max {
-                            (end, start, delta, offset) = read(max, &mut p);
-                        }
-                        mid = max;
-                        i = max + 1;
-                        while i < n {
-                            if NEXT && steps.spend(1).is_none() {
-                                return (code, 0, 0, 0);
-                            }
-                            p = 14 + 2 * i;
-                            let next_end = self.word(p);
-                            p += 2 + n2;
-                            let next_start = self.word(p);
-                            if charcode < next_start {
-                                break;
-                            }
-                            (end, start) = (next_end, next_start);
-                            p += n2;
-                            delta = self.short(p);
-                            p += n2;
-                            offset = self.word(p);
-                            if offset != 0xffff {
-                                mid = i;
-                            }
-                            i += 1;
-                        }
-                        i -= 1;
-                        if mid == max {
-                            mid = i;
-                            break;
-                        }
-                    }
-                    if mid != i {
-                        (end, start, delta, offset) = read(mid, &mut p);
-                    }
-                } else if offset == 0xffff {
-                    break;
-                }
-                if offset != 0 {
-                    let r = p + offset as usize + 2 * charcode.wrapping_sub(start) as usize;
-                    if NEXT && r > self.table.len() {
-                        break;
-                    }
-                    gindex = self.array_glyph(r, delta);
-                } else if NEXT {
-                    gindex = self
-                        .next_delta_glyph(&mut charcode, end, delta)
-                        .unwrap_or(0);
-                } else {
-                    gindex = Self::delta_glyph(charcode, delta);
-                }
-                break;
-            }
-            if min >= max {
-                break;
-            }
-        }
-        (charcode, gindex, mid, end)
-    }
-
-    /// Moves the state to the first segment from `range` whose glyphs are
-    /// not missing, or returns `false` past the last.
-    fn set_range(&self, state: &mut SegmentState, mut range: usize, steps: &mut Visits) -> bool {
-        let n = self.segments;
-        while range < n {
-            if steps.spend(1).is_none() {
-                return false;
-            }
-            let mut p = 14 + 2 * range;
-            state.end = self.word(p);
-            p += 2 + 2 * n;
-            state.start = self.word(p);
-            p += 2 * n;
-            state.delta = self.short(p);
-            p += 2 * n;
-            let mut offset = self.word(p);
-            let (start, end) = (state.start, state.end);
-            self.last_fix(range, start, end, p, &mut state.delta, &mut offset);
-            if offset != 0xffff {
-                state.values = (offset != 0).then_some(p + offset as usize);
-                state.range = range;
-                return true;
-            }
-            range += 1;
-        }
-        false
-    }
-
-    /// Moves the state to the code after its own that maps, from its segment
-    /// on.
-    fn next(&self, state: &mut SegmentState, steps: &mut Visits) {
-        let mut charcode = state.charcode.wrapping_add(1);
-        if charcode < state.start {
-            charcode = state.start;
-        }
-        loop {
-            let (end, delta) = (state.end, state.delta);
-            'segment: {
-                if charcode > end {
-                    break 'segment;
-                }
-                if let Some(values) = state.values {
-                    let mut p = values + 2 * (charcode - state.start) as usize;
-                    if p > self.table.len() {
-                        break 'segment;
-                    }
-                    loop {
-                        if steps.spend(1).is_none() {
-                            return;
-                        }
-                        let g = self.word(p);
-                        p += 2;
-                        if g != 0 {
-                            let g = (g as i32).wrapping_add(delta) as u32 & 0xffff;
-                            if g != 0 {
-                                (state.charcode, state.gindex) = (charcode, g);
-                                return;
-                            }
-                        }
-                        charcode += 1;
-                        if charcode > end {
-                            break;
-                        }
-                    }
-                } else {
-                    loop {
-                        if steps.spend(1).is_none() {
-                            return;
-                        }
-                        let Some(g) = self.next_delta_glyph(&mut charcode, end, delta) else {
-                            break 'segment;
-                        };
-                        if g != 0 {
-                            (state.charcode, state.gindex) = (charcode, g);
-                            return;
-                        }
-                        charcode += 1;
-                        if charcode > end {
-                            break;
-                        }
-                    }
-                }
-            }
-            if !self.set_range(state, state.range + 1, steps) {
-                break;
-            }
-            if charcode < state.start {
-                charcode = state.start;
-            }
-        }
-        (state.charcode, state.gindex) = (SegmentState::NO_CODE, 0);
-    }
-}
-
-/// Format 2: the subheader of `code`: the first one for a single byte whose
-/// key is zero, else the one its high byte's key names, but not the first;
-/// `None` for codes above 0xFFFF.
-fn high_byte_subheader(table: &[u8], code: u32) -> Option<usize> {
-    if code >= 0x1_0000 {
-        return None;
-    }
-    let (low, high) = ((code & 0xff) as usize, (code >> 8) as usize);
-    let key = |byte: usize| usize::from(u16_at(table, 6 + 2 * byte).unwrap_or(0));
-    if high == 0 {
-        (key(low) == 0).then_some(518)
-    } else {
-        let sub = 518 + (key(high) & !7);
-        (sub != 518).then_some(sub)
-    }
-}
-
-/// A format 2 subheader.
-#[derive(Clone, Copy, Debug)]
-struct HighByteHeader {
-    /// The first low byte it maps.
-    first: u32,
-    count: u32,
-    delta: i32,
-    /// `idRangeOffset`: zero for no glyph array.
-    offset: usize,
-    /// Where its glyph array starts in the subtable: the offset counts from
-    /// the `idRangeOffset` word itself.
-    array: usize,
-}
-
-impl HighByteHeader {
-    fn at(table: &[u8], sub: usize) -> Self {
-        let word = |at: usize| u16_at(table, sub + at).unwrap_or(0);
-        let offset = usize::from(word(6));
-        Self {
-            first: u32::from(word(0)),
-            count: u32::from(word(2)),
-            delta: i32::from(word(4).cast_signed()),
-            offset,
-            array: sub + 6 + offset,
-        }
-    }
-
-    /// The glyph at `position` of its array, the delta added, zero for none.
-    fn glyph(&self, table: &[u8], position: u32) -> u16 {
-        match u16_at(table, self.array + 2 * position as usize).unwrap_or(0) {
-            0 => 0,
-            glyph => (i32::from(glyph) + self.delta) as u16,
-        }
-    }
-}
-
-/// Format 2: the glyph of `code`, zero for none.
-fn high_byte(table: &[u8], code: u32) -> u16 {
-    let Some(sub) = high_byte_subheader(table, code) else {
-        return 0;
-    };
-    let header = HighByteHeader::at(table, sub);
-    let index = (code & 0xff).wrapping_sub(header.first);
-    if index >= header.count || header.offset == 0 {
-        return 0;
-    }
-    header.glyph(table, index)
-}
-
-/// Format 2: the first mapped code after `code` and its glyph, by a walk
-/// through the subheaders. A subheader that lists low bytes past 0xFF maps
-/// none there: they are not codes of its high byte.
-fn high_byte_next(table: &[u8], code: u32, steps: &mut Visits) -> Option<(u32, u32)> {
-    let mut code = code.checked_add(1)?;
-    while code < 0x1_0000 {
-        steps.spend(1)?;
-        if let Some(sub) = high_byte_subheader(table, code) {
-            let header = HighByteHeader::at(table, sub);
-            let start = header.first;
-            let end = (start + header.count).min(0x100);
-            let low = code & 0xff;
-            if low >= end && code <= 0xff {
-                code = 0x100;
-                continue;
-            }
-            if header.offset == 0 {
-                // Only a malformed table has no glyphs for its first two-byte code.
-                if code == 0x100 {
-                    return None;
-                }
-            } else {
-                for low in low.max(start)..end {
-                    steps.spend(1)?;
-                    let glyph = header.glyph(table, low - start);
-                    if glyph != 0 {
-                        return Some(((code & !0xff) + low, u32::from(glyph)));
-                    }
-                }
-                if code <= 0xff {
-                    // The first subheader has no more single-byte codes.
-                    code = 0x100;
-                    continue;
-                }
-            }
-        }
-        code = if code <= 0xff {
-            code + 1
-        } else {
-            (code & !0xff) + 0x100
-        };
-    }
-    None
-}
-
-/// A format 8 subtable from where its group count and groups lie as in
-/// format 12: past the 8192 bytes of its `is32` bitmap.
-fn mixed_groups(table: &[u8]) -> Option<&[u8]> {
-    table.get(8192..)
-}
-
-/// Format 8: the first mapped code after `code` and its glyph, from group
-/// `next` on, which it leaves at the group of that code: the groups ascend,
-/// so none before it holds a later one. A group whose glyphs would overflow,
-/// or whose next glyph is at or above the glyph count, is passed over for
-/// the next one from the same code.
-fn mixed_next(
-    table: &[u8],
-    code: u32,
-    glyph_count: u32,
-    next: &mut usize,
-    steps: &mut Visits,
-) -> Option<(u32, u32)> {
-    let mut code = code.checked_add(1)?;
-    let table = mixed_groups(table)?;
-    let count = u32_at(table, 12)? as usize;
-    while *next < count {
-        steps.spend(1)?;
-        let at = 16 + 12 * *next;
-        let (start, end) = (u32_at(table, at)?, u32_at(table, at + 4)?);
-        let first = u32_at(table, at + 8)?;
-        code = code.max(start);
-        while code <= end {
-            steps.spend(1)?;
-            match first.checked_add(code - start) {
-                Some(0) => code = code.checked_add(1)?,
-                Some(glyph) if glyph < glyph_count => return Some((code, glyph)),
-                _ => break,
-            }
-        }
-        *next += 1;
-    }
-    None
-}
-
-/// Formats 8, 12 and 13: binary search over sorted groups. Format 13 groups
-/// map to one glyph, the `consecutive` ones to consecutive glyphs.
-fn groups(table: &[u8], code: u32, consecutive: bool) -> Option<u32> {
-    let count = usize::try_from(u32_at(table, 12)?).ok()?;
-    let word = |at: usize| u32_at(table, at).unwrap_or(0);
-    let found = bsearch(count, |g| {
-        let (start, end) = (word(16 + 12 * g), word(20 + 12 * g));
-        if code < start {
-            std::cmp::Ordering::Greater
-        } else if code > end {
-            std::cmp::Ordering::Less
-        } else {
-            std::cmp::Ordering::Equal
-        }
-    });
-    let Some(g) = found else {
-        return Some(0);
-    };
-    let (start, glyph) = (word(16 + 12 * g), word(24 + 12 * g));
-    if consecutive {
-        glyph.checked_add(code - start)
-    } else {
-        Some(glyph)
-    }
 }
 
 #[cfg(test)]
