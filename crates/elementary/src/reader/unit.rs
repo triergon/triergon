@@ -1,6 +1,5 @@
 //! Access units: delimiting one from the bytes at the reader's position, and delivering
 //! it.
-use super::seek::Progress;
 use super::sync::{Scan, SyncResult, SyncSearch, scan};
 use super::{Format, Next, Phase, Reader, Then};
 use crate::input::{Flow, Wait};
@@ -478,12 +477,8 @@ impl<F: Format> Reader<F> {
                 .ticks_per_sample(&header, self.packet_time_base.denominator());
         }
         let (extra, then) = unit.after.then();
-        if let Some(seeking) = self.seeking.as_mut()
-            && matches!(
-                seeking.progress,
-                Progress::Forward | Progress::VerifyEstimate { .. }
-            )
-        {
+        // Every other stage of a seek jumps or lands at a sync, before a unit is read.
+        if let Some(seeking) = self.seeking.as_mut() {
             let preroll = match seeking.policy {
                 SeekPolicy::PreviousRandomAccess => 0,
                 SeekPolicy::PlaybackPreroll => i64::from(F::PREROLL),
