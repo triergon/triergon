@@ -61,10 +61,11 @@ pub(crate) struct Size {
 }
 
 impl Size {
-    const NORMAL: Self = Self {
-        width: Part::Single,
-        height: Part::Single,
-    };
+    const NORMAL: Self = Self::new(Part::Single, Part::Single);
+
+    const fn new(width: Part, height: Part) -> Self {
+        Self { width, height }
+    }
 
     fn is_double_height(self) -> bool {
         self.height != Part::Single
@@ -755,10 +756,7 @@ impl Attributes {
                 self.boxed = Some(data & 0x02 != 0);
                 self.inverted = data & 0x10 != 0;
                 self.separated = Some(data & 0x20 != 0);
-                self.size = (data & 0x41 != 0).then(|| Size {
-                    width: part(0x40),
-                    height: part(0x01),
-                });
+                self.size = (data & 0x41 != 0).then(|| Size::new(part(0x40), part(0x01)));
             }
             _ => return false,
         }
@@ -881,24 +879,26 @@ struct RowState {
 }
 
 impl RowState {
-    const START: Self = Self {
-        foreground: Colour::WHITE,
-        background: Colour::BLACK,
-        mosaics: false,
-        separated: false,
-        hold: false,
-        held: Glyph::Mosaic {
-            code: 0x20,
+    fn new(remapping: Remapping, double_height: bool) -> Self {
+        Self {
+            foreground: remapping.foreground(7),
+            background: remapping.background(0),
+            mosaics: false,
             separated: false,
-        },
-        flash: false,
-        conceal: false,
-        boxed: false,
-        size: Size::NORMAL,
-        escaped: false,
-        double_height: true,
-        remapping: Remapping::from_code(0),
-    };
+            hold: false,
+            held: Glyph::Mosaic {
+                code: 0x20,
+                separated: false,
+            },
+            flash: false,
+            conceal: false,
+            boxed: false,
+            size: Size::NORMAL,
+            escaped: false,
+            double_height,
+            remapping,
+        }
+    }
 
     /// Attributes that take effect at the position of their code; boxes start
     /// and end at the second of their two codes.
@@ -924,24 +924,9 @@ impl RowState {
         match code {
             0x00..=0x07 => self.colour(code, false),
             0x08 => self.flash = true,
-            0x0D if self.double_height => {
-                self.size = Size {
-                    width: Part::Single,
-                    height: Part::First,
-                }
-            }
-            0x0E => {
-                self.size = Size {
-                    width: Part::First,
-                    height: Part::Single,
-                }
-            }
-            0x0F if self.double_height => {
-                self.size = Size {
-                    width: Part::First,
-                    height: Part::First,
-                }
-            }
+            0x0D if self.double_height => self.size = Size::new(Part::Single, Part::First),
+            0x0E => self.size = Size::new(Part::First, Part::Single),
+            0x0F if self.double_height => self.size = Size::new(Part::First, Part::First),
             0x10..=0x17 => self.colour(code - 0x10, true),
             0x1B => self.escaped = !self.escaped,
             0x1F => self.hold = false,
@@ -979,13 +964,7 @@ fn present_row(
     remapping: Remapping,
 ) -> ([Cell; COLUMNS], bool) {
     let mut cells = [Cell::BLANK; COLUMNS];
-    let mut state = RowState {
-        foreground: remapping.foreground(7),
-        background: remapping.background(0),
-        double_height: row < ROWS - 2,
-        remapping,
-        ..RowState::START
-    };
+    let mut state = RowState::new(remapping, row < ROWS - 2);
     let mut previous = None;
     let doubled = state.double_height && codes.iter().any(|&c| matches!(c, 0x0D | 0x0F));
     for (column, &code) in codes.iter().enumerate() {
