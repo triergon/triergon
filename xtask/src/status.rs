@@ -6,7 +6,8 @@
 //! difference; `cargo xtask status` prints the tables as rendered, or writes them.
 //!
 //! The page's table of listed differences ([`LISTED`]) is rendered from the registry:
-//! per comparison, how many cases each form of [`crate::harness::registry`] lists.
+//! per comparison, how many cases each form of [`crate::harness::registry`] lists. A
+//! row's parity text takes its counts from there too ([`parity_cell`]).
 //!
 //! A row's cells stay as written only while `open_cells` lists the row on that target,
 //! which it may only while every result the row cites predates the measured record (its
@@ -667,8 +668,82 @@ fn unmeasured_cells(root: &Path, id: &str, target: &str) -> Result<(String, Stri
     ))
 }
 
+/// `written`, the parity text of a row on `target`, with `{matches}` and `{listed}`
+/// replaced by what the registry of the row's comparison `feature` counts:
+/// `492 of 501 cases match, with 4 departures and 5 policy differences`, or only the
+/// listed part. Such a row states no count of listed cases itself.
+fn parity_cell(
+    data: &[(String, Value)],
+    feature: Option<&str>,
+    written: &str,
+    target: &str,
+) -> Result<String, String> {
+    let Some(feature) = feature else {
+        return Ok(written.to_owned());
+    };
+    if written.contains(" listed ") {
+        return Err("write counts of listed cases as {matches} or {listed}".into());
+    }
+    if !written.contains(['{', '}']) {
+        return Ok(written.to_owned());
+    }
+    let file = format!("harness/features/{feature}/contract.json");
+    let contract = data
+        .iter()
+        .find(|(path, _)| *path == file)
+        .map(|(_, document)| document)
+        .ok_or_else(|| format!("{file}: missing"))?;
+    let forms = listed_on(contract, target);
+    let counts: Vec<String> = SHOWN
+        .iter()
+        .zip(&forms)
+        .filter(|(_, ids)| !ids.is_empty())
+        .map(|(form, ids)| {
+            let plural = if ids.len() == 1 { "" } else { "s" };
+            format!("{} {}{plural}", grouped(ids.len()), form.noun())
+        })
+        .collect();
+    let listed = match counts.as_slice() {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    };
+    let cases = case_count(data, &file, contract).ok_or_else(|| format!("{file}: no cases"))?;
+    let differing = forms.iter().flatten().collect::<BTreeSet<_>>().len();
+    let mut matches = format!(
+        "{} of {} cases match",
+        grouped(cases.saturating_sub(differing)),
+        grouped(cases)
+    );
+    if differing > 0 {
+        matches.push_str(", with ");
+        matches.push_str(&listed);
+    }
+    let shown = written
+        .replace("{matches}", &matches)
+        .replace("{listed}", &listed);
+    if shown.contains(['{', '}']) {
+        return Err("a count is {matches} or {listed}".into());
+    }
+    Ok(shown)
+}
+
+/// `count` with a comma before each group of three digits.
+fn grouped(count: usize) -> String {
+    let digits = count.to_string();
+    let mut shown = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            shown.push(',');
+        }
+        shown.push(digit);
+    }
+    shown
+}
+
 fn render<'p>(
     root: &Path,
+    data: &[(String, Value)],
     rows: &Rows<'_>,
     index: &Index<'_>,
     page: &[&'p str],
@@ -718,7 +793,19 @@ fn render<'p>(
         }
         let mut cells = Vec::new();
         for row in shown {
-            let parity = row.parity.get(table.target).map(|text| (*text).to_owned());
+            let feature = match row.cells {
+                Cells::Unmeasured(id) => Some(id),
+                _ => None,
+            };
+            let parity = row
+                .parity
+                .get(table.target)
+                .map(|written| parity_cell(data, feature, written, table.target))
+                .transpose()
+                .unwrap_or_else(|error| {
+                    errors.push(format!("{ROWS}: {}: {error}", row.area));
+                    None
+                });
             if parity.is_some() && page_table.parity.is_none() {
                 errors.push(format!("{PAGE}: {} has no parity column", table.heading));
             }
@@ -1008,7 +1095,7 @@ pub fn check(root: &Path, data: &[(String, Value)]) -> Vec<String> {
         Err(error) => return vec![format!("{PAGE}: {error}")],
     };
     let lines: Vec<&str> = page.lines().collect();
-    let rendered = match render(root, &rows, &index, &lines) {
+    let rendered = match render(root, data, &rows, &index, &lines) {
         Ok(rendered) => rendered,
         Err(errors) => return errors,
     };
@@ -1093,8 +1180,10 @@ pub fn tables(root: &Path, write: bool) -> Result<String, String> {
     let rows = Rows::parse(&document).map_err(|errors| errors.join("\n"))?;
     let page = fs::read_to_string(root.join(PAGE)).map_err(|e| format!("{PAGE}: {e}"))?;
     let page = add_rows(&rows, &page)?;
+    let registry = registry_files(root)?;
     let lines: Vec<&str> = page.lines().collect();
-    let rendered = render(root, &rows, &index, &lines).map_err(|errors| errors.join("\n"))?;
+    let rendered =
+        render(root, &registry, &rows, &index, &lines).map_err(|errors| errors.join("\n"))?;
     let mut rewritten: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
     let mut printed = Vec::new();
     for ((table, cells), heading) in rendered.iter().zip(rows.tables.iter().map(|t| t.heading)) {
@@ -1113,7 +1202,7 @@ pub fn tables(root: &Path, write: bool) -> Result<String, String> {
         }
         printed.push(String::new());
     }
-    let listed = listed_table(&registry_files(root)?);
+    let listed = listed_table(&registry);
     let (first, end) = listed_lines(&lines)?;
     rewritten.splice(first..end, listed.iter().cloned());
     printed.push(format!("## {LISTED}\n"));
