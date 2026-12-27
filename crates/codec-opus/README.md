@@ -2,7 +2,7 @@
 
 Opus decoder written from RFC 6716 with the RFC 8251 updates (its reference code is
 normative where the text defers to it), with the channel mapping of RFC 7845. It decodes
-one Opus packet per access unit to planar `f32` at 48 kHz in FFmpeg's channel order (the
+one Opus packet per access unit to planar `f32` at 48 kHz in the workspace's native channel order (the
 [triergon-codec](../codec/README.md) `AudioDecoder` contract): SILK-only, hybrid and
 CELT-only frames of 2.5 to 60 ms, packets up to 120 ms, and multistream packets of up to
 255 streams into up to 93 output channels. It depends on
@@ -81,9 +81,8 @@ The `AudioDecoder` report marks packets that contain a frame without coded data.
   20 ms narrowband frame produces 936 samples. A subsequent rate change releases
   the held samples and produces 984. A fade into a redundant frame that reaches
   those samples finishes when they are released.
-- The default anti-collapse path draws noise for both channels of each band
-  before moving to the next band. Reference mode draws noise across the bands
-  of the first channel before moving to the second.
+- Anti-collapse noise comes from one generator, drawn for all bands of the first
+  channel before the second.
 - The default SILK policy delays mono by one internal-rate sample and carries the delayed
   side sample into a mid-only frame (RFC 6716 section 4.2.8). For reference PCM,
   `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` delays mono by two
