@@ -1,6 +1,7 @@
 //! CFF and CFF2 outlines in OpenType (Adobe Technical Note 5176; OpenType `CFF2`).
 //! Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
+mod charset;
 mod charstring;
 
 pub use charstring::CharstringBounds;
@@ -12,18 +13,21 @@ mod index;
 mod matrix;
 mod number;
 mod path;
-
-use std::num::NonZeroU16;
-use std::sync::{Mutex, PoisonError};
+mod select;
+mod variation;
 
 use crate::fixed::wrap32::mul_div;
 use crate::fixed::{Scale, div_fix, mul_fix};
 use crate::glyf::narrow;
 use crate::outline::{Outline, Point};
-use crate::read::{Reader, slice, u16_at, u32_at};
+use crate::read::{Reader, slice};
 use crate::sfnt::Table;
 use crate::work::charge;
 use crate::{GlyphId, Limits};
+use charset::{Charset, SidIndex};
+pub(crate) use charset::Encoding;
+#[cfg(test)]
+pub(crate) use charset::EncodingKind;
 use dict::{
     CFF_PRIVATE_STACK, CFF_TOP_STACK, CFF2_PRIVATE_STACK, CFF2_TOP_STACK, Entry, Kind, Weights, op,
 };
@@ -32,7 +36,9 @@ pub use index::Index;
 use matrix::FontMatrix;
 use number::Operand;
 use path::Scaling;
+use select::FdSelect;
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
+use variation::{RegionScalar, VariationStore};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Version {
@@ -59,128 +65,6 @@ struct Private {
     vsindex: usize,
     /// The values the hinter reads.
     hints: HintDict,
-}
-
-/// A face's encoding (TN 5176 section 12): the glyph of each code, for the
-/// Adobe charmap a name-keyed CFF face gets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Encoding {
-    pub(crate) id: EncodingKind,
-    /// The glyph of each code, zero for none.
-    pub(crate) glyphs: [u16; 256],
-}
-
-#[repr(u16)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EncodingKind {
-    Standard = 0,
-    Expert = 1,
-    Custom = 2,
-}
-
-#[repr(u8)]
-#[derive(Clone, Copy, Debug)]
-enum FdSelectFormat {
-    PerGlyph = 0,
-    Ranges = 3,
-    WideRanges = 4,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct FdSelect {
-    offset: usize,
-    format: FdSelectFormat,
-}
-
-/// Charset indexing deferred until a glyph or custom encoding needs it.
-#[derive(Debug)]
-struct SidIndex {
-    len: usize,
-    entries: Mutex<BudgetVec<Option<NonZeroU16>>>,
-}
-
-impl SidIndex {
-    fn new(budget: &Budget) -> Self {
-        Self {
-            len: 0,
-            entries: Mutex::new(BudgetVec::new(budget)),
-        }
-    }
-
-    fn prepare(&mut self, sids: &[u16], work: &mut WorkBudget) -> Result<()> {
-        let most = sids.iter().copied().max().map_or(0, usize::from);
-        charge(work, sids.len() + most)?;
-        let entries = self
-            .entries
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
-        entries.try_reserve_exact(most + 1)?;
-        self.len = most + 1;
-        Ok(())
-    }
-
-    fn glyph(&self, sids: &[u16], sid: u16) -> Result<Option<u32>> {
-        if usize::from(sid) >= self.len {
-            return Ok(None);
-        }
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        if entries.is_empty() {
-            entries.try_resize(self.len, None)?;
-            for (glyph, &sid) in sids.iter().enumerate().rev() {
-                entries[usize::from(sid)] = NonZeroU16::new(glyph as u16 + 1);
-            }
-        }
-        Ok(entries[usize::from(sid)].map(|glyph| u32::from(glyph.get() - 1)))
-    }
-}
-
-/// The codes carrying each SID in a predefined encoding. The Expert
-/// encoding assigns two codes to one SID. Zero denotes an unused code.
-const fn codes_by_sid(encoding: &[u16; 256]) -> [[u8; 2]; 391] {
-    assert!(encoding[0] == 0);
-    let mut codes = [[0; 2]; 391];
-    let mut code = 1;
-    while code < encoding.len() {
-        let sid = encoding[code] as usize;
-        if sid != 0 {
-            if codes[sid][0] == 0 {
-                codes[sid][0] = code as u8;
-            } else {
-                assert!(codes[sid][1] == 0);
-                codes[sid][1] = code as u8;
-            }
-        }
-        code += 1;
-    }
-    codes
-}
-
-const STANDARD_CODES: [[u8; 2]; 391] = codes_by_sid(&crate::postscript::STANDARD_ENCODING);
-const EXPERT_CODES: [[u8; 2]; 391] = codes_by_sid(&crate::postscript::EXPERT_ENCODING);
-
-#[derive(Debug)]
-struct Charset {
-    strings: Index,
-    identifiers: BudgetVec<u16>,
-}
-
-#[derive(Debug)]
-struct VariationStore {
-    scalars: BudgetVec<RegionScalar>,
-    data: BudgetVec<(u32, u32)>,
-    axes: u16,
-    face_axes: u16,
-}
-
-impl VariationStore {
-    fn new(budget: &Budget, face_axes: u16) -> Self {
-        Self {
-            scalars: BudgetVec::new(budget),
-            data: BudgetVec::new(budget),
-            axes: 0,
-            face_axes,
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -241,10 +125,7 @@ impl Cff {
             font_dicts: BudgetVec::new(budget),
             keying: match version {
                 Version::Cff1 => Keying::Name {
-                    charset: Charset {
-                        strings: Index::default(),
-                        identifiers: BudgetVec::new(budget),
-                    },
+                    charset: Charset::new(budget),
                     glyphs_by_sid: SidIndex::new(budget),
                     encoding: None,
                 },
@@ -300,7 +181,7 @@ impl Cff {
         if let Keying::Cff2 { store, .. } = &mut cff.keying
             && let Some(vstore) = top.vstore
         {
-            Self::variation_store(store, bytes, vstore, work)?;
+            store.read(bytes, vstore, work)?;
         }
         let top_matrix = top
             .matrix
@@ -313,17 +194,11 @@ impl Cff {
             encoding,
         } = &mut cff.keying
         {
-            Self::read_charset(
-                &mut charset.identifiers,
-                cff.glyph_count,
-                bytes,
-                top.charset,
-                work,
-            )?;
+            charset.read(cff.glyph_count, bytes, top.charset, work)?;
             if !top.ros {
                 glyphs_by_sid.prepare(&charset.identifiers, work)?;
                 *encoding =
-                    Self::read_encoding(&charset.identifiers, glyphs_by_sid, bytes, top.encoding)?;
+                    Encoding::read(&charset.identifiers, glyphs_by_sid, bytes, top.encoding)?;
             }
         }
         if top.ros || version == Version::Cff2 {
@@ -392,7 +267,7 @@ impl Cff {
                 .map_err(|e| e.error)?;
         }
         match top.fd_select {
-            Some(offset) => self.check_fd_select(bytes, offset).map(Some),
+            Some(offset) => FdSelect::read(bytes, offset, self.glyph_count, version).map(Some),
             None if fonts.len() == 1 => Ok(None),
             None => Err(Error::Invalid("CFF without FDSelect")),
         }
@@ -503,13 +378,16 @@ impl Cff {
             return Ok(private);
         };
         let bytes = slice(table, offset, size)?;
-        let zero = |i| self.region_scalars(i).map(|s| Weights::Zero(s.len()));
+        let zero = |i| {
+            self.variations()?
+                .scalars(i)
+                .map(|s| Weights::Zero(s.len()))
+        };
         let (opened, parsed) = self.read_private(bytes, &zero, work);
         parsed?;
         private.vsindex = opened.vsindex;
         private.hints = opened.hints;
-        if matches!(&self.keying, Keying::Cff2 { store, .. } if store.face_axes != 0 && !store.data.is_empty())
-        {
+        if matches!(&self.keying, Keying::Cff2 { store, .. } if store.varies()) {
             let regions = |i| self.blend_scalars(i).map(Weights::Regions);
             private.hints = self.read_private(bytes, &regions, work).0.hints;
         }
@@ -562,33 +440,6 @@ impl Cff {
         (values, parsed)
     }
 
-    /// Checks the FDSelect header; entries are read per glyph.
-    fn check_fd_select(&self, table: &[u8], offset: usize) -> Result<FdSelect> {
-        let format = *table
-            .get(offset)
-            .ok_or(Error::Invalid("CFF FDSelect outside the table"))?;
-        let (format, needed) = match format {
-            0 => (
-                FdSelectFormat::PerGlyph,
-                Some(1 + usize::from(self.glyph_count)),
-            ),
-            3 => (
-                FdSelectFormat::Ranges,
-                u16_at(table, offset + 1).map(|n| 5 + 3 * usize::from(n)),
-            ),
-            4 if self.version() == Version::Cff2 => (
-                FdSelectFormat::WideRanges,
-                u32_at(table, offset + 1)
-                    .and_then(|n| usize::try_from(n).ok()?.checked_mul(6)?.checked_add(9)),
-            ),
-            _ => return Err(Error::Invalid("CFF FDSelect format")),
-        };
-        if needed.is_none_or(|n| offset.checked_add(n).is_none_or(|end| end > table.len())) {
-            return Err(Error::Invalid("CFF FDSelect outside the table"));
-        }
-        Ok(FdSelect { offset, format })
-    }
-
     /// The Font DICT of `glyph`.
     fn font_dict(&self, table: &[u8], glyph: u32) -> Result<&FontDict> {
         let select = match self.keying {
@@ -597,7 +448,8 @@ impl Cff {
         };
         let fd = match select {
             None => 0,
-            Some(select) => fd_index(table, select, glyph)
+            Some(select) => select
+                .font_dict(table, glyph)
                 .ok_or(Error::Invalid("glyph outside CFF FDSelect"))?,
         };
         self.font_dicts
@@ -611,75 +463,9 @@ impl Cff {
         Ok(&self.font_dict(table, glyph)?.private)
     }
 
-    fn variation_store(
-        store: &mut VariationStore,
-        table: &[u8],
-        offset: usize,
-        work: &mut WorkBudget,
-    ) -> Result<()> {
-        // A 16-bit length precedes the ItemVariationStore.
-        let start = offset.checked_add(2).ok_or(Error::Overflow)?;
-        let mut r = Reader::at(table, start)?;
-        if r.u16()? != 1 {
-            return Err(Error::Invalid("ItemVariationStore format"));
-        }
-        let regions = usize::try_from(r.u32()?).map_err(|_| Error::Overflow)?;
-        let count = r.u16()?;
-        charge(work, usize::from(count))?;
-        let mut list = Reader::at(table, start.checked_add(regions).ok_or(Error::Overflow)?)?;
-        store.axes = list.u16()?;
-        let axes = usize::from(store.axes);
-        let region_count = list.u16()?;
-        let records = list.offset();
-        store.data.try_reserve_exact(usize::from(count))?;
-        for _ in 0..count {
-            let data_offset = usize::try_from(r.u32()?).map_err(|_| Error::Overflow)?;
-            let mut item = Reader::at(
-                table,
-                start.checked_add(data_offset).ok_or(Error::Overflow)?,
-            )?;
-            item.skip(4)?; // itemCount, wordDeltaCount
-            let indices = item.u16()?;
-            // Every region index costs work, also when there are no axes.
-            charge(work, usize::from(indices) * axes.max(1))?;
-            let first = u32::try_from(store.scalars.len()).map_err(|_| Error::Overflow)?;
-            store.scalars.try_reserve_exact(usize::from(indices))?;
-            for _ in 0..indices {
-                let region = item.u16()?;
-                if region >= region_count {
-                    return Err(Error::Invalid("variation region index"));
-                }
-                let at = usize::from(region)
-                    .checked_mul(axes * 6)
-                    .and_then(|n| n.checked_add(records))
-                    .ok_or(Error::Overflow)?;
-                let axis = &mut Reader::at(table, at)?;
-                let scalar = region_scalar(store.face_axes, store.axes, axis)?;
-                store.scalars.try_push(scalar).map_err(|e| e.error)?;
-            }
-            store
-                .data
-                .try_push((first, u32::from(indices)))
-                .map_err(|e| e.error)?;
-        }
-        Ok(())
-    }
-
-    /// The region scalars a `blend` applies under `vsindex`. The variation
-    /// store must have as many axes as `fvar`, as FreeType requires to build
-    /// its blend vector.
+    /// The region scalars a `blend` applies under `vsindex`.
     fn blend_scalars(&self, vsindex: usize) -> Result<&[RegionScalar]> {
-        let store = self.variations()?;
-        if store.face_axes != 0 && store.face_axes != store.axes {
-            return Err(Error::Invalid(
-                "CFF2 variation store and fvar axis counts differ",
-            ));
-        }
-        Self::lookup_scalars(store, vsindex)
-    }
-
-    fn region_scalars(&self, vsindex: usize) -> Result<&[RegionScalar]> {
-        Self::lookup_scalars(self.variations()?, vsindex)
+        self.variations()?.blend_scalars(vsindex)
     }
 
     fn variations(&self) -> Result<&VariationStore> {
@@ -687,16 +473,6 @@ impl Cff {
             Keying::Cff2 { store, .. } => Ok(store),
             _ => Err(Error::Invalid("CFF2 vsindex outside the variation store")),
         }
-    }
-
-    fn lookup_scalars(store: &VariationStore, vsindex: usize) -> Result<&[RegionScalar]> {
-        let &(first, len) = store
-            .data
-            .as_slice()
-            .get(vsindex)
-            .ok_or(Error::Invalid("CFF2 vsindex outside the variation store"))?;
-        let (first, len) = (first as usize, len as usize);
-        Ok(&store.scalars.as_slice()[first..first + len])
     }
 
     /// The first glyph whose charset SID is `sid`.
@@ -729,14 +505,8 @@ impl Cff {
     ) -> impl Iterator<Item = Option<&'a [u8]>> + 'a {
         let table = self.table.bytes(data);
         self.charset().into_iter().flat_map(move |charset| {
-            charset.identifiers.iter().map(move |&sid| match sid {
-                0xffff => None,
-                0..=390 => crate::postscript::standard_string(sid).map(str::as_bytes),
-                _ => {
-                    let name = charset.strings.get(table, u32::from(sid - 391)).ok()?;
-                    Some(&name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())])
-                }
-            })
+            let sids = charset.identifiers.iter();
+            sids.map(move |&sid| charset.string(table, sid))
         })
     }
 
@@ -753,144 +523,6 @@ impl Cff {
             Keying::Name { encoding, .. } => encoding.as_ref(),
             _ => None,
         }
-    }
-
-    /// Reads the SID of every glyph from a charset table (formats 0, 1 and
-    /// 2) or a predefined one, which must cover the glyphs.
-    fn read_charset(
-        sids: &mut BudgetVec<u16>,
-        glyph_count: u16,
-        table: &[u8],
-        offset: usize,
-        work: &mut WorkBudget,
-    ) -> Result<()> {
-        let count = usize::from(glyph_count);
-        charge(work, count)?;
-        sids.try_reserve_exact(count)?;
-        let predefined: Option<&[u16]> = match offset {
-            0 => Some(&crate::postscript::ISOADOBE_CHARSET),
-            1 => Some(&crate::postscript::EXPERT_CHARSET),
-            2 => Some(&crate::postscript::EXPERTSUBSET_CHARSET),
-            _ => None,
-        };
-        if let Some(charset) = predefined {
-            let predefined = charset.get(..count).ok_or(Error::Invalid(
-                "CFF predefined charset shorter than the font",
-            ))?;
-            return sids.try_extend_from_slice(predefined);
-        }
-        let mut r = Reader::at(table, offset)?;
-        let format = r.u8()?;
-        sids.try_push(0).map_err(|e| e.error)?;
-        match format {
-            0 => {
-                for _ in 1..count {
-                    sids.try_push(r.u16()?).map_err(|e| e.error)?;
-                }
-            }
-            1 | 2 => {
-                while sids.len() < count {
-                    let first = r.u16()?;
-                    let left = if format == 2 {
-                        r.u16()?
-                    } else {
-                        u16::from(r.u8()?)
-                    };
-                    // FreeType keeps a range from running past SID 65535.
-                    let left = left.min(u16::MAX - first);
-                    for sid in first..=first + left {
-                        if sids.len() == count {
-                            break;
-                        }
-                        sids.try_push(sid).map_err(|e| e.error)?;
-                    }
-                }
-            }
-            _ => return Err(Error::Invalid("CFF charset format")),
-        }
-        Ok(())
-    }
-
-    /// Reads the glyph of each code from an encoding table (formats 0 and 1,
-    /// with supplements) or the Standard or Expert encoding through the
-    /// charset; `None` when no code has a glyph, where FreeType lists no
-    /// Adobe charmap.
-    fn read_encoding(
-        sids: &[u16],
-        glyphs_by_sid: &SidIndex,
-        table: &[u8],
-        offset: usize,
-    ) -> Result<Option<Encoding>> {
-        let count = sids.len();
-        let mut glyphs = [0_u16; 256];
-        let narrow = |glyph: usize| u16::try_from(glyph).map_err(|_| Error::Overflow);
-        let (id, coded) = match offset {
-            0 | 1 => {
-                let (encoding, codes) = if offset == 0 {
-                    (EncodingKind::Standard, &STANDARD_CODES)
-                } else {
-                    (EncodingKind::Expert, &EXPERT_CODES)
-                };
-                // Visit the lowest glyph for each SID last.
-                let mut coded = 0;
-                for (glyph, &sid) in sids.iter().enumerate().skip(1).rev() {
-                    if let Some(&[first, second]) = codes.get(usize::from(sid))
-                        && first != 0
-                    {
-                        let glyph = narrow(glyph)?;
-                        glyphs[usize::from(first)] = glyph;
-                        if second != 0 {
-                            glyphs[usize::from(second)] = glyph;
-                        }
-                        coded = 1;
-                    }
-                }
-                (encoding, coded)
-            }
-            _ => {
-                let mut r = Reader::at(table, offset)?;
-                let format = r.u8()?;
-                let ranges = usize::from(r.u8()?);
-                let coded = match format & 0x7f {
-                    0 => {
-                        for glyph in 1..=ranges {
-                            let code = usize::from(r.u8()?);
-                            if glyph < count {
-                                glyphs[code] = narrow(glyph)?;
-                            }
-                        }
-                        ranges + 1
-                    }
-                    1 => {
-                        let (mut glyph, mut widest) = (1, 0);
-                        for _ in 0..ranges {
-                            let first = usize::from(r.u8()?);
-                            let left = usize::from(r.u8()?) + 1;
-                            widest = widest.max(left);
-                            for (code, glyph) in (first..).zip(glyph..glyph + left) {
-                                if glyph < count && code < 256 {
-                                    glyphs[code] = narrow(glyph)?;
-                                }
-                            }
-                            glyph += left;
-                        }
-                        widest.min(256)
-                    }
-                    _ => return Err(Error::Invalid("CFF encoding format")),
-                };
-                if format & 0x80 != 0 {
-                    for _ in 0..r.u8()? {
-                        let code = usize::from(r.u8()?);
-                        let sid = r.u16()?;
-                        if let Some(glyph) = glyphs_by_sid.glyph(sids, sid)? {
-                            glyphs[code] = narrow(glyph as usize)?;
-                        }
-                    }
-                }
-                (EncodingKind::Custom, coded)
-            }
-        };
-        Ok((coded > 0).then_some(Encoding { id, glyphs }))
     }
 
     /// The operators `glyph`'s program executes; `outline` is scratch storage.
@@ -1079,90 +711,6 @@ fn private_location(operands: &[Operand<'_>]) -> Result<(usize, usize)> {
     Ok((size as usize, offset as usize))
 }
 
-/// A CFF2 variation region's weight in signed 16.16.
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct RegionScalar(i32);
-
-impl RegionScalar {
-    const ZERO: Self = Self(0);
-
-    fn apply(self, delta: i64) -> i64 {
-        mul_fix(delta, i64::from(self.0))
-    }
-}
-
-/// The scalar of the region whose `axes` axes `axis` reads, at the default
-/// instance: zero without `fvar`; else, at a coordinate of zero on every
-/// axis, one, scaled down by each axis that peaks away from zero with a
-/// range around it, and zero when such an axis's range excludes zero.
-fn region_scalar(fvar_axes: u16, axes: u16, axis: &mut Reader<'_>) -> Result<RegionScalar> {
-    if fvar_axes == 0 {
-        return Ok(RegionScalar::ZERO);
-    }
-    let mut scalar: i64 = 0x10000;
-    for _ in 0..axes {
-        // F2Dot14 coordinates, used as they are: only their ratios matter.
-        let [start, peak, end] = [axis.i16()?, axis.i16()?, axis.i16()?].map(i64::from);
-        if peak == 0 {
-            continue;
-        }
-        if start >= 0 || end <= 0 {
-            return Ok(RegionScalar::ZERO);
-        }
-        scalar = if peak > 0 {
-            mul_div(scalar, -start, peak - start)
-        } else {
-            mul_div(scalar, end, end - peak)
-        };
-    }
-    Ok(RegionScalar(scalar as i32))
-}
-
-/// The FD of `glyph` in an FDSelect whose header [`Cff::check_fd_select`] checked.
-fn fd_index(table: &[u8], select: FdSelect, glyph: u32) -> Option<usize> {
-    let at = select.offset + 1;
-    match select.format {
-        FdSelectFormat::PerGlyph => table
-            .get(at + usize::try_from(glyph).ok()?)
-            .map(|&fd| usize::from(fd)),
-        FdSelectFormat::Ranges => fd_ranges::<false>(table, at, glyph),
-        FdSelectFormat::WideRanges => fd_ranges::<true>(table, at, glyph),
-    }
-}
-
-fn fd_ranges<const WIDE: bool>(table: &[u8], at: usize, glyph: u32) -> Option<usize> {
-    let read = |at| {
-        if WIDE {
-            u32_at(table, at)
-        } else {
-            u16_at(table, at).map(u32::from)
-        }
-    };
-    let field = if WIDE { 4 } else { 2 };
-    let width = if WIDE { 6 } else { 3 };
-    let mut low = 0;
-    let mut high = usize::try_from(read(at)?).ok()?;
-    while low < high {
-        let mid = low + (high - low) / 2;
-        let range = at + field + width * mid;
-        let first = read(range)?;
-        let next = read(range + width)?;
-        if glyph < first {
-            high = mid;
-        } else if glyph >= next {
-            low = mid + 1;
-        } else {
-            return if WIDE {
-                u16_at(table, range + field).map(usize::from)
-            } else {
-                table.get(range + field).copied().map(usize::from)
-            };
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 #[path = "../../tests/support/cff.rs"]
 mod authoring;
@@ -1170,13 +718,9 @@ mod authoring;
 #[cfg(test)]
 mod tests {
     use super::authoring::{CffProgram, charstring, number};
-    use super::{
-        Cff, FdSelect, FdSelectFormat, HintDict, Keying, RegionScalar, VariationStore, Version,
-        dict, fd_index, region_scalar,
-    };
+    use super::{Cff, HintDict, Keying, VariationStore, Version, dict};
     use crate::fixed::Scale;
     use crate::outline::Outline;
-    use crate::read::Reader;
     use crate::sfnt::Table;
     use crate::{GlyphId, Limits};
     use triergon_core::{Budget, Error, Result, WorkBudget};
@@ -1246,38 +790,6 @@ mod tests {
     const TWO: i64 = 2 << 16;
 
     #[test]
-    fn region_scalars_follow_freetypes_blend_vector_at_the_origin() {
-        let scalar = |fvar: u16, axes: &[[i16; 3]]| {
-            let bytes: Vec<u8> = axes
-                .iter()
-                .flatten()
-                .flat_map(|v| v.to_be_bytes())
-                .collect();
-            region_scalar(fvar, axes.len() as u16, &mut Reader::new(&bytes))
-                .unwrap()
-                .0
-        };
-        let half = 1 << 13;
-        // Without fvar, FreeType has no design vector: every region weighs 0.
-        assert_eq!(scalar(0, &[[0, 0, 0]]), 0);
-        // An axis peaking at zero, or not peaking, keeps the region whole.
-        assert_eq!(scalar(1, &[[-half, 0, half]]), 0x10000);
-        // A range that excludes zero excludes the region, ordered or not.
-        assert_eq!(scalar(1, &[[0, half, 2 * half]]), 0);
-        assert_eq!(scalar(1, &[[half, -half, 2 * half]]), 0);
-        // A range around zero with a peak away from it scales the region:
-        // from -0.5 to the peak at 0.5, zero is halfway; past a negative
-        // peak at -0.5 towards 1, two thirds of the way back.
-        assert_eq!(scalar(1, &[[-half, half, 2 * half]]), 0x8000);
-        assert_eq!(scalar(1, &[[-2 * half, -half, 2 * half]]), 43691);
-        // Axes multiply; a disordered range around zero still scales.
-        assert_eq!(
-            scalar(2, &[[-half, half, 2 * half], [-half, 2 * half, half]]),
-            10923
-        );
-    }
-
-    #[test]
     fn a_missing_or_empty_private_dict_reads_as_none() {
         let glyph = table(&rectangle(0, &[50]), Vec::new());
         let cff = parsed(&glyph).unwrap();
@@ -1300,15 +812,9 @@ mod tests {
     fn cff2_table_points(table: &[u8], limits: &Limits) -> Result<Vec<(i32, i32)>> {
         let mut cff = parsed(table)?;
         let (budget, mut work) = (Budget::new(1 << 20).unwrap(), WorkBudget::new(1 << 20));
-        let mut store = VariationStore::new(&budget, 0);
-        store
-            .scalars
-            .try_push(RegionScalar(0x10000))
-            .map_err(|e| e.error)?;
-        store.data.try_push((0, 1)).map_err(|e| e.error)?;
         cff.keying = Keying::Cff2 {
             select: None,
-            store,
+            store: VariationStore::of_one_region(&budget)?,
         };
         let mut outline = Outline::new(&budget);
         let scale = Scale { x: TWO, y: TWO };
@@ -1623,44 +1129,5 @@ mod tests {
         // 96 stems still load.
         let most = many_stems(96) + &rectangle(0, &[50]);
         assert_eq!(points(&table(&most, Vec::new()), TWO, false).len(), 4);
-    }
-
-    #[test]
-    fn fd_select_ranges() {
-        // Format 3: glyphs 0-1 use FD 2, glyphs 2-4 FD 0; sentinel 5.
-        let table = [3, 0, 2, 0, 0, 2, 0, 2, 0, 0, 5];
-        let select = FdSelect {
-            offset: 0,
-            format: FdSelectFormat::Ranges,
-        };
-        assert_eq!(
-            (0..6)
-                .map(|g| fd_index(&table, select, g))
-                .collect::<Vec<_>>(),
-            [Some(2), Some(2), Some(0), Some(0), Some(0), None]
-        );
-        let per_glyph = [0, 1, 0];
-        assert_eq!(
-            fd_index(
-                &per_glyph,
-                FdSelect {
-                    offset: 0,
-                    format: FdSelectFormat::PerGlyph
-                },
-                0
-            ),
-            Some(1)
-        );
-        assert_eq!(
-            fd_index(
-                &per_glyph,
-                FdSelect {
-                    offset: 0,
-                    format: FdSelectFormat::PerGlyph
-                },
-                2
-            ),
-            None
-        );
     }
 }
