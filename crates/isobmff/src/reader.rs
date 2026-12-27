@@ -16,8 +16,8 @@ use std::mem;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::container::{
-    CodecId, ContainerReader, Event as Neutral, MediaKind, PacketInfo, RandomAccess, ReaderStep,
-    SeekMethod, SeekPolicy, SeekReceipt, SeekRequest, TrackId, TrackInfo,
+    CodecId, ColourDescription, ContainerReader, Event as Neutral, MediaKind, PacketInfo,
+    RandomAccess, ReaderStep, SeekMethod, SeekPolicy, SeekReceipt, SeekRequest, TrackId, TrackInfo,
 };
 use triergon_core::{
     Backpressure, BudgetVec, Bytes, Error, InputCursor, InputRequest, InputToken, InputWindow,
@@ -247,6 +247,10 @@ impl TrackInfo for Track {
             (Some(identity), Some(entry)) => identity.bytes(entry),
             _ => &[],
         }
+    }
+    /// The colour the first sample entry states in `colr`, `mdcv` and `clli`.
+    fn colour(&self) -> Option<ColourDescription> {
+        self.entry.as_ref().and_then(EntryConfiguration::colour)
     }
     /// The `mdhd` code; `None` for a QuickTime language code.
     fn language(&self) -> Option<&str> {

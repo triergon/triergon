@@ -3,7 +3,8 @@
 //! boxes of a source through the caller's input cursor. A `uuid` box is framed like any
 //! other; its extended type stays at the start of its payload.
 //!
-//! Specification: Adobe F4V 10.1 §1.3; Apple QuickTime File Format (atoms).
+//! Specification: ISO/IEC 14496-12 §4.2; Adobe F4V 10.1 §1.3; Apple QuickTime File Format
+//! (atoms).
 use crate::{Limits, Next, fields, require_count};
 use std::ops::Range;
 use triergon_core::{Bytes, Error, Result, WorkBudget};

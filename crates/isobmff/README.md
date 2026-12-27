@@ -256,9 +256,11 @@ Limits of the reader:
   `Track::edits`. `compat::mov` gives FFmpeg's edited packets.
 - `TrackInfo` describes the first sample entry; `Packet::sample` names each
   sample's entry and `Track::descriptions` keeps them all.
-- Colour, chapters and other metadata have no typed field (`colour`,
-  `default_track` and `forced` are `None`); read them through `Track::descriptions`
-  and `Reader::movie_box`.
+- `Track::colour` reports the `colr` (`nclx`, `nclc`), `mdcv` and `clli` boxes of the
+  first sample entry; `config::EntryConfiguration::colour` does so for any `vide`
+  entry. ICC profiles are not read. Chapters and other metadata have no typed field
+  (`default_track` and `forced` are `None`); read them through
+  `Track::descriptions` and `Reader::movie_box`.
 - External data references and media outside an `mdat` are refused; only a `url `
   entry flagged self-contained counts as this file. An empty `traf` fails the open.
 - A fragment without `tfdt` starts where its track's preceding samples end: the
@@ -314,7 +316,8 @@ through a blocking source.
   Long opening indexes grow geometrically when the pool can hold the spare
   capacity. A configured count bound reports `Error::Policy` with the name of the
   bound. A permanent byte bound reports `Error::Limit`. Every operation can yield
-  and be cancelled.
+  and be cancelled. `MovieOpen::finish` takes the cursor the
+  movie was read from and refuses one of another source or pool.
 - **Clocks.** `Sample` carries exact source ticks; `Sample::source_times`
   converts to core `Time`. A fragment with no `tfdt` and no caller-supplied
   `FragmentContext::decode_origin` has unknown DTS/CTS, not zero.

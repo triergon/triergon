@@ -32,7 +32,7 @@ mod sample;
 mod step;
 
 pub use reader::{Packet, Reader, ReaderEvent, ReaderLimits, Track, media_kind};
-pub use sample::{Access, CompositionOffset, Sample, SourceTimes};
+pub use sample::{Access, CompositionOffset, DependedOn, Sample, SourceTimes};
 pub use step::{BuildStatus, CursorStatus, Next};
 
 use triergon_core::{Error, Result};
