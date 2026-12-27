@@ -6,18 +6,29 @@ use std::{fmt, io};
 /// It is `Copy` and small: a class, with the numbers or the `&'static str` that
 /// tell one cause from another. Building one allocates and formats nothing.
 ///
-/// Use [`Limit`](Self::Limit) for a permanent byte bound, including configured
-/// byte limits, with the requested and maximum byte counts. Use
-/// [`Policy`](Self::Policy) to name a configured bound measured in other units,
-/// such as a count, depth or amount of work. [`Backpressure`](Self::Backpressure)
-/// reports a shortfall in available pool capacity. The same request may succeed
-/// after charges are released.
+/// | Class | At fault | Can the same call succeed later? |
+/// |---|---|---|
+/// | [`Invalid`](Self::Invalid), [`Truncated`](Self::Truncated), [`Unsupported`](Self::Unsupported) | the media | no |
+/// | [`Overflow`](Self::Overflow) | the media: a size, offset or time it declares | no |
+/// | [`Misuse`](Self::Misuse), the stale and foreign input responses | the calling code | no; correct the call |
+/// | [`Limit`](Self::Limit) (bytes), [`Policy`](Self::Policy) (other units) | a configured bound | only with a larger bound |
+/// | [`Backpressure`](Self::Backpressure) | pool capacity now in use | yes, after charges are released |
+/// | [`Allocation`](Self::Allocation), [`Transport`](Self::Transport), [`Io`](Self::Io), [`Cancelled`](Self::Cancelled) | the environment | perhaps |
+/// | [`Closed`](Self::Closed) | an earlier failure or close | no |
+/// | [`Internal`](Self::Internal) | this library | no; it is a defect |
+///
+/// `Invalid` is for the bytes of the media only. An argument or call order the
+/// documentation forbids is [`Misuse`](Self::Misuse); a state the library's own
+/// code should have made impossible is [`Internal`](Self::Internal).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Error {
-    /// The input breaks its format's syntax or a caller broke a precondition;
-    /// the text names what.
+    /// The media breaks its format's syntax; the text names what.
     Invalid(&'static str),
-    /// A byte request above the applicable capacity.
+    /// The caller passed an argument, or called in an order, that the operation's
+    /// documentation forbids; the text names the broken precondition. The media
+    /// is not at fault.
+    Misuse(&'static str),
+    /// A request for more bytes than a permanent or configured byte bound allows.
     Limit {
         /// Bytes asked for.
         requested: usize,
@@ -32,7 +43,9 @@ pub enum Error {
     Allocation,
     /// A size, offset or time does not fit its integer type.
     Overflow,
-    /// The source ended inside a structure, or before its declared length.
+    /// The source ended inside a structure, or before the length declared for
+    /// the source. A structure that declares more bytes than its parent holds,
+    /// while the source continues, is [`Invalid`](Self::Invalid).
     Truncated,
     /// The caller reported a failed source ([`SourceFailure::Transport`](crate::SourceFailure)).
     Transport,
@@ -79,6 +92,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Invalid(reason) => write!(f, "invalid data: {reason}"),
+            Self::Misuse(precondition) => write!(f, "caller misuse: {precondition}"),
             Self::Limit { requested, maximum } => {
                 write!(f, "capacity request {requested} exceeds limit {maximum}")
             }
@@ -113,10 +127,13 @@ impl fmt::Display for Error {
     }
 }
 
+// Written out: a derived `Debug` is compiled into every crate that formats an
+// error, this one once.
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Self::Invalid(reason) => f.debug_tuple("Invalid").field(&reason).finish(),
+            Self::Misuse(precondition) => f.debug_tuple("Misuse").field(&precondition).finish(),
             Self::Limit { requested, maximum } => f
                 .debug_struct("Limit")
                 .field("requested", &requested)
@@ -159,6 +176,47 @@ impl fmt::Debug for Error {
 impl std::error::Error for Error {}
 
 impl Error {
+    /// The error of a caller that broke `precondition`, which names the argument
+    /// or call order at fault: `"zero read quantum"`, `"feed after end of stream"`.
+    #[inline]
+    pub const fn misuse(precondition: &'static str) -> Self {
+        Self::Misuse(precondition)
+    }
+
+    /// Checks a documented precondition of a public operation: `Ok` when `holds`,
+    /// otherwise [`Misuse`](Self::Misuse) naming `precondition`.
+    ///
+    /// ```
+    /// # use triergon_core::Error;
+    /// fn chunks(len: usize) -> triergon_core::Result<usize> {
+    ///     Error::require(len != 0, "zero chunk length")?;
+    ///     Ok(4096 / len)
+    /// }
+    /// assert_eq!(chunks(0), Err(Error::Misuse("zero chunk length")));
+    /// ```
+    #[inline]
+    pub const fn require(holds: bool, precondition: &'static str) -> Result<()> {
+        if holds {
+            Ok(())
+        } else {
+            Err(Self::Misuse(precondition))
+        }
+    }
+
+    /// The error of a state this library's own code should have made impossible;
+    /// `operation` names the operation that found it.
+    #[inline]
+    pub const fn internal(operation: &'static str) -> Self {
+        Self::Internal(operation)
+    }
+
+    /// The error of a request for `requested` bytes where at most `maximum` bytes
+    /// are ever allowed. A bound in another unit is a [`Policy`](Self::Policy).
+    #[inline]
+    pub const fn byte_limit(requested: usize, maximum: usize) -> Self {
+        Self::Limit { requested, maximum }
+    }
+
     /// The step a reader returns for this error: backpressure becomes
     /// [`Step::Backpressure`], which can clear when enough charges are released;
     /// every other error stays an error.
@@ -226,6 +284,25 @@ mod tests {
             Error::Truncated.into_step::<()>().err(),
             Some(Error::Truncated)
         );
+    }
+
+    #[test]
+    fn caller_misuse_is_its_own_class_and_never_reads_as_invalid_data() {
+        assert_eq!(Error::require(true, "unused"), Ok(()));
+        let error = Error::require(false, "zero read quantum").unwrap_err();
+        assert_eq!(error, Error::misuse("zero read quantum"));
+        assert_ne!(error, Error::Invalid("zero read quantum"));
+        assert_eq!(error.to_string(), "caller misuse: zero read quantum");
+        assert_eq!(format!("{error:?}"), "Misuse(\"zero read quantum\")");
+        assert_eq!(error.into_step::<()>().err(), Some(error));
+        assert_eq!(
+            Error::byte_limit(9, 8),
+            Error::Limit {
+                requested: 9,
+                maximum: 8
+            }
+        );
+        assert_eq!(Error::internal("seek"), Error::Internal("seek"));
     }
 
     #[test]
