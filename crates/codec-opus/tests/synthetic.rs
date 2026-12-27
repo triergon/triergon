@@ -329,7 +329,9 @@ fn multistream_narrowband_latency_keeps_celt_in_step() {
         .with_policy(triergon_codec_opus::compat::ffmpeg::Policy::Reference);
     assert_eq!(
         reference.decode(&narrow, &mut frame),
-        Err(DecodeError::Invalid("streams of unequal duration"))
+        Err(DecodeError::Unsupported(
+            "streams of unequal resampler delay"
+        ))
     );
 }
 

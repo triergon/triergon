@@ -102,7 +102,7 @@ The `AudioDecoder` report marks packets that contain a frame without coded data.
 - A multistream packet must give every stream the same coded duration. When SILK
   resampling delays one stream, the decoder holds back the same number of samples
   from the others. `flush` emits the remaining aligned samples. Reference mode
-  refuses packets whose streams would produce unequal sample counts.
+  refuses packets whose streams would produce unequal sample counts as `Unsupported`.
 - Before decoding any stream, `decode` checks every stream's framing, its hybrid
   redundancy sizes and duration, and the output frame's storage charge. A refusal
   preserves signal history so the next packet decodes as if it had not been sent.

@@ -43,6 +43,7 @@ pub(super) fn from_nlsf(nlsf: &[i16], ordering: &[u8], policy: Policy) -> LpcQ12
         limit_coefficients(a32_q17);
     }
     let mut a_q12 = to_q12(a32_q17);
+    // The sixteenth expansion scales by zero, so the loop ends on a stable filter.
     for round in 0..16 {
         if is_stable(&a_q12[..order]) {
             break;
