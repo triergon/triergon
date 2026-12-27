@@ -734,8 +734,9 @@ impl Scaler {
     }
 
     /// Writes the whole canvas: opaque black padding and `picture` scaled to
-    /// its [`fit`](Canvas::fit). If `rgba` is the wrong length, returns
-    /// [`Error::OutputLength`] without writing to it.
+    /// its [`fit`](Canvas::fit). Returns [`Error::OutputLength`] if `rgba` is the
+    /// wrong length and [`Error::Geometry`] if the picture has no width or no
+    /// height, without writing to `rgba`.
     ///
     /// # Panics
     ///
@@ -746,6 +747,12 @@ impl Scaler {
             return Err(Error::OutputLength {
                 expected: canvas.bytes(),
                 actual: rgba.len(),
+            });
+        }
+        if picture.width == 0 || picture.height == 0 {
+            return Err(Error::Geometry {
+                width: u32::try_from(picture.width).unwrap_or(u32::MAX),
+                height: u32::try_from(picture.height).unwrap_or(u32::MAX),
             });
         }
         let picture = &reference_crop(picture);
