@@ -69,8 +69,10 @@ The active configuration exposes its VPS, SPS and PPS as NAL bodies.
 `RawVideoConfiguration::timing` reports the active SPS's AVC or HEVC VUI
 timing when present. It reads HEVC timing on demand and can fail if that
 part of the SPS is malformed.
-`hevc_startup::startup_nal` reports `Error::Truncated` for an incomplete slice,
-including a NAL shorter than its header.
+`hevc_startup::startup_nal` classifies base-layer slices, AUD, filler data and
+SEI. It reports `Error::Truncated` for an incomplete slice, including a NAL
+shorter than its header, and `Error::Unsupported` for every other NAL,
+parameter sets and end of sequence or bitstream included.
 
 ## Conformance
 

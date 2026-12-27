@@ -101,7 +101,7 @@ frames a track's packets as the access units its decoder takes.
 
 **Where the packet view ends.** A transport stream delivers source events
 (`Event::Ts`: carriers, tables, PES, faults) and, through `compat::pes`, demux
-PES (`Event::DemuxPes`). A PES payload is a list of spans and is not a decoder's
+PES (`Event::Demux` with `compat::DemuxEvent::Pes`). A PES payload is a list of spans and is not a decoder's
 access unit, so `Output::packet` is `None` for both; `Event::{track, source_pts,
 demux_pts, payload_bytes}` still describe them. Access units of TS media come
 from [`triergon-hls`](../hls/README.md) (HLS segments and progressive TS188) or
@@ -112,8 +112,7 @@ Transport engines take `ProgramOptions` for the selected program and its
 clock and descriptor policies. A PES startup's `BoundInput::into_player`
 takes the same options and the elementary PIDs to observe.
 An admitted PES carriage identifies its elementary stream with a
-`compat::pes::ProgramTrack` (program number and PID), also the two fields
-shown in its debug representation.
+`compat::pes::ProgramTrack` (program number and PID).
 
 **Two clocks.** A packet keeps its source timestamps: `PacketInfo` on a `Packet`
 reports them. The demux clock is what FFmpeg's demuxers report for the same

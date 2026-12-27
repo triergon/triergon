@@ -17,8 +17,8 @@ subtitle receivers.
 Feed `Output::packet` from Matroska or MP4 into `AccessUnits`. The access-unit
 readers in `triergon-hls`, `triergon-raw-video` and `triergon-mpegts` already
 frame Annex B and ADTS. For a decoder that takes contiguous input, join a sliced
-unit through `contiguous_feed` or `segments`. `Event::DemuxPes` and PES carried
-in `Event::Ts` have no packet view. Use `matroska::access_units` for raw AAC
+unit through `contiguous_feed` or `segments`. Demux PES (`Event::Demux`) and PES
+carried in `Event::Ts` have no packet view. Use `matroska::access_units` for raw AAC
 in a Matroska track. It requires CodecPrivate or usable Audio parameters
 from a superseded AAC-LC track entry.
 

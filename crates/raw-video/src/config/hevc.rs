@@ -132,12 +132,13 @@ pub enum StartupNal {
         /// The slice's PPS ID.
         pps: u8,
     },
-    /// A parameter set, AUD, end of sequence or SEI NAL.
+    /// An AUD, filler data or SEI NAL.
     Supplemental,
 }
 
 /// Classifies a base-layer NAL of a sample using its parsed `header`.
-/// Fails with `Unsupported` for other NALs or `Truncated` for a short slice.
+/// Fails with `Unsupported` for other NALs, parameter sets and end of sequence or
+/// bitstream included, or `Truncated` for a short slice.
 pub fn startup_nal(nal: &[u8], header: NalHeader) -> Result<StartupNal> {
     match header {
         NalHeader::Hevc {
