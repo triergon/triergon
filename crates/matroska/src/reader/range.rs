@@ -307,8 +307,10 @@ impl RangeLeafJob {
         if self.parent_end.is_some_and(|parent| end > parent) {
             return Err(Error::Invalid("element exceeds parent"));
         }
-        self.size = usize::try_from(size).map_err(|_| Error::Overflow)?;
-        crate::step::check_byte_limit(self.size, self.limit)?;
+        if size > self.limit as u64 {
+            return Err(crate::step::byte_limit_error(size, self.limit));
+        }
+        self.size = size as usize;
         self.header.id = id;
         self.header.size = Some(size);
         self.header.data = input.position();

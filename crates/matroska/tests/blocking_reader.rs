@@ -166,6 +166,27 @@ fn a_repeated_tracks_element_is_passed_over() {
 }
 
 #[test]
+fn a_block_of_four_gib_exceeds_the_block_limit_at_any_pointer_width() {
+    // The Segment and the Cluster are of unknown size, so no parent refuses the Block.
+    let source = [
+        element(0x1a45_dfa3, &element(0x4282, b"matroska")),
+        vec![0x18, 0x53, 0x80, 0x67, 0xff],
+        element(0x1654_ae6b, &track(1, 1, &[])),
+        vec![0x1f, 0x43, 0xb6, 0x75, 0xff],
+        uint(0xe7, 0),
+        vec![0xa3, 0x01, 0, 0, 1, 0, 0, 0, 0],
+    ]
+    .concat();
+    let limits = Limits::default();
+    let maximum = limits.block_bytes;
+    let requested = usize::try_from(1_u64 << 32).unwrap_or(usize::MAX);
+    assert_eq!(
+        collect(&source, limits).unwrap_err(),
+        Error::Limit { requested, maximum }
+    );
+}
+
+#[test]
 fn a_repeated_cluster_timestamp_keeps_the_first() {
     let tracks = element(0x1654_ae6b, &track(1, 1, &[]));
     let media = cluster(

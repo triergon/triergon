@@ -150,3 +150,35 @@ fn range_job_rejects_stale_generation_and_a_transport_failure_even_at_its_pendin
         Err(Error::Transport)
     ));
 }
+
+#[test]
+fn a_range_of_four_gib_exceeds_the_limit_at_any_pointer_width() {
+    let pool = Budget::new(4096).unwrap();
+    let mut input = InputCursor::new(
+        &pool,
+        SourceId(1),
+        SourceCapabilities {
+            length: None,
+            random_access: true,
+        },
+        16,
+    )
+    .unwrap();
+    let mut job = RangeLeafJob::begin(&mut input, 0, crate::metadata::INFO, None, 16).unwrap();
+    let request = input.request();
+    let header = [0x15, 0x49, 0xa9, 0x66, 0x01, 0, 0, 1, 0, 0, 0, 0];
+    let bytes = Bytes::copy_from_slice(&pool, &header).unwrap();
+    input.provide(&window(request, bytes)).unwrap();
+    assert_eq!(
+        job.step(
+            &mut input,
+            &mut WorkBudget::new(64),
+            &AtomicBool::new(false)
+        )
+        .unwrap_err(),
+        Error::Limit {
+            requested: usize::try_from(1_u64 << 32).unwrap_or(usize::MAX),
+            maximum: 16
+        }
+    );
+}

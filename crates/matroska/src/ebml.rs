@@ -212,13 +212,11 @@ impl ChildCursor {
         let Some(size) = head.size else {
             return Err(Error::Invalid("unknown size inside metadata"));
         };
-        let start = header.checked_add(head.len).ok_or(Error::Overflow)?;
-        let end = start
-            .checked_add(usize::try_from(size).map_err(|_| Error::Overflow)?)
-            .ok_or(Error::Overflow)?;
-        if end > self.end {
+        let start = header + head.len;
+        if size > (self.end - start) as u64 {
             return Err(Error::Invalid("element exceeds parent"));
         }
+        let end = start + size as usize;
         self.at = end;
         Ok(ChildStep::Child(Child {
             id: head.id,
@@ -252,6 +250,19 @@ mod tests {
         assert!(matches!(
             cursor.step(b"abc", &mut WorkBudget::new(1), &AtomicBool::new(false)),
             Err(Error::Truncated)
+        ));
+    }
+
+    #[test]
+    fn a_child_of_four_gib_exceeds_its_parent_at_any_pointer_width() {
+        let child = [0xec, 0x01, 0, 0, 1, 0, 0, 0, 0];
+        assert!(matches!(
+            ChildCursor::new(0..child.len()).step(
+                &child,
+                &mut WorkBudget::new(1),
+                &AtomicBool::new(false)
+            ),
+            Err(Error::Invalid("element exceeds parent"))
         ));
     }
 

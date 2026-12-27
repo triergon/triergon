@@ -415,14 +415,11 @@ impl DocumentJob {
         let Some(size) = head.size else {
             return Err(Error::Invalid("unknown metadata child size"));
         };
-        let start = at.checked_add(head.len).ok_or(Error::Overflow)?;
-        let end = start
-            .checked_add(usize::try_from(size).map_err(|_| Error::Overflow)?)
-            .ok_or(Error::Overflow)?;
-        if end > raw.len() {
+        let start = at + head.len;
+        if size > (raw.len() - start) as u64 {
             return Err(Error::Truncated);
         }
-        Ok(start..end)
+        Ok(start..start + size as usize)
     }
     fn uint(&self, raw: &[u8], index: usize) -> Result<u64> {
         let value = &raw[self.range(raw, index)?];
