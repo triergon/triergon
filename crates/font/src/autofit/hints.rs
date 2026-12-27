@@ -371,13 +371,14 @@ impl<T, S: std::ops::DerefMut<Target = [T]>, I: Into<usize>> std::ops::IndexMut<
 
 type Edges = Records<BudgetVec<Edge>, EdgeId>;
 pub(super) type EdgeSlice<'a> = Records<&'a mut [Edge], EdgeId>;
-type Segments = Records<BudgetVec<Segment>, SegmentId>;
+pub(super) type Segments = Records<BudgetVec<Segment>, SegmentId>;
 pub(super) type SegmentSlice<'a> = Records<&'a [Segment], SegmentId>;
 pub(super) type SegmentSliceMut<'a> = Records<&'a mut [Segment], SegmentId>;
 
-/// Places a blue edge and identifies any unfitted partner.
+/// Places a blue edge and identifies any unfitted partner. Outside CJK a
+/// neutral edge gives way to a partner that is blue too.
 #[inline]
-pub(super) fn place_blue<const LATIN: bool>(
+pub(super) fn place_blue<const CJK: bool>(
     edges: &mut EdgeSlice<'_>,
     edge: EdgeId,
 ) -> Option<(EdgeId, Option<EdgeId>)> {
@@ -385,7 +386,7 @@ pub(super) fn place_blue<const LATIN: bool>(
         return None;
     }
     let link = edges[edge].link;
-    if LATIN
+    if !CJK
         && let Some(link) = link
         && edges[edge].blue_edge.is_some()
         && edges[link].blue_edge.is_some()
@@ -510,6 +511,7 @@ impl PixelPosition {
     pub(super) const ZERO: Self = Self(0);
     pub(super) const EMPTY_EXTENT: (Self, Self) = (Self(i32::MAX), Self(i32::MIN));
 
+    /// The position of the low 32 bits of `bits`.
     pub(super) const fn from_bits(bits: i64) -> Self {
         Self(bits as i32)
     }

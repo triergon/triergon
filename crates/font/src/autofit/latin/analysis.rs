@@ -6,7 +6,7 @@
 
 use super::super::hints::{
     AxisHints, Dimension, Direction, Edge, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, HintScale,
-    PixelPosition, Point, PointFlags, Segment, SegmentId, SegmentSliceMut,
+    PixelPosition, Point, PointFlags, Segment, SegmentId, SegmentSliceMut, Segments,
 };
 use super::{Axis, BlueFlags, Metrics, constant};
 use crate::fixed::wrap32::{abs, wrap};
@@ -26,16 +26,42 @@ struct Extent {
 }
 
 impl Extent {
-    const EMPTY: Self = Self {
-        min_pos: 32000,
-        max_pos: -32000,
-        min_coord: 32000,
-        max_coord: -32000,
-        min_flags: PointFlags::EMPTY,
-        max_flags: PointFlags::EMPTY,
-        min_on_coord: 32000,
-        max_on_coord: -32000,
-    };
+    /// The extent of one point.
+    const fn at(pos: i16, coord: i16, flags: PointFlags) -> Self {
+        // Without a point on the curve the span of those is empty.
+        let (min_on_coord, max_on_coord) = if flags.intersects(PointFlags::CONTROL) {
+            (32000, -32000)
+        } else {
+            (coord, coord)
+        };
+        Self {
+            min_pos: pos,
+            max_pos: pos,
+            min_coord: coord,
+            max_coord: coord,
+            min_flags: flags,
+            max_flags: flags,
+            min_on_coord,
+            max_on_coord,
+        }
+    }
+
+    fn include(&mut self, pos: i16, coord: i16, flags: PointFlags) {
+        self.min_pos = self.min_pos.min(pos);
+        self.max_pos = self.max_pos.max(pos);
+        if coord < self.min_coord {
+            self.min_coord = coord;
+            self.min_flags = flags;
+        }
+        if coord > self.max_coord {
+            self.max_coord = coord;
+            self.max_flags = flags;
+        }
+        if !flags.intersects(PointFlags::CONTROL) {
+            self.min_on_coord = self.min_on_coord.min(coord);
+            self.max_on_coord = self.max_on_coord.max(coord);
+        }
+    }
 
     /// Whether a segment spanning this extent is round: it starts or ends
     /// at a control point and its on points stay within the flat threshold.
@@ -59,153 +85,145 @@ impl Extent {
         }
         segment.min_coord = self.min_coord;
         segment.max_coord = self.max_coord;
-        segment.height = (i32::from(segment.max_coord) - i32::from(segment.min_coord)) as i16;
+        // Kept to 16 bits, as every font-unit quantity here.
+        segment.height = segment.max_coord.wrapping_sub(segment.min_coord);
     }
 }
 
+/// The most segments a glyph is hinted with, but one.
+const MAX_SEGMENTS: usize = 1000;
+
 /// Finds runs along the major direction and its opposite, and single points.
-/// Extends each run toward its neighbours to help distinguish serifs.
+/// Extends each run toward its neighbours to help distinguish serifs. A
+/// glyph with too many segments to hint sensibly is left without any.
 pub(in super::super) fn compute_segments(
     hints: &mut GlyphHints,
     dim: Dimension,
     units_per_em: u16,
     work: &mut WorkBudget,
 ) -> Result<()> {
-    let flat_threshold = i32::from(units_per_em / 14);
     let axis = &mut hints.axis[dim.index()];
     let points = hints.points.as_slice();
-    let major_dir = axis.major_dir.axis();
     axis.segments.clear();
     charge(work, 2 * points.len())?;
-    let segments = &mut axis.segments;
     for &contour in hints.contours.as_slice() {
-        let last = segment_start(points, contour, major_dir);
-        let mut point = last;
-        let mut extent = Extent::EMPTY;
-        let mut previous_extent = Extent::EMPTY;
-        let mut segment_dir = axis.major_dir;
-        let mut previous: Option<SegmentId> = None;
-        let mut current: Option<SegmentId> = None;
+        let walk = SegmentWalk {
+            segments: &mut axis.segments,
+            points,
+            dim,
+            flat_threshold: i32::from(units_per_em / 14),
+            previous: None,
+            current: None,
+        };
+        if !walk.contour(contour, axis.major_dir.axis(), work)? {
+            axis.segments.clear();
+            return Ok(());
+        }
+    }
+    grow_segments(axis.segments.as_mut_slice(), points, dim);
+    Ok(())
+}
+
+/// The walk along one contour that finds its segments.
+struct SegmentWalk<'a> {
+    segments: &'a mut Segments,
+    points: &'a [Point],
+    dim: Dimension,
+    flat_threshold: i32,
+    /// The segment last closed, and the extent another may merge with.
+    previous: Option<(SegmentId, Extent)>,
+    /// The open segment, the last in the list.
+    current: Option<(SegmentId, Extent)>,
+}
+
+impl SegmentWalk<'_> {
+    /// Walks round the contour starting at point `contour` for segments
+    /// along the axis `major`. Returns whether the segments were few enough.
+    fn contour(mut self, contour: usize, major: u8, work: &mut WorkBudget) -> Result<bool> {
+        let start = segment_start(self.points, contour, major);
+        let mut point = start;
         let mut passed = false;
         loop {
-            let p = points[point];
-            let (u, v) = p.font_units(dim);
-            if let Some(index) = current {
-                extent.min_pos = extent.min_pos.min(u);
-                extent.max_pos = extent.max_pos.max(u);
-                if v < extent.min_coord {
-                    extent.min_coord = v;
-                    extent.min_flags = p.flags;
-                }
-                if v > extent.max_coord {
-                    extent.max_coord = v;
-                    extent.max_flags = p.flags;
-                }
-                if !p.flags.intersects(PointFlags::CONTROL) {
-                    extent.min_on_coord = extent.min_on_coord.min(v);
-                    extent.max_on_coord = extent.max_on_coord.max(v);
-                }
-                if p.flags.intersects(PointFlags::IGNORE)
-                    || p.out_dir != segment_dir
-                    || point == last
-                {
-                    // Leaving the edge. A segment starting where the
-                    // previous one ended (a spike) merges with it.
-                    let merge = previous.filter(|&prev| {
-                        !p.flags.intersects(PointFlags::IGNORE)
-                            && segments[index].first == segments[prev].last
-                    });
-                    match merge {
-                        None => {
-                            let segment = &mut segments[index];
-                            segment.last = point;
-                            extent.close(segment, flat_threshold);
-                            previous = Some(index);
-                            previous_extent = extent;
-                        }
-                        Some(prev) => {
-                            let same_direction = points[segments[prev].last].in_dir == p.in_dir;
-                            merge_segments(
-                                segments.view_mut(),
-                                prev,
-                                index,
-                                point,
-                                same_direction,
-                                &mut extent,
-                                &mut previous_extent,
-                                flat_threshold,
-                            );
-                            segments.pop();
-                        }
-                    }
-                    current = None;
+            let p = &self.points[point];
+            let ignored = p.flags.intersects(PointFlags::IGNORE);
+            if let Some((segment, extent)) = &mut self.current {
+                let (pos, coord) = p.font_units(self.dim);
+                extent.include(pos, coord, p.flags);
+                if ignored || p.out_dir != self.segments[*segment].dir || point == start {
+                    let closed = (*segment, *extent);
+                    self.current = None;
+                    self.close(closed, point);
                 }
             }
-            if point == last {
+            if point == start {
                 if passed {
-                    break;
+                    return Ok(true);
                 }
                 passed = true;
             }
             // A new segment where the out direction is the major one, or
             // at a one-point contour.
-            if !p.flags.intersects(PointFlags::IGNORE)
-                && current.is_none()
-                && (p.out_dir.axis() == major_dir || point == p.prev)
+            if !ignored && self.current.is_none() && (p.out_dir.axis() == major || point == p.prev)
             {
-                if segments.len() > 1000 {
-                    // Too many to hint sensibly.
-                    segments.clear();
-                    return Ok(());
+                if self.segments.len() > MAX_SEGMENTS {
+                    return Ok(false);
                 }
-                segment_dir = p.out_dir;
                 charge(work, 1)?;
-                let index = SegmentId(segments.len());
-                segments
-                    .try_push(Segment {
-                        dir: segment_dir,
-                        first: point,
-                        last: point,
-                        ..Segment::NEW
-                    })
-                    .map_err(|e| e.error)?;
-                extent = Extent {
-                    min_pos: u,
-                    max_pos: u,
-                    min_coord: v,
-                    max_coord: v,
-                    min_flags: p.flags,
-                    max_flags: p.flags,
-                    min_on_coord: if p.flags.intersects(PointFlags::CONTROL) {
-                        32000
-                    } else {
-                        v
-                    },
-                    max_on_coord: if p.flags.intersects(PointFlags::CONTROL) {
-                        -32000
-                    } else {
-                        v
-                    },
-                };
-                current = Some(index);
-                if point == p.prev {
-                    // A one-point contour, without a direction.
-                    let segment = &mut segments[index];
-                    segment.pos = u;
-                    if p.flags.intersects(PointFlags::CONTROL) {
-                        segment.flags.insert(EdgeFlags::ROUND);
-                    }
-                    segment.min_coord = v;
-                    segment.max_coord = v;
-                    segment.height = 0;
-                    current = None;
-                }
+                self.open(point)?;
             }
             point = p.next;
         }
     }
-    grow_segments(segments.as_mut_slice(), points, dim);
-    Ok(())
+
+    /// Starts a segment at `point`; that of a one-point contour, without a
+    /// direction, is complete.
+    fn open(&mut self, point: usize) -> Result<()> {
+        let p = &self.points[point];
+        let (pos, coord) = p.font_units(self.dim);
+        let mut segment = Segment {
+            dir: p.out_dir,
+            first: point,
+            last: point,
+            ..Segment::NEW
+        };
+        if point == p.prev {
+            segment.pos = pos;
+            (segment.min_coord, segment.max_coord) = (coord, coord);
+            if p.flags.intersects(PointFlags::CONTROL) {
+                segment.flags.insert(EdgeFlags::ROUND);
+            }
+        } else {
+            let extent = Extent::at(pos, coord, p.flags);
+            self.current = Some((SegmentId(self.segments.len()), extent));
+        }
+        self.segments.try_push(segment).map_err(|e| e.error)
+    }
+
+    /// Ends the open segment at `point`. One that starts where the previous
+    /// segment ended (a spike) merges with that.
+    fn close(&mut self, (segment, extent): (SegmentId, Extent), point: usize) {
+        let p = &self.points[point];
+        if let Some((previous, previous_extent)) = &mut self.previous
+            && !p.flags.intersects(PointFlags::IGNORE)
+            && self.segments[segment].first == self.segments[*previous].last
+        {
+            let turn = self.segments[*previous].last;
+            merge_segments(
+                self.segments.view_mut(),
+                (*previous, previous_extent),
+                (segment, extent),
+                point,
+                self.points[turn].in_dir == p.in_dir,
+                self.flat_threshold,
+            );
+            self.segments.pop();
+        } else {
+            let closed = &mut self.segments[segment];
+            closed.last = point;
+            extent.close(closed, self.flat_threshold);
+            self.previous = Some((segment, extent));
+        }
+    }
 }
 
 fn segment_start(points: &[Point], contour: usize, major_dir: u8) -> usize {
@@ -244,52 +262,48 @@ fn grow_segments(segments: &mut [Segment], points: &[Point], dim: Dimension) {
     }
 }
 
-/// Merges adjacent segments in one direction, otherwise keeps the longer one.
-#[allow(clippy::too_many_arguments, reason = "the state of the segment walk")]
+/// Merges the segment `current`, ending at `point`, into `previous`: into one
+/// segment where both run in the same direction, else into the longer.
 fn merge_segments(
     mut segments: SegmentSliceMut<'_>,
-    previous: SegmentId,
-    current: SegmentId,
+    (previous, previous_extent): (SegmentId, &mut Extent),
+    (current, extent): (SegmentId, Extent),
     point: usize,
     same_direction: bool,
-    extent: &mut Extent,
-    previous_extent: &mut Extent,
     flat_threshold: i32,
 ) {
-    let (old, new) = (*previous_extent, *extent);
+    let old = *previous_extent;
+    let mut merged = extent;
+    merged.min_pos = old.min_pos.min(extent.min_pos);
+    merged.max_pos = old.max_pos.max(extent.max_pos);
     if same_direction {
-        extent.min_pos = old.min_pos.min(new.min_pos);
-        extent.max_pos = old.max_pos.max(new.max_pos);
-        if old.min_coord < new.min_coord {
-            extent.min_coord = old.min_coord;
-            extent.min_flags = old.min_flags;
+        if old.min_coord < extent.min_coord {
+            merged.min_coord = old.min_coord;
+            merged.min_flags = old.min_flags;
         }
-        if old.max_coord > new.max_coord {
-            extent.max_coord = old.max_coord;
-            extent.max_flags = old.max_flags;
+        if old.max_coord > extent.max_coord {
+            merged.max_coord = old.max_coord;
+            merged.max_flags = old.max_flags;
         }
-        extent.min_on_coord = old.min_on_coord.min(new.min_on_coord);
-        extent.max_on_coord = old.max_on_coord.max(new.max_on_coord);
+        merged.min_on_coord = old.min_on_coord.min(extent.min_on_coord);
+        merged.max_on_coord = old.max_on_coord.max(extent.max_on_coord);
         let segment = &mut segments[previous];
         segment.last = point;
         segment.flags.remove(EdgeFlags::ROUND);
-        extent.close(segment, flat_threshold);
-    } else if old.max_coord.abs_diff(old.min_coord) > new.max_coord.abs_diff(new.min_coord) {
+        merged.close(segment, flat_threshold);
+    } else if old.max_coord.abs_diff(old.min_coord) > extent.max_coord.abs_diff(extent.min_coord) {
         // Keep the previous segment.
-        previous_extent.min_pos = new.min_pos.min(old.min_pos);
-        previous_extent.max_pos = new.max_pos.max(old.max_pos);
+        (previous_extent.min_pos, previous_extent.max_pos) = (merged.min_pos, merged.max_pos);
         let segment = &mut segments[previous];
         segment.last = point;
         previous_extent.position_segment(segment);
     } else {
         // Keep the current one, in the previous one's place.
-        extent.min_pos = old.min_pos.min(new.min_pos);
-        extent.max_pos = old.max_pos.max(new.max_pos);
         let segment = &mut segments[current];
         segment.last = point;
-        extent.close(segment, flat_threshold);
+        merged.close(segment, flat_threshold);
         segments[previous] = segments[current];
-        *previous_extent = *extent;
+        *previous_extent = merged;
     }
 }
 
@@ -374,6 +388,7 @@ pub(super) fn compute_edges(
 ) -> Result<()> {
     let scale = hints.scales.along(dim);
     let top_to_bottom = dim == Dimension::Vertical && top_to_bottom;
+    // An edge along y is at least a pixel tall.
     let segment_length_threshold = match dim {
         Dimension::Horizontal => hints.scales.y.units(64),
         Dimension::Vertical => 0,
@@ -588,7 +603,7 @@ pub(super) fn compute_blue_edges(
                 .intersects(BlueFlags::TOP.union(BlueFlags::SUB_TOP));
             let neutral = zone.flags.intersects(BlueFlags::NEUTRAL);
             let major = edge.dir == major_dir;
-            if !(top != major || neutral) {
+            if top == major && !neutral {
                 continue;
             }
             let dist = scale.pixels(abs(fpos - zone.reference.org.units()));

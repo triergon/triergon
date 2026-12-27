@@ -31,6 +31,7 @@ pub(crate) struct Script {
     pub(crate) ranges: &'static [(u32, u32)],
     /// Inclusive ranges of the code points blue zones do not apply to.
     pub(crate) nonbase: &'static [(u32, u32)],
+    /// Whether horizontal edges are sorted downwards.
     pub(crate) top_to_bottom: bool,
     /// Space-separated clusters; the first one the face maps wins.
     pub(crate) standard: &'static str,
@@ -86,6 +87,7 @@ impl BlueFlags {
     pub(super) const fn remove(&mut self, flags: Self) {
         self.0 &= !flags.0;
     }
+
     pub(super) const fn union(self, flags: Self) -> Self {
         Self(self.0 | flags.0)
     }
@@ -113,6 +115,15 @@ impl CoverageEntry {
 
     const fn style(self) -> u16 {
         self.0 & Self::STYLE_MASK
+    }
+
+    const fn is_unassigned(self) -> bool {
+        self.style() == Self::STYLE_MASK
+    }
+
+    /// The entry given `style`, with the flags it has.
+    const fn with_style(self, style: u16) -> Self {
+        Self(self.0 & !Self::STYLE_MASK | style)
     }
 
     pub(super) const fn is_digit(self) -> bool {
@@ -210,8 +221,8 @@ impl Coverage {
                     for &(_, glyph) in within(first, last) {
                         charge(work, 1)?;
                         let entry = &mut entries[usize::from(glyph)];
-                        if entry.style() == CoverageEntry::UNASSIGNED.style() {
-                            *entry = CoverageEntry(style_index);
+                        if entry.is_unassigned() {
+                            *entry = entry.with_style(style_index);
                         }
                     }
                 }
@@ -232,8 +243,8 @@ impl Coverage {
             }
         }
         for entry in entries.iter_mut() {
-            if entry.style() == CoverageEntry::UNASSIGNED.style() {
-                entry.0 = (entry.0 & !CoverageEntry::STYLE_MASK) | STYLE_FALLBACK;
+            if entry.is_unassigned() {
+                *entry = entry.with_style(STYLE_FALLBACK);
             }
         }
         Ok(Self { entries })

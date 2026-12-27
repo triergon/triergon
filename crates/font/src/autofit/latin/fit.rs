@@ -225,11 +225,12 @@ impl Fitter<'_> {
                 (min.min(v), max.max(v))
             })
     }
+
     /// Places blue edges and fits their opposite edges at the stem width.
     #[inline]
     fn align_blues(&mut self, anchor: &mut Option<EdgeId>) {
         for e in (0..self.edges.len()).map(EdgeId) {
-            let Some((blued, opposite)) = place_blue::<true>(&mut self.edges, e) else {
+            let Some((blued, opposite)) = place_blue::<false>(&mut self.edges, e) else {
                 continue;
             };
             if let Some(other) = opposite {
@@ -244,7 +245,7 @@ impl Fitter<'_> {
 
     /// Fits stems in edge order around the first fitted edge.
     #[inline]
-    fn fit_stems(&mut self, anchor: &mut Option<EdgeId>, top_to_bottom: bool) -> bool {
+    fn fit_stems(&mut self, anchor: &mut Option<EdgeId>, top_to_bottom: bool) {
         let count = self.edges.len();
         // Whether `pos` lies before the position `limit` in the edges' order.
         let before = |pos: PixelPosition, limit: PixelPosition| {
@@ -254,13 +255,11 @@ impl Fitter<'_> {
                 pos < limit
             }
         };
-        let mut has_non_stem_edges = false;
         for e in (0..count).map(EdgeId) {
             if self.edges[e].flags.contains(EdgeFlags::DONE) {
                 continue;
             }
             let Some(link) = self.edges[e].link else {
-                has_non_stem_edges = true;
                 continue;
             };
             if self.edges[link].blue_edge.is_some() {
@@ -334,12 +333,11 @@ impl Fitter<'_> {
                 }
             }
         }
-        has_non_stem_edges
     }
 
     /// Follows the stem for a nearby serif and places standalone edges.
     #[inline]
-    fn fit_remaining(&mut self, anchor: &mut Option<EdgeId>) {
+    fn fit_remaining(&mut self, mut anchor: Option<EdgeId>) {
         let count = self.edges.len();
         // Serifs and single edges. None of them has a link, so FreeType's
         // checks against crossing a neighbour never apply here.
@@ -380,7 +378,7 @@ impl Fitter<'_> {
                 // A serif within 1.25 pixels of its base follows it.
                 let base = self.edges[self.edges[e].serif.unwrap_or(e)];
                 self.edges[e].pos = base.pos.shifted(opos.distance_from(base.opos));
-            } else if let Some(a) = *anchor {
+            } else if let Some(a) = anchor {
                 let done = |i: &EdgeId| self.edges[*i].flags.contains(EdgeFlags::DONE);
                 let previous = e.before().rev().find(done);
                 let next = e.next().until(EdgeId(count)).find(done);
@@ -405,7 +403,7 @@ impl Fitter<'_> {
                     });
             } else {
                 self.edges[e].pos = opos.rounded();
-                *anchor = Some(e);
+                anchor = Some(e);
             }
             self.edges[e].flags.insert(EdgeFlags::DONE);
         }
@@ -438,12 +436,9 @@ fn hint_edges(
     if dim == Dimension::Vertical {
         fit.align_blues(&mut anchor);
     }
-    let has_non_stem_edges =
-        fit.fit_stems(&mut anchor, dim == Dimension::Vertical && top_to_bottom);
+    fit.fit_stems(&mut anchor, dim == Dimension::Vertical && top_to_bottom);
     balance_three_stems::<false>(&mut fit.edges, dim);
-    if has_non_stem_edges || anchor.is_none() {
-        fit.fit_remaining(&mut anchor);
-    }
+    fit.fit_remaining(anchor);
     Ok(())
 }
 
