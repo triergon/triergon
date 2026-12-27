@@ -234,12 +234,13 @@ impl TransportStream {
         } else {
             Some(build.map.pcr_pid)
         };
-        let clock = match pcr {
-            Some(pid) => Some(Continuity::new(pid)?),
-            None => None,
-        };
         let old_pcr = self.pcr_pid();
         let binding_changed = old_pcr != pcr;
+        // An unchanged PCR PID keeps its continuity counter across map versions.
+        let clock = match pcr {
+            Some(pid) if binding_changed => Some(Continuity::new(pid)?),
+            _ => None,
+        };
         let pending_rebind = if binding_changed && self.clock_flag == DiscontinuityFlag::Pending {
             Some(TraceFault {
                 kind: FaultKind::Program,
@@ -265,9 +266,11 @@ impl TransportStream {
         self.routes = build.routes;
         self.pmt_source = Some(build.map.source.clone());
         self.pmt_version = Some(build.map.header.version);
-        self.clock_continuity = clock;
         self.config_epoch = build.epoch;
         if binding_changed {
+            // The program keeps its time base on the new PID, so the PCR sample count
+            // and the clock epoch carry over.
+            self.clock_continuity = clock;
             self.clock_flag = DiscontinuityFlag::Clear;
         }
         if let Some(fault) = pending_rebind {
