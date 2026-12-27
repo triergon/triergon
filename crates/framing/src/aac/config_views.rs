@@ -106,6 +106,8 @@ enum State {
         declared: Option<AacAscScopeOutcome>,
         physical: AacAscParser,
     },
+    /// Both outcomes, until a unit of work pays for handing them over.
+    Publish(AacAscScopeViews),
     Complete,
     Failed(Error),
 }
@@ -220,10 +222,7 @@ impl AacAscScopeParser {
                 physical,
             } = &mut self.state
             else {
-                return match self.state {
-                    State::Failed(e) => Err(e),
-                    State::Reading { .. } | State::Complete => Ok(BuildStep::Complete),
-                };
+                return self.publish(work, cancel);
             };
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
@@ -241,15 +240,35 @@ impl AacAscScopeParser {
                 *declared = Some(outcome);
                 continue;
             }
-            let views = AacAscScopeViews {
+            self.state = State::Publish(AacAscScopeViews {
                 raw: raw.clone(),
                 source: self.source,
                 declared_bits: self.bits,
                 declared: declared.take(),
                 physical: outcome,
-            };
-            self.state = State::Complete;
-            return Ok(BuildStep::Ready(views));
+            });
+        }
+    }
+    /// Hands the finished views over once, for one unit of work.
+    fn publish(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<BuildStep<AacAscScopeViews>> {
+        if let State::Failed(e) = self.state {
+            return Err(e);
+        }
+        if matches!(self.state, State::Publish(_)) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            if !work.try_charge(1) {
+                return Ok(BuildStep::Yield);
+            }
+        }
+        match std::mem::replace(&mut self.state, State::Complete) {
+            State::Publish(views) => Ok(BuildStep::Ready(views)),
+            State::Reading { .. } | State::Complete | State::Failed(_) => Ok(BuildStep::Complete),
         }
     }
 }

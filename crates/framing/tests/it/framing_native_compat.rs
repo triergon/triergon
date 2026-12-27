@@ -523,6 +523,38 @@ fn dual_scope_keeps_all_truncated_declared_bits_and_parses_real_physical_bytes()
     assert_eq!(pool.used(), Budget::control_storage_bytes());
 }
 #[test]
+fn publishing_both_scopes_costs_one_unit_after_their_parses() {
+    let cancel = AtomicBool::new(false);
+    let pool = Budget::new(100000).unwrap();
+    let raw = || Bytes::copy_from_slice(&pool, &[0x12, 0x10]).unwrap();
+    let parse_units = |bits| {
+        let mut parser =
+            AacAscParser::with_bit_length(&pool, source(), raw(), bits, limits()).unwrap();
+        let mut work = WorkBudget::new(1 << 16);
+        let _ = parser.step(&mut work, &cancel);
+        work.spent()
+    };
+    for (bits, parses) in [(16, parse_units(16)), (8, parse_units(8) + parse_units(16))] {
+        let mut parser = AacAscScopeParser::new(&pool, source(), raw(), bits, limits()).unwrap();
+        let mut work = WorkBudget::new(parses);
+        assert!(matches!(
+            parser.step(&mut work, &cancel),
+            Ok(BuildStep::Yield)
+        ));
+        assert_eq!(work.remaining(), 0);
+        let mut work = WorkBudget::new(1);
+        let BuildStep::Ready(views) = parser.step(&mut work, &cancel).unwrap() else {
+            panic!("the views were not published")
+        };
+        assert_eq!(work.remaining(), 0);
+        assert!(views.physical().parsed().is_some());
+        assert!(matches!(
+            parser.step(&mut WorkBudget::new(1), &cancel),
+            Ok(BuildStep::Complete)
+        ));
+    }
+}
+#[test]
 fn equal_scope_does_not_duplicate_pce_or_invent_an_unknown_bit_extent() {
     let pool = Budget::new(100000).unwrap();
     let mut p = AacAscScopeParser::new(
