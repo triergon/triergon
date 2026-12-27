@@ -50,17 +50,23 @@ fn power_ten_limit(scaling: usize) -> i32 {
     (i64::from(i32::MAX) / POWER_TENS[scaling.min(9)]) as i32
 }
 
+/// The power of ten a real number is written with.
+enum Exponent {
+    /// The written exponent plus the digits that did not fit the number.
+    Of(i64),
+    /// Written past 1000.
+    Overflow,
+    /// Written past -1000.
+    Underflow,
+}
+
 /// The digits of a real number, as its nibbles give them.
 struct Real {
     negative: bool,
     number: i64,
     integer_length: i64,
     fraction_length: i64,
-    /// The written exponent plus the digits that did not fit `number`.
-    exponent: i64,
-    /// The written exponent ran past 1000: an overflow, or an underflow when
-    /// it is negative.
-    overflow: Option<bool>,
+    exponent: Exponent,
 }
 
 impl Real {
@@ -98,7 +104,7 @@ impl Real {
                 }
             }
         }
-        let mut overflow = false;
+        let mut past = false;
         let negative_exponent = nib == 0xc;
         if nib == 0xb || nib == 0xc {
             loop {
@@ -107,13 +113,10 @@ impl Real {
                     break;
                 }
                 if exponent > 1000 {
-                    overflow = true;
+                    past = true;
                 } else {
                     exponent = exponent * 10 + nib;
                 }
-            }
-            if negative_exponent {
-                exponent = -exponent;
             }
         }
         Self {
@@ -121,8 +124,12 @@ impl Real {
             number,
             integer_length,
             fraction_length,
-            exponent: exponent + exponent_add,
-            overflow: overflow.then_some(negative_exponent),
+            exponent: match (past, negative_exponent) {
+                (true, true) => Exponent::Underflow,
+                (true, false) => Exponent::Overflow,
+                (false, true) => Exponent::Of(exponent_add - exponent),
+                (false, false) => Exponent::Of(exponent_add + exponent),
+            },
         }
     }
 
@@ -135,12 +142,11 @@ impl Real {
         if self.number == 0 {
             return 0;
         }
-        match self.overflow {
-            Some(true) => return 0,
-            Some(false) => return self.sign(0x7fff_ffff),
-            None => {}
-        }
-        let exponent = self.exponent + power_ten;
+        let exponent = match self.exponent {
+            Exponent::Of(exponent) => exponent + power_ten,
+            Exponent::Overflow => return self.sign(0x7fff_ffff),
+            Exponent::Underflow => return 0,
+        };
         let integer_length = self.integer_length + exponent;
         let mut fraction_length = self.fraction_length - exponent;
         if integer_length > 5 {
@@ -181,14 +187,12 @@ impl Real {
         if self.number == 0 {
             return (0, 0);
         }
-        if let Some(negative_exponent) = self.overflow {
-            return (
-                self.sign(if negative_exponent { 0 } else { 0x7fff_ffff }),
-                0,
-            );
-        }
+        let mut exponent = match self.exponent {
+            Exponent::Of(exponent) => exponent + self.integer_length,
+            Exponent::Overflow => return (self.sign(0x7fff_ffff), 0),
+            Exponent::Underflow => return (0, 0),
+        };
         let mut number = self.number;
-        let mut exponent = self.exponent + self.integer_length;
         let fraction_length = self.fraction_length + self.integer_length;
         let (result, scaling) = if fraction_length <= 5 {
             if number > 0x7fff {
