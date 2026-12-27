@@ -2,7 +2,7 @@
 //! delimited by normal-frame syncs at byte-exact frame extents or by source end.
 //! ETSI TS 102 114 V1.2.1 §5.3 and V1.6.1 §5.3–5.4.2.
 use crate::check_limit;
-use crate::dts::framed::{Boundary, FrameSource, Framer, Framing};
+use crate::dts::framed::{Boundary, FrameSource, Framer, Framing, UNRESOLVED_EXTENT};
 use crate::dts::{
     Dts14BitPayload, Dts14BitUnpacker, DtsCoreHeader, DtsPackingLimits, DtsSourceIdentity,
     DtsWordOrder, probe_core_header,
@@ -103,6 +103,9 @@ impl Dts14SyncFrame {
 /// anywhere else is frame content, counted in
 /// [`Dts14SyncFacts::skipped_interior_syncs`].
 ///
+/// A frame that holds `FSIZE` + 1 bytes with neither of the two after it is refused
+/// there, before anything more is read.
+///
 /// Only frames of a multiple of seven bytes are read: they fill whole words, eight
 /// source bytes for every seven. Any other frame is [`Error::Unsupported`], which
 /// makes this narrower than 14-bit DTS in general. A reader from [`new`](Self::new)
@@ -114,9 +117,17 @@ pub struct Dts14SyncReader {
 
 struct Layout {
     order: DtsWordOrder,
-    interval: Option<usize>,
-    require_fixed_interval: bool,
+    interval: Interval,
     limits: Dts14SyncLimits,
+}
+
+/// Which source lengths a reader accepts for its frames.
+#[derive(Clone, Copy, Debug)]
+enum Interval {
+    /// Each frame has its own length.
+    PerFrame,
+    /// Every frame is as long as the first, once that is read.
+    Fixed(Option<usize>),
 }
 
 impl std::fmt::Debug for Dts14SyncReader {
@@ -124,10 +135,7 @@ impl std::fmt::Debug for Dts14SyncReader {
         f.debug_struct("Dts14SyncReader")
             .field("order", &self.inner.framing.order)
             .field("limits", &self.inner.framing.limits)
-            .field(
-                "require_fixed_interval",
-                &self.inner.framing.require_fixed_interval,
-            )
+            .field("interval", &self.inner.framing.interval)
             .field("position", &self.position())
             .field("generation", &self.generation())
             .field("completed", &self.inner.completed)
@@ -165,16 +173,13 @@ impl Dts14SyncReader {
             .ok_or(Error::Overflow)?;
         check_limit(raw_owner, pool.limit())?;
         let cursor = InputCursor::new(pool, source, capabilities, limits.maximum_input_window)?;
+        let layout = Layout {
+            order,
+            interval: Interval::Fixed(None),
+            limits,
+        };
         Ok(Self {
-            inner: Framer::new(
-                cursor,
-                Layout {
-                    order,
-                    interval: None,
-                    require_fixed_interval: true,
-                    limits,
-                },
-            ),
+            inner: Framer::new(cursor, layout),
         })
     }
 
@@ -203,7 +208,7 @@ impl Dts14SyncReader {
         limits: Dts14SyncLimits,
     ) -> Result<Self> {
         let mut reader = Self::new(pool, source, capabilities, order, limits)?;
-        reader.inner.framing.require_fixed_interval = false;
+        reader.inner.framing.interval = Interval::PerFrame;
         Ok(reader)
     }
 
@@ -252,7 +257,9 @@ impl Dts14SyncReader {
             2,
             Error::Unsupported("DTS14 reset outside the source word grid"),
         )?;
-        self.inner.framing.interval = None;
+        if let Interval::Fixed(first) = &mut self.inner.framing.interval {
+            *first = None;
+        }
         Ok(request)
     }
 
@@ -263,8 +270,9 @@ impl Dts14SyncReader {
     /// free pool storage and call again. Every other error is kept and returned by all
     /// later calls: [`Error::Cancelled`] when `cancel` is set, the refusal of a frame's
     /// header by [`probe_core_header`], [`Error::Unsupported`] for a frame that is not
-    /// a multiple of seven bytes, that does not hold `FSIZE` + 1 bytes when the source
-    /// ends, or whose length a reader from [`new`](Self::new) does not accept,
+    /// a multiple of seven bytes, that neither a normal sync nor the end of the source
+    /// follows where it holds `FSIZE` + 1 bytes, or whose length a reader from
+    /// [`new`](Self::new) does not accept,
     /// [`Error::Truncated`] when the source ends inside a header or a word, and
     /// [`Error::Limit`] when a frame exceeds its byte limit and [`Error::Policy`] when
     /// the frame count exceeds its limit. A frame
@@ -339,12 +347,12 @@ impl Framing for Layout {
             // Where the source ends inside a word, only a complete frame
             // before it is returned.
             return Err(if source.lookahead.is_empty() {
-                Error::Unsupported("DTS14 unresolved FSIZE domain or tail geometry")
+                UNRESOLVED_EXTENT
             } else {
                 Error::Truncated
             });
         }
-        if self.require_fixed_interval && self.interval.is_some_and(|distance| distance != length) {
+        if matches!(self.interval, Interval::Fixed(Some(first)) if first != length) {
             return Err(Error::Unsupported("DTS14 changing source-sync intervals"));
         }
         let end = source
@@ -413,7 +421,10 @@ impl Framing for Layout {
     }
 
     fn published(&mut self, frame: &Self::Frame) -> usize {
-        self.interval = Some(frame.facts.physical_bytes);
-        frame.facts.physical_bytes
+        let length = frame.facts.physical_bytes;
+        if let Interval::Fixed(first) = &mut self.interval {
+            *first = Some(length);
+        }
+        length
     }
 }

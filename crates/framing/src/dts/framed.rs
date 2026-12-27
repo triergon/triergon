@@ -9,6 +9,10 @@ use triergon_core::{
     WorkBudget,
 };
 
+/// The refusal of a frame whose words do not hold exactly its `FSIZE` + 1 bytes.
+pub(super) const UNRESOLVED_EXTENT: Error =
+    Error::Unsupported("DTS14 unresolved FSIZE domain or tail geometry");
+
 pub(super) trait Framing {
     type Header: Copy;
     type HeaderFacts: Copy;
@@ -60,13 +64,20 @@ impl Boundary {
         }
     }
 
+    /// Whether `next`, the six source bytes after the `length` bytes read so far,
+    /// starts the next frame. Fails once the frame holds its declared bytes and no
+    /// sync follows them: none found later could end it.
     fn ends_frame(&self, next: &[u8; 6], length: usize, skipped: &mut usize) -> Result<bool> {
         let (sync, extent) = match *self {
             Self::Measured { packing, minimum } => (packing.frame_sync(next)?, length >= minimum),
             Self::Exact { order, payload } => {
                 let bits = (length / 2).checked_mul(14).ok_or(Error::Overflow)?;
                 let declared = payload.checked_mul(8).ok_or(Error::Overflow)?;
-                (normal_sync(next, order), bits == declared)
+                let sync = normal_sync(next, order);
+                if !sync && bits >= declared {
+                    return Err(UNRESOLVED_EXTENT);
+                }
+                (sync, bits == declared)
             }
         };
         if sync && !extent {

@@ -682,3 +682,24 @@ fn a_complete_frame_before_half_a_word_is_returned_and_only_the_byte_refused() {
     assert!(frames.is_empty());
     assert_eq!(error, Some(Error::Truncated));
 }
+
+#[test]
+fn a_frame_without_a_sync_at_its_declared_end_is_refused_there() {
+    let row = case("exact-little-cpf0-n98-three");
+    let mut raw = unhex(row[2])[..112].to_vec();
+    raw.resize(64 * 1024, 0);
+    let pool = Budget::new(1 << 20).unwrap();
+    for known in [None, Some(raw.len() as u64)] {
+        let mut job = reader(&pool, known, DtsWordOrder::LittleEndian, settings());
+        let (frames, error) = collect(&mut job, &pool, &raw, 64, 31);
+        assert!(frames.is_empty());
+        assert_eq!(
+            error,
+            Some(Error::Unsupported(
+                "DTS14 unresolved FSIZE domain or tail geometry"
+            ))
+        );
+        // The frame and the six bytes that are not a sync, nothing more.
+        assert_eq!(job.position(), 118);
+    }
+}
