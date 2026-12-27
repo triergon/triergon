@@ -1,4 +1,4 @@
-//! Spectral Band Replication (ISO/IEC 14496-3 subpart 4, 4.4.2.8 syntax / 4.6.18 decoding)
+//! Spectral Band Replication (ISO/IEC 14496-3 subpart 4, 4.6.18)
 //! for one SCE or CPE, including the Parametric Stereo extension (ps.rs).
 
 mod freq;
@@ -18,7 +18,7 @@ pub(crate) mod tables;
 
 pub(crate) use qmf::Modulation;
 
-use crate::DecodeInfo;
+use crate::Concealment;
 use crate::compat::ffmpeg::extensions::Policy;
 use crate::error::{DecodeError, Result};
 use crate::fft::Cpx;
@@ -28,7 +28,7 @@ use tables::NOISE;
 use triergon_bitstream::CachedBitReader;
 use triergon_codec::{Budget, BudgetVec};
 
-/// SBR envelope border classes (Table 4.69).
+/// SBR envelope border classes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 enum FrameClass {
@@ -50,16 +50,16 @@ impl FrameClass {
 }
 
 const NUM_TIME_SLOTS: usize = 16;
-/// t_HFAdj (4.6.18.2): offset of the HF signals in QMF subsamples.
+/// t_HFAdj: offset of the HF signals in QMF subsamples.
 const T_HFADJ: usize = 2;
 /// t_HFGen: history length of the low band buffer in QMF subsamples.
 const T_HFGEN: usize = 8;
 /// Length of the low band buffer: history + 32 current subsamples.
 const XL_LEN: usize = T_HFGEN + 2 * NUM_TIME_SLOTS;
 
-/// limGain (4.6.18.7.5).
+/// limGain.
 const LIM_GAIN: [f32; 4] = [0.70795, 1.0, 1.41254, 10_000_000_000.0];
-/// Smoothing window h_smooth (4.6.18.7.6).
+/// Smoothing window h_smooth.
 #[expect(
     clippy::excessive_precision,
     reason = "the digits the specification prints"
@@ -72,7 +72,7 @@ const H_SMOOTH: [f32; 5] = [
     0.03183050093751,
 ];
 const EPS0: f32 = 1e-12;
-/// Maximum boost factor G_boost,max = 10^(2/10) (1.584893192, 4.6.18.7.5).
+/// Maximum boost factor G_boost,max = 10^(2/10) (1.584893192).
 #[expect(
     clippy::excessive_precision,
     reason = "the digits the specification prints"
@@ -424,7 +424,6 @@ struct Running {
 
 /// Whether the current block supplied a usable SBR payload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 enum Payload {
     Absent,
     Skipped,
@@ -441,7 +440,6 @@ pub(crate) struct Sbr {
     payload: Payload,
     ps: ps::Ps,
     policy: Policy,
-    // scratch
     x: BudgetVec<[Cpx; 64]>,
     #[cfg(feature = "reference-trace")]
     pub(crate) ps_input: Vec<f32>,
@@ -539,7 +537,7 @@ impl Sbr {
         br: &mut CachedBitReader<'_>,
         crc: bool,
         bits: usize,
-    ) -> Result<DecodeInfo> {
+    ) -> Result<Concealment> {
         let end = br.position() + bits;
         self.payload = Payload::Skipped;
         if crc {
@@ -547,17 +545,17 @@ impl Sbr {
         }
         if br.bit() {
             self.parse_with_header(br, end)?;
-            return Ok(DecodeInfo::default());
+            return Ok(Concealment::default());
         }
         if self.running.is_none() {
             if br.position() > end {
                 return Err(DecodeError::Invalid("SBR data overrun"));
             }
             br.seek(end);
-            return Ok(DecodeInfo::EXTENSION_SKIPPED);
+            return Ok(Concealment::EXTENSION_SKIPPED);
         }
         self.parse_body(br, end)?;
-        Ok(DecodeInfo::default())
+        Ok(Concealment::default())
     }
 
     // Keeps the frequency table update's stack frame out of headerless payloads.
@@ -771,10 +769,10 @@ impl Sbr {
         r: &mut [f32],
         ps: bool,
         qmf: &mut Modulation,
-    ) -> DecodeInfo {
-        let mut info = DecodeInfo::default();
+    ) -> Concealment {
+        let mut info = Concealment::default();
         if self.payload == Payload::Absent {
-            info.insert(DecodeInfo::EXTENSION_MISSING);
+            info.insert(Concealment::EXTENSION_MISSING);
         }
         let accepted = self.accepted_payload();
         let running = self.running.as_mut().filter(|_| accepted);
@@ -835,7 +833,7 @@ impl Sbr {
                 // Parametric Stereo: the mono QMF matrix becomes the left and right matrices (ps.rs)
                 if self.ps.has_seen_extension() {
                     if self.ps.is_concealing() {
-                        info.insert(DecodeInfo::STEREO_FALLBACK);
+                        info.insert(Concealment::STEREO_FALLBACK);
                     }
                     self.ps.apply(stereo, &mut self.x);
                     if !ready {
@@ -847,9 +845,7 @@ impl Sbr {
                     }
                 } else {
                     // no PS data yet: both outputs carry the mono signal
-                    for i in 0..32 {
-                        stereo.right[i] = self.x[i];
-                    }
+                    stereo.right[..32].copy_from_slice(&self.x[..32]);
                 }
                 for (x, out) in self.x[..32].iter().zip(l.as_chunks_mut::<64>().0) {
                     ch.synthesis.run(qmf, x, 1.0 / 32768.0, out);
@@ -921,7 +917,6 @@ fn prepare_synthesis(ch: &mut Chan, x: &mut [[Cpx; 64]], (kx, m): (usize, usize)
         }
         row[hf.end..].fill(Cpx::default());
     }
-    // keep state for the next frame
     for xl in ch.xl.iter_mut() {
         xl.copy_within(32..32 + T_HFGEN, 0);
     }
@@ -943,7 +938,7 @@ fn prepare_synthesis(ch: &mut Chan, x: &mut [[Cpx; 64]], (kx, m): (usize, usize)
     }
 }
 
-/// sbr_grid() and the derived time borders (4.6.18.3.3).
+/// sbr_grid() and the derived time borders.
 fn parse_grid(br: &mut CachedBitReader<'_>, channel: &mut Chan) -> Result<()> {
     channel.freq_res.fill(false);
     channel.t_env.fill(0);
@@ -1112,7 +1107,7 @@ fn huff(br: &mut CachedBitReader<'_>, v: &Vlc) -> Result<i32> {
         .ok_or(DecodeError::Invalid("SBR Huffman code"))
 }
 
-/// sbr_envelope() with delta decoding (4.6.18.3.4).
+/// sbr_envelope() with delta decoding.
 fn parse_envelope(
     br: &mut CachedBitReader<'_>,
     c: &mut Chan,
@@ -1163,13 +1158,13 @@ fn parse_envelope(
                     };
                     c.env_q[e][k]
                 };
-                c.env_q[e + 1][j] = base + d;
+                c.env_q[e + 1][j] = base.saturating_add(d);
             }
         } else {
             c.env_q[e + 1][0] = delta * br.read(bits) as i32;
             for j in 1..n {
                 let d = delta * (huff(br, f)? - lav);
-                c.env_q[e + 1][j] = c.env_q[e + 1][j - 1] + d;
+                c.env_q[e + 1][j] = c.env_q[e + 1][j - 1].saturating_add(d);
             }
         }
     }
@@ -1194,13 +1189,13 @@ fn parse_noise(
         if c.df_noise[n] {
             for j in 0..ft.noise_bands() {
                 let d = delta * (huff(br, t)? - lav);
-                c.noise_q[n + 1][j] = c.noise_q[n][j] + d;
+                c.noise_q[n + 1][j] = c.noise_q[n][j].saturating_add(d);
             }
         } else {
             c.noise_q[n + 1][0] = delta * br.read(5) as i32;
             for j in 1..ft.noise_bands() {
                 let d = delta * (huff(br, f)? - lav);
-                c.noise_q[n + 1][j] = c.noise_q[n + 1][j - 1] + d;
+                c.noise_q[n + 1][j] = c.noise_q[n + 1][j - 1].saturating_add(d);
             }
         }
     }
@@ -1236,7 +1231,7 @@ fn dequantize_pair(c0: &mut Chan, c1: &mut Chan, ft: &FreqTables) {
     c1.save_envelopes();
 }
 
-/// Chirp factors per noise band (4.6.18.6.2, Table 4.177/4.178).
+/// Chirp factors per noise band.
 fn chirp(c: &mut Chan, n_q: usize) -> [f32; 5] {
     let mut bw = [0f32; 5];
     for i in 0..n_q {
@@ -1318,7 +1313,7 @@ fn hf_generate(c: &mut Chan, ft: &FreqTables) {
 }
 
 /// The covariances phi(i, j) = sum_{n=0}^{37} x\[n + 2 - i\] conj(x\[n + 2 - j\]) of one
-/// band that the predictor needs (4.6.18.6.2).
+/// band that the predictor needs.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Covariance {
     r01: Cpx,
@@ -1335,7 +1330,7 @@ struct Prediction {
     second: Cpx,
 }
 
-/// Covariance-method second order prediction coefficients (4.6.18.6.2).
+/// Covariance-method second order prediction coefficients.
 fn predictor(sums: &Covariance) -> Prediction {
     let Covariance {
         r01,
@@ -1395,7 +1390,7 @@ fn map_envelopes(
         for i in 0..ft.high_bands() {
             let mid = (ft.high[i] + ft.high[i + 1]) >> 1;
             // a sinusoid starts at the transient envelope, or continues from the last
-            // envelope of the previous frame (4.6.18.7.2)
+            // envelope of the previous frame
             s_idx[e][mid - kx] = c.add_harmonic[i]
                 && (c.l_a == Transient::None
                     || e as i32 >= c.l_a as i32
@@ -1463,7 +1458,6 @@ fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
     let mut e_curr = [[0f32; 64]; 5];
     map_envelopes(c, ft, &mut e_orig_m, &mut q_m, &mut s_idx, &mut s_map);
     estimate_envelope_energies(c, ft, hdr.interpol_freq, &mut e_curr);
-    // gains (4.6.18.7.4) and limiter (4.6.18.7.5)
     let mut gain = [[0f32; 64]; 5];
     let mut qm = [[0f32; 64]; 5];
     let mut sm = [[0f32; 64]; 5];
@@ -1679,6 +1673,43 @@ mod tests {
             assert!(!sbr.accepted_payload());
             assert!(!running.tables_changed);
         }
+    }
+
+    #[test]
+    fn time_differences_saturate_instead_of_overflowing() {
+        let header = Header {
+            start_freq: 2,
+            stop_freq: 14,
+            freq_scale: 0,
+            alter_scale: false,
+            noise_bands: 1,
+            ..Header::default()
+        };
+        let bands = freq::compute(&header, 48_000).unwrap();
+        let mut moved = false;
+        for (fill, carried) in [
+            (0x00, i32::MAX),
+            (0x00, i32::MIN),
+            (0xff, i32::MAX),
+            (0xff, i32::MIN),
+        ] {
+            let data = [fill; 256];
+            let mut channel = Chan::new(&Budget::new(1 << 20).unwrap()).unwrap();
+            channel.num_env = 1;
+            channel.num_noise = 1;
+            channel.df_env[0] = true;
+            channel.df_noise[0] = true;
+            channel.env_q[0] = [carried; 49];
+            channel.noise_q[0] = [carried; 5];
+            let mut reader = CachedBitReader::new(&data);
+            parse_envelope(&mut reader, &mut channel, &bands, false, false).unwrap();
+            parse_noise(&mut reader, &mut channel, &bands, false).unwrap();
+            assert_eq!(channel.env_q[1][0].signum(), carried.signum());
+            assert_eq!(channel.noise_q[1][0].signum(), carried.signum());
+            moved |= channel.env_q[1][0] != carried;
+        }
+        // one of the two constant streams codes a non-zero difference in each direction
+        assert!(moved);
     }
 
     #[test]

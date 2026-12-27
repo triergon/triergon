@@ -163,7 +163,7 @@ struct Bands<'a, 'r> {
 }
 
 /// Decode the normalised shapes of all bands into `x` (and `y` for a stereo frame), with
-/// the collapse masks of every band and channel (`quant_all_bands`). `norm` is scratch;
+/// the collapse masks of every band and channel. `norm` is scratch;
 /// `seed` is the folding noise state.
 pub(super) fn decode(
     rc: &mut RangeDecoder<'_>,
@@ -366,7 +366,7 @@ fn fold_source<'s>(
 }
 
 impl Bands<'_, '_> {
-    /// A band of one bin: just signs (`quant_band_n1`).
+    /// A band of one bin: just signs.
     fn single(
         &mut self,
         x: &mut [f32],
@@ -387,7 +387,7 @@ impl Bands<'_, '_> {
         1
     }
 
-    /// Decode the split angle of a band of `n` bins per half (`compute_theta`).
+    /// Decode the split angle of a band of `n` bins per half.
     fn theta(
         &mut self,
         n: usize,
@@ -484,7 +484,7 @@ impl Bands<'_, '_> {
         itheta
     }
 
-    /// A mono band with its time-frequency change (`quant_band`): `lowband` is a private
+    /// A mono band with its time-frequency change: `lowband` is a private
     /// copy of the folding source, transformed alongside.
     fn band(
         &mut self,
@@ -586,7 +586,7 @@ impl Bands<'_, '_> {
     }
 
     /// A mono band or half band: split while the bits exceed what one codebook can use,
-    /// then decode pulses or fold (`quant_partition`).
+    /// then decode pulses or fold.
     fn partition(
         &mut self,
         x: &mut [f32],
@@ -712,7 +712,7 @@ impl Bands<'_, '_> {
         cm
     }
 
-    /// A stereo band: mid and side, or intensity stereo (`quant_band_stereo`).
+    /// A stereo band: mid and side, or intensity stereo.
     fn stereo(
         &mut self,
         x: &mut [f32],
@@ -818,7 +818,7 @@ impl Bands<'_, '_> {
     }
 }
 
-/// Quantisation steps of a split angle (`compute_qn`).
+/// Quantisation steps of a split angle.
 fn quantisation_steps(n: usize, b: i32, offset: i32, pulse_cap: i32, stereo: bool) -> u32 {
     const EXP2_TABLE8: [i32; 8] = [16384, 17866, 19483, 21247, 23170, 25267, 27554, 30048];
     let mut n2 = 2 * n as i32 - 1;
@@ -837,7 +837,7 @@ fn quantisation_steps(n: usize, b: i32, offset: i32, pulse_cap: i32, stereo: boo
     }
 }
 
-/// Mid and side back to left and right, each renormalised (`stereo_merge`).
+/// Mid and side back to left and right, each renormalised.
 fn merge(x: &mut [f32], y: &mut [f32], mid: f32) {
     let (mut cross, mut side) = (0f32, 0f32);
     for (&l, &r) in x.iter().zip(y.iter()) {

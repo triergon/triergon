@@ -169,13 +169,11 @@ impl Decoder {
     /// # Errors
     ///
     /// Clears `out` if the pool cannot cover the output's storage charge or if
-    /// reference mode encounters streams holding unequal sample counts.
+    /// reference mode encounters streams holding unequal sample counts (`Unsupported`).
     pub fn flush(&mut self, out: &mut AudioFrame) -> Result<(), DecodeError> {
         out.samples_per_channel = 0;
-        let alignment = self
-            .alignment
-            .as_mut()
-            .filter(|a| self.policy != Policy::Reference || a.held != 0);
+        let aligns = self.aligns();
+        let alignment = self.alignment.as_mut().filter(|_| aligns);
         let samples = if let Some(alignment) = &alignment {
             alignment.held
         } else {
@@ -186,7 +184,7 @@ impl Decoder {
                 .any(|stream| stream.pending() != samples)
             {
                 out.clear();
-                return Err(DecodeError::Invalid("streams of unequal duration"));
+                return Err(UNEQUAL_DELAY);
             }
             samples
         };
@@ -219,7 +217,11 @@ impl Decoder {
     /// cover. A refusal leaves each stream's signal history intact.
     pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
         self.concealment = Concealment::default();
-        let (samples, emphasis, next_held) = self.check(au).inspect_err(|_| out.clear())?;
+        let Checked {
+            samples,
+            emphasis,
+            next_held,
+        } = self.check(au).inspect_err(|_| out.clear())?;
         out.try_resize(self.mapping.channels(), samples, &mut self.output_charge)
             .inspect_err(|_| out.clear())?;
         let mut rest = au;
@@ -297,12 +299,10 @@ impl Decoder {
     /// continues from, and return the samples per channel they decode to, which must
     /// agree, and where their de-emphasis runs: for all channels together once the
     /// streams are decoded when every stream decodes CELT frames alone.
-    fn check(&mut self, au: &[u8]) -> Result<(usize, Emphasis, Option<usize>), DecodeError> {
-        let aligned = self
-            .alignment
-            .as_ref()
-            .filter(|a| self.policy != Policy::Reference || a.held != 0);
+    fn check(&mut self, au: &[u8]) -> Result<Checked, DecodeError> {
+        let aligned = self.alignment.as_ref().filter(|_| self.aligns());
         let mut next_held = 0;
+        let mut coded = None;
         let mut samples = None;
         let mut emphasis = Emphasis::Defer;
         let mut rest = au;
@@ -315,14 +315,13 @@ impl Decoder {
             let packet = layout.packet(rest);
             let duration = packet.frames().len() * packet.toc.duration.samples();
             let len = stream.check(&packet, stage, duration)?;
-            let extent = if aligned.is_some() {
-                next_held = next_held.max(duration + stream.pending() - len);
-                duration
-            } else {
-                len
-            };
-            if *samples.get_or_insert(extent) != extent {
+            if *coded.get_or_insert(duration) != duration {
                 return Err(DecodeError::Invalid("streams of unequal duration"));
+            }
+            if aligned.is_some() {
+                next_held = next_held.max(duration + stream.pending() - len);
+            } else if *samples.get_or_insert(len) != len {
+                return Err(UNEQUAL_DELAY);
             }
             if !stream.can_defer_emphasis(&packet) {
                 emphasis = Emphasis::Apply;
@@ -330,19 +329,29 @@ impl Decoder {
             rest = &rest[layout.len..];
             stage.layout = layout;
         }
-        let samples = samples.unwrap_or(0);
         if let Some(alignment) = aligned {
             if alignment.held != 0 || next_held != 0 {
                 emphasis = Emphasis::Apply;
             }
-            Ok((
-                samples + alignment.held - next_held,
+            Ok(Checked {
+                samples: coded.unwrap_or(0) + alignment.held - next_held,
                 emphasis,
-                Some(next_held),
-            ))
+                next_held: Some(next_held),
+            })
         } else {
-            Ok((samples, emphasis, None))
+            Ok(Checked {
+                samples: samples.unwrap_or(0),
+                emphasis,
+                next_held: None,
+            })
         }
+    }
+
+    /// Whether multistream output shares the delay of the slowest stream.
+    fn aligns(&self) -> bool {
+        self.alignment
+            .as_ref()
+            .is_some_and(|a| self.policy != Policy::Reference || a.held != 0)
     }
 
     fn finish(&self, samples: usize, out: &mut AudioFrame) {
@@ -351,6 +360,18 @@ impl Decoder {
         out.layout = self.mapping.layout();
         out.samples_per_channel = samples;
     }
+}
+
+/// Valid streams whose resamplers hold back different sample counts, which only the
+/// default policy aligns.
+const UNEQUAL_DELAY: DecodeError = DecodeError::Unsupported("streams of unequal resampler delay");
+
+/// What a checked packet decodes to.
+struct Checked {
+    samples: usize,
+    emphasis: Emphasis,
+    /// The samples aligned streams hold back after this packet.
+    next_held: Option<usize>,
 }
 
 /// A common output delay large enough to cover every elementary stream's resampler.
@@ -368,10 +389,12 @@ struct StreamTail {
 
 impl StreamTail {
     /// Prepend queued samples and hold the suffix that would run ahead of another stream.
+    /// `check` chose `samples` so that `self.len <= samples <= self.len + produced`.
     fn align(&mut self, pcm: &mut [BudgetVec<f32>; 2], produced: usize, samples: usize) {
         if self.len == 0 && produced == samples {
             return;
         }
+        debug_assert!(self.len <= samples && samples <= self.len + produced);
         let used = samples - self.len;
         let kept = produced - used;
         for (plane, tail) in pcm.iter_mut().zip(&mut self.samples) {

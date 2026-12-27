@@ -350,7 +350,7 @@ pub(crate) static QMF_WINDOW: [f64; 640] = {
     window
 };
 
-/// SBR noise table V (real, imaginary), ISO/IEC 14496-3 Table 4.A.90.
+/// SBR noise table V (real, imaginary) of ISO/IEC 14496-3.
 pub(crate) static NOISE: [[f32; 2]; 512] = [
     [-0.99948153278296, -0.59483417516607],
     [0.97113454393991, -0.67528515225647],

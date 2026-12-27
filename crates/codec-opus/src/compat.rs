@@ -5,7 +5,6 @@ pub mod ffmpeg {
 
     /// Selects SILK arithmetic, delays, mode transitions and CELT noise order.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-    #[repr(u8)]
     pub enum Policy {
         /// Applies the RFC 6716 channel delays and rate changes and draws CELT
         /// anti-collapse noise in band order.

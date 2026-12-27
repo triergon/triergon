@@ -2,7 +2,7 @@
 
 Opus decoder written from RFC 6716 with the RFC 8251 updates (its reference code is
 normative where the text defers to it), with the channel mapping of RFC 7845. It decodes
-one Opus packet per access unit to planar `f32` at 48 kHz in FFmpeg's channel order (the
+one Opus packet per access unit to planar `f32` at 48 kHz in the workspace's native channel order (the
 [triergon-codec](../codec/README.md) `AudioDecoder` contract): SILK-only, hybrid and
 CELT-only frames of 2.5 to 60 ms, packets up to 120 ms, and multistream packets of up to
 255 streams into up to 93 output channels. It depends on
@@ -83,7 +83,9 @@ The `AudioDecoder` report marks packets that contain a frame without coded data.
   those samples finishes when they are released.
 - The default anti-collapse path draws noise for both channels of each band
   before moving to the next band. Reference mode draws noise across the bands
-  of the first channel before moving to the second.
+  of the first channel before moving to the second. Which order the RFC's normative
+  decoder uses is unresolved: comparing both with the recorded outputs of the RFC 8251
+  test vectors settles it.
 - The default SILK policy delays mono by one internal-rate sample and carries the delayed
   side sample into a mid-only frame (RFC 6716 section 4.2.8). For reference PCM,
   `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` delays mono by two
@@ -103,7 +105,7 @@ The `AudioDecoder` report marks packets that contain a frame without coded data.
 - A multistream packet must give every stream the same coded duration. When SILK
   resampling delays one stream, the decoder holds back the same number of samples
   from the others. `flush` emits the remaining aligned samples. Reference mode
-  refuses packets whose streams would produce unequal sample counts.
+  refuses packets whose streams would produce unequal sample counts as `Unsupported`.
 - Before decoding any stream, `decode` checks every stream's framing, its hybrid
   redundancy sizes and duration, and the output frame's storage charge. A refusal
   preserves signal history so the next packet decodes as if it had not been sent.
