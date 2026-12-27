@@ -200,8 +200,6 @@ pub struct FrameHeader {
     pub stream_type: StreamType,
     /// E-AC-3 substream identification (0..=7); 0 for AC-3.
     pub substream_id: u8,
-    /// AC-3 only: frmsizecod.
-    pub frmsizecod: u8,
 }
 
 impl FrameHeader {
@@ -257,7 +255,6 @@ pub(crate) fn syncframe_header(data: &[u8]) -> Result<(FrameHeader, BsiPrefix), 
                 lfeon,
                 stream_type: StreamType::Independent,
                 substream_id: 0,
-                frmsizecod,
             },
             BsiPrefix::Ac3(prefix),
         ));
@@ -297,7 +294,6 @@ pub(crate) fn syncframe_header(data: &[u8]) -> Result<(FrameHeader, BsiPrefix), 
             lfeon,
             stream_type,
             substream_id,
-            frmsizecod: 0,
         },
         BsiPrefix::Eac3(None),
     ))
