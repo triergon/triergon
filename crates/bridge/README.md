@@ -276,7 +276,8 @@ or configuration change.
 The `bridge-*` feature contracts under `harness/features/` compare each bridge
 with FFmpeg or an independent oracle; [status](../../docs/status.md) has the
 results and the comparison registry. The integration tests (`tests/it`) read
-the fixtures of `crates/playback/tests/fixtures`. Fixture provenance:
+the bitmap packets of `tests/fixtures` and the media of
+`crates/playback/tests/fixtures`. Fixture provenance:
 [AV1](../playback/tests/fixtures/av1/README.md),
 [Matroska feeds](../playback/tests/fixtures/mkv-feed/README.md),
 [Dolby clocks](../playback/tests/fixtures/dolby-clock/README.md),
