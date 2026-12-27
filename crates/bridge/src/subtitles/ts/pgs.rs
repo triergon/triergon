@@ -6,6 +6,7 @@
 //! the player's 90 kHz timeline.
 use crate::subtitles::bitmap::{BitmapInput, BitmapScope};
 use crate::subtitles::ts::{PesBinding, PesData, Taken, TakenPes};
+use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, TimeBase, WorkBudget};
 use triergon_mpegts::{clock::SourceTimestamp, psi::stream_type};
 use triergon_playback::Output;
@@ -111,8 +112,12 @@ impl PgsTsTrack {
         Ok(true)
     }
 
-    /// Gather the pushed PES into one packet under `work`.
-    pub fn poll(&mut self, work: &mut WorkBudget) -> Result<PgsTsStep> {
+    /// Gather the pushed PES into one packet under `work`. `Cancelled` leaves
+    /// the pushed PES pending.
+    pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<PgsTsStep> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         let (data, facts) = match &mut self.pending {
             None => return Ok(PgsTsStep::NeedPacket),
             Some(Pending::Discarded(error)) => {

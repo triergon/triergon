@@ -785,7 +785,7 @@ fn ts_pgs(
     while let Some(output) = next(player)? {
         if ts_payload(&output, case.program, pid) && track.push(&mut Some(output))? {
             loop {
-                match track.poll(&mut WorkBudget::new(GRANT))? {
+                match track.poll(&mut WorkBudget::new(GRANT), &CANCEL)? {
                     PgsTsStep::Yield => {}
                     PgsTsStep::Packet(input) => {
                         if input.sequence == 0 {

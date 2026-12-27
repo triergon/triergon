@@ -2,6 +2,7 @@
 //! MP4 video, each through its playback bridge. Fixtures and expected values:
 //! `fixtures/subtitles/README.md`.
 use crate::support::{collect, off, run_open};
+use std::sync::atomic::AtomicBool;
 use triergon_bridge::subtitles::BitmapQueueLimits;
 use triergon_bridge::subtitles::{
     bitmap::{DvdReceiver, DvdReceiverStep, PgsBridge, PgsQueueAction, PgsStep},
@@ -12,7 +13,7 @@ use triergon_bridge::subtitles::{
     ts::teletext::{TeletextStep, TeletextTsBridge},
 };
 use triergon_core::{
-    Budget, Bytes, InputCursor, Result, SourceCapabilities, SourceId, Time, WorkBudget,
+    Budget, Bytes, Error, InputCursor, Result, SourceCapabilities, SourceId, Time, WorkBudget,
 };
 use triergon_isobmff::{Limits, Next, config::ConfigurationLimits, movie::EntryLayout};
 use triergon_mpegts::psi::DescriptorNamespace;
@@ -223,8 +224,15 @@ fn ts_pgs_reaches_the_pgs_bridge() {
         }
         let mut mailbox = Some(output);
         assert!(track.push(&mut mailbox).unwrap());
+        // A cancelled step keeps the pushed PES for the next one.
+        assert_eq!(
+            track
+                .poll(&mut WorkBudget::new(7), &AtomicBool::new(true))
+                .err(),
+            Some(Error::Cancelled)
+        );
         let input = loop {
-            match track.poll(&mut WorkBudget::new(7)).unwrap() {
+            match track.poll(&mut WorkBudget::new(7), &off()).unwrap() {
                 PgsTsStep::Yield => {}
                 PgsTsStep::Packet(input) => break input,
                 PgsTsStep::NeedPacket => panic!("pushed PES lost"),
