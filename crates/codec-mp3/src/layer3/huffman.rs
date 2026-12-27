@@ -142,8 +142,7 @@ const PAIR_TABLES: [&CodeTable; 15] = [
 ];
 
 /// The code table (an index into [`PAIR_TABLES`]) and `linbits` of each `table_select`.
-/// Selection 0 codes nothing; 4 and 14 are not used by the specification and are
-/// decoded as 0 too.
+/// Selection 0 codes nothing; 4 and 14 are reserved.
 const SELECTIONS: [Option<(usize, u32)>; 32] = {
     const LINBITS16: [u32; 8] = [1, 2, 3, 4, 6, 8, 10, 13];
     const LINBITS24: [u32; 8] = [4, 5, 6, 7, 8, 9, 11, 13];
@@ -178,7 +177,8 @@ static CODEBOOKS: LazyLock<Codebooks> = LazyLock::new(|| Codebooks {
 /// Decode the Huffman-coded spectrum of one granule and channel, which ends at bit
 /// `end`, into `out` as `sign(is) |is|^(4/3)`, the first half of requantization.
 /// Returns the number of lines that may be nonzero. The rest are zero.
-/// In specification mode, returns None when scalefactors or big values exceed that extent.
+/// With `strict`, returns `None` when scalefactors or big values exceed that extent or a
+/// coded region selects a reserved table; otherwise a reserved table codes zeros.
 ///
 /// A count1 quadruple that runs past `end` is dropped (ISO/IEC 11172-3 2.4.3.4.4 ends
 /// the region at `part2_3_length`).
@@ -213,6 +213,9 @@ fn read_lines(
         let region = &mut out[line..region_end.max(line)];
         line += region.len();
         let Some((table, linbits)) = SELECTIONS[usize::from(select)] else {
+            if strict && select != 0 && !region.is_empty() {
+                return None;
+            }
             region.fill(0.0);
             continue;
         };
@@ -356,6 +359,33 @@ mod tests {
                 assert_eq!(lookup.decode(&mut reader), table.symbols.symbol(index));
             }
             assert_eq!(reader.position(), writer.bits);
+        }
+    }
+
+    #[test]
+    fn a_reserved_table_is_refused_only_where_it_codes_lines() {
+        let bands = Bands::for_rate(44_100).unwrap();
+        let spectrum = |table_select, strict| {
+            let g = GranuleChannel {
+                big_values: 1,
+                table_select,
+                ..GranuleChannel::default()
+            };
+            let mut out = [7.0; 576];
+            read_spectrum(
+                &mut CachedBitReader::new(&[]),
+                0,
+                &g,
+                bands,
+                &mut out,
+                strict,
+            )
+            .map(|lines| (lines, out[..2] == [0.0; 2]))
+        };
+        for reserved in [4, 14] {
+            assert_eq!(spectrum([reserved, 0, 0], true), None);
+            assert_eq!(spectrum([reserved, 0, 0], false), Some((2, true)));
+            assert_eq!(spectrum([0, reserved, reserved], true), Some((2, true)));
         }
     }
 

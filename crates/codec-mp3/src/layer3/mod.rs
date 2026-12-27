@@ -11,9 +11,11 @@ mod side_info;
 mod stereo;
 
 use triergon_bitstream::CachedBitReader;
+use triergon_codec::Concealment;
 use triergon_framing::mpeg_audio::{MpegAudioHeader, MpegVersion};
 
 use crate::DecodeError;
+use crate::compat::ffmpeg::Policy;
 use crate::synthesis::{LeeFactors, Synthesis};
 use bands::Bands;
 use hybrid::Hybrid;
@@ -112,10 +114,8 @@ impl Layer3 {
         frame: &[u8],
         synthesis: &mut [Synthesis; 2],
         planes: &mut [Vec<f32>],
-        policy: crate::compat::ffmpeg::Policy,
-    ) -> Result<triergon_codec::Concealment, DecodeError> {
-        use triergon_codec::Concealment;
-
+        policy: Policy,
+    ) -> Result<Concealment, DecodeError> {
         let lsf = header.version != MpegVersion::Mpeg1;
         let channels = usize::from(header.channels());
         let bands =
@@ -145,7 +145,7 @@ impl Layer3 {
             main: &self.reservoir.bytes[range],
             missing,
             position: 0,
-            part_exhausted: false,
+            spectrum_discarded: false,
             bands,
             lsf,
         };
@@ -179,7 +179,7 @@ impl Layer3 {
             }
         }
         let mut concealment = Concealment::default();
-        if missing != 0 || main.part_exhausted {
+        if missing != 0 || main.spectrum_discarded {
             concealment.insert(Concealment::DATA_MISSING);
         }
         if main.position.saturating_sub(missing) > main.main.len() * 8 {
@@ -198,7 +198,8 @@ struct MainData<'a> {
     /// Start of the next part (scalefactors and Huffman data) in the main data, in bits
     /// from its true start.
     position: usize,
-    part_exhausted: bool,
+    /// A channel's coded spectrum was refused and replaced with zeros.
+    spectrum_discarded: bool,
     bands: &'static Bands,
     lsf: bool,
 }
@@ -211,7 +212,7 @@ impl MainData<'_> {
         granule: &mut [GranuleChannel; 2],
         reuse: [[bool; 4]; 2],
         mut joint: Option<JointStereo>,
-        policy: crate::compat::ffmpeg::Policy,
+        policy: Policy,
     ) {
         // A granule that starts in bytes the stream never supplied decodes as silence.
         let supplied = self.position >= self.missing;
@@ -229,7 +230,7 @@ impl MainData<'_> {
                 g,
                 reuse[ch],
                 intensity_right,
-                policy == crate::compat::ffmpeg::Policy::Specification,
+                policy == Policy::Specification,
             );
             if let (Some(joint), Some(scale)) = (joint.as_mut(), scale.filter(|_| intensity_right))
             {
@@ -282,7 +283,7 @@ impl MainData<'_> {
             channel.scalefactors = saved;
             channel.xr.fill(0.0);
             channel.lines = 0;
-            self.part_exhausted = true;
+            self.spectrum_discarded = true;
             return None;
         };
         channel.lines = lines;
