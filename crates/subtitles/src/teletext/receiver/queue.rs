@@ -45,7 +45,7 @@ impl Queue {
         if self.len == CAPACITY {
             return None;
         }
-        let slot = &mut self.slots.as_mut_slice()[(self.head + self.len) % CAPACITY];
+        let slot = &mut self.slots[(self.head + self.len) % CAPACITY];
         slot.text.clear();
         Some(slot)
     }
@@ -70,6 +70,6 @@ impl Queue {
         let index = self.head;
         self.head = (self.head + 1) % CAPACITY;
         self.len -= 1;
-        self.slots.as_slice().get(index)
+        self.slots.get(index)
     }
 }

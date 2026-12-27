@@ -257,7 +257,7 @@ pub(super) fn automatic(
     if census.table.len() < TALLIES + sides {
         census.table.try_resize(TALLIES + sides, 0)?;
     }
-    let (tallies, rest) = census.table.as_mut_slice().split_at_mut(TALLIES);
+    let (tallies, rest) = census.table.split_at_mut(TALLIES);
     let rest = &mut rest[..sides];
     let (counted, rest_tallies) = tallies.split_at_mut(VALUES);
     let (exposure, score) = rest_tallies.split_at_mut(VALUES);

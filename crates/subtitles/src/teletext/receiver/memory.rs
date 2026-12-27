@@ -149,7 +149,7 @@ impl PageMemory {
         if keeps_previous && let Some(index) = self.find((header.page, header.subcode)) {
             self.record(|memory| {
                 memory.clock += 1;
-                let copy = &mut memory.copies.as_mut_slice()[index];
+                let copy = &mut memory.copies[index];
                 Ok(Undo::Used(
                     index,
                     std::mem::replace(&mut copy.stored, memory.clock),
@@ -185,7 +185,7 @@ impl PageMemory {
             .then(|| self.find(page.key()))
             .flatten();
         if let Some(index) = previous {
-            let copy = &self.copies.as_slice()[index];
+            let copy = &self.copies[index];
             page.complete_from(&copy.page);
             presentations = presentations.or(copy.presentations);
         }
@@ -214,7 +214,7 @@ impl PageMemory {
         self.record(|memory| {
             if let Some(index) = replaced {
                 reserve_one(&mut memory.replaced)?;
-                let copy = &mut memory.copies.as_mut_slice()[index];
+                let copy = &mut memory.copies[index];
                 let previous = std::mem::replace(copy, entry);
                 memory
                     .replaced

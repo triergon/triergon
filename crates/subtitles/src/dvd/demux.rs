@@ -98,11 +98,7 @@ impl VobSubIndex {
                     let Some(substream) = track else {
                         continue;
                     };
-                    let known = index
-                        .streams
-                        .as_slice()
-                        .iter()
-                        .position(|&s| s == substream);
+                    let known = index.streams.iter().position(|&s| s == substream);
                     let stream = if let Some(stream) = known {
                         stream
                     } else {
@@ -146,7 +142,6 @@ impl VobSubIndex {
     /// The units of stream `stream`, in the order the reference reads them.
     pub fn entries(&self, stream: usize) -> impl Iterator<Item = VobSubEntry> + '_ {
         self.entries
-            .as_slice()
             .iter()
             .filter(move |(s, _)| *s == stream)
             .map(|(_, entry)| *entry)

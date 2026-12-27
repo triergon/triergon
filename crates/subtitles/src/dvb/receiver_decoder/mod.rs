@@ -596,7 +596,7 @@ impl Decoder {
                 start_display_ms: 0,
                 end_display_ms: p.end_display_ms,
                 display_size: self.display_size,
-                slots: &self.slots.as_slice()[..p.rects],
+                slots: &self.slots[..p.rects],
                 epoch: &self.epoch,
             }),
             _ => Status::Nothing,
@@ -795,7 +795,6 @@ impl Decoder {
         }
         self.page
             .placements
-            .as_slice()
             .iter()
             .filter_map(|placement| self.epoch.drawn_region(placement.region))
             .fold((0, 0), |(palettes, pixels), (_, region)| {
@@ -820,7 +819,7 @@ impl Decoder {
         }
         let (dx, dy) = self.page.display.map_or((0, 0), |d| d.offset);
         let mut count = 0;
-        for placement in self.page.placements.as_slice().iter().rev() {
+        for placement in self.page.placements.iter().rev() {
             let Some((index, region)) = self.epoch.drawn_region(placement.region) else {
                 continue;
             };
@@ -843,7 +842,7 @@ impl Decoder {
                 .tables(region.clut)
                 .unwrap_or(&DEFAULT)
                 .get(region.depth);
-            let slot = &mut self.slots.as_mut_slice()[count];
+            let slot = &mut self.slots[count];
             slot.x = i32::from(placement.x) + i32::from(dx);
             slot.y = i32::from(placement.y) + i32::from(dy);
             slot.width = region.width;
@@ -871,7 +870,7 @@ impl Decoder {
     /// The work of [`detach`](Self::detach): the pixels it copies.
     fn detach_work(&self) -> u64 {
         let count = self.presented.map_or(0, |p| p.rects);
-        self.slots.as_slice()[..count]
+        self.slots[..count]
             .iter()
             .filter_map(|slot| slot.region)
             .map(|index| self.epoch.region_at(index).pixels().len() as u64)
@@ -882,7 +881,7 @@ impl Decoder {
     /// same packet changes them.
     fn detach(&mut self) -> Result<()> {
         let count = self.presented.map_or(0, |p| p.rects);
-        for slot in &mut self.slots.as_mut_slice()[..count] {
+        for slot in &mut self.slots[..count] {
             if let Some(index) = slot.region {
                 slot.pixels.clear();
                 slot.pixels

@@ -251,17 +251,12 @@ impl Receiver {
 
     /// The object with `id` and its place in the cache.
     pub(super) fn object(&self, id: u16) -> Option<(usize, &Object)> {
-        self.objects
-            .as_slice()
-            .iter()
-            .enumerate()
-            .find(|(_, o)| o.id == id)
+        self.objects.iter().enumerate().find(|(_, o)| o.id == id)
     }
 
     /// The words of the palette the composition selects.
     pub(super) fn palette(&self) -> Option<&Arc<PaletteWords>> {
         self.palettes
-            .as_slice()
             .iter()
             .find(|p| p.id == Some(self.palette_id))
             .map(|p| &p.words)
@@ -362,7 +357,7 @@ impl Receiver {
         };
         let matrix = ColourMatrix::for_canvas(self.canvas[1]);
         let entries = body.start + 2..body.end.max(body.start + 2);
-        let slot = &mut self.palettes.as_mut_slice()[index];
+        let slot = &mut self.palettes[index];
         // A palette a display still holds is written as a copy.
         if let Some(owned) = Arc::get_mut(&mut slot.words) {
             define(&mut owned.words, raw, entries, matrix);
@@ -386,7 +381,7 @@ impl Receiver {
         let Some((id, _, flags, fragment)) = object_header(body) else {
             return Ok(None);
         };
-        let index = self.objects.as_slice().iter().position(|o| o.id == id);
+        let index = self.objects.iter().position(|o| o.id == id);
         if index.is_none() && self.objects.len() >= limits.max_objects {
             return Ok(None);
         }
@@ -394,13 +389,13 @@ impl Receiver {
             Object::start(id, fragment, self.canvas, limits, budget)?
         } else {
             if let Some(index) = index {
-                self.objects.as_mut_slice()[index].append(fragment, limits)?;
+                self.objects[index].append(fragment, limits)?;
             }
             None
         };
         let refused = started.as_ref().is_some_and(|object| !object.has_data());
         match (index, started) {
-            (Some(index), Some(object)) => self.objects.as_mut_slice()[index] = object,
+            (Some(index), Some(object)) => self.objects[index] = object,
             (Some(_), None) => {}
             (None, started) => {
                 let object = started.unwrap_or_else(|| Object::empty(id, budget));
