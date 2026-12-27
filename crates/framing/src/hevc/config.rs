@@ -6,6 +6,7 @@ use crate::inline_storage::InlineStorage;
 use crate::retryable;
 use crate::{
     BuildStep, SlotProgress,
+    hevc::{PPS, VPS},
     nal::{Codec, LengthSize, NalHeader},
 };
 use std::{
@@ -959,7 +960,7 @@ impl<'a> HvcConfigNal<'a> {
     /// Require matching array and header types when either names a VPS, SPS or PPS.
     /// Fails when the two types differ and either is 32, 33 or 34.
     pub fn check_parameter_set_declaration(&self) -> Result<()> {
-        if ((32..=34).contains(&self.declared_nal_type())
+        if ((VPS..=PPS).contains(&self.declared_nal_type())
             || self.header().parameter_set_kind().is_some())
             && !self.type_matches_declaration()
         {

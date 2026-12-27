@@ -327,10 +327,10 @@ fn skip_scaling_lists<const LENIENT: bool>(bits: &mut Rbsp<'_>) -> Result<()> {
         for matrix in 0..matrices {
             if bits.flag()? {
                 if size_id > 1 {
-                    bits.scaling_delta::<LENIENT>()?;
+                    bits.scaling_field::<LENIENT>(-7, 247)?; // scaling_list_dc_coef_minus8
                 }
                 for _ in 0..if size_id == 0 { 16 } else { 64 } {
-                    bits.scaling_delta::<LENIENT>()?;
+                    bits.scaling_field::<LENIENT>(-128, 127)?; // scaling_list_delta_coef
                 }
             } else if LENIENT {
                 bits.ue()?;
@@ -650,7 +650,7 @@ fn check_pps_prefix(payload: &[u8]) -> Result<()> {
 pub fn read_slice_prefix(payload: &[u8], nal_type: u8) -> Result<(bool, u8)> {
     let mut bits = Rbsp::new(payload);
     let first = bits.flag()?;
-    if (16..=23).contains(&nal_type) {
+    if super::is_irap(nal_type) {
         bits.fixed(1)?; // no_output_of_prior_pics_flag
     }
     Ok((first, bits.id(63)?))
@@ -701,11 +701,22 @@ impl<'a> Rbsp<'a> {
         Ok(value)
     }
 
-    fn scaling_delta<const LENIENT: bool>(&mut self) -> Result<()> {
+    /// Skips a signed scaling-list field. The strict reading refuses a value outside
+    /// `minimum..=maximum` (H.265 §7.4.5).
+    fn scaling_field<const LENIENT: bool>(&mut self, minimum: i64, maximum: i64) -> Result<()> {
         if LENIENT {
             self.0.se().map_err(rbsp_error)?;
+            return Ok(());
+        }
+        // Code 2k - 1 is k and code 2k is -k (H.265 §9.2.2).
+        let code = i64::from(self.ue()?);
+        let value = if code & 1 == 1 {
+            (code + 1) / 2
         } else {
-            self.ue()?;
+            -(code / 2)
+        };
+        if value < minimum || value > maximum {
+            return Err(Error::Invalid("HEVC scaling list coefficient"));
         }
         Ok(())
     }
@@ -787,6 +798,28 @@ mod tests {
         let other_sps = [0xa0, 0x1c, 0xf0, 0x22, 0x40];
         assert_eq!(read_pps_ids(&other_sps), Ok((0, 1)));
         assert_eq!(check_parameter_sets(&vps, &sps, &other_sps), refused);
+    }
+
+    #[test]
+    fn a_strict_scaling_list_refuses_coefficients_outside_their_ranges() {
+        // One bit selects an explicit 4x4 list; its first delta follows.
+        let list = |code: &[u8]| {
+            let mut bytes = [0xff; 40];
+            bytes[..code.len()].copy_from_slice(code);
+            bytes
+        };
+        // 1, then ue 256 (se -128): 0000 0000 1 0000 0001.
+        let lowest = list(&[0x80, 0x40, 0x7f]);
+        // 1, then ue 257 (se 129): 0000 0000 1 0000 0010.
+        let above = list(&[0x80, 0x40, 0xbf]);
+        let skip = |bytes: &[u8]| skip_scaling_lists::<false>(&mut Rbsp::new(bytes));
+        let refused = Err(Error::Invalid("HEVC scaling list coefficient"));
+        assert_ne!(skip(&lowest), refused);
+        assert_eq!(skip(&above), refused);
+        assert_ne!(
+            skip_scaling_lists::<true>(&mut Rbsp(triergon_bitstream::Rbsp::lenient(&above))),
+            refused
+        );
     }
 
     #[test]
