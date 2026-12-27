@@ -1,3 +1,5 @@
+//! Access units of a complete Annex B stream, split where FFmpeg's H.264 and HEVC
+//! parsers split it: at a leading NAL unit or a first slice that follows a slice.
 use crate::{
     avc, hevc,
     nal::{Codec, NalHeader, start_code},
@@ -25,8 +27,15 @@ impl<'a> AccessUnitSplitter<'a> {
     }
 }
 
-/// Whether the NAL unit is a slice and whether it starts a unit after a slice.
-fn boundary(codec: Codec, nal: &[u8]) -> Option<(bool, bool)> {
+/// What a NAL unit says about where access units start.
+struct Role {
+    slice: bool,
+    /// Whether the unit starts an access unit when a slice came before it.
+    begins: bool,
+}
+
+/// The role of the NAL unit at the start of `nal`; `None` for one that has none.
+fn role(codec: Codec, nal: &[u8]) -> Option<Role> {
     let header = NalHeader::parse(codec, nal).ok()?;
     let kind = header.nal_unit_type();
     match header {
@@ -34,14 +43,23 @@ fn boundary(codec: Codec, nal: &[u8]) -> Option<(bool, bool)> {
             let slice = matches!(kind, avc::SLICE | avc::IDR);
             let first = slice && nal.get(1).is_some_and(|&byte| byte & 0x80 != 0);
             let leading = matches!(kind, avc::SEI..=avc::AUD);
-            Some((slice, first || leading))
+            Some(Role {
+                slice,
+                begins: first || leading,
+            })
         }
         NalHeader::Hevc { layer_id: 0, .. } => {
             if hevc::is_slice(kind) {
-                return Some((true, nal.get(2).is_some_and(|&byte| byte & 0x80 != 0)));
+                return Some(Role {
+                    slice: true,
+                    begins: nal.get(2).is_some_and(|&byte| byte & 0x80 != 0),
+                });
             }
             // A leading unit at source end needs a byte beyond its fixed header.
-            Some((false, nal.len() > 2 && hevc::begins_access_unit(kind)))
+            Some(Role {
+                slice: false,
+                begins: nal.len() > 2 && hevc::begins_access_unit(kind),
+            })
         }
         NalHeader::Hevc { .. } => None,
     }
@@ -59,8 +77,8 @@ impl<'a> Iterator for AccessUnitSplitter<'a> {
         let mut from = start;
         while let Some(code) = start_code(self.data, from) {
             let nal_start = code + 3;
-            if let Some((slice, begins)) = boundary(self.codec, &self.data[nal_start..]) {
-                if seen_slice && begins {
+            if let Some(role) = role(self.codec, &self.data[nal_start..]) {
+                if seen_slice && role.begins {
                     let end = if code > start && self.data[code - 1] == 0 {
                         code - 1
                     } else {
@@ -69,7 +87,7 @@ impl<'a> Iterator for AccessUnitSplitter<'a> {
                     self.pos = end;
                     return Some(&self.data[start..end]);
                 }
-                seen_slice |= slice;
+                seen_slice |= role.slice;
             }
             from = nal_start;
         }
