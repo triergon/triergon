@@ -330,10 +330,11 @@ pub struct Run {
     origin: Origin,
 }
 
-#[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Origin {
+    /// Of the last glyph placed: no glyph is drawn yet.
     Provisional(RunOffset),
+    /// Of the first drawn glyph.
     Fixed(RunOffset),
 }
 
@@ -538,14 +539,15 @@ impl<B> GlyphBitmaps<B> {
 
 #[cfg(test)]
 impl GlyphBitmaps {
-    /// A glyph bitmap without a border, at `origin`.
-    pub(crate) fn of_fill(bitmap: Bitmap, origin: Vector) -> Self {
+    /// A glyph with a fill and perhaps a border, both at the frame's origin.
+    pub(crate) fn of(fill: Bitmap, border: Option<Bitmap>) -> Self {
+        let placed = |bitmap| PlacedBitmap {
+            bitmap: Arc::new(bitmap),
+            origin: Vector::default(),
+        };
         Self {
-            fill: Some(PlacedBitmap {
-                bitmap: Arc::new(bitmap),
-                origin,
-            }),
-            border: None,
+            fill: Some(placed(fill)),
+            border: border.map(placed),
         }
     }
 }
