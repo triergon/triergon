@@ -150,8 +150,8 @@ impl SectionAssembler {
     /// pointer field). Drain [`Self::poll`] before the next push.
     ///
     /// Refuses the payload, returned unchanged, with `Invalid` while a pushed payload is not
-    /// drained, after [`Self::end_of_source`], for bytes of another pool or a pointer field that
-    /// does not point into the payload, with `Overflow` when the payload's end offset does not fit in a `u64`, and
+    /// drained, after [`Self::end_of_source`] or for a pointer field that does not point into
+    /// the payload, with `ForeignPool` for bytes of another pool, with `Overflow` when the payload's end offset does not fit in a `u64`, and
     /// with the sticky fault once assembly has failed.
     pub fn push(
         &mut self,
@@ -167,7 +167,7 @@ impl SectionAssembler {
         } else if self.fault.is_some() {
             self.fault
         } else if !bytes.belongs_to(&self.budget) {
-            Some(Error::Invalid("foreign PSI byte pool"))
+            Some(Error::ForeignPool)
         } else if offset.checked_add(bytes.len() as u64).is_none() {
             Some(Error::Overflow)
         } else if pusi && (bytes.is_empty() || usize::from(bytes.as_ref()[0]) + 1 >= bytes.len()) {
