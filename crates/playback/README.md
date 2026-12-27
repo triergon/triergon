@@ -218,8 +218,8 @@ and missing first samples through `Mp4Event`. Encoded MP4 edits
 expose leading and trailing decoder trim as `mp4::SampleTrim`; for
 Opus the leading count is in track media ticks.
 
-**Generations.** A seek, track switch or configuration change starts a new
-generation. Check outputs with `Player::may_deliver`. `Delivery::DecodeOnly`
+**Generations.** A seek starts a new input generation. `Player::may_deliver`
+compares an output's pool, session, epoch and generation with the player's. `Delivery::DecodeOnly`
 marks preroll before the seek target. Track selection validates the formats'
 current track metadata in place.
 
