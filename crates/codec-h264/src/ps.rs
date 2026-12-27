@@ -451,6 +451,10 @@ pub(crate) fn parse_sps(r: &mut BitReader<'_>) -> R<Sps> {
         return Err(DecodeError::Policy("picture dimensions"));
     }
     sps.crop = sps.read_crop(r)?;
+    // The fields above size every buffer; the usability information after them is optional.
+    if r.overrun() {
+        return Err(inval("sequence parameter set truncated"));
+    }
     if r.bit() {
         sps.vui = Some(parse_vui(r)?);
     }
@@ -496,10 +500,12 @@ pub(crate) fn parse_pps(r: &mut BitReader<'_>, spss: &[Option<Arc<Sps>>]) -> R<P
                 if n > 1 << 20 {
                     return Err(DecodeError::Policy("slice group map units"));
                 }
-                let bits = 32 - (num_slice_groups - 1).leading_zeros();
-                for _ in 0..n {
-                    r.read(bits);
+                let bits = (32 - (num_slice_groups - 1).leading_zeros()) as usize;
+                let ids = n as usize * bits;
+                if r.left() < ids as isize {
+                    return Err(inval("pic_size_in_map_units_minus1"));
                 }
+                r.skip(ids);
             }
             _ => {}
         }
@@ -544,6 +550,9 @@ pub(crate) fn parse_pps(r: &mut BitReader<'_>, spss: &[Option<Arc<Sps>>]) -> R<P
             return Err(inval("second_chroma_qp_index_offset"));
         }
     }
+    if r.overrun() {
+        return Err(inval("picture parameter set truncated"));
+    }
     Ok(Pps {
         id,
         sps_id,
@@ -564,4 +573,52 @@ pub(crate) fn parse_pps(r: &mut BitReader<'_>, spss: &[Option<Arc<Sps>>]) -> R<P
         scaling4: s4,
         scaling8: s8,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bytes of a bit string, with the padding the reader's window loads.
+    fn pack(bits: &str) -> Vec<u8> {
+        let mut data = vec![0; bits.len() / 8 + 9];
+        for (i, bit) in bits.bytes().enumerate() {
+            data[i / 8] |= (bit - b'0') << (7 - i % 8);
+        }
+        data
+    }
+
+    #[test]
+    fn a_parameter_set_that_ends_inside_its_fields_is_refused() {
+        // Baseline, one macroblock: 40 bits with the stop bit.
+        let sps = [66, 0, 30, 0xda, 0x79, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert!(parse_sps(&mut BitReader::with_end(&sps, 40)).is_ok());
+        assert_eq!(
+            parse_sps(&mut BitReader::with_end(&sps, 36)).err(),
+            Some(DecodeError::Invalid("sequence parameter set truncated"))
+        );
+        let pps = [0xce, 0x3c, 0x80, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert!(parse_pps(&mut BitReader::with_end(&pps, 24), &[]).is_ok());
+        assert_eq!(
+            parse_pps(&mut BitReader::with_end(&pps, 10), &[]).err(),
+            Some(DecodeError::Invalid("picture parameter set truncated"))
+        );
+    }
+
+    #[test]
+    fn slice_group_ids_must_be_present_before_they_are_read() {
+        // Two slice groups, map type 6, 2^20 map units and then nothing.
+        let bits = format!(
+            "1100{}{}{}1{}",
+            "010",
+            "00111",
+            "0".repeat(20),
+            "0".repeat(20)
+        );
+        let data = pack(&bits);
+        assert_eq!(
+            parse_pps(&mut BitReader::with_end(&data, bits.len()), &[]).err(),
+            Some(DecodeError::Invalid("pic_size_in_map_units_minus1"))
+        );
+    }
 }
