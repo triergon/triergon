@@ -456,10 +456,7 @@ fn source_sample_limit_is_checked_before_metadata_walk() {
     };
     assert!(matches!(
         PcmCursor::new(&p.header, &p.table, &input, p.media.clone(), limits),
-        Err(Error::Limit {
-            requested: 2049,
-            maximum: 2048
-        })
+        Err(Error::Policy("PCM source sample count"))
     ));
 }
 #[test]

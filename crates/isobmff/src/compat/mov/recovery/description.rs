@@ -70,11 +70,8 @@ pub use super::DirectAssociation as DescriptionAssociation;
 /// An `stsc` row whose `sample_description_index` strict parsing rejects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DescriptionRowDiagnostic {
-    row: u32,
     /// The stated index; never 1.
     pub raw_description: u32,
-    declared_first_chunk: u32,
-    declared_samples_per_chunk: u32,
     /// Absolute file offset of the row's `sample_description_index` field.
     pub field_start: u64,
     /// Absolute file offset just past that 4-byte field.
@@ -290,10 +287,7 @@ impl DescriptionRecoveryTable {
             .and_then(|v| v.checked_add(16 + u64::from(row) * 12))
             .ok_or(Error::Overflow)?;
         Ok(Some(DescriptionRowDiagnostic {
-            row,
             raw_description: raw,
-            declared_first_chunk: table.chunk_runs().word(row, 0)?,
-            declared_samples_per_chunk: table.chunk_runs().word(row, 4)?,
             field_start,
             field_end: field_start.checked_add(4).ok_or(Error::Overflow)?,
         }))
@@ -379,14 +373,8 @@ impl DescriptionRecoveryTable {
         composition_error: &'static str,
         physical_reads: bool,
     ) -> Result<DescriptionPacketCursor<'a>> {
-        if limits.max_tracks == 0 || limits.max_media_extents == 0 {
-            return Err(Error::Limit {
-                requested: 1,
-                maximum: limits.max_tracks.min(limits.max_media_extents),
-            });
-        }
         let table = &self.base.storage;
-        bounded(table.sample_count(), limits.max_source_samples)?;
+        require_one_track(table.sample_count(), limits)?;
         if table.composition_runs().is_some_and(|t| t.count > 2) {
             return Err(Error::Unsupported(composition_error));
         }
@@ -603,14 +591,14 @@ impl Direct<'_> {
                 && self.state.lookup.is_none()
                 && self.state.chunk == self.table.base.storage.chunk_offsets().table.count)
     }
-    fn poll(&mut self, work: &mut WorkBudget) -> Result<Option<DescriptionEvent>> {
+    fn poll(&mut self, work: &mut WorkBudget) -> Result<Next<DescriptionEvent>> {
         let raw = &self.table.base.storage;
         if self.ended() {
-            return Ok(None);
+            return Ok(Next::End);
         }
         if self.state.left == 0 && self.state.lookup.is_none() {
             if !work.try_charge(1) {
-                return Ok(None);
+                return Ok(Next::Yield);
             }
             let number = self.state.chunk.checked_add(1).ok_or(Error::Overflow)?;
             if self.state.row + 1 < raw.chunk_runs().count
@@ -624,7 +612,7 @@ impl Direct<'_> {
         }
         while let Some(row) = self.state.lookup {
             if !work.try_charge(1) {
-                return Ok(None);
+                return Ok(Next::Yield);
             }
             let description = raw.chunk_runs().word(row, 8)?;
             if matches!(description, 0 | u32::MAX) && row + 1 < raw.chunk_runs().count {
@@ -637,13 +625,14 @@ impl Direct<'_> {
         }
         // The outer cursor latches failures, so a failed projection cannot be retried.
         let declaration = match self.source.poll(work)? {
-            Next::Yield => return Ok(None),
-            Next::End => return Ok(None),
+            Next::Yield => return Ok(Next::Yield),
+            Next::End => return Ok(Next::End),
             Next::Item(s) => s,
         };
-        bounded(
+        crate::require_count(
             self.state.ordinal.checked_add(1).ok_or(Error::Overflow)?,
             self.limits.max_occurrences,
+            "packet occurrence count",
         )?;
         let raw_description = raw.chunk_runs().word(self.state.row, 8)?;
         let mut read_sample = declaration.clone();
@@ -725,7 +714,7 @@ impl Direct<'_> {
         self.state.ordinal += 1;
         self.state.distance = distance;
         self.state.demux_started |= !suppressed;
-        Ok(Some(event))
+        Ok(Next::Item(event))
     }
 }
 
@@ -811,17 +800,14 @@ impl DescriptionPacketCursor<'_> {
                 };
             }
         };
-        if direct.ended() {
-            return Ok(CursorStatus::End);
-        }
-        if let Some(event) = direct.poll(work)? {
-            self.latch.ready = Some(event);
-            Ok(CursorStatus::Ready)
-        } else if direct.ended() {
-            Ok(CursorStatus::End)
-        } else {
-            Ok(CursorStatus::Yield)
-        }
+        Ok(match direct.poll(work)? {
+            Next::Item(event) => {
+                self.latch.ready = Some(event);
+                CursorStatus::Ready
+            }
+            Next::Yield => CursorStatus::Yield,
+            Next::End => CursorStatus::End,
+        })
     }
 }
 
@@ -890,7 +876,11 @@ impl<'a> DescriptionIndexCursor<'a> {
                 }
                 let event = self.inner.take_event()?;
                 let demux_entry = if let Some(packet) = &event.packet {
-                    bounded(self.next.checked_add(1).ok_or(Error::Overflow)?, self.limit)?;
+                    crate::require_count(
+                        self.next.checked_add(1).ok_or(Error::Overflow)?,
+                        self.limit,
+                        "MOV index entry count",
+                    )?;
                     let entry = native_index_entry(
                         packet,
                         self.next,

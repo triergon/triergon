@@ -86,7 +86,7 @@ impl<'a> FragmentClockJob<'a> {
     /// Starts the job for `index`, bound to `input`'s current source, token and position.
     /// Fails with `Error::ForeignPool` when the fragment is not in `input`'s pool,
     /// `Error::Unsupported` when it has no `tfdt` or no known decode end, and
-    /// `Error::Limit` when it has more than `maximum` samples.
+    /// `Error::Policy` when it has more than `maximum` samples.
     pub fn new(index: &'a FragmentIndex, input: &InputCursor, maximum: u64) -> Result<Self> {
         if !index.raw().bytes().belongs_to(input.budget()) {
             return Err(Error::ForeignPool);
@@ -97,12 +97,7 @@ impl<'a> FragmentClockJob<'a> {
                 "fragment open clock needs an explicit tfdt",
             ))?
             .ticks();
-        if index.sample_count() > maximum {
-            return Err(Error::Limit {
-                requested: usize::try_from(index.sample_count()).map_err(|_| Error::Overflow)?,
-                maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
-            });
-        }
+        crate::require_count(index.sample_count(), maximum, "fragment clock sample count")?;
         if index.decode_end().is_none() {
             return Err(Error::Unsupported(
                 "fragment open clock source decode endpoint unknown",

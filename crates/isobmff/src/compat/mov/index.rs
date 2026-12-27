@@ -23,6 +23,10 @@ use triergon_core::{Budget, BudgetVec, Error, Result, Rounding, TimeBase, WorkBu
 
 mod plain_scan;
 
+/// The most bytes a packet may have for the demuxer's index, whose entries hold the
+/// size in a signed 30-bit field.
+pub(super) const MAXIMUM_INDEX_SIZE: u64 = 0x1fff_ffff;
+
 /// Limits of an [`IndexCursor`]. Exceeding a configured count is `Error::Policy`.
 #[derive(Clone, Copy, Debug)]
 pub struct IndexLimits {
@@ -281,8 +285,7 @@ impl<'a> IndexCursor<'a> {
                     .end
                     .checked_sub(occurrence.source.range.start)
                     .ok_or(Error::Overflow)?;
-                // The index size must fit a nonnegative signed 30-bit value.
-                if size > 0x1fff_ffff {
+                if size > MAXIMUM_INDEX_SIZE {
                     return Err(Error::Unsupported("index signed size"));
                 }
                 let key = occurrence.demux.flags & 1 != 0;
@@ -342,18 +345,11 @@ impl<'a> IndexCursor<'a> {
                 } else {
                     self.distance.checked_add(1).ok_or(Error::Overflow)?
                 };
-                let raw_flag_bits = u8::from(key)
-                    | if occurrence.demux.flags & 4 != 0 {
-                        2
-                    } else {
-                        0
-                    };
-                let flags = match raw_flag_bits {
-                    0 => 0,
-                    1 => 1,
-                    2 => -2,
-                    3 => -1,
-                    _ => return Err(Error::Invalid("index flags")),
+                let (raw_flag_bits, flags) = match (occurrence.demux.flags & 4 != 0, key) {
+                    (false, false) => (0, 0),
+                    (false, true) => (1, 1),
+                    (true, false) => (2, -2),
+                    (true, true) => (3, -1),
                 };
                 let carry = source_run.map(|(_, _, flags)| RunCarry {
                     flags,
@@ -1130,10 +1126,7 @@ impl<'a> GlobalSeekJob<'a> {
         }
         let maximum = limits.index.packets.max_tracks.min(64);
         if tracks.len() > maximum {
-            return Err(Error::Limit {
-                requested: tracks.len(),
-                maximum,
-            });
+            return Err(Error::Policy("packet track count"));
         }
         let reference_index = tracks
             .iter()
@@ -1211,7 +1204,7 @@ impl<'a> GlobalSeekJob<'a> {
         Ok(self)
     }
     /// Advances the seek, track by track; failures are sticky. Fails as
-    /// [`IndexCursor::poll`] does for any track, with `Error::Limit` when the
+    /// [`IndexCursor::poll`] does for any track, with `Error::Policy` when the
     /// entries read across tracks pass the index limit, or with
     /// `Error::Unsupported` when a landing needs a key that is unavailable.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<BuildStatus> {

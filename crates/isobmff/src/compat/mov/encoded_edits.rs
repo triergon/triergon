@@ -32,7 +32,7 @@ pub(crate) mod fragment_aac;
 // ETSI TS 102 366 Annex F.2: an AC-3 or E-AC-3 ISO media sample covers six blocks.
 const DOLBY_SAMPLE_TICKS: u32 = 1536;
 
-/// Bounds of an encoded edit scan; exceeding one is `Error::Limit`.
+/// Bounds of an encoded edit scan; exceeding one is `Error::Policy`.
 #[derive(Clone, Copy, Debug)]
 pub struct EncodedEditLimits {
     /// Samples in the track, and `sbgp` runs in each of its recovery groups.
@@ -958,13 +958,11 @@ impl<'a> EncodedEditJob<'a> {
                     return Err(Error::Invalid("encoded edit source decode continuity"));
                 }
                 self.count = self.count.checked_add(1).ok_or(Error::Overflow)?;
-                if self.count > self.limits.max_samples {
-                    return Err(Error::Limit {
-                        requested: usize::try_from(self.count).map_err(|_| Error::Overflow)?,
-                        maximum: usize::try_from(self.limits.max_samples)
-                            .map_err(|_| Error::Overflow)?,
-                    });
-                }
+                crate::require_count(
+                    self.count,
+                    self.limits.max_samples,
+                    "encoded edit sample count",
+                )?;
                 match &mut self.clock {
                     FrameClock::Dts { duration, .. } => {
                         // A DTS entry without a coded frame clock uses its first sample.
@@ -1160,9 +1158,9 @@ impl<'a> EncodedEditJob<'a> {
                 EncodedEntryKind::Aac => {
                     // Indexed AAC-LC with 1024 core samples. Range playback
                     // also accepts the out-of-band program validated above.
-                    let b = self.context.stream.demux().extradata.as_ref();
-                    let a = *b.first().ok_or(Error::Truncated)?;
-                    let c = *b.get(1).ok_or(Error::Truncated)?;
+                    let [a, c, ..] = *self.context.stream.demux().extradata.as_ref() else {
+                        return Err(Error::Invalid("encoded AAC configuration size"));
+                    };
                     let index = ((a & 7) << 1) | (c >> 7);
                     let channel_configuration = (c >> 3) & 15;
                     let program = self.range_playback && channel_configuration == 0;

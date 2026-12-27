@@ -560,7 +560,8 @@ impl<'a> EncodedStreamJob<'a> {
                         }
                         match WaveChild::read(&raw) {
                             WaveChild::Format(format) => {
-                                let format = format.ok_or(Error::Truncated)?;
+                                let format =
+                                    format.ok_or(Error::Invalid("encoded wave format size"))?;
                                 if w.fields.format {
                                     let e = Error::Invalid("encoded duplicate wave format");
                                     if let Some(r) = &mut self.wave_source {
@@ -914,7 +915,11 @@ fn metadata(
     let video = kind.is_video();
     let encoder = if video {
         let body = entry.raw().payload();
-        let n = usize::from(*body.get(42).ok_or(Error::Truncated)?);
+        let n = usize::from(
+            *body
+                .get(42)
+                .ok_or(Error::Invalid("encoded visual entry size"))?,
+        );
         if n > 31 {
             return Err(Error::Unsupported("encoded compressor-name width"));
         }

@@ -162,14 +162,6 @@ pub(crate) fn handler(header: &TrackHeader, major: Option<[u8; 4]>) -> Result<Ha
     } else if component == *b"mhlr" && major == Some(*b"qt  ") {
         (HandlerName::Pascal, "encoded Pascal handler extent", true)
     } else {
-        // The physical name bound is checked before the namespace refusal.
-        let tail = b.get(24..).ok_or(Error::Truncated)?;
-        if tail.len() > 256 {
-            return Err(Error::Limit {
-                requested: tail.len(),
-                maximum: 256,
-            });
-        }
         return Err(Error::Unsupported("encoded legacy handler namespace"));
     };
     let name = header.handler_name(layout, extent, "encoded handler text character set")?;

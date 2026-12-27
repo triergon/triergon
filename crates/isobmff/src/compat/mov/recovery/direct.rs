@@ -10,7 +10,7 @@ use crate::{
     compat::mov::{
         cursor::PacketLimits,
         field_recovery::RecoveryTrackHeader,
-        index::IndexLimits,
+        index::{IndexLimits, MAXIMUM_INDEX_SIZE},
         view::{PacketProjector, PacketView},
     },
 };
@@ -98,7 +98,7 @@ impl RunRecoveryTable {
     /// cursor follows FFmpeg's chunk layout and needs one media extent reaching the physical
     /// end, one sample description and at most two `ctts` rows (`Error::Unsupported`
     /// otherwise), and `limits` that admit a track, an extent and every sample
-    /// (`Error::Limit`), and a read position within the file (`Error::Invalid`). Fails with
+    /// (`Error::Policy`), and a read position within the file (`Error::Invalid`). Fails with
     /// `Error::ForeignPool` when the table is not charged to `pool`.
     pub fn direct_packet_cursor<'a>(
         &'a self,
@@ -131,13 +131,7 @@ impl RunRecoveryTable {
                 "direct recovery read position past the end of the file",
             ));
         }
-        if limits.max_tracks == 0 || media.len() > limits.max_media_extents {
-            return Err(Error::Limit {
-                requested: 1,
-                maximum: limits.max_tracks.min(limits.max_media_extents),
-            });
-        }
-        bounded(self.storage.sample_count(), limits.max_source_samples)?;
+        require_one_track(self.storage.sample_count(), limits)?;
         if self.storage.composition_runs().is_some_and(|t| t.count > 2) {
             return Err(Error::Unsupported(
                 "direct recovery composition shift with more than two rows",
@@ -189,14 +183,19 @@ impl RunRecoveryTable {
         })
     }
 }
-pub(super) fn bounded(value: u64, maximum: u64) -> Result<()> {
-    if value > maximum {
-        return Err(Error::Limit {
-            requested: usize::try_from(value).map_err(|_| Error::Overflow)?,
-            maximum: usize::try_from(maximum).map_err(|_| Error::Overflow)?,
-        });
-    }
-    Ok(())
+/// Checks one track of `samples` samples in one media extent against `limits`.
+pub(super) fn require_one_track(samples: u64, limits: PacketLimits) -> Result<()> {
+    crate::require_count(1, limits.max_tracks as u64, "packet track count")?;
+    crate::require_count(
+        1,
+        limits.max_media_extents as u64,
+        "packet media extent count",
+    )?;
+    crate::require_count(
+        samples,
+        limits.max_source_samples,
+        "packet source sample count",
+    )
 }
 /// A cursor's ready item and latched failure.
 #[derive(Debug)]
@@ -253,7 +252,9 @@ pub(super) fn native_index_entry(
         .end
         .checked_sub(packet.source_range.start)
         .ok_or(Error::Overflow)?;
-    bounded(size, 0x1fff_ffff)?;
+    if size > MAXIMUM_INDEX_SIZE {
+        return Err(Error::Unsupported("index signed size"));
+    }
     if packet.flags & !1 != 0 {
         return Err(Error::Unsupported(flags_error));
     }
@@ -287,17 +288,17 @@ struct DirectCursor<'a> {
     limits: PacketLimits,
 }
 impl DirectCursor<'_> {
-    fn poll(&mut self, work: &mut WorkBudget) -> Result<Option<DirectOccurrence>> {
+    fn poll(&mut self, work: &mut WorkBudget) -> Result<Next<DirectOccurrence>> {
         let t = &self.table.storage;
         if self.state.ordinal == t.sample_count()
             || (self.state.left == 0 && self.state.chunk == t.chunk_offsets().table.count)
         {
-            return Ok(None);
+            return Ok(Next::End);
         }
         let mut source = self.source;
         let declaration = match source.poll(work)? {
-            Next::Yield => return Err(Error::Invalid("internal direct recovery yield sentinel")),
-            Next::End => return Ok(None),
+            Next::Yield => return Ok(Next::Yield),
+            Next::End => return Ok(Next::End),
             Next::Item(s) => s,
         };
         let mut next = self.state;
@@ -320,9 +321,10 @@ impl DirectCursor<'_> {
             next.byte = t.chunk_offsets().get(next.chunk)?;
             next.chunk = number;
         }
-        bounded(
+        crate::require_count(
             next.ordinal.checked_add(1).ok_or(Error::Overflow)?,
             self.limits.max_occurrences,
+            "packet occurrence count",
         )?;
         let raw_description = t.chunk_runs().word(next.row, 8)?;
         let mut projected = declaration.clone();
@@ -372,7 +374,7 @@ impl DirectCursor<'_> {
         next.ordinal += 1;
         self.source = source;
         self.state = next;
-        Ok(Some(row))
+        Ok(Next::Item(row))
     }
 }
 #[derive(Debug)]
@@ -432,22 +434,14 @@ impl DirectPacketCursor<'_> {
                 };
             }
         };
-
-        if c.state.ordinal == c.table.storage.sample_count()
-            || (c.state.left == 0 && c.state.chunk == c.table.storage.chunk_offsets().table.count)
-        {
-            return Ok(CursorStatus::End);
-        }
-        if work.remaining() == 0 {
-            return Ok(CursorStatus::Yield);
-        }
-        match c.poll(work)? {
-            Some(r) => {
-                self.latch.ready = Some(r);
-                Ok(CursorStatus::Ready)
+        Ok(match c.poll(work)? {
+            Next::Item(occurrence) => {
+                self.latch.ready = Some(occurrence);
+                CursorStatus::Ready
             }
-            None => Ok(CursorStatus::End),
-        }
+            Next::Yield => CursorStatus::Yield,
+            Next::End => CursorStatus::End,
+        })
     }
     /// Takes the ready packet; fails with the sticky failure, or with `Error::Invalid` when
     /// no packet is ready.
@@ -532,7 +526,11 @@ impl DirectIndexCursor<'_> {
                     if !work.try_charge(1) {
                         return Ok(CursorStatus::Yield);
                     }
-                    bounded(self.next.checked_add(1).ok_or(Error::Overflow)?, self.limit)?;
+                    crate::require_count(
+                        self.next.checked_add(1).ok_or(Error::Overflow)?,
+                        self.limit,
+                        "MOV index entry count",
+                    )?;
                     let r = c.take_occurrence()?;
                     // Cannot overflow: the distance never exceeds the bounded ordinal.
                     let distance = if r.demux.flags & 1 != 0 || self.next == 0 {

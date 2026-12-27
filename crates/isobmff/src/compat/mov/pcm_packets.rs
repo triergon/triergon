@@ -16,8 +16,8 @@ use triergon_core::{
     Budget, BudgetVec, Bytes, Error, InputCursor, InputToken, Result, SourceId, Step, WorkBudget,
 };
 
-/// Bounds on a [`PcmCursor`]. The metadata row cap returns `Error::Policy`.
-/// Sample, packet and byte caps return `Error::Limit`.
+/// Bounds on a [`PcmCursor`]. The byte cap returns `Error::Limit`, the others
+/// `Error::Policy`.
 #[derive(Clone, Copy, Debug)]
 pub struct PcmLimits {
     /// Samples in the track's sample table.
@@ -38,16 +38,6 @@ impl Default for PcmLimits {
             max_metadata_rows: 1_000_000,
         }
     }
-}
-fn bounded(value: u64, maximum: u64) -> Result<()> {
-    if value > maximum {
-        // A value past the address space is still a limit, at the largest size.
-        return Err(Error::Limit {
-            requested: usize::try_from(value).unwrap_or(usize::MAX),
-            maximum: usize::try_from(maximum).unwrap_or(usize::MAX),
-        });
-    }
-    Ok(())
 }
 use crate::quicktime::PcmDescription;
 
@@ -280,7 +270,11 @@ impl<'a> PcmCursor<'a> {
         {
             return Err(Error::ForeignPool);
         }
-        bounded(table.sample_count(), limits.max_samples)?;
+        crate::require_count(
+            table.sample_count(),
+            limits.max_samples,
+            "PCM source sample count",
+        )?;
         header.require_source_fields("PCM track header differs from raw source")?;
         if media.start > media.end {
             return Err(Error::Invalid("PCM media extent"));
@@ -401,9 +395,10 @@ impl<'a> PcmCursor<'a> {
                     self.state = PcmState::Ended;
                     return Ok(CursorStatus::End);
                 }
-                bounded(
+                crate::require_count(
                     self.generated.checked_add(1).ok_or(Error::Overflow)?,
                     self.limits.max_packets,
+                    "PCM packet count",
                 )?;
                 let chunk = self.source_cursor.next_chunk()?;
                 let count = chunk.left.min(1024);
@@ -423,7 +418,13 @@ impl<'a> PcmCursor<'a> {
                     .and_then(|bytes| chunk.offset.checked_add(bytes))
                     .ok_or(Error::Overflow)?;
                 let length = u64::from(count).checked_mul(width).ok_or(Error::Overflow)?;
-                bounded(length, self.limits.max_packet_bytes as u64)?;
+                if length > self.limits.max_packet_bytes as u64 {
+                    return Err(Error::Limit {
+                        // A length past the address space is still over the limit.
+                        requested: usize::try_from(length).unwrap_or(usize::MAX),
+                        maximum: self.limits.max_packet_bytes,
+                    });
+                }
                 let end = start.checked_add(length).ok_or(Error::Overflow)?;
                 if start < self.media.start || end > self.media.end {
                     return Err(Error::Unsupported(

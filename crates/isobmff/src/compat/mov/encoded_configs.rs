@@ -93,10 +93,7 @@ pub(crate) fn validate_range_configs(
         return Err(Error::Invalid("encoded description coverage"));
     }
     if configs.len() > 64 {
-        return Err(Error::Limit {
-            requested: configs.len(),
-            maximum: 64,
-        });
+        return Err(Error::Unsupported("more than 64 encoded descriptions"));
     }
     let first = &configs[0];
     for (declared, config) in table.descriptions().iter().zip(configs) {

@@ -494,7 +494,7 @@ fn source_limits_and_index_limits_are_not_waived() {
             },
             ctx
         ),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("packet source sample count"))
     ));
     let mut c = t
         .direct_index_cursor(
@@ -524,7 +524,7 @@ fn source_limits_and_index_limits_are_not_waived() {
             other => panic!("{other:?}"),
         }
     };
-    assert!(matches!(e, Error::Limit { .. }));
+    assert_eq!(e, Error::Policy("MOV index entry count"));
     assert_eq!(
         c.poll(&mut WorkBudget::new(1), &AtomicBool::new(false)),
         Err(e)

@@ -494,7 +494,7 @@ fn all_demux_index_declarations_survive_even_when_initial_packet_is_eof() {
             .root_walk_index_cursor(&source.pool, &source.track, &source.media, limits, &model,)
             .unwrap()
             .poll(&mut WorkBudget::new(64), &AtomicBool::new(false)),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("MOV index entry count"))
     ));
 }
 

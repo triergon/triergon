@@ -538,7 +538,7 @@ fn configuration_and_group_limits_are_never_converted_to_demux_context() {
     .unwrap();
     assert!(matches!(
         finish(&mut limited, &mut i, 1),
-        Err(Error::Limit { maximum: 1, .. })
+        Err(Error::Policy("encoded edit sample count"))
     ));
 }
 #[test]

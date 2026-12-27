@@ -404,5 +404,5 @@ fn modeled_pending_packet_and_index_cancellation_clears_ready_outputs() {
             _ => panic!("zero-entry policy was waived"),
         }
     };
-    assert!(matches!(error, Error::Limit { .. }));
+    assert_eq!(error, Error::Policy("MOV index entry count"));
 }

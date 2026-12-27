@@ -469,7 +469,7 @@ fn metadata_source_sample_and_index_limits_are_not_waived() {
             },
             context
         ),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("packet source sample count"))
     ));
     let mut index = t
         .description_index_cursor(
@@ -485,11 +485,11 @@ fn metadata_source_sample_and_index_limits_are_not_waived() {
         .unwrap();
     assert!(matches!(
         index.poll(&mut WorkBudget::new(4096), &AtomicBool::new(false)),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("MOV index entry count"))
     ));
     assert!(matches!(
         index.poll(&mut WorkBudget::new(1), &AtomicBool::new(false)),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("MOV index entry count"))
     ));
 }
 #[test]

@@ -1,6 +1,6 @@
 //! Recovery for an unedited regular track after complete-source range validation fails.
 
-use super::{Context, IndexEntry, SeekLanding, SeekLimits, SeekPlan};
+use super::{Context, IndexEntry, MAXIMUM_INDEX_SIZE, SeekLanding, SeekLimits, SeekPlan};
 use crate::{
     BuildStatus, CursorStatus, Next, Sample,
     compat::mov::{
@@ -235,8 +235,10 @@ impl<'a> RecoverySeek<'a> {
             if self.scan.ordinal() == table.sample_count() {
                 let selected = self.selected.ok_or(self.damage)?;
                 let mut validate = selected;
-                let Next::Item(sample) = validate.poll(work).map_err(|_| self.damage)? else {
-                    return Ok(BuildStatus::Yield);
+                let sample = match validate.poll(work).map_err(|_| self.damage)? {
+                    Next::Item(sample) => sample,
+                    Next::Yield => return Ok(BuildStatus::Yield),
+                    Next::End => return Err(self.damage),
                 };
                 let source_time = sample.dts_ticks.ok_or(self.damage)?;
                 let ordinal = selected.ordinal();
@@ -249,7 +251,7 @@ impl<'a> RecoverySeek<'a> {
                 let size =
                     u32::try_from(occurrence.source.range.end - occurrence.source.range.start)
                         .ok()
-                        .filter(|size| *size <= 0x1fff_ffff)
+                        .filter(|size| u64::from(*size) <= MAXIMUM_INDEX_SIZE)
                         .ok_or(self.damage)?;
                 let timestamp = occurrence.demux.dts.ok_or(self.damage)?;
                 self.replay.cursor = selected;

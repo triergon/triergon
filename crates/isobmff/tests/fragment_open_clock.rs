@@ -161,7 +161,7 @@ fn source_sample_limit_never_becomes_demux_header_failure() {
     let index = fragment(&pool, DATA);
     assert!(matches!(
         FragmentClockJob::new(&index, &input(&pool), 0),
-        Err(Error::Limit { .. })
+        Err(Error::Policy("fragment clock sample count"))
     ));
 }
 #[test]

@@ -454,3 +454,23 @@ fn fragmented_range_seek_uses_the_index_composition_shift() {
         );
     }
 }
+
+#[test]
+fn entries_read_across_tracks_past_the_index_limit_are_a_policy_refusal() {
+    let pool = Budget::new(4 * 1024 * 1024).unwrap();
+    let movie = support::parse(&pool, include_bytes!("fixtures/f-multitrack.mp4"));
+    let tracks = movie.demux();
+    let mut limits = SeekLimits::default();
+    // Each track has six entries, so only the total passes the limit.
+    limits.index.max_entries = 6;
+    let mut job =
+        GlobalSeekJob::new_complete_source(&pool, &tracks, &movie.media, 2, 3500, limits).unwrap();
+    let error = loop {
+        match job.poll(&mut WorkBudget::new(4096), &AtomicBool::new(false)) {
+            Ok(BuildStatus::Yield) => {}
+            Ok(BuildStatus::Ready) => panic!("the entry limit was waived"),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(error, Error::Policy("MOV seek index entry count"));
+}

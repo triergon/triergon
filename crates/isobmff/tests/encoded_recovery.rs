@@ -600,9 +600,6 @@ fn configured_sample_limit_still_bounds_source_scan() {
     .unwrap();
     assert_eq!(
         finish(&mut j, &mut i, 1).unwrap_err(),
-        Error::Limit {
-            requested: 2,
-            maximum: 1
-        }
+        Error::Policy("encoded edit sample count")
     );
 }

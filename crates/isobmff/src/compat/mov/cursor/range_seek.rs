@@ -8,7 +8,7 @@ use crate::{
     compat::mov::{
         clocks::SchedulingClock,
         encoded_edits::EncodedEditPlan,
-        index::{IndexEntry, SeekLanding, SeekLimits},
+        index::{IndexEntry, MAXIMUM_INDEX_SIZE, SeekLanding, SeekLimits},
     },
     seek::OpusRecoverySeek,
 };
@@ -148,7 +148,7 @@ impl<'a> Checkpoints<'a> {
         if track.previous.is_some_and(|before| timestamp <= before)
             || flags & !admitted != 0
             || row.source.range.start > i64::MAX as u64
-            || row.source.range.end.checked_sub(row.source.range.start)? > 0x1fff_ffff
+            || row.source.range.end.checked_sub(row.source.range.start)? > MAXIMUM_INDEX_SIZE
         {
             return None;
         }

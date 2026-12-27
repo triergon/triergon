@@ -1693,10 +1693,7 @@ fn source_sample_limit_counts_actual_scan_and_keeps_source_intact() {
     let mut j = p.job(&s, &i, 1).unwrap();
     assert_eq!(
         complete(&mut j, &mut i, 1).unwrap_err(),
-        Error::Limit {
-            requested: 2,
-            maximum: 1
-        }
+        Error::Policy("encoded edit sample count")
     );
     assert_eq!(p.table.sample_count(), 189);
 }
