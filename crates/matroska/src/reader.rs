@@ -200,9 +200,7 @@ enum State {
     Cue {
         job: CueValidationJob,
         plan: crate::seek::plan::SeekPlan,
-        cue: crate::seek::Cue,
         scan_after_validation: Option<crate::seek::plan::ScanPlan>,
-        whole_cluster: bool,
     },
     Epoch {
         job: EpochRestoreJob,

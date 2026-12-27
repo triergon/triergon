@@ -16,7 +16,9 @@ pub(crate) struct ScanPlan {
     pub start: u64,
     pub stop: Option<u64>,
     pub target_ns: i64,
+    /// Without a keyframe at or before the target, land on the first one after it.
     pub allow_first_after_target: bool,
+    /// Without a keyframe at or before the negative target, look again at zero first.
     pub allow_first_after_negative_preroll: bool,
     pub replay_whole_cluster: bool,
 }

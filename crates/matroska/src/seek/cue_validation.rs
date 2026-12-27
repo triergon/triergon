@@ -120,6 +120,12 @@ impl CueValidationJob {
             saw_state_change: false,
         })
     }
+    pub(crate) fn cue(&self) -> Cue {
+        self.cue
+    }
+    pub(crate) fn whole_cluster(&self) -> bool {
+        self.whole_cluster
+    }
     /// Whether the job failed because the Cue does not describe the source, rather
     /// than on the source itself. The Segment can then still be searched without it.
     pub(crate) fn cue_refuted(&self) -> bool {

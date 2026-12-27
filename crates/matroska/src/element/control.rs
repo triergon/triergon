@@ -1,8 +1,8 @@
 //! Envelope event projection, leaf admission, scan prefixes and storage accounting.
 use super::{
-    Admit, BodyStage, ElementHeader, ElementReader, ParseStep, Phase, SIMPLE_BLOCK, ScanBody,
+    Admit, BodyInput, BodyStage, ElementHeader, ElementReader, ParseStep, Phase, SIMPLE_BLOCK,
+    ScanBody,
 };
-use crate::step::Required;
 use crate::{Error, Result};
 use std::sync::atomic::AtomicBool;
 use triergon_core::WorkBudget;
@@ -48,8 +48,7 @@ impl super::EnvelopeDelivery for CompactDelivery {
         CompactElementEvent::Skipped(header)
     }
     fn leaf(body: &mut super::BodyState, bytes: triergon_core::Bytes) -> Self::Event {
-        body.direct = Some(bytes);
-        body.transfer = super::BodyTransfer::Ready;
+        body.input = BodyInput::Ready(bytes);
         CompactElementEvent::Leaf(body.header)
     }
 }
@@ -123,17 +122,19 @@ impl ElementReader {
         let Phase::Body(body) = &mut self.phase else {
             return Err(Error::Internal("missing compact leaf body"));
         };
-        if body.header != header || body.transfer != super::BodyTransfer::Ready {
+        if body.header != header {
             return Err(Error::Internal("compact leaf identity changed"));
         }
-        let bytes = body.direct.take().required("missing compact leaf owner")?;
+        let BodyInput::Ready(bytes) = std::mem::replace(&mut body.input, BodyInput::None) else {
+            return Err(Error::Internal("no compact leaf is announced"));
+        };
         self.phase = Phase::Between;
         Ok(crate::storage::SharedBytes::from_core(bytes))
     }
     /// A late controller debit error drops the owned event. Match its
     /// phase/drop boundary rather than retaining a leaf after that failure.
     pub(crate) fn discard_compact_leaf(&mut self) {
-        if matches!(&self.phase, Phase::Body(body) if body.transfer == super::BodyTransfer::Ready) {
+        if matches!(&self.phase, Phase::Body(body) if matches!(body.input, BodyInput::Ready(_))) {
             self.phase = Phase::Between;
         }
     }
@@ -201,14 +202,16 @@ impl ElementReader {
         if body.header != header || body.scan != ScanBody::Prefix {
             return Err(Error::Internal("scan prefix identity changed"));
         }
-        let bytes = body
-            .span
-            .as_ref()
-            .or(body.direct.as_ref())
-            .required("missing actual scan span")?;
-        Ok(&bytes[..bytes.len().min(11)])
+        match &body.input {
+            BodyInput::Copy { span: bytes, .. }
+            | BodyInput::Share { span: bytes, .. }
+            | BodyInput::Leaf(bytes) => Ok(&bytes[..bytes.len().min(11)]),
+            BodyInput::None | BodyInput::Ready(_) => {
+                Err(Error::Internal("missing actual scan span"))
+            }
+        }
     }
-    /// Rejection keeps the exact span/direct/builder decision and all source
+    /// Rejection keeps the held input, the builder and all source
     /// bytes. Acceptance can finish a fully read body with one work unit.
     pub(crate) fn resolve_scan_prefix(
         &mut self,
@@ -240,11 +243,8 @@ impl ElementReader {
         };
         if drain {
             body.collect = false;
-            body.span = None;
-            body.direct = None;
-            body.transfer = super::BodyTransfer::Copy;
+            body.input = BodyInput::None;
             body.buffer = None;
-            body.copied = 0;
         }
         Ok(false)
     }
@@ -271,16 +271,14 @@ impl super::BodyState {
         // indices used by the bounded pressure walk. Drain/completion and
         // retained-leaf publication are the workspace-drop points.
         self.buffer.is_some()
-            || (self.transfer != super::BodyTransfer::Ready
+            || (!matches!(self.input, BodyInput::Ready(_))
                 && !matches!(self.scan, ScanBody::Drain | ScanBody::Complete))
     }
 }
 impl crate::storage::usage::Storage for super::BodyState {
     fn storage_slots(&self) -> Result<usize> {
-        let tail = crate::storage::usage::slots(&[&self.span, &self.direct])?;
-        usize::from(self.builder_descriptor_active())
-            .checked_add(tail)
-            .ok_or(Error::Overflow)
+        Ok(usize::from(self.builder_descriptor_active())
+            + usize::from(!matches!(self.input, BodyInput::None)))
     }
     fn storage_owner(&self, mut index: usize) -> Result<Option<crate::storage::usage::Owner>> {
         if self.builder_descriptor_active() {
@@ -294,7 +292,17 @@ impl crate::storage::usage::Storage for super::BodyState {
             }
             index -= 1;
         }
-        crate::storage::usage::owner(&[&self.span, &self.direct], index)
+        Ok(match &self.input {
+            BodyInput::Copy { span: bytes, .. }
+            | BodyInput::Share { span: bytes, .. }
+            | BodyInput::Leaf(bytes)
+            | BodyInput::Ready(bytes)
+                if index == 0 =>
+            {
+                Some(crate::storage::usage::Owner::Bytes(bytes.clone()))
+            }
+            _ => None,
+        })
     }
 }
 impl crate::storage::usage::Storage for ElementReader {

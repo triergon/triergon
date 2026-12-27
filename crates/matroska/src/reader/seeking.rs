@@ -1027,9 +1027,7 @@ impl Seek {
                                     stream.state = State::Cue {
                                         job,
                                         plan,
-                                        cue,
                                         scan_after_validation,
-                                        whole_cluster,
                                     };
                                     self.stage = SeekStage::Validate;
                                 }
@@ -1068,9 +1066,7 @@ impl Seek {
                     State::Cue {
                         job,
                         plan,
-                        cue,
                         scan_after_validation,
-                        whole_cluster,
                     } => {
                         let step = match job.step(&mut stream.envelope, work, cancel) {
                             Err(_) if job.cue_refuted() => {
@@ -1083,7 +1079,8 @@ impl Seek {
                         };
                         match step {
                             ParseStep::Event(landing) => {
-                                let (plan, cue, whole_cluster) = (*plan, *cue, *whole_cluster);
+                                let (plan, cue, whole_cluster) =
+                                    (*plan, job.cue(), job.whole_cluster());
                                 let scan_after_validation = *scan_after_validation;
                                 self.operation.reference = if first.offset() == cue.cluster {
                                     // The validator proved the reference while
