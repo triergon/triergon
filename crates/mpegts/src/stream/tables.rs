@@ -9,6 +9,7 @@ use crate::psi::{
     PatReader, PatSection, PatTable, PmtReader, ProgramMap, Section, TableStep, stream_type,
 };
 use crate::transport::{Continuity, pid};
+use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{BudgetVec, Bytes, Error, Result, WorkBudget};
 
@@ -118,6 +119,7 @@ impl TransportStream {
     }
     fn apply_pat(&mut self, table: &PatTable) -> Result<()> {
         let programs = table.programs.as_slice();
+        let selected = self.selected_program();
         let entry = if self.discover_program {
             let mut media = programs.iter().filter(|entry| entry.program_number != 0);
             let entry = media
@@ -128,14 +130,14 @@ impl TransportStream {
                     "segment PAT has multiple media programs",
                 ));
             }
-            if self.program != 0 && self.program != entry.program_number {
+            if selected.is_some_and(|selected| selected != entry.program_number) {
                 return Err(Error::Unsupported("segment PAT changed media program"));
             }
             Some(entry)
         } else {
             programs
                 .iter()
-                .find(|entry| entry.program_number == self.program)
+                .find(|entry| Some(entry.program_number) == selected)
         };
         let pid = entry.map(|entry| entry.pid);
         if self.pmt.as_ref().map(|pmt| pmt.pid) != pid || self.tsid != Some(table.header.extension)
@@ -154,7 +156,7 @@ impl TransportStream {
             self.config_epoch = epoch;
         }
         if let Some(entry) = entry {
-            self.program = entry.program_number;
+            self.program = NonZeroU16::new(entry.program_number);
         }
         self.tsid = Some(table.header.extension);
         Ok(())
@@ -418,7 +420,7 @@ impl TransportStream {
                 return Ok(Some(self.diagnostic(FaultKind::Psi, pid, error)));
             }
             Ok(TableOutput::Map(map)) => {
-                if map.header.extension != self.program {
+                if map.header.extension != self.program_number() {
                     return Ok(Some(self.diagnostic(
                         FaultKind::Program,
                         pmt_pid,

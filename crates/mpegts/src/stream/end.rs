@@ -77,7 +77,7 @@ impl TransportStream {
                 issuer: self.trace_issuer()?,
                 token: input.token(),
                 epochs: self.source_epochs(),
-                program: self.program,
+                program: self.program_number(),
                 format: self.format,
                 budget: self.budget.clone(),
             })),

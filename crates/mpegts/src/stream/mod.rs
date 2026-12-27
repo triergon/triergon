@@ -25,6 +25,7 @@ use crate::psi::SectionAssembler;
 use crate::psi::{DescriptorNamespace, PatCollector, stream_type};
 use crate::transport::{Continuity, TransportFramer};
 use crate::{PacketFormat, ParseLimits, SourceEpochs};
+use std::num::NonZeroU16;
 use std::sync::atomic::AtomicUsize;
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, SourceId, SourceLocation};
 
@@ -119,7 +120,8 @@ pub struct TransportStream {
     // at the normative minimum of two samples before another boundary.
     clock_samples: PcrSamples,
     clock_continuity: Option<Continuity>,
-    program: u16,
+    // `None` until the first complete PAT in discovery mode.
+    program: Option<NonZeroU16>,
     format: PacketFormat,
     discover_program: bool,
     // Specializing the progressive mode adds 82,750 instructions on a PSI pointer overrun.
@@ -228,7 +230,7 @@ impl TransportStream {
             budget,
             format,
             limits,
-            program: program.unwrap_or_default(),
+            program: program.and_then(NonZeroU16::new),
             discover_program: program.is_none(),
             feed_omissions: None,
             feed_validated_carriers: false,
@@ -259,7 +261,11 @@ impl TransportStream {
     }
     /// The selected program number, or `None` until the first complete PAT in discovery mode.
     pub fn selected_program(&self) -> Option<u16> {
-        (self.program != 0).then_some(self.program)
+        self.program.map(NonZeroU16::get)
+    }
+    /// The selected program number as events carry it: 0 until it is known.
+    fn program_number(&self) -> u16 {
+        self.selected_program().unwrap_or(0)
     }
     /// The clock and configuration epochs in force at the current position.
     pub fn source_epochs(&self) -> SourceEpochs {
