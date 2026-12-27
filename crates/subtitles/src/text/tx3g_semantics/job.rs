@@ -1,15 +1,19 @@
 use super::super::{
-    Encoding, Format, Input, Modifier,
+    Format, Input, Limits, Modifier,
     charset::{Charset, CharsetJob, CharsetStatus},
     session::Session,
     tx3g_config::{ConfigJob, ConfigLayout, ConfigStatus},
-    unicode::{Cursor, Poll, Resolved},
+    unicode::{Cursor, Poll},
     validate_input,
 };
-use super::parse::{Item, Reader};
-use super::*;
+use super::{
+    DisplayIntent, SemanticFont, SemanticLimits, SemanticStatus, Semantics, ValidationContext,
+    parse::{Field, Item, Reader},
+    records::Found,
+    runs::{Conflicts, Runs, Scan},
+};
 use crate::cancelled;
-use std::{ops::Range, sync::atomic::AtomicBool};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Error, Result, WorkBudget};
 
 /// Resolves one tx3g sample and its optional sample description into
@@ -48,16 +52,7 @@ struct Resolution {
 }
 
 #[derive(Debug)]
-struct Found {
-    semantics: Semantics,
-    /// Records committed, against [`SemanticLimits::max_records`].
-    records: usize,
-    /// Where the next karaoke entry starts: the end of the one before it.
-    next_tick: u32,
-}
-
-#[derive(Debug)]
-enum Phase {
+pub(super) enum Phase {
     Description(ConfigJob),
     Fonts(Fonts),
     Count(Cursor),
@@ -76,111 +71,43 @@ enum Phase {
     clippy::large_enum_variant,
     reason = "The next phase is handed over once per phase, on a path no worker times."
 )]
-enum Flow {
-    Return(SemanticStatus),
+pub(super) enum Flow {
+    Yield,
     Stay,
     Next(Phase),
 }
 
 /// The font names from the font at `at`.
-#[derive(Debug)]
-struct Fonts {
+#[derive(Debug, Default)]
+pub(super) struct Fonts {
     at: usize,
     font: FontStep,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 #[expect(
     clippy::large_enum_variant,
     reason = "The step is advanced in place; the conversion stays inline rather than in an allocation the pool does not charge."
 )]
 enum FontStep {
+    #[default]
     Open,
     Convert(CharsetJob),
-    /// The font, to enter in the font table; whether its unit is paid.
-    Commit {
-        font: SemanticFont,
-        paid: bool,
-    },
+    /// The font, to enter in the font table.
+    Commit(SemanticFont),
 }
 
 #[derive(Debug, Default)]
-struct BoxCursor {
+pub(super) struct BoxCursor {
     at: usize,
     open: Option<Reader>,
 }
 
-/// The sample's box cursor and a record ready to commit.
+/// The sample's box cursor and a record read but not yet committed.
 #[derive(Debug, Default)]
-struct Boxes {
+pub(super) struct Boxes {
     cursor: BoxCursor,
-    record: Option<Record>,
-}
-
-/// A record read but not yet committed, and whether its unit is paid.
-#[derive(Debug)]
-struct Record {
-    item: Item,
-    paid: bool,
-}
-
-/// The records whose ranges the scan checks against karaoke.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Checked {
-    Highlights,
-    Links,
-}
-
-#[derive(Debug)]
-struct Conflicts {
-    checked: Checked,
-    /// The record being checked.
-    at: usize,
-    /// The karaoke entry it is checked against.
-    event: usize,
-}
-
-enum Scan {
-    Pending,
-    /// It checked a pair or moved on.
-    Stepped,
-    Done,
-}
-
-#[derive(Debug)]
-struct Runs {
-    cursor: Cursor,
-    /// The next run's first character.
-    position: usize,
-    /// The record of each kind (style, highlight, link, blink) the sweep is
-    /// at.
-    sweep: [usize; 4],
-    /// Characters the cursor has read, and the source and UTF-8 offsets it
-    /// has reached.
-    character: usize,
-    source: usize,
-    utf8: usize,
-    run: RunStep,
-}
-
-#[derive(Debug)]
-enum RunStep {
-    Prepare,
-    /// Reading the run's characters to find its byte ranges.
-    Text(ResolvedRun),
-    /// The run, to append; whether its unit is paid.
-    Commit {
-        run: ResolvedRun,
-        paid: bool,
-    },
-}
-
-enum Prepared {
-    Pending,
-    /// The sweep passed a record that ends before the run.
-    Swept,
-    /// The run, its byte ranges still open.
-    Run(ResolvedRun),
+    record: Option<Item>,
 }
 
 impl SemanticJob {
@@ -290,10 +217,7 @@ impl SemanticJob {
                     };
                     let phase = match description.take() {
                         Some(job) => Phase::Description(job),
-                        None => Phase::Fonts(Fonts {
-                            at: 0,
-                            font: FontStep::Open,
-                        }),
+                        None => Phase::Fonts(Fonts::default()),
                     };
                     self.state = State::Resolving(Resolution {
                         found: Found::new(cue, *context, &self.pool),
@@ -332,7 +256,8 @@ impl SemanticJob {
 }
 
 impl Resolution {
-    /// One step of the phase; the status to return, or `None` to go on.
+    /// One step of the phase, which takes work while any is left; the status
+    /// to return, or `None` to go on.
     fn step(
         &mut self,
         pool: &Budget,
@@ -352,16 +277,13 @@ impl Resolution {
                     Some(DisplayIntent::new(description.defaults.display_flags));
                 semantics.context.description_parsed = true;
                 semantics.description = Some(description);
-                Flow::Next(Phase::Fonts(Fonts {
-                    at: 0,
-                    font: FontStep::Open,
-                }))
+                Flow::Next(Phase::Fonts(Fonts::default()))
             }
             Phase::Fonts(fonts) => fonts.step(found, pool, limits.text, work, cancel)?,
             Phase::Count(cursor) => {
                 let payload = found.semantics.source.input.payload.as_ref();
                 match cursor.poll(payload, work, cancel)? {
-                    Poll::Yield => Flow::Return(SemanticStatus::Yield),
+                    Poll::Yield => Flow::Yield,
                     Poll::Ready(_) => {
                         let characters = &mut found.semantics.characters;
                         *characters = characters.checked_add(1).ok_or(Error::Overflow)?;
@@ -372,27 +294,18 @@ impl Resolution {
             }
             Phase::DescriptionBoxes(boxes) => boxes.description(found, work, cancel)?,
             Phase::Boxes(boxes) => boxes.step(found, limits.max_records, work, cancel)?,
-            Phase::Conflicts(conflicts) => match conflicts.step(found, work)? {
-                Scan::Pending => Flow::Return(SemanticStatus::Yield),
+            Phase::Conflicts(conflicts) => match conflicts.step(&mut found.semantics, work)? {
                 Scan::Stepped => Flow::Stay,
                 Scan::Done => {
                     let (text, encoding) = found.text()?;
-                    Flow::Next(Phase::Runs(Runs {
-                        position: 0,
-                        sweep: [0; 4],
-                        character: 0,
-                        source: text.start,
-                        utf8: 0,
-                        cursor: Cursor::new(text, encoding),
-                        run: RunStep::Prepare,
-                    }))
+                    Flow::Next(Phase::Runs(Runs::new(text, encoding)))
                 }
             },
             Phase::Runs(runs) => runs.step(found, limits.max_runs, work, cancel)?,
-            Phase::Ready => Flow::Return(SemanticStatus::Ready),
+            Phase::Ready => return Ok(Some(SemanticStatus::Ready)),
         };
         Ok(match flow {
-            Flow::Return(status) => Some(status),
+            Flow::Yield => Some(SemanticStatus::Yield),
             Flow::Stay => None,
             Flow::Next(phase) => {
                 self.phase = phase;
@@ -426,9 +339,6 @@ impl Fonts {
         };
         match &mut self.font {
             FontStep::Open => {
-                if !work.try_charge(1) {
-                    return Ok(Flow::Return(SemanticStatus::Yield));
-                }
                 let bytes = d.raw.slice(record.name_range.clone())?;
                 let charset = if bytes.as_ref().starts_with(&[0xfe, 0xff]) {
                     Charset::Utf16Bom
@@ -437,27 +347,25 @@ impl Fonts {
                 };
                 self.font =
                     FontStep::Convert(CharsetJob::new(pool, &bytes, None, charset, limits)?);
+                work.take(1);
             }
             FontStep::Convert(job) => {
                 if job.poll(work, cancel)? == CharsetStatus::Yield {
-                    return Ok(Flow::Return(SemanticStatus::Yield));
+                    return Ok(Flow::Yield);
                 }
                 let name = job.take_output(cancel)?;
-                self.font = FontStep::Commit {
-                    font: SemanticFont {
-                        id: record.id,
-                        raw_name: record.name_range.clone(),
-                        name_utf8: name.utf8,
-                        utf16_bom: name.charset == Charset::Utf16Bom,
-                    },
-                    paid: false,
-                };
+                self.font = FontStep::Commit(SemanticFont {
+                    id: record.id,
+                    raw_name: record.name_range.clone(),
+                    name_utf8: name.utf8,
+                    utf16_bom: name.charset == Charset::Utf16Bom,
+                });
             }
-            FontStep::Commit { font, paid } => {
-                if found.commit_font(font, paid, work)? {
-                    self.at += 1;
-                    self.font = FontStep::Open;
-                }
+            FontStep::Commit(font) => {
+                found.commit_font(font)?;
+                work.take(1);
+                self.at += 1;
+                self.font = FontStep::Open;
             }
         }
         Ok(Flow::Stay)
@@ -521,8 +429,11 @@ impl BoxCursor {
             work,
             cancel,
         )? {
-            Poll::Yield => Ok(Flow::Return(SemanticStatus::Yield)),
-            Poll::Ready(Some(Item::Disparity(_, value))) => {
+            Poll::Yield => Ok(Flow::Yield),
+            Poll::Ready(Some(Item {
+                field: Field::Disparity(value),
+                ..
+            })) => {
                 let disparity = &mut found.semantics.globals.description_disparity;
                 if disparity.is_some() {
                     return Err(Error::Invalid("duplicate tx3g description disparity"));
@@ -548,17 +459,9 @@ impl Boxes {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Flow> {
-        if let Some(pending) = &mut self.record {
-            if !pending.paid {
-                if !work.try_charge(1) {
-                    return Ok(Flow::Return(SemanticStatus::Yield));
-                }
-                pending.paid = true;
-            }
-            if found.records >= max_records {
-                return Err(Error::Policy("tx3g modifier record count"));
-            }
-            found.commit(&pending.item)?;
+        if let Some(record) = &self.record {
+            found.commit(record, max_records)?;
+            work.take(1);
             self.record = None;
             return Ok(Flow::Stay);
         }
@@ -569,488 +472,15 @@ impl Boxes {
             work,
             cancel,
         )? {
-            Poll::Yield => Ok(Flow::Return(SemanticStatus::Yield)),
+            Poll::Yield => Ok(Flow::Yield),
             Poll::Ready(item) => {
-                self.record = item.map(|item| Record { item, paid: false });
+                self.record = item;
                 Ok(Flow::Stay)
             }
             Poll::End => {
                 found.finish_globals();
-                Ok(Flow::Next(Phase::Conflicts(Conflicts {
-                    checked: Checked::Highlights,
-                    at: 0,
-                    event: 0,
-                })))
+                Ok(Flow::Next(Phase::Conflicts(Conflicts::default())))
             }
         }
-    }
-}
-
-impl Found {
-    fn new(cue: Cue, context: ValidationContext, pool: &Budget) -> Self {
-        Self {
-            semantics: Semantics {
-                source: cue,
-                description: None,
-                fonts: BudgetVec::new(pool),
-                styles: BudgetVec::new(pool),
-                highlights: BudgetVec::new(pool),
-                hyperlinks: BudgetVec::new(pool),
-                blink: BudgetVec::new(pool),
-                karaoke_header: None,
-                karaoke: BudgetVec::new(pool),
-                possible_karaoke_end: None,
-                globals: GlobalEffects::default(),
-                runs: BudgetVec::new(pool),
-                characters: 0,
-                font_index: FontIndex::new(pool),
-                context,
-            },
-            records: 0,
-            next_tick: 0,
-        }
-    }
-
-    /// The text's characters in the payload, the UTF-16 byte-order mark left
-    /// out, and their encoding.
-    fn text(&self) -> Result<(Range<usize>, Resolved)> {
-        let cue = &self.semantics.source;
-        let mut range = cue.text_range.clone();
-        let encoding = if cue.effective_encoding == Encoding::Utf16Be {
-            range.start = range.start.checked_add(2).ok_or(Error::Overflow)?;
-            Resolved::UTF16_BE
-        } else {
-            Resolved::UTF8
-        };
-        Ok((range, encoding))
-    }
-
-    fn span(&self, declared_start: u16, end: u16, sentinel: bool) -> Result<CharacterSpan> {
-        let characters = self.semantics.characters;
-        let start = usize::from(declared_start);
-        let raw_end = usize::from(end);
-        let special = sentinel && raw_end == characters.checked_add(1).ok_or(Error::Overflow)?;
-        if start > raw_end || start > characters || (raw_end > characters && !special) {
-            return Err(Error::Invalid("tx3g character range"));
-        }
-        Ok(CharacterSpan {
-            declared_start,
-            declared_end: end,
-            characters: start..if special { characters } else { raw_end },
-            end_of_text_sentinel: special,
-        })
-    }
-
-    fn ordered(previous: Option<&CharacterSpan>, next: &CharacterSpan) -> Result<()> {
-        if previous.is_some_and(|p| p.declared_end > next.declared_start) {
-            Err(Error::Invalid("tx3g overlapping or unordered ranges"))
-        } else {
-            Ok(())
-        }
-    }
-
-    fn relative(&self, ticks: u32) -> Result<Option<Time>> {
-        self.semantics
-            .context
-            .explicit_track_timescale
-            .map(|scale| Time::new(i128::from(ticks), u128::from(scale)))
-            .transpose()
-    }
-
-    fn checked_time(&self, ticks: u32) -> Result<Option<Time>> {
-        let relative = self.relative(ticks)?;
-        if let (Some(relative), Some(duration)) = (relative, self.semantics.source.duration)
-            && relative > duration
-        {
-            return Err(Error::Invalid("tx3g modifier time exceeds sample duration"));
-        }
-        Ok(relative)
-    }
-
-    fn reference_font(&self, id: u16) -> Result<Option<usize>> {
-        let index = self.semantics.font_index.get(id);
-        if self.semantics.description.is_some() && index.is_none() {
-            return Err(Error::Invalid(
-                "tx3g font reference absent from description",
-            ));
-        }
-        Ok(index)
-    }
-
-    fn commit(&mut self, item: &Item) -> Result<()> {
-        macro_rules! unique {
-            ($field:ident,$value:expr,$source:expr) => {{
-                let slot = &mut self.semantics.globals.$field;
-                if slot.is_some() {
-                    return Err(Error::Invalid("duplicate global tx3g modifier"));
-                }
-                *slot = Some(SampleValue {
-                    value: $value,
-                    source: $source.clone(),
-                });
-            }};
-        }
-        match item {
-            Item::Style(source, record) => {
-                let span = self.span(record.start, record.end, false)?;
-                let styles = &self.semantics.styles;
-                Self::ordered(styles.as_slice().last().map(|x| &x.span), &span)?;
-                self.reference_font(record.font_id)?;
-                self.semantics
-                    .styles
-                    .try_push(StyleSpan {
-                        source: source.clone(),
-                        span,
-                        style: (*record).into(),
-                    })
-                    .map_err(|e| e.error)?;
-            }
-            Item::Highlight(source, start, end) | Item::Blink(source, start, end) => {
-                let highlight = matches!(item, Item::Highlight(..));
-                let span = self.span(*start, *end, highlight)?;
-                let effects = if highlight {
-                    &mut self.semantics.highlights
-                } else {
-                    &mut self.semantics.blink
-                };
-                Self::ordered(effects.as_slice().last().map(|x| &x.span), &span)?;
-                effects
-                    .try_push(SpanEffect {
-                        source: source.clone(),
-                        span,
-                    })
-                    .map_err(|e| e.error)?;
-            }
-            Item::Hyperlink(source, start, end, url, alternate) => {
-                let span = self.span(*start, *end, false)?;
-                let links = &mut self.semantics.hyperlinks;
-                Self::ordered(links.as_slice().last().map(|x| &x.span), &span)?;
-                links
-                    .try_push(Hyperlink {
-                        source: source.clone(),
-                        span,
-                        url: url.clone(),
-                        alternate: alternate.clone(),
-                    })
-                    .map_err(|e| e.error)?;
-            }
-            Item::KaraokeHeader(source, start_tick, entries) => {
-                if self.semantics.karaoke_header.is_some() {
-                    return Err(Error::Invalid("duplicate tx3g karaoke box"));
-                }
-                self.checked_time(*start_tick)?;
-                self.semantics.karaoke_header = Some(KaraokeHeader {
-                    source: source.clone(),
-                    start_tick: *start_tick,
-                    entries: *entries,
-                });
-                self.next_tick = *start_tick;
-            }
-            Item::Karaoke(source, end_tick, start, end) => {
-                let span = self.span(*start, *end, true)?;
-                Self::ordered(
-                    self.semantics.karaoke.as_slice().last().map(|x| &x.span),
-                    &span,
-                )?;
-                if *end_tick < self.next_tick {
-                    return Err(Error::Invalid("unordered tx3g karaoke times"));
-                }
-                let end_time = self.checked_time(*end_tick)?;
-                let possible_end = (*end_tick > self.next_tick).then_some(span.characters.end);
-                let event = KaraokeEvent {
-                    source: source.clone(),
-                    span,
-                    start_tick: self.next_tick,
-                    end_tick: *end_tick,
-                    start_time: self.relative(self.next_tick)?,
-                    end_time,
-                };
-                self.semantics
-                    .karaoke
-                    .try_push(event)
-                    .map_err(|e| e.error)?;
-                if let Some(end) = possible_end {
-                    let possible = &mut self.semantics.possible_karaoke_end;
-                    *possible = Some(possible.map_or(end, |old| old.max(end)));
-                }
-                self.next_tick = *end_tick;
-            }
-            Item::HighlightColour(source, rgba) => unique!(highlight_colour, *rgba, source),
-            Item::ScrollDelay(source, ticks) => {
-                self.checked_time(*ticks)?;
-                unique!(scroll_delay, *ticks, source);
-            }
-            Item::TextBox(source, rect) => unique!(text_box, *rect, source),
-            Item::Wrap(source, mode) => unique!(wrap, *mode, source),
-            Item::Disparity(source, shift) => unique!(disparity, *shift, source),
-        }
-        self.records = self.records.checked_add(1).ok_or(Error::Overflow)?;
-        Ok(())
-    }
-
-    /// Enters `font` in the font table once its unit is paid; `false` when
-    /// `work` runs out first. A refused allocation leaves the font to commit
-    /// again.
-    fn commit_font(
-        &mut self,
-        font: &SemanticFont,
-        paid: &mut bool,
-        work: &mut WorkBudget,
-    ) -> Result<bool> {
-        if !*paid {
-            if !work.try_charge(1) {
-                return Ok(false);
-            }
-            *paid = true;
-        }
-        let semantics = &mut self.semantics;
-        if semantics.font_index.get(font.id).is_some() {
-            return Err(Error::Invalid("duplicate tx3g font identifier"));
-        }
-        let page = semantics.font_index.page(font.id)?;
-        let entry = u16::try_from(
-            semantics
-                .fonts
-                .len()
-                .checked_add(1)
-                .ok_or(Error::Overflow)?,
-        )
-        .map_err(|_| Error::Overflow)?;
-        semantics
-            .fonts
-            .try_push(font.clone())
-            .map_err(|e| e.error)?;
-        semantics.font_index.set(page, font.id, entry);
-        Ok(true)
-    }
-
-    fn finish_globals(&mut self) {
-        let semantics = &mut self.semantics;
-        let globals = &mut semantics.globals;
-        globals.resolved_text_box = resolve_global(
-            globals.text_box.as_ref(),
-            semantics.description.as_ref().map(|d| d.defaults.text_box),
-        );
-        let absent_disparity = semantics
-            .context
-            .description_parsed
-            .then_some(DerivedValue {
-                value: 0,
-                origin: ValueOrigin::SpecifiedAbsentDefault,
-            });
-        globals.resolved_disparity =
-            resolve_global(globals.disparity.as_ref(), globals.description_disparity)
-                .or(absent_disparity);
-    }
-}
-
-fn resolve_global<T: Copy>(
-    sample: Option<&SampleValue<T>>,
-    description: Option<T>,
-) -> Option<DerivedValue<T>> {
-    let (value, origin) = match sample {
-        Some(sample) => (sample.value, ValueOrigin::Sample),
-        None => (description?, ValueOrigin::Description),
-    };
-    Some(DerivedValue { value, origin })
-}
-
-impl Conflicts {
-    /// Checks the next highlight or link against the next karaoke entry: a
-    /// static range that a positive-duration entry, or the continuous
-    /// karaoke prefix, overlaps is an error.
-    fn step(&mut self, found: &mut Found, work: &mut WorkBudget) -> Result<Scan> {
-        let semantics = &mut found.semantics;
-        let ranges = match self.checked {
-            Checked::Highlights => semantics
-                .highlights
-                .as_slice()
-                .get(self.at)
-                .map(|x| &x.span),
-            Checked::Links => semantics
-                .hyperlinks
-                .as_slice()
-                .get(self.at)
-                .map(|x| &x.span),
-        };
-        let Some(range) = ranges.map(|span| span.characters.clone()) else {
-            if self.checked == Checked::Links {
-                return Ok(Scan::Done);
-            }
-            *self = Self {
-                checked: Checked::Links,
-                at: 0,
-                event: 0,
-            };
-            return Ok(Scan::Stepped);
-        };
-        if !work.try_charge(1) {
-            return Ok(Scan::Pending);
-        }
-        if range.is_empty() {
-            self.at += 1;
-            return Ok(Scan::Stepped);
-        }
-        let continuous = semantics.globals.display.map(|x| x.continuous_karaoke);
-        if continuous != Some(false) && range.start < semantics.possible_karaoke_end.unwrap_or(0) {
-            if continuous == Some(true) {
-                return Err(Error::Invalid(
-                    "tx3g dynamic highlight conflicts with static highlight or link",
-                ));
-            }
-            semantics.context.conditional_combinations_checked = false;
-        }
-        let Some(event) = semantics.karaoke.as_slice().get(self.event) else {
-            self.at += 1;
-            return Ok(Scan::Stepped);
-        };
-        // An entry with an empty time interval never highlights: it is kept,
-        // and the scan passes it.
-        if event.start_tick == event.end_tick {
-            self.event += 1;
-            return Ok(Scan::Stepped);
-        }
-        let other = &event.span.characters;
-        if !other.is_empty() && range.start < other.end && other.start < range.end {
-            return Err(Error::Invalid(
-                "tx3g dynamic highlight conflicts with static highlight or link",
-            ));
-        }
-        if other.end <= range.start || other.is_empty() {
-            self.event += 1;
-        } else {
-            self.at += 1;
-        }
-        Ok(Scan::Stepped)
-    }
-}
-
-impl Runs {
-    /// Cuts the next run, maps its characters to its byte ranges and appends
-    /// it; once every character is in a run, the semantics are ready.
-    fn step(
-        &mut self,
-        found: &mut Found,
-        max_runs: usize,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Flow> {
-        match &mut self.run {
-            RunStep::Prepare => {
-                if self.position == found.semantics.characters {
-                    return Ok(Flow::Next(Phase::Ready));
-                }
-                match self.prepare(found, work)? {
-                    Prepared::Pending => return Ok(Flow::Return(SemanticStatus::Yield)),
-                    Prepared::Swept => {}
-                    Prepared::Run(run) => self.run = RunStep::Text(run),
-                }
-            }
-            RunStep::Text(run) => {
-                if self.character == run.characters.end {
-                    run.source_bytes.end = self.source;
-                    run.utf8_bytes.end = self.utf8;
-                    self.run = RunStep::Commit {
-                        run: run.clone(),
-                        paid: false,
-                    };
-                    return Ok(Flow::Stay);
-                }
-                let payload = found.semantics.source.input.payload.as_ref();
-                match self.cursor.poll(payload, work, cancel)? {
-                    Poll::Yield => return Ok(Flow::Return(SemanticStatus::Yield)),
-                    Poll::End => return Err(Error::Truncated),
-                    Poll::Ready(scalar) => {
-                        self.character += 1;
-                        self.source = scalar.end;
-                        self.utf8 = scalar.decoded_end;
-                    }
-                }
-            }
-            RunStep::Commit { run, paid } => {
-                if !*paid {
-                    if !work.try_charge(1) {
-                        return Ok(Flow::Return(SemanticStatus::Yield));
-                    }
-                    *paid = true;
-                }
-                let resolved = &mut found.semantics.runs;
-                if resolved.len() >= max_runs {
-                    return Err(Error::Policy("tx3g resolved run count"));
-                }
-                resolved.try_push(run.clone()).map_err(|e| e.error)?;
-                self.position = run.characters.end;
-                self.run = RunStep::Prepare;
-            }
-        }
-        Ok(Flow::Stay)
-    }
-
-    /// Cuts the next run at the first record boundary after its start,
-    /// passing the records that end before it one unit at a time.
-    fn prepare(&mut self, found: &Found, work: &mut WorkBudget) -> Result<Prepared> {
-        let semantics = &found.semantics;
-        let position = self.position;
-        let mut end = semantics.characters;
-        let mut active = [None; 4];
-        for (kind, slot) in active.iter_mut().enumerate() {
-            let at = self.sweep[kind];
-            let span = match kind {
-                0 => semantics.styles.as_slice().get(at).map(|x| &x.span),
-                1 => semantics.highlights.as_slice().get(at).map(|x| &x.span),
-                2 => semantics.hyperlinks.as_slice().get(at).map(|x| &x.span),
-                _ => semantics.blink.as_slice().get(at).map(|x| &x.span),
-            };
-            let Some(range) = span.map(|span| &span.characters) else {
-                continue;
-            };
-            if range.is_empty() || range.end <= position {
-                if !work.try_charge(1) {
-                    return Ok(Prepared::Pending);
-                }
-                self.sweep[kind] += 1;
-                return Ok(Prepared::Swept);
-            }
-            if range.start <= position {
-                end = end.min(range.end);
-                *slot = Some(at);
-            } else {
-                end = end.min(range.start);
-            }
-        }
-        if !work.try_charge(1) {
-            return Ok(Prepared::Pending);
-        }
-        let (style, style_origin) = match active[0] {
-            Some(index) => (
-                Some(semantics.styles.as_slice()[index].style),
-                Some(StyleOrigin::Sample(index)),
-            ),
-            None => (
-                semantics
-                    .description
-                    .as_ref()
-                    .map(|d| d.defaults.style.into()),
-                semantics
-                    .description
-                    .as_ref()
-                    .map(|_| StyleOrigin::Description),
-            ),
-        };
-        let font_index = style
-            .map(|s| found.reference_font(s.font_id))
-            .transpose()?
-            .flatten();
-        Ok(Prepared::Run(ResolvedRun {
-            characters: position..end,
-            source_bytes: self.source..self.source,
-            utf8_bytes: self.utf8..self.utf8,
-            style,
-            style_origin,
-            font_index,
-            highlight: active[1],
-            hyperlink: active[2],
-            blink: active[3],
-        }))
     }
 }

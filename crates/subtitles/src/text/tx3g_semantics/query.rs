@@ -1,4 +1,4 @@
-use super::*;
+use super::{PaintIntent, PointStyle, ResolvedRun, Semantics, Truth};
 use crate::cancelled;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Error, Result, WorkBudget};

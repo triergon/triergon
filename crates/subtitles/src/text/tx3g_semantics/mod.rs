@@ -13,6 +13,8 @@ use triergon_core::{Backpressure, BudgetVec, Bytes, Error, Result, Time};
 mod job;
 mod parse;
 mod query;
+mod records;
+mod runs;
 pub use job::SemanticJob;
 pub use query::PointQuery;
 
