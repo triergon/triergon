@@ -15,7 +15,7 @@ use triergon_bitstream::CachedBitReader as BitReader;
 
 /// SYNC96 (Table 6-1).
 pub(crate) const X96_SYNC: u32 = 0x1D95_F262;
-const MAX_CH: usize = 5;
+pub(crate) const MAX_CH: usize = 5;
 
 /// X96 coding parameters of one channel.
 #[derive(Clone, Copy, Default)]

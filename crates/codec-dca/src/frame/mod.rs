@@ -142,7 +142,7 @@ impl FrameDecoder {
             policy,
             x96: X96Decoder {
                 rows: None,
-                side: Box::new([x96::X96Side::NEW; 5]),
+                side: Box::new([x96::X96Side::NEW; x96::MAX_CH]),
                 noise: x96::Noise::INITIAL,
             },
             synthesis: Synthesis {
