@@ -24,6 +24,9 @@ struct Operation {
     recovery: Option<SubtitleRecovery>,
     /// The Cue's CodecState reference a state reconstruction must reach.
     reference: Option<EpochReference>,
+    /// Source bytes read before the source refuted the Cue the seek had chosen;
+    /// from then on the seek goes on without the index.
+    refuted_after: Option<u64>,
 }
 /// Where a seek stands. Every stage owns what only it needs and is stepped in place.
 #[derive(Debug)]
@@ -59,6 +62,7 @@ impl Seek {
                 metadata_bytes: 0,
                 recovery: None,
                 reference: None,
+                refuted_after: None,
             },
             stage: SeekStage::Metadata(Resolver::new(pool)),
         }
@@ -587,6 +591,26 @@ impl Operation {
         )))
     }
 
+    /// Starts the seek over without the index: the Cue it chose does not describe the
+    /// source. `scanned` source bytes went into finding that out.
+    fn plan_without_index(
+        &mut self,
+        first: &ClusterCheckpoint,
+        stream: &mut Stream,
+        scanned: u64,
+    ) -> Result<SeekStage> {
+        // The envelope may have failed on what the Cue pointed at.
+        stream.restart_cluster(first, first.offset())?;
+        self.recovery = None;
+        self.reference = None;
+        self.refuted_after = Some(scanned);
+        stream.replay_prefix = None;
+        stream.configuration = stream.configuration.as_ref().map(|configuration| {
+            configuration.initial_rebind(configuration.generation(), configuration.revision())
+        });
+        Ok(SeekStage::Plan(None))
+    }
+
     /// The stage that follows a landing: a recovery scan, the reconstruction of
     /// codec state, the landing's configuration, or the receipt.
     fn finish(
@@ -720,7 +744,8 @@ impl Operation {
         plan: SeekPlan,
         policy: ScanPlan,
     ) -> Result<Option<SeekReceipt>> {
-        if !policy.replay_whole_cluster
+        if self.refuted_after.is_some()
+            || !policy.replay_whole_cluster
             || plan.subtitle_recovery_delay_ns != 0
             || stream.codec_state_seen
         {
@@ -976,7 +1001,10 @@ impl Seek {
                         Some(job) => job,
                         None => job.insert(self.operation.plan_job(stream, first)?),
                     };
-                    let cues = stream.cues.as_ref().map_or(&[][..], BudgetVec::as_slice);
+                    let cues = match (&stream.cues, self.operation.refuted_after) {
+                        (Some(cues), None) => cues.as_slice(),
+                        _ => &[],
+                    };
                     match job.step(cues, work, cancel)? {
                         ParseStep::Event(plan) => {
                             self.stage = SeekStage::Plan(None);
@@ -1014,9 +1042,12 @@ impl Seek {
                                         .indexed_landing(first, stream, plan, policy)?
                                     {
                                         Some(receipt) => SeekStage::Receipt(receipt),
-                                        None => {
-                                            SeekStage::Scan(ScanState::new(policy, plan, 0, false))
-                                        }
+                                        None => SeekStage::Scan(ScanState::new(
+                                            policy,
+                                            plan,
+                                            self.operation.refuted_after.unwrap_or(0),
+                                            false,
+                                        )),
                                     };
                                 }
                             }
@@ -1044,7 +1075,16 @@ impl Seek {
                         scan_after_validation,
                         whole_cluster,
                     } => {
-                        match job.step(&mut stream.envelope, work, cancel)? {
+                        let step = match job.step(&mut stream.envelope, work, cancel) {
+                            Err(_) if job.cue_refuted() => {
+                                let scanned = job.scanned_bytes();
+                                self.stage =
+                                    self.operation.plan_without_index(first, stream, scanned)?;
+                                continue;
+                            }
+                            step => step?,
+                        };
+                        match step {
                             ParseStep::Event(landing) => {
                                 let (plan, cue, whole_cluster) = (*plan, *cue, *whole_cluster);
                                 let scan_after_validation = *scan_after_validation;
@@ -1095,7 +1135,20 @@ impl Seek {
                         if let Some(root) = root {
                             job.try_owned_prefix(&mut stream.envelope, root, work, cancel)?;
                         }
-                        match job.step(&mut stream.envelope, work, cancel)? {
+                        let step = match job.step(&mut stream.envelope, work, cancel) {
+                            Err(_) if job.cue_refuted() => {
+                                let scanned = receipt
+                                    .scanned_bytes
+                                    .checked_sub(self.operation.metadata_bytes)
+                                    .and_then(|bytes| bytes.checked_add(job.scanned_bytes()))
+                                    .ok_or(Error::Overflow)?;
+                                self.stage =
+                                    self.operation.plan_without_index(first, stream, scanned)?;
+                                continue;
+                            }
+                            step => step?,
+                        };
+                        match step {
                             ParseStep::Event(epoch) => {
                                 receipt.scanned_bytes = receipt
                                     .scanned_bytes

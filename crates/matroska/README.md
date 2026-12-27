@@ -188,7 +188,8 @@ input follows bounded SeekHead chains to load late Tracks, Cues, chapters, tags
 and attachments; it never scans media to build an index.
 Each SeekID is four bytes of binary element ID (RFC 9559 §5.1.1.1.1).
 References to the same visited offset must agree on its element ID,
-including visits that read only the header.
+including visits that read only the header. A SeekHead entry past the end of a
+finite Segment is passed over.
 Both blocking openers accept a complete Segment with Tracks and no Clusters.
 Its metadata is available and packet reads return end of input (RFC 9559 §4.5).
 A blocking input that reports the wrong seek position or produces bytes beyond
@@ -227,9 +228,10 @@ trailing bytes are refused.
 nanoseconds. `seek_previous` lands on the latest video keyframe at or before the
 target. `seek_for_playback` first subtracts the largest track SeekPreRoll, then
 replays the landing Cluster, including interleaved audio before the keyframe. A cue is
-checked against the real Cluster, track, timestamp and keyframe; a forged index fails
-instead of landing elsewhere, and the gap after the last cue is scanned for uncued
-keyframes. The `MatroskaSeekReceipt` reports `actual_ns`, `used_index`, `scanned_bytes`,
+checked against the real Cluster, track, timestamp and keyframe. When the source
+refutes the chosen cue, the seek scans from the first Cluster instead, within the same
+`scan_bytes` allowance, and reports `used_index` as false; damage in the media itself
+still fails the seek. The gap after the last cue is scanned for uncued keyframes. The `MatroskaSeekReceipt` reports `actual_ns`, `used_index`, `scanned_bytes`,
 `preroll_ns`, `discard_until_ns` (decode, but do not present, earlier packets) and
 `replays_from_start` (so one-time start trimming is not repeated). Recovery can fail
 with `missing timed audio duration` if a timed packet has no duration. After any failure
@@ -269,7 +271,7 @@ passed over after it (RFC 8794 §12): in the EBML header (DocType and the read-v
 width fields), a TrackEntry (its scalar fields, flags, languages, Video, Audio, Colour and
 ContentEncodings), a BlockAdditionMapping, MaxBlockAdditionID, a ContentEncoding's
 order, scope, type and ContentCompression, a ContentCompression's algorithm and settings,
-a BlockGroup (Block, BlockDuration, DiscardPadding, CodecState,
+a Cluster's Timestamp, a BlockGroup (Block, BlockDuration, DiscardPadding, CodecState,
 BlockAdditions, and a BlockMore's BlockAddID and BlockAdditional), a CuePoint and its
 CueTrackPositions, a Seek entry, and an Info, Chapters, Tags or Attachments document
 (TimestampScale and every other single-occurrence field). The document tree
@@ -285,7 +287,9 @@ a failed check. If no verified copy is available by the time metadata is needed,
 the first copy is used (RFC 9559 §§5.1.2, 5.1.4, 5.1.7, 6.3 and RFC 8794 §§11.1.17, 12).
 An additional Cues that passes admission, including an empty Cues, is refused
 as `duplicate Cues`. A second Attachments is refused as `duplicate Attachments`.
-Additional Tracks without a CRC-32 extend the current configuration. Info
+Tracks may recur: a TrackEntry identical to one of an earlier Tracks element is passed
+over, a new TrackNumber extends the configuration, and a different entry under a known
+TrackNumber is refused. Every copy counts toward `metadata_bytes`. Info
 and Chapters without a CRC-32 are each available as a separate document.
 
 **Reference compatibility.** The reader follows the specifications. The `compat`

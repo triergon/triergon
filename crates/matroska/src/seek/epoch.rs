@@ -116,6 +116,7 @@ pub(crate) struct EpochRestoreJob {
     phase: Phase,
     reference_checked: bool,
     failed: bool,
+    cue_refuted: bool,
 }
 impl EpochRestoreJob {
     pub(crate) fn new(
@@ -133,12 +134,6 @@ impl EpochRestoreJob {
         {
             return Err(Error::Invalid("state reference track"));
         }
-        if let Some(reference) = target.reference {
-            target
-                .segment_data
-                .checked_add(reference.state)
-                .ok_or(Error::Overflow)?;
-        }
         let remaining = target.remaining;
         let configuration =
             configuration.initial_rebind(configuration.generation(), configuration.revision());
@@ -152,7 +147,17 @@ impl EpochRestoreJob {
             phase: Phase::Begin,
             reference_checked: false,
             failed: false,
+            cue_refuted: false,
         })
+    }
+    /// Whether the job failed because the Cue's CodecState is not the one in effect
+    /// at the referenced block, rather than on the source itself.
+    pub(crate) fn cue_refuted(&self) -> bool {
+        self.cue_refuted
+    }
+    /// Source bytes read so far.
+    pub(crate) fn scanned_bytes(&self) -> u64 {
+        self.target.remaining - self.remaining
     }
     // Never prefetch over the next boundary whose identity decides whether
     // state reconstruction may finish. The exact boundary header stays exact.
@@ -202,6 +207,7 @@ impl EpochRestoreJob {
             }
         };
         if actual != reference.state {
+            self.cue_refuted = true;
             return Err(Error::Invalid(
                 "cue CodecState does not match referenced block",
             ));

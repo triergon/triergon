@@ -766,23 +766,26 @@ fn plain_and_preroll_seek_reconstruct_track_states_at_the_actual_replay_boundary
 }
 
 #[test]
-fn cue_state_payload_wrong_track_and_false_initial_pointers_are_rejected_before_receipt() {
+fn cue_state_payload_wrong_track_and_false_initial_pointers_fall_back_to_a_scan() {
+    let cancel = AtomicBool::new(false);
     for forged in [1, 2, 3] {
         let mut reader = BlockingReader::open(
             Cursor::new(epoch_fixture(true, forged)).into(),
             Limits::default(),
         )
         .unwrap();
-        let result = reader.seek_previous(0, 25_000_000, &AtomicBool::new(false));
-        assert!(
-            matches!(
-                result,
-                Err(Error::Invalid(
-                    "cue CodecState does not match referenced block"
-                ))
-            ),
-            "forged pointer kind {forged}: {result:?}"
-        );
+        let receipt = reader.seek_previous(0, 25_000_000, &cancel).unwrap();
+        assert!(!receipt.used_index, "forged pointer kind {forged}");
+        assert_eq!(receipt.actual_ns, 20_000_000);
+        let packet = reader.next_typed_packet(&cancel).unwrap().unwrap();
+        assert_eq!(packet.packet.data.as_ref(), b"2");
+        for (track, state) in [(0, b"video-A"), (1, b"audio-A")] {
+            assert_eq!(
+                packet.configuration.initialization(track).unwrap().data,
+                state,
+                "the states come from the source, not from the Cue"
+            );
+        }
     }
 }
 
@@ -1066,15 +1069,12 @@ fn whole_first_cluster_replay_restores_all_tracks_without_a_second_input_pass() 
     }
     let (raw, _, _) = initial_epoch_fixture(true, true);
     let mut reader = BlockingReader::open(Cursor::new(raw).into(), Limits::default()).unwrap();
+    let receipt = reader.seek_for_playback(0, 5_000_000, &cancel).unwrap();
     assert!(
-        matches!(
-            reader.seek_for_playback(0, 5_000_000, &cancel),
-            Err(Error::Invalid(
-                "cue CodecState does not match referenced block"
-            ))
-        ),
-        "a false initial-state Cue is still invalid in the first Cluster"
+        !receipt.used_index && receipt.replays_from_start,
+        "a false initial-state Cue is refuted in the first Cluster"
     );
+    assert_eq!(receipt.actual_ns, 5_000_000);
 }
 
 // Independently packed App 4 control with one window and a 2 × 3 peak grid.

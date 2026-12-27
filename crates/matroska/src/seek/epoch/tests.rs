@@ -325,16 +325,25 @@ fn epoch_unchanged_target_proof_still_restores_prior_states_on_every_track() {
 }
 
 #[test]
-fn epoch_prefix_bad_crc_and_false_initial_state_never_publish_a_receipt() {
-    for (bad_crc, false_state) in [(true, false), (false, true)] {
+fn epoch_prefix_bad_crc_fails_and_a_false_initial_state_is_replaced_by_the_source_state() {
+    let cancel = AtomicBool::new(false);
+    let open = |bad_crc, false_state| {
         let fixture = checkpoint_file(true, true, bad_crc, false_state);
-        let mut reader =
-            crate::BlockingReader::open(Cursor::new(fixture.raw).into(), Limits::default())
-                .unwrap();
-        assert!(
-            reader
-                .seek_for_playback(0, 10_000_000, &AtomicBool::new(false))
-                .is_err()
+        crate::BlockingReader::open(Cursor::new(fixture.raw).into(), Limits::default()).unwrap()
+    };
+    assert!(
+        open(true, false)
+            .seek_for_playback(0, 10_000_000, &cancel)
+            .is_err()
+    );
+    let mut reader = open(false, true);
+    let receipt = reader.seek_for_playback(0, 10_000_000, &cancel).unwrap();
+    assert!(!receipt.used_index);
+    let packet = reader.next_typed_packet(&cancel).unwrap().unwrap();
+    for (track, state) in [(0, &b"video-before"[..]), (1, b"audio-before")] {
+        assert_eq!(
+            packet.configuration.initialization(track).unwrap().data,
+            state
         );
     }
 }

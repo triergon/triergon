@@ -115,6 +115,106 @@ fn repeated_tracks_use_the_copy_with_a_valid_crc() {
 }
 
 #[test]
+fn a_repeated_tracks_element_is_passed_over() {
+    let entries = [track(1, 1, &[]), track(2, 2, &[])].concat();
+    let plain = element(0x1654_ae6b, &entries);
+    let verified = protected_metadata(0x1654_ae6b, &entries, true);
+    let late = element(0x1654_ae6b, &[entries, track(3, 2, &[])].concat());
+    for (first, second, tracks) in [
+        (&plain, &plain, 2),
+        (&plain, &verified, 2),
+        (&verified, &plain, 2),
+        (&plain, &late, 3),
+    ] {
+        let source = mkv(&[
+            &first[..],
+            second,
+            &cluster(0, block(0, true)),
+            second,
+            &cluster(1, block(0, true)),
+        ]
+        .concat());
+        let mut reader = BlockingReader::open(
+            BlockingSource::stream(Cursor::new(source)),
+            Limits::default(),
+        )
+        .unwrap();
+        let cancel = AtomicBool::new(false);
+        let first = reader.next_typed_packet(&cancel).unwrap().unwrap();
+        let second = reader.next_typed_packet(&cancel).unwrap().unwrap();
+        assert!(reader.next_typed_packet(&cancel).unwrap().is_none());
+        assert_eq!(first.configuration.tracks().len(), tracks);
+        assert_eq!(
+            first.configuration.revision(),
+            second.configuration.revision(),
+            "a copy changes no configuration"
+        );
+    }
+    // Another track under a known number is a conflict, whatever its size.
+    for other in [track(1, 2, &[]), track(1, 1, &element(0x536e, b"name"))] {
+        let source = mkv(&[
+            plain.clone(),
+            element(0x1654_ae6b, &other),
+            cluster(0, block(0, true)),
+        ]
+        .concat());
+        assert_eq!(
+            collect(&source, Limits::default()).unwrap_err(),
+            Error::Invalid("duplicate track number")
+        );
+    }
+}
+
+#[test]
+fn a_repeated_cluster_timestamp_keeps_the_first() {
+    let tracks = element(0x1654_ae6b, &track(1, 1, &[]));
+    let media = cluster(
+        5,
+        [block(0, true), uint(0xe7, 900), block(1, true)].concat(),
+    );
+    let position = |cues: usize| {
+        let at = [
+            uint(0xf7, 1),
+            uint(0xf1, (tracks.len() + cues) as u64),
+            uint(0x5378, 2),
+        ];
+        let point = [uint(0xb3, 6), element(0xb7, &at.concat())];
+        element(0x1c53_bb6b, &element(0xbb, &point.concat()))
+    };
+    let cues = position(position(0).len());
+    let source = mkv(&[tracks, cues, media].concat());
+    let times: Vec<_> = collect(&source, Limits::default())
+        .unwrap()
+        .iter()
+        .map(|packet| packet.pts_ns)
+        .collect();
+    assert_eq!(times, [Some(5_000_000), Some(6_000_000)]);
+    let mut reader = BlockingReader::open(Cursor::new(source).into(), Limits::default()).unwrap();
+    let receipt = reader
+        .seek_previous(0, 6_000_000, &AtomicBool::new(false))
+        .unwrap();
+    assert!(receipt.used_index);
+    assert_eq!(receipt.actual_ns, 6_000_000);
+}
+
+#[test]
+fn a_seekhead_entry_past_the_segment_is_passed_over() {
+    let tags = element(0x53ab, &[0x12, 0x54, 0xc3, 0x67]);
+    let entry = element(0x4dbb, &[tags, uint(0x53ac, 1 << 20)].concat());
+    let source = mkv(&[
+        element(0x114d_9b74, &entry),
+        element(0x1654_ae6b, &track(1, 1, &[])),
+        cluster(0, block(0, true)),
+    ]
+    .concat());
+    let mut reader = BlockingReader::open(Cursor::new(source).into(), Limits::default()).unwrap();
+    assert!(reader.metadata_documents().is_empty());
+    let cancel = AtomicBool::new(false);
+    assert!(reader.next_packet(&cancel).unwrap().is_some());
+    assert!(reader.next_packet(&cancel).unwrap().is_none());
+}
+
+#[test]
 fn repeated_info_uses_the_copy_with_a_valid_crc() {
     let valid = protected_metadata(0x1549_a966, &uint(0x2a_d7b1, 2_000_000), true);
     let invalid = protected_metadata(0x1549_a966, &uint(0x2a_d7b1, 3_000_000), false);
@@ -963,7 +1063,7 @@ fn playback_seek_retains_all_track_preroll_and_resets_after_eof_and_cancel() {
 }
 
 #[test]
-fn forged_cue_targets_and_index_limits_are_rejected_without_stale_packets() {
+fn a_forged_cue_target_falls_back_to_a_scan_and_index_limits_are_rejected() {
     let mut bytes = indexed_fixture();
     let cue = bytes.windows(4).position(|b| b == [0x1c, 0x53, 0xbb, 0x6b]);
     assert!(cue.is_some());
@@ -983,14 +1083,61 @@ fn forged_cue_targets_and_index_limits_are_rejected_without_stale_packets() {
     let at = bytes.windows(2).rposition(|b| b == [0xf1, 0x88]).unwrap();
     bytes[at + 2..at + 10].fill(0);
     let mut reader = BlockingReader::open(Cursor::new(bytes).into(), Limits::default()).unwrap();
-    assert!(matches!(
-        reader.seek_for_playback(0, 20_000_000_000, &AtomicBool::new(false)),
-        Err(Error::Invalid(_))
-    ));
-    assert!(matches!(
-        reader.next_packet(&AtomicBool::new(false)),
-        Err(Error::Invalid(_))
-    ));
+    let cancel = AtomicBool::new(false);
+    let receipt = reader
+        .seek_for_playback(0, 20_000_000_000, &cancel)
+        .unwrap();
+    assert!(!receipt.used_index);
+    assert_eq!(receipt.actual_ns, 8_000_000_000);
+    assert_eq!(
+        reader.next_packet(&cancel).unwrap().unwrap().pts_ns,
+        Some(8_000_000_000)
+    );
+}
+
+#[test]
+fn a_stale_cue_position_falls_back_to_a_scan_within_the_same_allowance() {
+    let cancel = AtomicBool::new(false);
+    let intact = indexed_fixture();
+    let at = intact.windows(2).rposition(|b| b == [0xf1, 0x88]).unwrap() + 2;
+    let position = u64::from_be_bytes(intact[at..at + 8].try_into().unwrap());
+    // Inside the Cluster, inside its predecessor, and past the Segment's end.
+    for stale in [position + 1, position - 3, intact.len() as u64 + 100] {
+        let mut bytes = intact.clone();
+        bytes[at..at + 8].copy_from_slice(&stale.to_be_bytes());
+        let mut reader =
+            BlockingReader::open(Cursor::new(bytes.clone()).into(), Limits::default()).unwrap();
+        for playback in [false, true] {
+            let receipt = if playback {
+                reader.seek_for_playback(0, 20_000_000_000, &cancel)
+            } else {
+                reader.seek_previous(0, 9_000_000_000, &cancel)
+            }
+            .unwrap();
+            assert!(!receipt.used_index, "{stale}");
+            assert_eq!(receipt.actual_ns, 8_000_000_000, "{stale}");
+            // The whole Segment is scanned, the first Cluster's padding included.
+            assert!(receipt.scanned_bytes > 262_144);
+            let packet = reader.next_packet(&cancel).unwrap().unwrap();
+            assert_eq!(packet.pts_ns, Some(8_000_000_000));
+        }
+        // An intact Cue of the same index still lands without a scan.
+        let receipt = reader.seek_previous(0, 2_500_000_000, &cancel).unwrap();
+        assert!(receipt.used_index);
+        assert_eq!(receipt.actual_ns, 2_000_000_000);
+        let mut bounded = BlockingReader::open(
+            Cursor::new(bytes).into(),
+            Limits {
+                scan_bytes: 32768,
+                ..Limits::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            bounded.seek_previous(0, 9_000_000_000, &cancel),
+            Err(Error::Limit { .. })
+        ));
+    }
 }
 
 #[test]
@@ -1076,6 +1223,34 @@ fn compressed_private_data_is_charged_to_the_shared_metadata_budget() {
             maximum: 0,
         }
     );
+}
+
+#[test]
+fn private_data_with_a_restored_header_is_charged_to_the_shared_metadata_budget() {
+    let track = |number: u64| {
+        let algorithm = [uint(0x4254, 3), element(0x4255, &[7; 100])].concat();
+        let encoding = [uint(0x5032, 2), element(0x5034, &algorithm)].concat();
+        track(
+            number,
+            2,
+            &[
+                element(0x63a2, &[9; 100]),
+                element(0x6d80, &element(0x6240, &encoding)),
+            ]
+            .concat(),
+        )
+    };
+    let tracks = element(0x1654_ae6b, &[track(1), track(2)].concat());
+    let open = |spare: usize| {
+        let bytes = mkv(&[&tracks[..], &cluster(0, block(0, true))].concat());
+        let limits = Limits {
+            metadata_bytes: tracks.len() + spare,
+            ..Limits::default()
+        };
+        BlockingReader::open(BlockingSource::stream(Cursor::new(bytes)), limits)
+    };
+    assert_eq!(open(420).unwrap().tracks()[1].codec_private.len(), 200);
+    assert!(matches!(open(300), Err(Error::Limit { .. })));
 }
 
 #[test]

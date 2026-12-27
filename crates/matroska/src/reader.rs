@@ -1087,7 +1087,10 @@ impl Stream {
         let left = crate::step::byte_allowance(self.limits.metadata_bytes, used)?;
         match header.id {
             TIMESTAMP => {
-                self.cluster_time = Some(ebml::uint(&data)?);
+                // A repeated Timestamp is passed over (RFC 8794 §12).
+                if self.cluster_time.is_none() {
+                    self.cluster_time = Some(ebml::uint(&data)?);
+                }
                 self.state = State::Envelope;
             }
             BLOCK_GROUP | SIMPLE_BLOCK => {
@@ -1173,7 +1176,6 @@ impl Stream {
                     job: CuesJob::new(
                         data,
                         self.segment_data,
-                        self.segment_end,
                         self.limits.index_entries,
                         &self.pool,
                     )?,
@@ -1697,6 +1699,10 @@ impl Stream {
                     let h = *header;
                     let structural = job.metadata_bytes()?;
                     self.commit_metadata(h, structural)?;
+                    let Some(configuration) = configuration else {
+                        self.state = State::Envelope;
+                        return Ok(Step::Ready(D::envelope(ElementEvent::Skipped(h))?));
+                    };
                     self.revision = configuration.revision();
                     self.configuration = Some(configuration.clone());
                     self.state = State::Envelope;

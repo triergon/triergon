@@ -73,7 +73,7 @@ fn seek_plan_uses_all_track_preroll_negative_floor_and_keeps_extreme_unselected_
         {
             ParseStep::Yield => (),
             ParseStep::Event(value) => {
-                config = Some(value);
+                config = value;
                 break;
             }
             other => panic!("config {other:?}"),

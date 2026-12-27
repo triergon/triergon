@@ -24,11 +24,6 @@ impl Decoder {
         decoder
     }
 
-    pub(crate) fn contains_zlib(&self) -> bool {
-        self.steps[..self.count]
-            .iter()
-            .any(|s| matches!(s, Some(DecodeStep::Zlib)))
-    }
     pub(crate) fn is_zlib_only(&self) -> bool {
         self.count == 1 && matches!(self.steps[0], Some(DecodeStep::Zlib))
     }

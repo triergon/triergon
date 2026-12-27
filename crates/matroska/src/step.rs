@@ -55,11 +55,12 @@ pub(crate) enum ParseStep<T> {
 }
 
 impl<T> ParseStep<T> {
-    // A shared backpressure and error conversion adds up to 0.403% instructions.
     /// This step, which carries no event, as a step of the reader. A job is stepped
     /// until its event and not again, so it has no end to report.
     #[inline(always)]
     pub(crate) fn waiting<U>(self) -> Result<Step<U, Backpressure>> {
+        // Sharing the backpressure and error conversion with `bounded` adds up to
+        // 0.403% instructions.
         Ok(match self {
             Self::Yield => Step::Yield,
             Self::NeedInput(request) => Step::NeedInput(request),
@@ -120,11 +121,13 @@ pub(crate) fn check_byte_limit(requested: usize, maximum: usize) -> Result<()> {
     Ok(())
 }
 
+/// The refusal of `requested` bytes; a count that does not fit `usize` reads as its
+/// maximum.
 #[cold]
 pub(crate) fn byte_limit_error(requested: u64, maximum: usize) -> Error {
-    match usize::try_from(requested) {
-        Ok(requested) => Error::Limit { requested, maximum },
-        Err(_) => Error::Overflow,
+    Error::Limit {
+        requested: usize::try_from(requested).unwrap_or(usize::MAX),
+        maximum,
     }
 }
 

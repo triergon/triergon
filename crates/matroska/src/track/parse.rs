@@ -47,6 +47,9 @@ const LANGUAGE_SEEN: u16 = 9;
 const LANGUAGE_BCP_47_SEEN: u16 = 10;
 const CONTENT_ENCODINGS_SEEN: u16 = 11;
 
+/// Bytes of a repeated TrackEntry compared between cancellation checks.
+const COPY_CHUNK_BYTES: usize = 4096;
+
 /// Where the reading of one TrackEntry stands. A phase owns no storage, so a
 /// phase change never drops one; the jobs it starts run in `TrackJob::side`.
 #[derive(Clone, Copy, Debug)]
@@ -68,6 +71,12 @@ enum TrackPhase {
         at: usize,
     },
     Uid {
+        at: usize,
+    },
+    /// Comparing the entry's bytes from `at` on with track `track` of an earlier
+    /// Tracks element, which has the same TrackNumber.
+    Copy {
+        track: usize,
         at: usize,
     },
     /// Adding the track to the configuration.
@@ -188,9 +197,13 @@ struct TrackJob {
     options_seen: Occurrences,
     // The single-occurrence children read so far, one bit each.
     seen: Occurrences,
-    compressed_private: bool,
+    // A content encoding applies to CodecPrivate, whose decoded copy is charged to
+    // the metadata allowance.
+    private_restored: bool,
     has_extensions: bool,
     private_bytes: usize,
+    // Tracks an earlier Tracks element declared, which this entry may repeat.
+    earlier: usize,
     failed: bool,
 }
 impl TrackJob {
@@ -199,6 +212,7 @@ impl TrackJob {
         source: SharedBytes,
         limits: Limits,
         private_budget: usize,
+        earlier: usize,
         pool: &Budget,
     ) -> Result<Self> {
         if !source.belongs_to(pool) {
@@ -219,14 +233,16 @@ impl TrackJob {
             prefixes: Encodings::default(),
             options_seen: Occurrences::default(),
             seen: Occurrences::default(),
-            compressed_private: false,
+            private_restored: false,
             has_extensions: false,
             private_bytes: 0,
+            earlier,
             failed: false,
         })
     }
-    /// Reads the TrackEntry and adds its track to `tracks`; the event is the
-    /// decoded private bytes it charges to the metadata allowance.
+    /// Reads the TrackEntry and adds its track to `tracks`, unless an earlier Tracks
+    /// element holds the same entry. The event is the decoded private bytes the
+    /// track charges to the metadata allowance.
     fn step(
         &mut self,
         tracks: &mut BudgetVec<Track>,
@@ -519,11 +535,7 @@ impl TrackJob {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
                         }
-                        self.compressed_private = self
-                            .prefixes
-                            .private
-                            .as_ref()
-                            .is_some_and(crate::content_encoding::Decoder::contains_zlib);
+                        self.private_restored = self.prefixes.private.is_some();
                         let t = &mut self.out;
                         t.packet_prefix = self.prefixes.frame_prefix.clone();
                         t.packet_decoder.clone_from(&self.prefixes.frame);
@@ -533,16 +545,11 @@ impl TrackJob {
                             TrackPhase::Finish
                         };
                         if let Some(decoder) = &self.prefixes.private {
-                            let limit = if self.compressed_private {
-                                self.limits.metadata_bytes.min(self.private_budget)
-                            } else {
-                                self.limits.metadata_bytes
-                            };
                             self.side = TrackSide::Private(RestoreJob::new(
                                 t.codec_private.clone(),
                                 RestorePlan::from_decoder(decoder),
                                 self.limits,
-                                limit,
+                                self.limits.metadata_bytes.min(self.private_budget),
                                 &self.pool,
                             )?);
                             continue 'entry;
@@ -570,7 +577,7 @@ impl TrackJob {
                         if t.number == 0 || t.uid == 0 || t.kind == 0 || !self.codec_nonempty {
                             return Err(Error::Invalid("missing track fields"));
                         }
-                        self.private_bytes = if self.compressed_private {
+                        self.private_bytes = if self.private_restored {
                             t.codec_private.retained_capacity()
                         } else {
                             0
@@ -594,16 +601,39 @@ impl TrackJob {
                         }
                         let old = &tracks.as_slice()[at];
                         self.phase = if number {
-                            if self.out.number == old.number {
+                            if self.out.number != old.number {
+                                TrackPhase::Number { at: at + 1 }
+                            } else if at < self.earlier
+                                && self.source.len() == old.source_metadata.len()
+                            {
+                                TrackPhase::Copy { track: at, at: 0 }
+                            } else {
                                 return Err(Error::Invalid("duplicate track number"));
                             }
-                            TrackPhase::Number { at: at + 1 }
                         } else {
                             if self.out.uid == old.uid {
                                 return Err(Error::Invalid("duplicate track UID"));
                             }
                             TrackPhase::Uid { at: at + 1 }
                         };
+                    }
+                    TrackPhase::Copy { track, at } => {
+                        if *at == self.source.len() {
+                            self.phase = TrackPhase::Done;
+                            return Ok(ParseStep::Event(0));
+                        }
+                        let left = (self.source.len() - *at).min(COPY_CHUNK_BYTES);
+                        let count = work.take(left as u64) as usize;
+                        if count == 0 {
+                            return Ok(ParseStep::Yield);
+                        }
+                        let range = *at..*at + count;
+                        if self.source[range.clone()]
+                            != tracks.as_slice()[*track].source_metadata[range]
+                        {
+                            return Err(Error::Invalid("duplicate track number"));
+                        }
+                        *at += count;
                     }
                     TrackPhase::Store => {
                         if !work.try_charge(1) {
@@ -727,11 +757,14 @@ impl TracksJob {
         self.additions = additions;
         self
     }
+    /// Reads the Tracks element. The event is the configuration with its tracks
+    /// added, or `None` when every entry repeats one of an earlier Tracks element
+    /// (RFC 9559 §5.1.4 lets the element recur).
     pub(crate) fn step(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<ParseStep<Configuration>> {
+    ) -> Result<ParseStep<Option<Configuration>>> {
         if self.failed {
             return Err(Error::Invalid("Tracks requires replacement after error"));
         }
@@ -741,7 +774,7 @@ impl TracksJob {
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<ParseStep<Configuration>> {
+    ) -> Result<ParseStep<Option<Configuration>>> {
         'tracks: loop {
             match &mut self.side {
                 TracksSide::Idle => {}
@@ -764,7 +797,7 @@ impl TracksJob {
                         ParseStep::Event(configuration) => {
                             self.side = TracksSide::Idle;
                             self.phase = Phase::Done;
-                            return Ok(ParseStep::Event(configuration));
+                            return Ok(ParseStep::Event(Some(configuration)));
                         }
                         other => return crate::step::pending(other),
                     }
@@ -817,6 +850,10 @@ impl TracksJob {
                     }
                     Phase::Root => match self.cursor.step(&self.source, work, cancel)? {
                         ChildStep::Yield => return Ok(ParseStep::Yield),
+                        ChildStep::End if self.old != 0 && self.tracks.len() == self.old => {
+                            self.phase = Phase::Done;
+                            return Ok(ParseStep::Event(None));
+                        }
                         ChildStep::End => {
                             let tracks =
                                 std::mem::replace(&mut self.tracks, BudgetVec::new(&self.pool));
@@ -845,6 +882,7 @@ impl TracksJob {
                                     self.source.slice(child.payload)?,
                                     self.limits,
                                     available,
+                                    self.old,
                                     &self.pool,
                                 )?);
                                 continue 'tracks;

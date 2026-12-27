@@ -60,7 +60,6 @@ enum Phase {
 pub(crate) struct CuesJob {
     source: SharedBytes,
     segment: u64,
-    segment_end: Option<u64>,
     limit: usize,
     root: ChildCursor,
     // The first CueTime and the first of each position field read in the current
@@ -76,7 +75,6 @@ impl CuesJob {
     pub(crate) fn new(
         source: SharedBytes,
         segment: u64,
-        segment_end: Option<u64>,
         limit: usize,
         pool: &Budget,
     ) -> Result<Self> {
@@ -87,7 +85,6 @@ impl CuesJob {
         Ok(Self {
             source,
             segment,
-            segment_end,
             limit,
             root: ChildCursor::new(0..len),
             ticks: None,
@@ -117,9 +114,6 @@ impl CuesJob {
             .segment
             .checked_add(self.fields[1].required("missing CueClusterPosition")?)
             .ok_or(Error::Overflow)?;
-        if self.segment_end.is_some_and(|end| cluster >= end) {
-            return Err(Error::Invalid("CueClusterPosition outside Segment"));
-        }
         if self.fields[3] == Some(0) {
             return Err(Error::Invalid("zero CueBlockNumber"));
         }

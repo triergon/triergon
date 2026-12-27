@@ -185,8 +185,11 @@ impl Resolver {
                     let target = *target;
                     match self.seen.step(work, cancel)? {
                         ParseStep::Event(()) => {
+                            // A stale entry past the Segment's end points at nothing.
                             if stream.segment_end.is_some_and(|end| target.position >= end) {
-                                return Err(Error::Invalid("metadata seek outside Segment"));
+                                self.at += 1;
+                                self.phase = Phase::Next;
+                                continue;
                             }
                             self.phase = if target.id == TRACKS && !stream.tracks().is_empty() {
                                 Phase::Begin {
