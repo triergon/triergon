@@ -30,6 +30,13 @@ fn covered(ctx: &Apply<'_, '_>, data: Data<'_>) -> Option<usize> {
     coverage(data.offset16(2), ctx.buffer.cur().glyph).map(|i| i as usize)
 }
 
+/// The set of alternates or ligatures a format 1 subtable has for the current
+/// glyph.
+fn covered_set<'a>(ctx: &Apply<'_, '_>, data: Data<'a>) -> Option<Data<'a>> {
+    let index = covered(ctx, data)?;
+    data.indexed_offset16(4, index).filter(|_| data.u16(0) == 1)
+}
+
 fn single(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
     let Some(index) = covered(ctx, data) else {
         return Ok(false);
@@ -74,10 +81,7 @@ fn multiple(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
 }
 
 fn alternate(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
-    let Some(index) = covered(ctx, data) else {
-        return Ok(false);
-    };
-    let Some(set) = data.indexed_offset16(4, index).filter(|_| data.u16(0) == 1) else {
+    let Some(set) = covered_set(ctx, data) else {
         return Ok(false);
     };
     let count = set.count(0, 2, 2);
@@ -97,10 +101,7 @@ fn alternate(ctx: &mut Apply<'_, '_>, data: Data<'_>) -> Result<bool> {
 }
 
 fn ligature<'a>(ctx: &mut Apply<'a, '_>, data: Data<'a>) -> Result<bool> {
-    let Some(index) = covered(ctx, data) else {
-        return Ok(false);
-    };
-    let Some(set) = data.indexed_offset16(4, index).filter(|_| data.u16(0) == 1) else {
+    let Some(set) = covered_set(ctx, data) else {
         return Ok(false);
     };
     for l in 0..set.count(0, 2, 2) {
