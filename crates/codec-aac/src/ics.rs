@@ -934,8 +934,29 @@ pub(crate) fn apply_ms(l: &mut ChannelData, r: &mut ChannelData, mask: &[bool]) 
     }
 }
 
-/// Intensity stereo (ISO/IEC 14496-3 4.6.8.2.3).
-pub(crate) fn apply_intensity(l: &ChannelData, r: &mut ChannelData, mask: &[bool]) {
+/// Perceptual noise substitution in a channel pair: a band coded as noise in both
+/// channels whose M/S flag is set takes the left channel's noise vector at the right
+/// channel's own energy, so the two channels are correlated.
+pub(crate) fn correlate_noise(l: &ChannelData, r: &mut ChannelData, mask: &[bool]) {
+    for group in r.info.groups() {
+        for band in group.bands() {
+            let i = band.index;
+            if !mask[i] || l.band_type[i] != BandType::Noise || r.band_type[i] != BandType::Noise {
+                continue;
+            }
+            let scale = pow2_quarter(r.sf[i] - l.sf[i]);
+            for range in band.coefficients() {
+                for (right, &left) in r.coef[range.clone()].iter_mut().zip(&l.coef[range]) {
+                    *right = left * scale;
+                }
+            }
+        }
+    }
+}
+
+/// Intensity stereo. `inverted` holds the per-band M/S flags when the element codes
+/// them one by one; only then do they invert a band's sign.
+pub(crate) fn apply_intensity(l: &ChannelData, r: &mut ChannelData, inverted: Option<&[bool]>) {
     for group in r.info.groups() {
         for band in group.bands() {
             let i = band.index;
@@ -944,7 +965,11 @@ pub(crate) fn apply_intensity(l: &ChannelData, r: &mut ChannelData, mask: &[bool
                 BandType::IntensityInverted => -1.0,
                 _ => continue,
             };
-            let sign = if mask[i] { -sign } else { sign };
+            let sign = if inverted.is_some_and(|mask| mask[i]) {
+                -sign
+            } else {
+                sign
+            };
             let scale = sign * pow2_quarter(-r.sf[i]);
             for range in band.coefficients() {
                 for (right, &left) in r.coef[range.clone()].iter_mut().zip(&l.coef[range]) {

@@ -9,7 +9,7 @@ use crate::error::{DecodeError, Feature, Result};
 use crate::filterbank::Filterbank;
 use crate::ics::{
     ChannelData, CoreCfg, IcsInfo, MAX_SFB, ObjectType, WindowShape, apply_intensity, apply_ms,
-    apply_tns, parse_ics, parse_ics_info,
+    apply_tns, correlate_noise, parse_ics, parse_ics_info,
 };
 use crate::pce::{Pce, parse_pce};
 use crate::tables::SAMPLE_RATES;
@@ -949,6 +949,7 @@ impl Core {
         parse_ics(br, cfg, common, &mut a[0], &mut self.random)?;
         parse_ics(br, cfg, common, &mut b[0], &mut self.random)?;
         if ms_mode != MsMask::None {
+            correlate_noise(&a[0], &mut b[0], &ms_mask);
             apply_ms(&mut a[0], &mut b[0], &ms_mask);
         }
         if let Prediction::Main(p) = &mut e.ch[0].prediction {
@@ -957,7 +958,8 @@ impl Core {
         if let Prediction::Main(p) = &mut e.ch[1].prediction {
             p.apply(&mut b[0], cfg);
         }
-        apply_intensity(&a[0], &mut b[0], &ms_mask);
+        let inverted = (ms_mode == MsMask::PerBand).then_some(&ms_mask[..]);
+        apply_intensity(&a[0], &mut b[0], inverted);
         e.decoded = DecodedChannels::Both;
         Ok(())
     }

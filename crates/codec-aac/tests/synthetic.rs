@@ -661,6 +661,59 @@ fn noise_ics(w: &mut Bw) {
     w.put(0, 3); // pulse, tns, gain control
 }
 
+/// A channel pair with a common long window of four bands: noise on the left, and on the
+/// right `right_book` (noise or in-phase intensity) for all four.
+fn common_window_pair(ms_mask_present: u32, right_book: u32) -> Vec<u8> {
+    let mut w = Bw::new();
+    w.put(1, 3); // ID_CPE
+    w.put(0, 4);
+    w.put(1, 1); // common_window
+    w.put(0, 1 + 2 + 1); // reserved, ONLY_LONG, sine
+    w.put(4, 6); // max_sfb
+    w.put(0, 1); // predictor_data_present
+    w.put(ms_mask_present, 2);
+    for book in [13, right_book] {
+        w.put(100, 8); // global_gain
+        w.put(book, 4);
+        w.put(4, 5); // for all four bands
+        if book == 13 {
+            w.put(256, 9); // first noise energy: global_gain - 90
+            w.put(0, 3); // three scalefactor codes of delta 0
+        } else {
+            w.put(0, 4); // four intensity positions of delta 0
+        }
+        w.put(0, 3); // pulse, tns, gain control
+    }
+    w.put(7, 3);
+    w.bytes()
+}
+
+fn decode_pair(block: Vec<u8>) -> AudioFrame {
+    let mut decoder = Decoder::new();
+    let mut frame = AudioFrame::default();
+    decoder
+        .decode(&adts(1, 4, 2, &[block], false), &mut frame)
+        .unwrap();
+    assert!(frame.planes[0].iter().any(|&s| s != 0.0));
+    frame
+}
+
+#[test]
+fn noise_in_both_channels_is_correlated_where_mid_side_is_flagged() {
+    let independent = decode_pair(common_window_pair(0, 13));
+    assert_ne!(independent.planes[0], independent.planes[1]);
+    let correlated = decode_pair(common_window_pair(2, 13));
+    assert_eq!(correlated.planes[0], correlated.planes[1]);
+}
+
+#[test]
+fn a_whole_element_mid_side_flag_does_not_invert_intensity() {
+    for ms_mask_present in [0, 2] {
+        let frame = decode_pair(common_window_pair(ms_mask_present, 15));
+        assert_eq!(frame.planes[0], frame.planes[1]);
+    }
+}
+
 fn program_config(w: &mut Bw, groups: [&[(bool, u32)]; 3], comment: &[u8]) {
     w.put(0, 4); // element_instance_tag
     w.put(1, 2); // object_type: LC
