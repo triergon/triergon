@@ -429,7 +429,7 @@ impl<R: Read> BlockingReader<R> {
             }
         }
     }
-    /// Seeks video track index `track` to its latest keyframe at or before
+    /// Seeks track index `track` to its latest keyframe Block at or before
     /// `requested_ns` nanoseconds; packets continue from the landing. Fails as
     /// [`Reader::seek_previous`] does; a call that failed with
     /// [`Error::Backpressure`] can be repeated, and after any other failure the next

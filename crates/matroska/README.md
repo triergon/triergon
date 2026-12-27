@@ -224,17 +224,20 @@ laced frame is decoded separately. A zlib value is one complete RFC 1950 stream 
 fixed and dynamic blocks); its Adler-32 is checked before any byte is returned and
 trailing bytes are refused.
 
-**Seeking.** Requests name a track index (must be video) and a presentation time in
-nanoseconds. `seek_previous` lands on the latest video keyframe at or before the
-target. `seek_for_playback` first subtracts the largest track SeekPreRoll, then
-replays the landing Cluster, including interleaved audio before the keyframe. A cue is
-checked against the real Cluster, track, timestamp and keyframe. When the source
-refutes the chosen cue, the seek scans from the first Cluster instead, within the same
+**Seeking.** Requests name a track index and a presentation time in nanoseconds. The
+track is a video track or, in a Segment without video, an audio track of any codec;
+any other is refused and leaves the reader as it was. `seek_previous` lands on the
+latest keyframe Block at or before the target. `seek_for_playback` first subtracts the
+largest SeekPreRoll the tracks declare, normally 80 ms for Opus, then replays the
+landing Cluster, including interleaved audio before the keyframe. A cue is checked against the real Cluster,
+track, timestamp and keyframe. When the source refutes the chosen cue, or no cue
+precedes the target, the seek scans from the first Cluster instead, within the same
 `scan_bytes` allowance, and reports `used_index` as false; damage in the media itself
-still fails the seek. The gap after the last cue is scanned for uncued keyframes. The `MatroskaSeekReceipt` reports `actual_ns`, `used_index`, `scanned_bytes`,
+still fails the seek. The gap after the last cue is scanned for uncued keyframes. The
+`MatroskaSeekReceipt` reports `actual_ns`, `used_index`, `scanned_bytes`,
 `preroll_ns`, `discard_until_ns` (decode, but do not present, earlier packets) and
-`replays_from_start` (so one-time start trimming is not repeated). After any failure
-or cancellation the caller must seek or `reset` before reading more packets.
+`replays_from_start` (so one-time start trimming is not repeated). After a seek has
+failed or been cancelled the caller must seek or `reset` before reading more packets.
 A preroll search can retry at zero if the preroll target precedes the first
 keyframe. The receipt counts bytes from both scan passes, including bytes read
 again, and both passes draw on the same seek scan allowance.

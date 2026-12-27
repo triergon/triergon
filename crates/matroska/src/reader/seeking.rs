@@ -105,7 +105,7 @@ impl Seek {
         })
     }
 }
-/// Destination is the actual validated video RAP. Replay can begin earlier to
+/// Destination is the actual validated landing. Replay can begin earlier to
 /// supply other tracks; neither field changes any source packet timestamp.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SubtitleRecovery {
@@ -417,11 +417,13 @@ impl ScanState {
 }
 
 impl Reader {
-    /// Starts a seek of video track index `track` to its latest keyframe at or before
+    /// Starts a seek of track index `track` to its latest keyframe Block at or before
     /// `requested_ns` nanoseconds and returns the first input request; steps then
-    /// return [`Event::Seek`] before any packet. Fails with [`Error::Unsupported`] for
-    /// an unknown or non-video track or a source without random access, and with
-    /// [`Error::Invalid`] before the first Cluster has been found.
+    /// return [`Event::Seek`] before any packet. The track is a video track, or an
+    /// audio track of a Segment without video; any other fails with
+    /// [`Error::Unsupported`] and leaves the reader as it was. Fails with the same
+    /// error for a source without random access, and with [`Error::Invalid`] before
+    /// the first Cluster has been found.
     pub fn seek_previous(&mut self, track: usize, requested_ns: i64) -> Result<InputRequest> {
         self.begin_seek(
             SeekRequest {
@@ -450,15 +452,10 @@ impl Reader {
         request: SeekRequest,
         audio: RecoveryAudio,
     ) -> Result<InputRequest> {
+        // A refused track leaves the reader as it is.
+        crate::seek::landing_track(self.stream.tracks(), request.track)?;
         let result = (|| {
             let stream = &mut self.stream;
-            if stream
-                .tracks()
-                .get(request.track)
-                .is_none_or(|track| track.kind != crate::track::Track::VIDEO)
-            {
-                return Err(Error::Unsupported("seek requires video track"));
-            }
             let Control::Clusters { first, activity } = &mut self.control else {
                 return Err(Error::Invalid("seek before first Cluster"));
             };
@@ -550,10 +547,10 @@ impl Operation {
         let blocks = match self.audio {
             RecoveryAudio::Overlap => None,
             RecoveryAudio::Blocks(clock) => {
-                let video_delay_ns = stream.tracks()[self.request.track].codec_delay_ns;
+                let landing_delay_ns = stream.tracks()[self.request.track].codec_delay_ns;
                 let cutoff = (clock.cutoff_ticks)(
                     completion.actual_ns,
-                    video_delay_ns,
+                    landing_delay_ns,
                     delay_ns,
                     stream.scale,
                 )?;

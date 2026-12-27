@@ -94,14 +94,7 @@ impl CueValidationJob {
         if !configuration.belongs_to(pool) {
             return Err(Error::ForeignPool);
         }
-        if configuration
-            .tracks()
-            .get(track)
-            .is_none_or(|t| t.kind != crate::track::Track::VIDEO)
-        {
-            return Err(Error::Unsupported("seek requires video track"));
-        }
-        if configuration.tracks()[track].number != cue.track {
+        if super::landing_track(configuration.tracks(), track)?.number != cue.track {
             return Err(Error::Internal("cue/configuration track mismatch"));
         }
         Ok(Self {

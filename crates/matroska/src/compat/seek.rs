@@ -20,7 +20,7 @@ static BLOCK_START: BlockClock = BlockClock {
 pub(crate) const AUDIO_AT_BLOCK_START: RecoveryAudio = RecoveryAudio::Blocks(&BLOCK_START);
 
 /// Seek for playback with audio selected by whole block in the prefix
-/// recovered for subtitles. Packet timing and the video landing stay in the
+/// recovered for subtitles. Packet timing and the landing stay in the
 /// normal reader's source clock.
 pub fn at_block_start<R: Read>(
     reader: &mut BlockingReader<R>,
