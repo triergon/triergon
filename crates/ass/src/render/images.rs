@@ -298,7 +298,8 @@ pub(super) fn text_images(
     out: &mut BudgetVec<Image>,
 ) -> Result<()> {
     let start = out.len();
-    const WHOLE: i32 = 1_000_000;
+    // No frame reaches this column, so an image split there is all one colour.
+    const WHOLE: i32 = i32::MAX;
     for which in [Part::Shadow, Part::Border, Part::Fill] {
         if which == Part::Shadow && !with_shadows {
             continue;

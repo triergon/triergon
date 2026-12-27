@@ -760,6 +760,129 @@ fn every_script_rendered_has_its_embedded_fonts_registered() {
     }
 }
 
+/// A collection whose faces are all one font costs a parse of the font for
+/// each, however little the file grows, so each is charged to the frame.
+#[test]
+fn the_faces_of_an_embedded_collection_are_charged_to_the_frame() {
+    let budget = Budget::new(64 << 20).unwrap();
+    let mut tables = fonts::truetype_tables(400, 0x40, "Test Sans", "Regular");
+    tables.push((*b"fpgm", vec![0xb0, 0x01]));
+    let one = fonts::collection(&[(b"\0\x01\0\0", tables)]);
+    let faces = 4000_u32;
+    // The offsets of the further faces go before the first face's directory,
+    // which moves everything behind them.
+    let moved = 4 * (faces - 1);
+    let mut many = one[..8].to_vec();
+    many.extend(faces.to_be_bytes());
+    for _ in 0..faces {
+        many.extend((16 + moved).to_be_bytes());
+    }
+    let mut rest = one[16..].to_vec();
+    let records = usize::from(u16::from_be_bytes([rest[4], rest[5]]));
+    for record in 0..records {
+        let at = 12 + 16 * record + 8;
+        let offset = u32::from_be_bytes(rest[at..at + 4].try_into().unwrap());
+        rest[at..at + 4].copy_from_slice(&(offset + moved).to_be_bytes());
+    }
+    many.extend(rest);
+    let render = |font: &[u8]| {
+        let mut settings = Settings::new(Size::new(640, 360));
+        settings.work = 1 << 20;
+        let mut renderer = Renderer::new(&budget, &settings, &Fonts::default()).unwrap();
+        let script = embedding(&budget, "Test Sans", font);
+        let frame = renderer.render(&script, milliseconds(1000));
+        frame.map(|frame| frame.images.len())
+    };
+    assert_eq!(render(&one), Ok(1));
+    assert_eq!(render(&many), Err(Error::Policy("ass work")));
+}
+
+/// Glyphs are placed at most 125,000 pixels from the origin; a shadow's offset
+/// has no such bound.
+#[test]
+fn a_shadow_right_of_column_one_million_keeps_its_colour() {
+    let budget = Budget::new(64 << 20).unwrap();
+    let text = "[Script Info]\nScriptType: v4.00+\nPlayResX: 2000000\nPlayResY: 100\n\
+                ScaledBorderAndShadow: yes\n\
+                [V4+ Styles]\nFormat: Name, Fontname, Fontsize, BackColour, BorderStyle\n\
+                Style: Default,Test Sans,40,&H00778899,1\n\
+                [Events]\nFormat: Layer, Start, End, Style, Text\n\
+                Dialogue: 0,0:00:00.00,0:00:01.00,Default,{\\pos(100,50)\\xshad1500000}A\n";
+    let script = Script::parse(&budget, text.as_bytes(), &Options::default()).unwrap();
+    let fonts = Fonts {
+        attached: vec![test_sans(&budget)],
+        ..Fonts::default()
+    };
+    let settings = Settings::new(Size::new(2_000_000, 100));
+    let mut renderer = Renderer::new(&budget, &settings, &fonts).unwrap();
+    let images = renderer.render(&script, milliseconds(0)).unwrap().images;
+    let shadow = images.iter().find(|i| i.kind == ImageKind::Shadow).unwrap();
+    assert!(shadow.x > 1_000_000, "{}", shadow.x);
+    assert_eq!(shadow.colour.0, 0x9988_7700);
+}
+
+/// Style overrides keep their values as written, so they reach the renderer
+/// without the bounds of style lines and tags.
+#[test]
+fn extreme_style_overrides_render_or_fail_without_panicking() {
+    const FIELDS: [&str; 12] = [
+        "Fontsize",
+        "ScaleX",
+        "ScaleY",
+        "Spacing",
+        "Angle",
+        "Outline",
+        "Shadow",
+        "Blur",
+        "BorderStyle",
+        "MarginL",
+        "MarginV",
+        "Alignment",
+    ];
+    const VALUES: [&str; 9] = [
+        "1e300",
+        "-1e300",
+        "1e999",
+        "0e400",
+        "1e-300",
+        "-3",
+        "65536",
+        "2147483647",
+        "-2147483648",
+    ];
+    let budget = Budget::new(256 << 20).unwrap();
+    let mut renderer = renderer(&budget);
+    let events = "Dialogue: 0,0:00:00.00,0:00:02.00,Default,{\\u1\\i1}AB C\\N{\\kf50}A{\\p1}m 0 0 l 9 0 9 9\n\
+                  Dialogue: 0,0:00:00.00,0:00:02.00,Default,{\\frx20\\be2\\clip(1,m 0 0 l 300 0 300 300)}CAB\n";
+    let head = "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n\
+                [V4+ Styles]\nFormat: Name, Fontname, Fontsize, Outline, Shadow, BorderStyle\n\
+                Style: Default,Test Sans,40,2,2,1\n\
+                [Events]\nFormat: Layer, Start, End, Style, Text\n";
+    let text = format!("{head}{events}");
+    for field in FIELDS {
+        for value in VALUES {
+            for border in ["BorderStyle=1", "BorderStyle=3", "BorderStyle=4"] {
+                let item = format!("Default.{field}={value}");
+                let options = Options {
+                    style_overrides: &[border.as_bytes(), item.as_bytes()],
+                    ..Options::default()
+                };
+                let script = Script::parse(&budget, text.as_bytes(), &options).unwrap();
+                match renderer.render(&script, milliseconds(500)) {
+                    Ok(_)
+                    | Err(
+                        Error::Policy(_)
+                        | Error::Overflow
+                        | Error::Limit { .. }
+                        | Error::Backpressure { .. },
+                    ) => {}
+                    Err(error) => panic!("{border} {item}: {error:?}"),
+                }
+            }
+        }
+    }
+}
+
 struct Rng(u64);
 
 impl Rng {
