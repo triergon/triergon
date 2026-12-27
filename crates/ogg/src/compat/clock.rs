@@ -40,24 +40,20 @@ pub fn reader(
     limits: Limits,
     window: usize,
 ) -> Result<Reader> {
-    Reader::with_clock(pool, source, capabilities, limits, window, Some(Policy))
+    Reader::with_clock(pool, source, capabilities, limits, window, true)
 }
 
 /// Open a sequential source with both the granule clock and the compatibility clock.
 pub fn open<R: Read>(source: R, limits: Limits) -> Result<BlockingReader<R>> {
     let pool = Budget::new(limits.live_storage_bytes)?;
-    BlockingReader::open_with(source, limits, &pool, Some(Policy))
+    BlockingReader::open_with(source, limits, &pool, true)
 }
 
 /// Open a seekable source with both the granule clock and the compatibility clock.
 pub fn open_seekable<R: Read + Seek>(source: R, limits: Limits) -> Result<BlockingReader<R>> {
     let pool = Budget::new(limits.live_storage_bytes)?;
-    BlockingReader::open_seekable_with(source, limits, &pool, Some(Policy))
+    BlockingReader::open_seekable_with(source, limits, &pool, true)
 }
-
-/// Enables the compatibility clock on newly discovered tracks.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Policy;
 
 /// The compatibility timing retained when a link ends or is revisited.
 #[derive(Debug, Default)]

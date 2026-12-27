@@ -145,13 +145,13 @@ pub(crate) enum Previous {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Durations {
     /// The samples the packet completes.
-    pub exact: Option<u32>,
+    pub(crate) exact: Option<u32>,
     /// The duration the packet states on its own, without the previous packet: a short
     /// Vorbis block counts as following a short one.
-    pub standalone: Option<u32>,
+    pub(crate) standalone: Option<u32>,
     /// The duration a parser carrying state from the start of reading gives: `exact`,
     /// except that the first packet takes `standalone`.
-    pub carried: Option<u32>,
+    pub(crate) carried: Option<u32>,
 }
 
 impl Durations {

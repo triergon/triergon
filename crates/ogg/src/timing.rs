@@ -15,19 +15,19 @@ use triergon_core::container::Trim;
 /// One media packet of a page while its times are worked out, in link-local ticks.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Slot {
-    pub durations: Durations,
-    pub pts: Option<i64>,
-    pub trim: Trim,
+    pub(crate) durations: Durations,
+    pub(crate) pts: Option<i64>,
+    pub(crate) trim: Trim,
     /// The time FFmpeg reports, from [`crate::compat`].
-    pub reference: Option<ReferenceTiming>,
+    pub(crate) reference: Option<ReferenceTiming>,
 }
 
 /// What a page says about the packets it completes.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PageClock {
     /// The granule position in ticks.
-    pub granule: Option<i64>,
-    pub end_of_stream: bool,
+    pub(crate) granule: Option<i64>,
+    pub(crate) end_of_stream: bool,
 }
 
 /// The time where a stream's next packet starts.

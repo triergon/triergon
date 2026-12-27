@@ -1,5 +1,5 @@
 //! The resumable Ogg reader.
-use crate::compat::clock::{Policy, ReferenceClock, ReferenceLink};
+use crate::compat::clock::{ReferenceClock, ReferenceLink};
 use crate::mapping::{Configuration, Headers, Mapping, Previous};
 use crate::packets::{Assembler, Completed, Continuity};
 use crate::page::{CAPTURE_SCAN_LIMIT, MAX_PAGE, Page, PageHeader, PageReader, SEEK_PROBE_LIMIT};
@@ -213,7 +213,8 @@ pub struct Reader {
     phase: Phase,
     landing: Option<Landing>,
     end_scanned: bool,
-    reference_clock: Option<Policy>,
+    /// Whether tracks also carry the clock of [`crate::compat::clock`].
+    reference_clock: bool,
     failed: Option<Error>,
 }
 
@@ -226,7 +227,7 @@ impl Reader {
         limits: Limits,
         window: usize,
     ) -> Result<Reader> {
-        Self::with_clock(pool, source, capabilities, limits, window, None)
+        Self::with_clock(pool, source, capabilities, limits, window, false)
     }
 
     pub(crate) fn with_clock(
@@ -235,7 +236,7 @@ impl Reader {
         capabilities: SourceCapabilities,
         limits: Limits,
         window: usize,
-        reference_clock: Option<Policy>,
+        reference_clock: bool,
     ) -> Result<Reader> {
         let input = InputCursor::new(pool, source, capabilities, window)?;
         Ok(Reader {
@@ -294,6 +295,7 @@ impl Reader {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
+            // Taken out so handling it can borrow the reader; only a failure puts it back.
             if let Some(current) = self.current.take() {
                 self.process(current)?;
                 continue;
@@ -632,7 +634,7 @@ impl Reader {
             config,
             error,
         );
-        track.reference = self.reference_clock.map(|_| ReferenceLink::default());
+        track.reference = self.reference_clock.then(ReferenceLink::default);
         self.tracks.try_push(track).map_err(|e| e.error)?;
         Ok(self.tracks.len() - 1)
     }
