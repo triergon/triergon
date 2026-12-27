@@ -269,7 +269,7 @@ fn matroska_clock(track: &mut Track, scale: u64) -> Result<()> {
         packet.dts = packet.pts;
         packet.duration = packet.duration.map(ticks);
     }
-    track.time_base = TimeBase::new(1, 1_000_000_000 / scale)?;
+    track.time_base = TimeBase::new(scale, 1_000_000_000)?;
     Ok(())
 }
 
@@ -338,7 +338,38 @@ pub fn write_input(out: &mut impl std::io::Write, track: &Track) -> std::io::Res
 
 #[cfg(test)]
 mod tests {
-    use super::{TimeBase, rounded, wide_rounded};
+    use super::{Packet, TimeBase, Track, matroska_clock, rounded, wide_rounded};
+
+    /// A TimestampScale that does not divide a second keeps its exact length:
+    /// 1001 ticks of 3 ms are 3.003 s.
+    #[test]
+    fn matroska_ticks_last_the_timestamp_scale() {
+        for (scale, time_base) in [
+            (1_000_000, (1, 1000)),
+            (3_000_000, (3, 1000)),
+            (2_000_000_000, (2, 1)),
+        ] {
+            let mut track = Track {
+                configuration: Vec::new(),
+                time_base: TimeBase::NANOSECONDS,
+                packets: vec![Packet {
+                    pts: Some(1001 * scale),
+                    dts: None,
+                    duration: Some(2 * scale),
+                    data: Vec::new(),
+                }],
+            };
+            matroska_clock(&mut track, scale.cast_unsigned()).unwrap();
+            assert_eq!(
+                track.time_base,
+                TimeBase::new(time_base.0, time_base.1).unwrap()
+            );
+            assert_eq!(track.packets[0].pts, Some(1001));
+            assert_eq!(track.packets[0].dts, Some(1001));
+            assert_eq!(track.packets[0].duration, Some(2));
+            assert_eq!(track.pts_microseconds(), [Some(1001 * scale / 1000)]);
+        }
+    }
 
     #[test]
     fn rounding_in_64_bits_gives_the_128_bit_result() {
