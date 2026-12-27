@@ -670,25 +670,8 @@ impl<'a, 'b> Apply<'a, 'b> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shapers::testing::{TestFont, scaled, text_buffer};
+    use crate::shapers::testing::{charged, text_buffer};
     use triergon_core::Budget;
-
-    /// The work `step` charges on `buffer` in a substitution pass at its first
-    /// glyph.
-    fn charged<'a>(
-        buffer: &mut Buffer,
-        step: impl FnOnce(&mut Apply<'a, '_>) -> Result<bool>,
-    ) -> u64 {
-        buffer.clear_output();
-        let before = buffer.work().remaining();
-        let table = LayoutTable::new(Stage::Substitute, None);
-        let (gdef, font) = (Gdef::default(), TestFont(&[]));
-        let font = scaled(&font);
-        let direction = Direction::LeftToRight;
-        let mut ctx = Apply::new(Stage::Substitute, table, &gdef, buffer, &font, direction);
-        step(&mut ctx).unwrap();
-        before - buffer.work().remaining()
-    }
 
     #[test]
     fn the_marks_a_ligature_renumbers_are_charged() {
@@ -700,7 +683,7 @@ mod tests {
         }
         let work = charged(&mut buffer, |ctx| {
             ctx.positions[1] = 1;
-            ctx.ligate(2, 2, 9, 2).map(|()| true)
+            ctx.ligate(2, 2, 9, 2)
         });
         // The two clusters merged and the marks.
         assert_eq!(work, 2 + 100);
@@ -714,7 +697,7 @@ mod tests {
         // Position 1 of a match of one glyph, a hundred times over.
         let records = [0, 1, 0, 0].repeat(100);
         let work = charged(&mut buffer, |ctx| {
-            ctx.apply_records(1, Data(&records), 100, 1).map(|()| true)
+            ctx.apply_records(1, Data(&records), 100, 1)
         });
         // The records, and the move past the match.
         assert_eq!(work, 100 + 1);
@@ -732,7 +715,7 @@ mod tests {
         lookup.extend([0, 1, 0, 1, 0, 0, 0, 0]);
         lookup.extend([0, 1, 0, 2, 0, 0, 0, 0]);
         let lookup = Lookup::new(Stage::Substitute, Data(&lookup));
-        let work = charged(&mut buffer, |ctx| ctx.apply_subtables(&lookup));
+        let work = charged(&mut buffer, |ctx| ctx.apply_subtables(&lookup).map(drop));
         assert_eq!(work, 100);
     }
 }

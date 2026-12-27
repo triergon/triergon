@@ -3,6 +3,10 @@
 use super::syllabic::Machine;
 use crate::buffer::{Buffer, ShaperProps, UnicodeProps};
 use crate::metrics::{Extents, Metrics, Scale, Scaled};
+use crate::ot::apply::{Apply, Stage};
+use crate::ot::gdef::Gdef;
+use crate::ot::layout::LayoutTable;
+use crate::tag::Direction;
 use crate::unicode::GeneralCategory;
 use triergon_core::{Budget, Result};
 use triergon_font::GlyphId;
@@ -56,6 +60,23 @@ pub(crate) fn text_buffer(budget: &Budget, text: &[u32]) -> Buffer {
         .load(&chars, 0..chars.len())
         .expect("test text loads");
     buffer
+}
+
+/// The work `step` charges on `buffer` in a substitution pass at its first
+/// glyph.
+pub(crate) fn charged<'a>(
+    buffer: &mut Buffer,
+    step: impl FnOnce(&mut Apply<'a, '_>) -> Result<()>,
+) -> u64 {
+    buffer.clear_output();
+    let before = buffer.work().remaining();
+    let table = LayoutTable::new(Stage::Substitute, None);
+    let (gdef, font) = (Gdef::default(), TestFont(&[]));
+    let font = scaled(&font);
+    let direction = Direction::LeftToRight;
+    let mut ctx = Apply::new(Stage::Substitute, table, &gdef, buffer, &font, direction);
+    step(&mut ctx).expect("work for the step");
+    before - buffer.work().remaining()
 }
 
 /// The letters A, B, C and so on, each with the shaper values `props` gives it.
