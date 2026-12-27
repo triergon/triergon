@@ -254,7 +254,7 @@ impl Av1BridgeSetup {
                     }
                     BuildStep::Complete => {
                         // A configuration parser produces Ready before Complete.
-                        return Err(Error::Invalid("AV1 configuration already consumed"));
+                        return Err(Error::Internal("AV1 configuration already consumed"));
                     }
                 },
                 Phase::Unconfigured => None,

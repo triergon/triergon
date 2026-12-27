@@ -214,7 +214,7 @@ fn probe_to_end(raw: &[u8], quantum: usize) -> Result<(Format, Vec<u8>)> {
     let mut probe = Probe::new(&b, ID, caps, 4096, source)?;
     while !matches!(
         probe.advance(&mut WorkBudget::new(1), &off())?,
-        ProbeProgress::Selected(_)
+        ProbeProgress::Detected(_)
     ) {}
     let SelectedInput {
         mut input,

@@ -215,7 +215,7 @@ const SUPERSEDED_AAC_LC: [(&[u8], &[u8], bool); 5] = [
 
 #[test]
 fn superseded_aac_lc_tracks_discover_and_frame_every_packet() {
-    use triergon_bridge::matroska::{
+    use triergon_bridge::compat::matroska::{
         MatroskaDiscovery, MatroskaDiscoveryCutoff, MatroskaDiscoveryLimits, MatroskaDiscoveryStep,
     };
     use triergon_core::container::{CodecId, TrackInfo};
@@ -1128,7 +1128,7 @@ fn matroska_feed_setup_reuses_charged_initialization_under_pool_pressure() {
 
 #[test]
 fn compact_discovery_replays_every_output_and_reduces_prefix_storage() {
-    use triergon_bridge::matroska::{
+    use triergon_bridge::compat::matroska::{
         MatroskaCompactDiscovery, MatroskaDiscovery, MatroskaDiscoveryLimits,
         MatroskaDiscoveryStep, MatroskaStartupSource,
     };
@@ -1213,7 +1213,7 @@ fn compact_discovery_replays_every_output_and_reduces_prefix_storage() {
 
 #[test]
 fn hevc_discovery_checks_repeated_parameter_sets() {
-    use triergon_bridge::matroska::{
+    use triergon_bridge::compat::matroska::{
         MatroskaCompactDiscovery, MatroskaDiscoveryCutoff, MatroskaDiscoveryLimits,
         MatroskaDiscoveryStep,
     };
@@ -1295,7 +1295,7 @@ fn hevc_discovery_checks_repeated_parameter_sets() {
 
 #[test]
 fn hevc_repeated_configuration_preserves_packet_clocks() {
-    use triergon_bridge::matroska::{
+    use triergon_bridge::compat::matroska::{
         MatroskaCompactDiscovery, MatroskaDiscoveryCutoff, MatroskaDiscoveryLimits,
         MatroskaDiscoveryStep,
     };
@@ -1365,7 +1365,7 @@ fn hevc_repeated_configuration_preserves_packet_clocks() {
 
 #[test]
 fn av_discovery_hands_off_before_pgs_and_delivers_every_late_packet() {
-    use triergon_bridge::matroska::{
+    use triergon_bridge::compat::matroska::{
         MatroskaCompactDiscovery, MatroskaDiscoveryCutoff, MatroskaDiscoveryStep,
     };
 
@@ -1379,7 +1379,7 @@ fn av_discovery_hands_off_before_pgs_and_delivers_every_late_packet() {
         source,
         Selection::All,
         PlayerPolicy::default(),
-        triergon_bridge::matroska::MatroskaDiscoveryLimits::default(),
+        triergon_bridge::compat::matroska::MatroskaDiscoveryLimits::default(),
     )
     .unwrap();
     let mut confirmed = false;
@@ -1479,7 +1479,7 @@ fn matroska_integral_packet_delivery_preserves_fractional_seek_targets() {
 
 #[test]
 fn matroska_dolby_clock_matches_pinned_startup_and_forward_lace_timestamps() {
-    use triergon_bridge::matroska::MatroskaPacketTiming;
+    use triergon_bridge::compat::matroska::MatroskaPacketTiming;
 
     let cases: &[(&[u8], usize, u64, &[i64])] = &[
         (
@@ -1573,7 +1573,7 @@ fn matroska_dolby_clock_matches_pinned_startup_and_forward_lace_timestamps() {
 
 #[test]
 fn matroska_aac_clock_matches_pinned_mixed_rates_from_probe_through_eof() {
-    use triergon_bridge::matroska::MatroskaPacketTiming;
+    use triergon_bridge::compat::matroska::MatroskaPacketTiming;
 
     let fixture =
         include_bytes!("../../../playback/tests/fixtures/mkv-feed/audio-mixed-discovery.mkv");
@@ -1627,7 +1627,7 @@ fn matroska_aac_clock_matches_pinned_mixed_rates_from_probe_through_eof() {
 
 #[test]
 fn matroska_dolby_source_clock_preserves_damaged_ac3_before_decoder_admission() {
-    use triergon_bridge::matroska::MatroskaPacketTiming;
+    use triergon_bridge::compat::matroska::MatroskaPacketTiming;
 
     let fixture =
         include_bytes!("../../../playback/tests/fixtures/mkv-feed/audio-bad-first-discovery.mkv");
@@ -1723,7 +1723,7 @@ fn player_refuses_a_matroska_reader_that_has_read_input() {
 
 #[test]
 fn compact_replay_prepares_the_same_aac_spans_as_the_output_feed() {
-    use triergon_bridge::matroska::{
+    use triergon_bridge::compat::matroska::{
         MatroskaCompactDiscovery, MatroskaDiscoveryLimits, MatroskaDiscoveryStep,
     };
 

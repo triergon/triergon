@@ -1,4 +1,5 @@
 use super::HlsSegmentLimits;
+use crate::feed::AdmittedCarriage;
 use crate::{
     aac::{HlsAac, HlsAacFrame, MAXIMUM_ADTS_BYTES},
     avc::{AvcRaster, AvcTsAccessUnit, AvcTsClock, AvcTsReader},
@@ -11,7 +12,6 @@ use triergon_mpegts::{
     AssemblyStep,
     compat::pes::{Carriage, DemuxPacket, DemuxTimeView, RegisteredCarriage, SpentLists},
 };
-use triergon_playback::compat::pes::AdmittedCarriage;
 
 #[derive(Debug)]
 enum Picture {

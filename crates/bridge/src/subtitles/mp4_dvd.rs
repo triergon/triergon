@@ -7,6 +7,7 @@
 //! makes turns the track's packets into [`BitmapInput`]s for the
 //! [`DvdReceiver`](crate::subtitles::bitmap::DvdReceiver).
 use crate::subtitles::bitmap::{BitmapInput, BitmapScope, DvdBridgeConfig};
+use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::container::{Delivery, PacketScope};
 use triergon_core::{Error, Result, WorkBudget};
 use triergon_isobmff::{
@@ -16,8 +17,8 @@ use triergon_isobmff::{
 };
 use triergon_subtitles::{compat, pgs::Clock};
 
-/// The object type of DVD subpicture streams.
-const OBJECT_TYPE_VOBSUB: u8 = 0xe0;
+/// The MPEG-4 object type of a DVD subpicture (`mp4s`) sample entry.
+pub const OBJECT_TYPE_VOBSUB: u8 = 0xe0;
 
 /// Reads one DVD subtitle track's sample entry.
 #[derive(Debug)]
@@ -55,8 +56,16 @@ impl Mp4DvdSetup {
         })
     }
 
-    /// The track once its entry is read; `None` to yield.
-    pub fn poll(&mut self, work: &mut WorkBudget) -> Result<Option<Mp4DvdTrack>> {
+    /// The track once its entry is read; `None` to yield. `Cancelled` leaves
+    /// the setup where it was.
+    pub fn step(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Mp4DvdTrack>> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         let Some((object_type, specific)) = self.scan.poll(work)? else {
             return Ok(None);
         };

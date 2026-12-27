@@ -1,5 +1,7 @@
 //! Complete, bounded playback feed for one independent TS188 media segment.
 
+use crate::feed::AdmittedCarriage;
+use crate::feed::{FeedEvent, SegmentFeed, SegmentProfile};
 use crate::transport::{Transport, TransportStep, check_extent, validate_reply};
 use crate::{
     avc::{AvcRaster, AvcTsLimits},
@@ -17,8 +19,6 @@ use triergon_mpegts::{
     AssemblyStep, PacketFormat, ParseLimits,
     compat::pes::{FeedPacket, PrivateAudioCarriage, PrivateAudioDescriptors, SpentLists},
 };
-use triergon_playback::compat::pes::AdmittedCarriage;
-use triergon_playback::pes_feed::{FeedEvent, SegmentFeed, SegmentProfile};
 
 mod lanes;
 use lanes::{AudioAssembler, VideoAssembler};
@@ -56,6 +56,9 @@ pub struct HlsSegmentLimits {
     pub maximum_feed_bytes: usize,
     /// The most access units of both tracks together (8,192 by default); nonzero.
     pub maximum_access_units: usize,
+    /// The most source events, the carriers and tables the feed consumes
+    /// without publishing included (10,000,000 by default).
+    pub maximum_source_events: u64,
     /// Transport stream parse bounds.
     pub transport: ParseLimits,
     /// AVC access unit bounds.
@@ -68,6 +71,7 @@ impl Default for HlsSegmentLimits {
             maximum_source_bytes: 64 * 1024 * 1024,
             maximum_feed_bytes: 64 * 1024 * 1024,
             maximum_access_units: 8192,
+            maximum_source_events: 10_000_000,
             transport: ParseLimits::default(),
             avc: AvcTsLimits::default(),
         }
@@ -278,7 +282,7 @@ impl<'a> Iterator for FeedUnits<'a> {
 impl ExactSizeIterator for FeedUnits<'_> {}
 
 /// One step of a segment reader. `Ready(())` signals that the segment can be taken.
-pub type HlsSegmentProgress = crate::ReaderStep<(), std::convert::Infallible>;
+pub type HlsSegmentProgress = crate::UnitStep<(), std::convert::Infallible>;
 
 #[derive(Clone, Copy, Debug)]
 enum Turn {
@@ -487,7 +491,7 @@ impl<S: Source> HlsSegmentReader<S> {
             selection,
             lanes: None,
             phase: Phase::Live {
-                transport: Transport::new(feed, source),
+                transport: Transport::new(feed, source, limits.maximum_source_events),
                 turn: Turn::Read,
             },
             pending: None,
@@ -1114,8 +1118,7 @@ mod tests {
         let (_pool, cursor, source) = baseline();
         let feed =
             SegmentFeed::new(cursor, ParseLimits::default(), SegmentProfile::AvcAac).unwrap();
-        let mut transport = Transport::new(feed, SourceOwner::new(source));
-        transport.maximum_events = 1;
+        let mut transport = Transport::new(feed, SourceOwner::new(source), 1);
         assert!(matches!(
             transport.poll(
                 &mut WorkBudget::new(4096),

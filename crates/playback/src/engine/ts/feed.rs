@@ -162,11 +162,7 @@ impl<const PROGRESSIVE: bool> TsStepProjection for InPlace<PROGRESSIVE> {
             TsStep::Yield => FeedSignal::Yield,
             TsStep::End => FeedSignal::End,
             TsStep::AwaitEntity | TsStep::EntityEnd(_) => {
-                return Err(Error::Invalid(if PROGRESSIVE {
-                    "unexpected TS entity boundary"
-                } else {
-                    "unexpected HLS player state"
-                }));
+                return Err(Error::Internal("PES feed entity boundary"));
             }
             TsStep::Output(event) => {
                 *storage = Some(event);

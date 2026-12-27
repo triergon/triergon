@@ -102,7 +102,7 @@ impl<S: Source> RawVideoProbe<S> {
             }
             SignatureStep::Detected(InputSignature::Container(_)) => {
                 // Specializing the signature policy raises probe views by 0.81% and gated raw reads by 0.013%.
-                return Err(Error::Invalid("raw probe selected a container"));
+                return Err(Error::Internal("raw probe selected a container"));
             }
         })
     }

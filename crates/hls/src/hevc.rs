@@ -2,6 +2,7 @@
 //! Annex B delimiters and picture roles come from the shared raw reader. The
 //! synthetic byte offsets below count only PES payload, in transport order.
 
+use crate::feed::AdmittedCarriage;
 use crate::{
     ELEMENTARY_SOURCE,
     avc::{AvcRaster, AvcTsClock, AvcTsLimits},
@@ -23,7 +24,6 @@ use triergon_mpegts::{
     compat::pes::{DemuxPacket, DemuxPayloadKind, DemuxSpan, DemuxTimeView, RegisteredCarriage},
     transport::pid,
 };
-use triergon_playback::compat::pes::AdmittedCarriage;
 use triergon_raw_video::RawVideoConfigTracker;
 
 #[derive(Debug)]
@@ -485,10 +485,10 @@ fn picture_entry(unit: &RawAccessUnit, entry: Entry) -> Result<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::feed::ProgramTrack;
     use crate::pes_fixture::{self, Drained, PesFixture};
     use triergon_mpegts::pes::stream_id;
     use triergon_mpegts::{SourceEpochs, compat::pes::DemuxScope, psi::stream_type};
-    use triergon_playback::compat::pes::ProgramTrack;
 
     static NO: AtomicBool = AtomicBool::new(false);
     const SOURCE: SourceId = SourceId(5);

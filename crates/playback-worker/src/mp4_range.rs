@@ -233,7 +233,7 @@ fn prepare_tracks(
                 let mut scan = ObjectTypeScan::new(entry, ConfigurationLimits::default())?;
                 loop {
                     if let Some((object_type, _)) = scan.poll(&mut work())? {
-                        if object_type != 0xe0 {
+                        if object_type != triergon_bridge::subtitles::mp4_dvd::OBJECT_TYPE_VOBSUB {
                             return Err("unexpected MP4 subpicture object type".into());
                         }
                         break;

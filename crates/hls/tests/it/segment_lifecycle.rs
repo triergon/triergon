@@ -205,6 +205,15 @@ fn partial_entity_and_source_feed_limits_cannot_publish_a_segment() {
             RAW,
             None,
             HlsSegmentLimits {
+                maximum_source_events: 1,
+                ..default
+            },
+            Error::Policy("HLS segment source event count"),
+        ),
+        (
+            RAW,
+            None,
+            HlsSegmentLimits {
                 maximum_feed_bytes: 1000,
                 ..default
             },

@@ -260,8 +260,7 @@ fn pgs_compatibility_bridge_keeps_the_first_event_and_fences_packet_owners() {
     use bitmap_bridge::*;
     use triergon_subtitles::compat::pgs;
     let b = pool();
-    let raw =
-        include_bytes!("../../../playback/tests/fixtures/bitmap/original-pgs-two-pixel.packet");
+    let raw = include_bytes!("../fixtures/bitmap/original-pgs-two-pixel.packet");
     let mut bridge = PgsBridge::new(
         &b,
         bitmap_scope(),
@@ -408,8 +407,7 @@ fn bitmap_foreign_pool_rejection_returns_original_packet_without_poisoning_sessi
     use triergon_subtitles::compat::pgs;
     let b = pool();
     let foreign = pool();
-    let raw =
-        include_bytes!("../../../playback/tests/fixtures/bitmap/original-pgs-two-pixel.packet");
+    let raw = include_bytes!("../fixtures/bitmap/original-pgs-two-pixel.packet");
     let mut bridge = PgsBridge::new(
         &b,
         bitmap_scope(),
@@ -443,8 +441,7 @@ fn bitmap_reset_uses_new_source_fence_and_keeps_old_output() {
     use bitmap_bridge::*;
     use triergon_subtitles::compat::pgs;
     let b = pool();
-    let raw =
-        include_bytes!("../../../playback/tests/fixtures/bitmap/original-pgs-two-pixel.packet");
+    let raw = include_bytes!("../fixtures/bitmap/original-pgs-two-pixel.packet");
     let mut bridge = PgsBridge::new(
         &b,
         bitmap_scope(),
@@ -499,8 +496,7 @@ fn bitmap_reset_uses_new_source_fence_and_keeps_old_output() {
 #[test]
 fn dvd_receiver_presents_the_first_unit_of_a_packet_and_discards_the_tail() {
     use bitmap_bridge::*;
-    let raw =
-        include_bytes!("../../../playback/tests/fixtures/bitmap/original-dvd-two-units-tail.spu");
+    let raw = include_bytes!("../fixtures/bitmap/original-dvd-two-units-tail.spu");
     let b = pool();
     let mut receiver = DvdReceiver::new(&b, bitmap_scope(), DvdBridgeConfig::default());
     assert!(matches!(
@@ -543,8 +539,7 @@ fn dvd_receiver_unit_limit_is_an_error_that_drops_the_packet() {
     use bitmap_bridge::*;
     use triergon_subtitles::compat::dvd::Limits;
     let b = pool();
-    let raw =
-        include_bytes!("../../../playback/tests/fixtures/bitmap/original-dvd-two-units-tail.spu");
+    let raw = include_bytes!("../fixtures/bitmap/original-dvd-two-units-tail.spu");
     let config = DvdBridgeConfig {
         limits: Limits {
             max_unit: raw.len() - 1,
@@ -576,8 +571,7 @@ fn dvd_presentation_preserves_precise_pts_and_explicit_clear() {
     use bitmap_bridge::*;
     use triergon_core::Time;
 
-    let bytes =
-        include_bytes!("../../../playback/tests/fixtures/bitmap/original-dvd-two-units-tail.spu");
+    let bytes = include_bytes!("../fixtures/bitmap/original-dvd-two-units-tail.spu");
     for (pts, dts, stop, start_ns) in [
         (Some(90_001), Some(-42), Some(90_u16), 1_000_011_111),
         (None, Some(-42), Some(0), -466_667),
@@ -702,8 +696,7 @@ fn dvd_receiver_carries_colours_across_packets_and_fences_reset() {
 
     let b = pool();
     let scope = bitmap_scope();
-    let fixture =
-        include_bytes!("../../../playback/tests/fixtures/bitmap/original-dvd-two-units-tail.spu");
+    let fixture = include_bytes!("../fixtures/bitmap/original-dvd-two-units-tail.spu");
     let first = &fixture[..30];
     // The same unit without its colour and contrast commands.
     let mut inherited = [first[..11].as_ref(), &first[17..]].concat();
@@ -836,7 +829,7 @@ fn caption_extractor_pressure_retains_the_accepted_packet() {
 
     let hold = pool.reserve(pool.available()).unwrap();
     assert!(matches!(
-        bridge.poll(&mut WorkBudget::new(1024), &off()),
+        bridge.step(&mut WorkBudget::new(1024), &off()),
         Err(C::Backpressure { .. })
     ));
     drop(hold);
@@ -847,7 +840,7 @@ fn caption_extractor_pressure_retains_the_accepted_packet() {
         C::Invalid("caption unit pending or finished")
     );
     assert!(matches!(
-        bridge.poll(&mut WorkBudget::new(2), &off()).unwrap(),
+        bridge.step(&mut WorkBudget::new(2), &off()).unwrap(),
         CaptionStep::NeedPacket
     ));
     bridge.provide(refusal.unit).unwrap();

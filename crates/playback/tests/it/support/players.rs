@@ -264,7 +264,7 @@ pub(crate) fn probe(
     )
     .unwrap();
     for _ in 0..2_000_000 {
-        if let ProbeProgress::Selected(_) = probe.advance(&mut WorkBudget::new(1), &off()).unwrap()
+        if let ProbeProgress::Detected(_) = probe.advance(&mut WorkBudget::new(1), &off()).unwrap()
         {
             return (probe.finish().unwrap(), b, calls);
         }

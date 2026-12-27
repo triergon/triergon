@@ -1,10 +1,10 @@
 //! Admission checks every HLS lane makes before accepting a PES.
+use crate::feed::{AdmittedCarriage, ProgramTrack};
 use triergon_core::{Budget, Error, Result, Time};
 use triergon_mpegts::{
     compat::pes::{DemuxPayloadKind, DemuxTimeView, PayloadCursor, PesFacts, PesInput, SpentLists},
     pes::stream_id,
 };
-use triergon_playback::compat::pes::{AdmittedCarriage, ProgramTrack};
 
 /// Ticks per second of PES timestamps: the rate of [`triergon_core::TimeBase::HZ_90000`].
 pub(crate) const PES_CLOCK_HZ: u32 = 90_000;

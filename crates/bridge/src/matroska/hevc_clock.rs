@@ -1,4 +1,5 @@
 //! The demux packet clock of the single-layer HEVC feed, kept beside its source times.
+use crate::matroska::hevc_startup as hevc;
 use crate::matroska::{Association, MatroskaPacketTiming, video_clock::DecodeClock};
 use crate::matroska::{FeedCodec, MatroskaFeedPacket, MatroskaFeedPayload, MatroskaTrackFeed};
 use triergon_core::{Error, Result};
@@ -6,7 +7,6 @@ use triergon_framing::{
     hevc::{HevcAnnexBConfig, check_parameter_sets, read_sps_timing, read_vps_timing},
     nal::Codec,
 };
-use triergon_raw_video::hevc_startup as hevc;
 
 /// One timing projection for an ordered HEVC feed from a random-access
 /// picture. Observe each packet once, in the original decode order.

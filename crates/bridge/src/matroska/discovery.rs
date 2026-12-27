@@ -182,8 +182,8 @@ impl Readiness {
         }
         let track = &self.configuration.tracks()[packet.packet.track];
         let observed = match track.kind {
-            1 => Some(self.video.poll(output, packet, track, work, cancel)?),
-            2 => Some(self.audio.poll(output, packet, track, work, cancel)?),
+            Track::VIDEO => Some(self.video.poll(output, packet, track, work, cancel)?),
+            Track::AUDIO => Some(self.audio.poll(output, packet, track, work, cancel)?),
             _ => None,
         };
         if let Some(observed) = observed {

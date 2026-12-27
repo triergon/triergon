@@ -26,16 +26,8 @@ pub struct SelectedInput<S: Source> {
     /// The container format the prefix selected.
     pub format: Format,
 }
-/// One step of a [`Probe`].
-#[derive(Debug)]
-pub enum ProbeProgress {
-    /// The work budget ran out: advance again.
-    Yield,
-    /// The source is pending on this request: advance again once it can reply.
-    NeedInput(InputRequest),
-    /// The format is known: call `finish`.
-    Selected(Format),
-}
+/// One step of a [`Probe`]: once the format is detected, call `finish`.
+pub type ProbeProgress = ProbeStep<Format>;
 #[derive(Debug)]
 enum ProbeState {
     Reading,
@@ -104,7 +96,7 @@ impl<S: Source> Probe<S> {
             return Err(Error::Cancelled);
         }
         if let ProbeState::Selected(format) = self.state {
-            return Ok(ProbeProgress::Selected(format));
+            return Ok(ProbeProgress::Detected(format));
         }
         if work.remaining() == 0 {
             return Ok(ProbeProgress::Yield);
@@ -144,7 +136,7 @@ impl<S: Source> Probe<S> {
             && let Some(f) = detect_container(&self.prefix[..self.used])?
         {
             self.state = ProbeState::Selected(f);
-            return Ok(ProbeProgress::Selected(f));
+            return Ok(ProbeProgress::Detected(f));
         }
         if self.used == self.prefix.len() {
             return Err(Error::Unsupported(
@@ -181,7 +173,7 @@ impl<S: Source> Probe<S> {
             } {
                 Some(f) => {
                     self.state = ProbeState::Selected(f);
-                    Ok(ProbeProgress::Selected(f))
+                    Ok(ProbeProgress::Detected(f))
                 }
                 None => Err(Error::Unsupported(
                     "short or unknown source signature; explicit format required",

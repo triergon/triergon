@@ -17,7 +17,10 @@ pub mod ts;
 use std::{convert::Infallible, num::NonZeroUsize};
 use triergon_core::{BudgetVec, Result, WorkBudget};
 
-/// Progress of a receiver driven by complete packets or access units.
+/// Progress of a receiver driven by complete packets or access units. Every
+/// receiver and transport bridge here has the same verbs: `provide` takes an
+/// input, `step(work, cancel)` advances, `finish` ends the input and `reset`
+/// discards state for a seek.
 #[derive(Debug)]
 pub enum ReceiverStep<T, R = Infallible> {
     /// Continue the receiver with more work.
