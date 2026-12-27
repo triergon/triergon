@@ -231,7 +231,7 @@ fn program(request: &Request, stream: &TransportStream, map: &ProgramMap) -> Res
         let mut language = None;
         let mut descriptors = track.descriptor_bytes().as_ref();
         for descriptor in track.descriptors() {
-            let descriptor = descriptor.map_err(super::err)?;
+            let descriptor = descriptor.map_err(super::explain)?;
             if !descriptors.starts_with(&[descriptor.tag, descriptor.data.len() as u8])
                 || !descriptors[2..].starts_with(descriptor.data)
             {
@@ -354,7 +354,7 @@ pub(super) fn null_run(request: &Request, run: &NullCarrierRun) -> Result<(), St
         return Err("compact null run has an incorrect extent".into());
     }
     for index in 0..run.len() {
-        let packet = run.packet(index).map_err(super::err)?;
+        let packet = run.packet(index).map_err(super::explain)?;
         carrier(request, &packet)?;
         if packet.pid != 0x1fff
             || packet.source_id != Some(run.start().source)

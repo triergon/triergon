@@ -4,6 +4,7 @@
 
 mod catalogue;
 mod facts;
+mod input;
 mod mux;
 mod packets;
 mod reader;
@@ -40,7 +41,7 @@ fn worker_main() -> ExitCode {
 
 /// C's entry point, the worker's one exception to `deny(unsafe_code)`.
 #[cfg(not(test))]
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "C calls the entry point by its name")]
 #[unsafe(no_mangle)]
 extern "C" fn main(
     _argc: std::ffi::c_int,

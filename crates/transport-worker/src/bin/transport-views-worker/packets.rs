@@ -3,10 +3,8 @@ use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
 use triergon_core::{
-    Budget, Bytes, InputCursor, InputRequest, InputWindow, SourceCapabilities, SourceId,
-    SourceLocation, Step, WorkBudget,
+    Budget, Bytes, InputCursor, InputRequest, InputWindow, SourceLocation, Step, WorkBudget,
 };
-use triergon_mpegts::compat::input::{InputBootstrap, InputContext, InputStep};
 use triergon_mpegts::stream::{CompactTraceEvent, TraceEvent, TransportStream};
 use triergon_mpegts::transport::{
     FrameState, PacketFormat, Pcr, SliceTransportFramer, TransportInspection, TransportInspector,
@@ -14,21 +12,13 @@ use triergon_mpegts::transport::{
 };
 use triergon_mpegts::{AssemblyStep, ParseLimits};
 
+use super::input::{SOURCE, capabilities, explain, packet_format};
 use triergon_harness_runner::{Operation, Totals};
 
-pub(super) const SOURCE: SourceId = SourceId(1);
 pub(super) const GRANT: u64 = 1 << 20;
 
-pub(super) fn format(value: &OsString) -> Result<PacketFormat, String> {
-    match value.to_str() {
-        Some("188") => Ok(PacketFormat::Ts188),
-        Some("192") => Ok(PacketFormat::M2ts192),
-        _ => Err("expected transport packet size 188 or 192".into()),
-    }
-}
-
 pub(super) fn budget() -> Result<Budget, String> {
-    Budget::new(64 * 1024 * 1024).map_err(|e| e.to_string())
+    Budget::new(64 * 1024 * 1024).map_err(explain)
 }
 
 pub(super) fn input_cursor(
@@ -36,37 +26,7 @@ pub(super) fn input_cursor(
     size: usize,
     window: usize,
 ) -> Result<InputCursor, String> {
-    InputCursor::new(
-        budget,
-        SOURCE,
-        SourceCapabilities {
-            length: Some(size as u64),
-            random_access: false,
-        },
-        window,
-    )
-    .map_err(|e| e.to_string())
-}
-
-pub(super) fn probe_input(
-    cursor: &mut InputCursor,
-    bytes: &Bytes,
-    format: PacketFormat,
-    grant: u64,
-    cancel: &AtomicBool,
-) -> triergon_core::Result<Option<InputContext>> {
-    let request = cursor.request();
-    let window = InputWindow::new(request.source, request.token, 0, bytes.clone())?;
-    cursor.provide(&window)?;
-    let mut bootstrap = InputBootstrap::new(cursor, &window, format)?;
-    bootstrap.observe_entity_eof(cursor, window.source, &window.token, bytes.len() as u64)?;
-    loop {
-        match bootstrap.poll(cursor, &mut WorkBudget::new(grant), cancel)? {
-            InputStep::Ready(context) => return Ok(Some(context)),
-            InputStep::Yield => {}
-            InputStep::NeedEntityEof => return Ok(None),
-        }
-    }
+    InputCursor::new(budget, SOURCE, capabilities(size, false), window).map_err(explain)
 }
 
 pub(super) fn supply(
@@ -74,23 +34,21 @@ pub(super) fn supply(
     data: &[u8],
     request: InputRequest,
 ) -> Result<(), String> {
-    let offset = usize::try_from(request.offset).map_err(|e| e.to_string())?;
+    let offset = usize::try_from(request.offset).map_err(explain)?;
     let remaining = data
         .get(offset..)
         .ok_or("transport requested past the end of input")?;
     if remaining.is_empty() {
-        input
-            .finish(request.source, request.token)
-            .map_err(|e| e.to_string())
+        input.finish(request.source, request.token).map_err(explain)
     } else {
         let bytes = Bytes::copy_from_slice(
             input.budget(),
             &remaining[..remaining.len().min(request.maximum)],
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(explain)?;
         let window = InputWindow::new(request.source, request.token, request.offset, bytes)
-            .map_err(|e| e.to_string())?;
-        input.provide_owned(window).map_err(|e| e.to_string())
+            .map_err(explain)?;
+        input.provide_owned(window).map_err(explain)
     }
 }
 
@@ -151,7 +109,7 @@ fn clock(words: &mut Vec<u64>, pcr: Option<Pcr>) -> Result<(), String> {
         words.extend([
             pcr.base,
             u64::from(pcr.extension),
-            u64::try_from(pcr.ticks_27mhz()).map_err(|error| error.to_string())?,
+            u64::try_from(pcr.ticks_27mhz()).map_err(explain)?,
             time.numerator() as u64,
             time.denominator() as u64,
         ]);
@@ -231,19 +189,19 @@ fn compact_fields(
     out: &mut Option<&mut dyn Write>,
 ) -> Result<(), String> {
     let mut input = input_cursor(budget, data.len(), window)?;
-    let mut stream = TransportStream::new(budget.clone(), format, ParseLimits::default(), 1)
-        .map_err(|e| e.to_string())?;
+    let mut stream =
+        TransportStream::new(budget.clone(), format, ParseLimits::default(), 1).map_err(explain)?;
     let cancel = AtomicBool::new(false);
     let mut saw_run = false;
     loop {
         match stream
             .poll_compact(&mut input, &mut WorkBudget::new(GRANT), &cancel)
-            .map_err(|e| e.to_string())?
+            .map_err(explain)?
         {
             Step::Ready(CompactTraceEvent::NullRun(run)) => {
                 saw_run = true;
                 for index in 0..run.len() {
-                    let packet = run.packet(index).map_err(|e| e.to_string())?;
+                    let packet = run.packet(index).map_err(explain)?;
                     fields(work, out, &packet)?;
                 }
             }
@@ -276,7 +234,7 @@ pub(super) fn operation<'a>(
     let [size, window, tail @ ..] = arguments else {
         return Err("ts-packets requires FORMAT WINDOW [grid|fields|compact]".into());
     };
-    let format = format(size)?;
+    let format = packet_format(size.to_str())?;
     let window = match window.to_str() {
         Some("1") => 1,
         Some("7") => 7,
@@ -312,10 +270,10 @@ pub(super) fn operation<'a>(
                     (View::Fields, Carrier::Packet(packet)) => {
                         let packet = TransportObservation::from(&packet)
                             .to_packet()
-                            .map_err(|e| e.to_string())?;
+                            .map_err(explain)?;
                         let detached =
                             parse_transport(packet.source.clone(), format, packet.source_offset)
-                                .map_err(|e| e.to_string())?;
+                                .map_err(explain)?;
                         // The independent parse must return the same public fields.
                         let mut detached_work = Totals::default();
                         let mut observed_work = Totals::default();
@@ -345,7 +303,7 @@ pub(super) fn operation<'a>(
                         let AssemblyStep::Output(TransportInspection::Rejected(rejected)) =
                             inspector
                                 .poll(&mut WorkBudget::new(GRANT), &cancel)
-                                .map_err(|e| e.to_string())?
+                                .map_err(explain)?
                         else {
                             return Err("attached inspector accepted a rejected carrier".into());
                         };

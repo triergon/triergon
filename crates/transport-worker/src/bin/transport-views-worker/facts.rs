@@ -2,10 +2,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
-use triergon_core::{
-    Budget, Bytes, Error, InputCursor, InputRequest, InputWindow, SourceCapabilities, SourceId,
-    Step, WorkBudget,
-};
+use triergon_core::{Budget, Bytes, Error, InputCursor, Step, WorkBudget};
 use triergon_mpegts::compat::input::InputContext;
 use triergon_mpegts::compat::pes::{
     ClockOrigin, DemuxClock, DemuxScope, DvbSubtitlesDescriptors, PesFaultKind,
@@ -18,11 +15,11 @@ use triergon_mpegts::reference_trace::recovery::{
 use triergon_mpegts::stream::{TraceEvent, TransportStream};
 use triergon_mpegts::{AssemblyStep, PacketFormat, ParseLimits};
 
-use super::packets::probe_input;
-use super::reader::{Stop, explain, refusal_detail};
+use super::input::{
+    SOURCE, Stop, capabilities, explain, probe_input, refusal_detail, report_refusal, supply,
+};
 use triergon_harness_runner::{Operation, Outcome};
 
-const SOURCE: SourceId = SourceId(1);
 const WORK: u64 = 64 * 1024;
 
 mod completion;
@@ -46,11 +43,7 @@ pub(super) fn operation<'a>(
     input: &'a [u8],
     arguments: &[OsString],
 ) -> Result<Operation<'a>, String> {
-    // A registered refusal case asks the worker to name its typed unsupported detail.
-    let (report_refusal, arguments) = match arguments.split_last() {
-        Some((last, rest)) if last == "--report-refusal" => (true, rest),
-        _ => (false, arguments),
-    };
+    let (report_refusal, arguments) = report_refusal(arguments);
     let [program, pid, policy] = arguments else {
         return Err("expected PROGRAM PID opcr|selected|audio|dvb".into());
     };
@@ -177,10 +170,7 @@ impl Recovery {
         output: &mut Output<'_, '_>,
     ) -> Result<(), Stop> {
         let bound = matches!(self.policy, Policy::Input(_));
-        let caps = SourceCapabilities {
-            length: Some(bytes.len() as u64),
-            random_access: bound,
-        };
+        let caps = capabilities(bytes.len(), bound);
         let mut cursor = InputCursor::new(pool, SOURCE, caps, (32 * 1024).max(bytes.len()))?;
         let startup = if let Policy::Input(format) = self.policy {
             Some(
@@ -222,7 +212,7 @@ impl Recovery {
                     }
                 }
                 Step::NeedInput(request) => {
-                    provide(&mut cursor, bytes, request)?;
+                    supply(&mut cursor, bytes, request)?;
                 }
                 Step::End(_) => self.source.end_of_source()?,
                 Step::Yield => {}
@@ -677,25 +667,6 @@ impl Output<'_, '_> {
                 bytes.len() as u64,
             ],
             &bytes,
-        )?)
-    }
-}
-
-fn provide(
-    cursor: &mut InputCursor,
-    bytes: &Bytes,
-    request: InputRequest,
-) -> triergon_core::Result<()> {
-    let start = usize::try_from(request.offset).map_err(|_| Error::Overflow)?;
-    if start == bytes.len() {
-        cursor.finish(request.source, request.token)
-    } else {
-        let end = bytes.len().min(start.saturating_add(request.maximum));
-        cursor.provide(&InputWindow::new(
-            request.source,
-            request.token,
-            request.offset,
-            bytes.slice(start..end)?,
         )?)
     }
 }

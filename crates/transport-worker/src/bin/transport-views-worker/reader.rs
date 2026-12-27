@@ -3,9 +3,7 @@ use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
 use triergon_core::container::{Event, PacketInfo};
-use triergon_core::{
-    Budget, Bytes, InputRequest, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget,
-};
+use triergon_core::{Budget, Bytes, Step, WorkBudget};
 use triergon_mpegts::clock::{
     ClockKey, SourceClockAnchor, SourceClockSample, SourceTimePolicy, SourceTimeStatus,
     SourceTimestamp, source_timestamp,
@@ -14,12 +12,12 @@ use triergon_mpegts::reader::SourceEventView;
 use triergon_mpegts::reader::UnframedVideoPolicy;
 use triergon_mpegts::{Reader, ReaderConfig, ReaderEvent};
 
+use super::input::{SOURCE, capabilities, explain, supply};
 use triergon_harness_runner::{Operation, Totals};
 
 mod seek;
 mod views;
 
-const SOURCE: SourceId = SourceId(1);
 const WINDOW: usize = 32 * 1024;
 const WORK: u64 = 64 * 1024;
 const CAPACITY: usize = 128 * 1024 * 1024;
@@ -38,78 +36,6 @@ pub(super) fn operation<'a>(
         "ts-epoch-index-seek-" => seek::operation(input, &args),
         "ts-reader-views-" | "ts-reader-container-" => views::operation(prefix, input, &args),
         _ => Err(format!("unimplemented transport reader view {prefix}")),
-    }
-}
-
-pub(super) fn explain(error: impl std::fmt::Display) -> String {
-    error.to_string()
-}
-
-/// Why an operation stopped before its end: a typed library refusal, which the
-/// fold records, or a failure of the worker's own checks, which ends the worker.
-pub(super) enum Stop {
-    Refused(triergon_core::Error),
-    Failed(String),
-}
-
-/// The detail a registered refusal names: an unsupported feature's own detail,
-/// otherwise the refusal's text.
-pub(super) fn refusal_detail(error: &triergon_core::Error) -> &'static str {
-    match error {
-        triergon_core::Error::Unsupported(detail) => detail,
-        other => Box::leak(other.to_string().into_boxed_str()),
-    }
-}
-
-impl From<triergon_core::Error> for Stop {
-    fn from(error: triergon_core::Error) -> Self {
-        Self::Refused(error)
-    }
-}
-
-impl From<String> for Stop {
-    fn from(failure: String) -> Self {
-        Self::Failed(failure)
-    }
-}
-
-impl From<std::io::Error> for Stop {
-    fn from(error: std::io::Error) -> Self {
-        Self::Failed(error.to_string())
-    }
-}
-
-impl From<std::num::TryFromIntError> for Stop {
-    fn from(error: std::num::TryFromIntError) -> Self {
-        Self::Failed(error.to_string())
-    }
-}
-
-impl From<&str> for Stop {
-    fn from(failure: &str) -> Self {
-        Self::Failed(failure.into())
-    }
-}
-
-fn capabilities(len: usize, random_access: bool) -> SourceCapabilities {
-    SourceCapabilities {
-        length: Some(len as u64),
-        random_access,
-    }
-}
-
-fn supply(reader: &mut Reader, bytes: &Bytes, request: InputRequest) -> triergon_core::Result<()> {
-    let offset = usize::try_from(request.offset).map_err(|_| triergon_core::Error::Overflow)?;
-    if offset == bytes.len() {
-        reader.finish(request.source, request.token)
-    } else {
-        let data = bytes.slice(offset..bytes.len().min(offset.saturating_add(request.maximum)))?;
-        reader.provide(&InputWindow::new(
-            request.source,
-            request.token,
-            request.offset,
-            data,
-        )?)
     }
 }
 
