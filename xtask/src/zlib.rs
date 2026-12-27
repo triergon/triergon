@@ -119,9 +119,7 @@ pub fn crc32_extend(crc: u32, data: &[u8]) -> u32 {
 pub(crate) mod tests {
     use super::*;
 
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
-    }
+    use crate::files::hex;
 
     pub(crate) fn pinned_inputs() -> [(Vec<u8>, Strategy); 7] {
         use Strategy::{Default, Fixed};

@@ -470,7 +470,7 @@ fn audio(root: &Path, ac3: bool) -> R<Codec> {
                     .find(|packet| packet.get("track") == Some(&Value::int(1)))
             })
             .ok_or("missing source AAC packet")?;
-        let payload: String = body.iter().map(|byte| format!("{byte:02x}")).collect();
+        let payload = crate::files::hex(&body);
         if json::string_field(packet, "payload") != Some(payload.as_str()) {
             return Err("AAC raw bytes differ from the recorded LC source".into());
         }

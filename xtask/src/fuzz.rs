@@ -173,15 +173,7 @@ pub fn mutation(
         edits.push(Value::object([
             ("offset", Value::int(offset as i64)),
             ("remove", Value::int(remove as i64)),
-            (
-                "insert_hex",
-                Value::str(
-                    inserted
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<String>(),
-                ),
-            ),
+            ("insert_hex", Value::str(crate::files::hex(&inserted))),
         ]));
         data.splice(offset..offset + remove, inserted);
     };

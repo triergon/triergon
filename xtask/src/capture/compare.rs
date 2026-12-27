@@ -242,12 +242,7 @@ fn mux_matches(facts: &Facts, mux: &Mux<'_>, candidate: bool) -> bool {
                 })
             })
     };
-    let hex = |bytes: &str| {
-        bytes
-            .bytes()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    };
+    let hex = |bytes: &str| crate::files::hex(bytes.as_bytes());
     let names = format!(
         "{:02x}{}{:02x}{}",
         mux.provider_name.len(),

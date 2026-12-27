@@ -93,6 +93,11 @@ pub fn plain(path: impl AsRef<Path>) -> bool {
         .all(|part| matches!(part, std::path::Component::Normal(_)))
 }
 
+/// Lowercase hexadecimal of `bytes`, two digits each.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Decodes hexadecimal bytes in pairs.
 pub fn unhex(text: &str) -> Result<Vec<u8>, String> {
     let (pairs, rest) = text.as_bytes().as_chunks::<2>();
