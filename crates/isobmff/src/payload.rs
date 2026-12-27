@@ -168,7 +168,7 @@ impl SampleReader {
         terminal.require_sample(&sample)?;
         Self::new_checked(input, sample, maximum_packet, ReadMode::Reserved)
     }
-    /// A reader for the FFmpeg-compatible recovery view, whose
+    /// A reader whose
     /// [`poll_recovery`](Self::poll_recovery) returns what exists of a sample cut off by
     /// the end of the source. The sample may end past the known source length if it
     /// starts before it.
@@ -250,7 +250,7 @@ impl SampleReader {
     }
     /// [`poll`](Self::poll), except that a source ending inside the sample after at least
     /// one copied byte returns those bytes as [`RecoverySampleRead::Short`] instead of
-    /// failing, as FFmpeg's MOV demuxer returns the part of a sample that exists.
+    /// failing.
     pub fn poll_recovery(
         &mut self,
         input: &mut InputCursor,

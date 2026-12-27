@@ -1208,8 +1208,14 @@ impl OwnedFragmentCursor {
     pub(crate) fn delivered_run_start(&self) -> bool {
         self.at.sample == 1
     }
+    /// Samples left in the run of the sample delivered last; zero before the first.
     pub(crate) fn remaining_in_delivered_run(&self) -> u32 {
-        self.at.index.runs.as_slice()[self.at.run].wire.count - self.at.sample
+        self.at
+            .index
+            .runs
+            .as_slice()
+            .get(self.at.run)
+            .map_or(0, |run| run.wire.count.saturating_sub(self.at.sample))
     }
     /// The index being read.
     pub fn index(&self) -> &FragmentIndex {
@@ -1270,8 +1276,6 @@ fn implicit_data_end(implicit_safe: bool, count: u64, end: u64) -> Result<u64> {
 }
 
 fn add_offset(base: u64, delta: i32) -> Result<u64> {
-    let end = i128::from(base)
-        .checked_add(i128::from(delta))
-        .ok_or(Error::Overflow)?;
-    u64::try_from(end).map_err(|_| Error::Overflow)
+    base.checked_add_signed(i64::from(delta))
+        .ok_or(Error::Overflow)
 }

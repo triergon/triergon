@@ -42,7 +42,7 @@ pub struct TrackFragmentRandomAccess {
 impl TrackFragmentRandomAccess {
     /// Parses a `tfra` box. Fails with `Error::Unsupported` for a version above 1 or
     /// nonzero flags, `Error::Invalid` for another box, a zero `track_ID`, nonzero
-    /// reserved bits or rows that do not fill the box exactly, and `Error::Limit` for
+    /// reserved bits or rows that do not fill the box exactly, and `Error::Policy` for
     /// more rows than `limits.max_records`.
     pub fn parse(raw: BoxView, limits: Limits) -> Result<Self> {
         if raw.header().kind != *b"tfra" {

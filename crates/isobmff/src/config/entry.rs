@@ -11,8 +11,8 @@ use triergon_core::{Bytes, Result, WorkBudget};
 /// The codec of a sample entry: the one mapping from a track's `hdlr` handler and the
 /// entry code, as [`Track`](crate::Track) reports it. `raw ` needs the
 /// handler, and `mp4a` and `mp4s` need their stated object type (ISO/IEC 14496-1
-/// objectTypeIndication; 0xDD is the private value FFmpeg reads as Vorbis, 0xE0
-/// the one it reads as VobSub): without one they stay [`CodecId::Other`].
+/// objectTypeIndication; 0xDD is a private value read as Vorbis, 0xE0
+/// one read as VobSub): without one they stay [`CodecId::Other`].
 pub fn codec_id(handler: &[u8; 4], format: &[u8; 4], object_type: Option<u8>) -> CodecId {
     match (handler, format) {
         (b"vide", b"avc1" | b"avc3") => CodecId::H264,
