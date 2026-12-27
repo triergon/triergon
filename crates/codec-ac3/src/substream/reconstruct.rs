@@ -15,7 +15,7 @@ impl Substream {
         // range; only the bins below the higher of the two are converted.
         let mut top = [0; NCH];
         for ch in 0..nfch {
-            let end = self.endmant[ch];
+            let end = self.end_bin[ch];
             top[ch] = if self.coupling.active && self.coupling.channels[ch] {
                 let (lo, hi) = (self.coupling.start, self.coupling.end);
                 if end < lo {
@@ -35,12 +35,12 @@ impl Substream {
             }
         }
         // Rematrixing (7.5.4), limited to the lower bandwidth of the two channels.
-        if self.audio_coding_mode == AudioCodingMode::Stereo && self.nrematbd > 0 {
-            let upper = self.endmant[0].min(self.endmant[1]);
+        if self.audio_coding_mode == AudioCodingMode::Stereo && self.rematrix.bands > 0 {
+            let upper = self.end_bin[0].min(self.end_bin[1]);
             let (l, r) = self.icoef.split_at_mut(1);
             let (l, r) = (&mut l[0], &mut r[0]);
-            for b in 0..self.nrematbd {
-                if !self.rematflg[b] {
+            for b in 0..self.rematrix.bands {
+                if !self.rematrix.flags[b] {
                     continue;
                 }
                 let lo = REMAT_BANDS[b];
@@ -53,9 +53,9 @@ impl Substream {
             }
         }
         // Conversion to float with the dynamic range gain (7.7.1) of each channel.
-        let g0 = self.dynrng[0] * Q23_SCALE;
+        let g0 = self.dynamic_range[0] * Q23_SCALE;
         let g1 = if self.audio_coding_mode == AudioCodingMode::DualMono {
-            self.dynrng[1] * Q23_SCALE
+            self.dynamic_range[1] * Q23_SCALE
         } else {
             g0
         };
@@ -91,7 +91,7 @@ impl Substream {
             if !self.coupling.channels[ch] {
                 continue;
             }
-            let dither = self.dithflag[ch] && (REFERENCE || noise == NoiseMode::Normal);
+            let dither = self.dither_flags[ch] && (REFERENCE || noise == NoiseMode::Normal);
             if dither {
                 self.decouple_channel::<REFERENCE, true>(ch, begin, rng);
             } else {
@@ -119,7 +119,7 @@ impl Substream {
             for bin in first..first + 12 {
                 self.icoef[ch][bin] = if !(REFERENCE && DITHER) && self.bap[CPL][bin] == 0 {
                     if DITHER {
-                        rng.dither_q23() >> self.exps[CPL][bin]
+                        rng.dither_q23() >> self.exponents[CPL][bin]
                     } else {
                         0
                     }
@@ -244,7 +244,7 @@ impl Substream {
 
     pub(super) fn synthesize(&mut self, blk: usize, imdct: &mut Imdct, sink: &mut BlockSink<'_>) {
         for ch in self.channels(false) {
-            let short = ch != LFE && self.blksw[ch];
+            let short = ch != LFE && self.block_switch[ch];
             let out = sink.block(ch, blk);
             if short {
                 imdct.short(&self.coef[ch], &mut self.delay[ch], out);
@@ -274,7 +274,7 @@ mod tests {
         let mut stream = Substream::new();
         stream.nfchans = 2;
         stream.coupling.channels[..2].fill(true);
-        stream.dithflag[0] = true;
+        stream.dither_flags[0] = true;
         stream.coupling.subbands = 1;
         stream.icoef[CPL][37] = 400;
         let mut rng = Rng::new(false);

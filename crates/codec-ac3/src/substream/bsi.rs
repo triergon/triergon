@@ -227,7 +227,7 @@ impl Substream {
         self.audio_coding_mode = mode;
         self.lfeon = header.lfeon;
         self.nfchans = mode.speakers().len();
-        self.hth_idx = hth_idx;
+        self.threshold_column = hth_idx;
         self.rate_shift = rate_shift;
         self.num_blocks = header.num_blocks;
     }
@@ -356,31 +356,31 @@ impl Substream {
     ) {
         if expstre {
             for blk in 0..nblk {
-                self.expstr[CPL][blk] = if self.coupling.active_blocks[blk] {
+                self.exponent_strategies[CPL][blk] = if self.coupling.active_blocks[blk] {
                     ExpStrategy::from_code(br.read(2))
                 } else {
                     ExpStrategy::Reuse
                 };
                 for ch in 0..nfch {
-                    self.expstr[ch][blk] = ExpStrategy::from_code(br.read(2));
+                    self.exponent_strategies[ch][blk] = ExpStrategy::from_code(br.read(2));
                 }
             }
         } else {
             self.features.frame_expstr = true;
             if self.audio_coding_mode.has_front_pair() && ncplblks > 0 {
                 let s = br.read(5) as usize;
-                self.expstr[CPL] = FRM_EXPSTR[s];
+                self.exponent_strategies[CPL] = FRM_EXPSTR[s];
             } else {
-                self.expstr[CPL] = [ExpStrategy::Reuse; 6];
+                self.exponent_strategies[CPL] = [ExpStrategy::Reuse; 6];
             }
             for ch in 0..nfch {
                 let s = br.read(5) as usize;
-                self.expstr[ch] = FRM_EXPSTR[s];
+                self.exponent_strategies[ch] = FRM_EXPSTR[s];
             }
         }
         if self.lfeon {
             for blk in 0..nblk {
-                self.expstr[LFE][blk] = ExpStrategy::from_code(br.read(1));
+                self.exponent_strategies[LFE][blk] = ExpStrategy::from_code(br.read(1));
             }
         }
     }
@@ -392,7 +392,8 @@ impl Substream {
         if ahte {
             let ncplregs = (0..6)
                 .filter(|&b| {
-                    self.coupling.new_strategy[b] || self.expstr[CPL][b] != ExpStrategy::Reuse
+                    self.coupling.new_strategy[b]
+                        || self.exponent_strategies[CPL][b] != ExpStrategy::Reuse
                 })
                 .count();
             if ncplblks == 6 && ncplregs == 1 {
@@ -400,7 +401,7 @@ impl Substream {
             }
             for ch in self.channels(false) {
                 let nregs = (0..6)
-                    .filter(|&b| self.expstr[ch][b] != ExpStrategy::Reuse)
+                    .filter(|&b| self.exponent_strategies[ch][b] != ExpStrategy::Reuse)
                     .count();
                 if nregs == 1 {
                     self.aht[ch] = Aht::when(br.bit());

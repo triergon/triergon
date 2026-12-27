@@ -18,44 +18,44 @@ impl Substream {
         let nfch = self.nfchans;
         let eac3 = self.is_eac3();
         if !eac3 {
-            self.expstr[CPL][blk] = if cplinu {
+            self.exponent_strategies[CPL][blk] = if cplinu {
                 ExpStrategy::from_code(br.read(2))
             } else {
                 ExpStrategy::Reuse
             };
             for ch in 0..nfch {
-                self.expstr[ch][blk] = ExpStrategy::from_code(br.read(2));
+                self.exponent_strategies[ch][blk] = ExpStrategy::from_code(br.read(2));
             }
             if self.lfeon {
-                self.expstr[LFE][blk] = ExpStrategy::from_code(br.read(1));
+                self.exponent_strategies[LFE][blk] = ExpStrategy::from_code(br.read(1));
             }
         }
         if blk == 0
             && !eac3
             && self
                 .channels(false)
-                .any(|ch| self.expstr[ch][0] == ExpStrategy::Reuse)
+                .any(|ch| self.exponent_strategies[ch][0] == ExpStrategy::Reuse)
         {
             return Err(DecodeError::Invalid("exponent reuse in block 0"));
         }
         // Channel bandwidth codes.
         for ch in 0..nfch {
-            if self.expstr[ch][blk] != ExpStrategy::Reuse {
+            if self.exponent_strategies[ch][blk] != ExpStrategy::Reuse {
                 if self.coupling.channels[ch] && cplinu {
-                    self.endmant[ch] = self.coupling.start;
+                    self.end_bin[ch] = self.coupling.start;
                 } else if eac3
                     && self.spectral.channels[ch]
                     && let Some(range) = self.spectral.range
                 {
-                    self.endmant[ch] = spx_band_start(range.start.get());
+                    self.end_bin[ch] = spx_band_start(range.start.get());
                 } else {
                     let chbwcod = br.read(6) as usize;
                     if chbwcod > 60 {
                         return Err(DecodeError::Invalid("chbwcod > 60"));
                     }
-                    self.endmant[ch] = (chbwcod + 12) * 3 + 37;
+                    self.end_bin[ch] = (chbwcod + 12) * 3 + 37;
                 }
-                self.strtmant[ch] = 0;
+                self.start_bin[ch] = 0;
             }
         }
         Ok(())
@@ -72,42 +72,42 @@ impl Substream {
     ) -> Result<(), DecodeError> {
         let nfch = self.nfchans;
         let eac3 = self.is_eac3();
-        if cplinu && self.expstr[CPL][blk] != ExpStrategy::Reuse {
+        if cplinu && self.exponent_strategies[CPL][blk] != ExpStrategy::Reuse {
             let cplabsexp = (br.read(4) as u8) << 1;
-            let gs = self.expstr[CPL][blk].group_size();
+            let gs = self.exponent_strategies[CPL][blk].group_size();
             let ngrps = (self.coupling.end - self.coupling.start) / (3 * gs);
             let start = self.coupling.start;
-            decode_exponents(br, &mut self.exps[CPL], cplabsexp, start, ngrps, gs)?;
-            self.strtmant[CPL] = self.coupling.start;
-            self.endmant[CPL] = self.coupling.end;
+            decode_exponents(br, &mut self.exponents[CPL], cplabsexp, start, ngrps, gs)?;
+            self.start_bin[CPL] = self.coupling.start;
+            self.end_bin[CPL] = self.coupling.end;
             self.ba_rerun[CPL] = BaRerun::Psd;
         } else if cplinu
             && new_cpl_strategy
             && !eac3
-            && self.expstr[CPL][blk] == ExpStrategy::Reuse
+            && self.exponent_strategies[CPL][blk] == ExpStrategy::Reuse
             && blk == 0
         {
             return Err(DecodeError::Invalid("coupling exponents missing"));
         }
         for ch in 0..nfch {
-            let strategy = self.expstr[ch][blk];
+            let strategy = self.exponent_strategies[ch][blk];
             if strategy != ExpStrategy::Reuse {
                 let absexp = br.read(4) as u8;
                 let gs = strategy.group_size();
-                let end = self.endmant[ch];
+                let end = self.end_bin[ch];
                 let ngrps = (end - 1 + 3 * gs - 3) / (3 * gs);
-                self.exps[ch][0] = absexp;
-                decode_exponents(br, &mut self.exps[ch], absexp, 1, ngrps, gs)?;
+                self.exponents[ch][0] = absexp;
+                decode_exponents(br, &mut self.exponents[ch], absexp, 1, ngrps, gs)?;
                 br.skip(2); // gainrng
                 self.ba_rerun[ch] = BaRerun::Psd;
             }
         }
-        if self.lfeon && self.expstr[LFE][blk] != ExpStrategy::Reuse {
+        if self.lfeon && self.exponent_strategies[LFE][blk] != ExpStrategy::Reuse {
             let absexp = br.read(4) as u8;
-            self.exps[LFE][0] = absexp;
-            decode_exponents(br, &mut self.exps[LFE], absexp, 1, 2, 1)?;
-            self.strtmant[LFE] = 0;
-            self.endmant[LFE] = 7;
+            self.exponents[LFE][0] = absexp;
+            decode_exponents(br, &mut self.exponents[LFE], absexp, 1, 2, 1)?;
+            self.start_bin[LFE] = 0;
+            self.end_bin[LFE] = 7;
             self.ba_rerun[LFE] = BaRerun::Psd;
         }
         Ok(())

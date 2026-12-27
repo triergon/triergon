@@ -186,6 +186,13 @@ struct Coupling {
     phase_flags_in_use_bit: Option<usize>,
 }
 
+/// Rematrixing of the front pair (7.5).
+#[derive(Debug, Default)]
+struct Rematrixing {
+    bands: usize,
+    flags: [bool; 4],
+}
+
 #[derive(Debug, Default)]
 struct BitAllocation {
     params: BaParams,
@@ -250,24 +257,23 @@ pub(crate) struct Substream {
     pub features: FrameFeatures,
     configuration: Option<FrameConfig>,
     /// Index into the hearing-threshold table (fscod, or fscod2 for reduced rates).
-    hth_idx: usize,
+    threshold_column: usize,
     /// Bit-allocation rate shift for AC-3 bsid 9/10. Zero at the full rate.
     rate_shift: u32,
     /// Present for an E-AC-3 syncframe.
     audio_frame: Option<AudioFrameFields>,
     snr_offsets: SnrOffsets,
-    blksw: [bool; 5],
-    dithflag: [bool; 5],
-    dynrng: [f32; 2],
+    block_switch: [bool; 5],
+    dither_flags: [bool; 5],
+    dynamic_range: [f32; 2],
     spectral: SpectralExtension,
     coupling: Coupling,
-    nrematbd: usize,
-    rematflg: [bool; 4],
+    rematrix: Rematrixing,
     /// Exponent strategy per channel (fbw, CPL, LFE) per block.
-    expstr: [[ExpStrategy; 6]; NCH],
-    exps: [[u8; 256]; NCH],
-    strtmant: [usize; NCH],
-    endmant: [usize; NCH],
+    exponent_strategies: [[ExpStrategy; 6]; NCH],
+    exponents: [[u8; 256]; NCH],
+    start_bin: [usize; NCH],
+    end_bin: [usize; NCH],
     allocation: BitAllocation,
     dba: [Dba; NCH],
     /// Bit allocation stages to re-run per channel.
@@ -336,21 +342,20 @@ impl Substream {
             downmix: DownmixCodes::default(),
             features: FrameFeatures::default(),
             configuration: None,
-            hth_idx: 0,
+            threshold_column: 0,
             rate_shift: 0,
             audio_frame: None,
             snr_offsets: SnrOffsets::Frame,
-            blksw: [false; 5],
-            dithflag: [false; 5],
-            dynrng: [1.0; 2],
+            block_switch: [false; 5],
+            dither_flags: [false; 5],
+            dynamic_range: [1.0; 2],
             spectral: SpectralExtension::default(),
             coupling: Coupling::default(),
-            nrematbd: 0,
-            rematflg: [false; 4],
-            expstr: [[ExpStrategy::Reuse; 6]; NCH],
-            exps: [[0; 256]; NCH],
-            strtmant: [0; NCH],
-            endmant: [0; NCH],
+            rematrix: Rematrixing::default(),
+            exponent_strategies: [[ExpStrategy::Reuse; 6]; NCH],
+            exponents: [[0; 256]; NCH],
+            start_bin: [0; NCH],
+            end_bin: [0; NCH],
             allocation: BitAllocation::default(),
             dba: [Dba::default(); NCH],
             ba_rerun: [BaRerun::Psd; NCH],
@@ -424,7 +429,7 @@ impl Substream {
                 *rerun = (*rerun).max(BaRerun::Mask);
             }
         }
-        self.dynrng = [1.0; 2];
+        self.dynamic_range = [1.0; 2];
         let frame_bits = frame_bytes * 8;
         for blk in 0..self.num_blocks {
             self.parse_block(&mut br, blk, rng, options, trace)
@@ -444,7 +449,7 @@ impl Substream {
             }
             self.reconstruct(rng, options.noise);
             if *mixed_transform_pending
-                && (1..self.nfchans).any(|ch| self.blksw[ch] != self.blksw[0])
+                && (1..self.nfchans).any(|ch| self.block_switch[ch] != self.block_switch[0])
             {
                 *mixed_transform_pending = false;
                 self.remap_mixed_transform_overlap();
@@ -474,8 +479,8 @@ mod noise_tests {
         sub.coupling.end = 49;
         sub.coupling.subbands = 1;
         sub.coupling.channels[..2].fill(true);
-        sub.endmant[..2].fill(37);
-        sub.dithflag[1] = true;
+        sub.end_bin[..2].fill(37);
+        sub.dither_flags[1] = true;
         sub.coupling.coordinates[0][0] = 1 << 26;
         sub.coupling.coordinates[1][0] = 1 << 26;
 
@@ -519,7 +524,7 @@ mod noise_tests {
         let extension_start = spx_band_start(1);
         sub.icoef[0][copy_start..extension_start].fill(1 << 23);
         sub.icoef[1][copy_start..extension_start].fill(1 << 23);
-        sub.endmant[..2].fill(extension_start);
+        sub.end_bin[..2].fill(extension_start);
         let mut rng = Rng::new(true);
 
         sub.reconstruct(&mut rng, NoiseMode::Normal);

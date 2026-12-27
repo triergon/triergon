@@ -238,7 +238,7 @@ impl Substream {
             if self.aht[ch] == Aht::Ready {
                 continue;
             }
-            let (start, end) = (self.strtmant[ch], self.endmant[ch]);
+            let (start, end) = (self.start_bin[ch], self.end_bin[ch]);
             if start >= end || end > 253 {
                 // E.g. reused exponents that were never transmitted (corrupt stream).
                 self.ba_rerun[ch] = BaRerun::Psd;
@@ -252,13 +252,13 @@ impl Substream {
             }
             let cache = &mut self.ba_cache[ch];
             if level >= BaRerun::Psd {
-                bitalloc::stage_psd(&self.exps[ch], start, end, cache);
+                bitalloc::stage_psd(&self.exponents[ch], start, end, cache);
             }
             if level >= BaRerun::Mask {
                 let p = MaskParams {
                     start,
                     end,
-                    fscod: self.hth_idx,
+                    fscod: self.threshold_column,
                     rate_shift: self.rate_shift,
                     params: self.allocation.params,
                     fgain: FASTGAIN[self.allocation.fast_gain[ch] as usize],

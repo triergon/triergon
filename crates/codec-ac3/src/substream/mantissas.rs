@@ -154,14 +154,14 @@ impl Substream {
             LFE => (0, 7, false),
             _ => (
                 0,
-                self.endmant[ch],
-                self.dithflag[ch] && options.noise == NoiseMode::Normal,
+                self.end_bin[ch],
+                self.dither_flags[ch] && options.noise == NoiseMode::Normal,
             ),
         };
         read_mantissas(
             br,
             &self.bap[ch][start..end],
-            &self.exps[ch][start..end],
+            &self.exponents[ch][start..end],
             dither,
             rng,
             grouped,
@@ -197,7 +197,7 @@ impl Substream {
         noise: NoiseMode,
         policy: Policy,
     ) {
-        let bins = self.strtmant[ch]..self.endmant[ch];
+        let bins = self.start_bin[ch]..self.end_bin[ch];
         let gaq = Gaq::read(br);
         self.features.gaq |= gaq != Gaq::Scalar;
         let with_gain = 8..gaq.end_hebap();
@@ -239,16 +239,16 @@ impl Substream {
         noise: NoiseMode,
         specification: bool,
     ) {
-        let (start, end) = (self.strtmant[ch], self.endmant[ch]);
+        let (start, end) = (self.start_bin[ch], self.end_bin[ch]);
         let src = &self.aht_coef[ch][blk];
-        let dither = ch < CPL && self.dithflag[ch] && noise == NoiseMode::Normal;
+        let dither = ch < CPL && self.dither_flags[ch] && noise == NoiseMode::Normal;
         for bin in start..end {
             let coefficient = if specification && self.bap[ch][bin] == 0 {
                 if dither { rng.dither_q23() } else { 0 }
             } else {
                 round_to_i32(src[bin])
             };
-            self.icoef[ch][bin] = coefficient >> self.exps[ch][bin];
+            self.icoef[ch][bin] = coefficient >> self.exponents[ch][bin];
         }
     }
 }
@@ -356,7 +356,7 @@ mod tests {
     fn aht_zero_bit_bins_obey_the_block_dither_flag() {
         let mut substream = Substream::new();
         let mut options = DecoderOptions::default();
-        substream.endmant[0] = 2;
+        substream.end_bin[0] = 2;
         substream.bap[0][1] = 1;
         substream.aht[0] = Aht::Ready;
         substream.aht_coef[0][0][1] = 2.0;
@@ -365,7 +365,7 @@ mod tests {
         let mut bits = BitReader::new(&[0; crate::PAD]);
         substream.decode_aht(&mut bits, 0, 0, &mut noise, options);
         assert_eq!(substream.icoef[0][..2], [0, 2]);
-        substream.dithflag[0] = true;
+        substream.dither_flags[0] = true;
         substream.decode_aht(&mut bits, 0, 0, &mut noise, options);
         assert_ne!(substream.icoef[0][0], 0);
         assert_eq!(substream.icoef[0][1], 2);
