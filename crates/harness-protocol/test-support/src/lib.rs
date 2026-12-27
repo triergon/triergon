@@ -1,4 +1,5 @@
-//! Read comparison documents and verify the hashes of their inputs.
+//! Read comparison documents, verify the hashes of their inputs, and author and
+//! damage test streams.
 #![forbid(unsafe_code)]
 #![warn(
     missing_docs,
@@ -14,5 +15,7 @@
     allow(clippy::unwrap_used, reason = "tests assert authored inputs parse")
 )]
 
+pub mod bits;
 pub mod json;
+pub mod mutation;
 pub mod sha256;
