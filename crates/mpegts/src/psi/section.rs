@@ -79,13 +79,25 @@ impl Section {
     }
 }
 
+/// Where the read position of a payload lies.
+#[derive(Clone, Copy, Debug)]
+enum Region {
+    /// Before `until`, the pointer's target or, without a unit start, the payload's end:
+    /// only the section in progress continues here.
+    Tail { until: usize },
+    /// After a section that ended in the tail: stuffing up to `until`.
+    TailStuffing { until: usize },
+    /// From the pointer's target on, where sections start.
+    Sections,
+    /// Stuffing up to the payload's end.
+    Stuffing,
+}
+
 #[derive(Debug)]
 struct Payload {
     bytes: Bytes,
     position: usize,
-    fresh_at: Option<usize>,
-    fresh: bool,
-    stuffing: bool,
+    region: Region,
     entity: SourceId,
     offset: u64,
 }
@@ -170,17 +182,15 @@ impl SectionAssembler {
                 value: bytes,
             });
         }
-        let fresh_at = if pusi {
-            Some(1 + usize::from(bytes.as_ref()[0]))
+        let until = if pusi {
+            1 + usize::from(bytes.as_ref()[0])
         } else {
-            None
+            bytes.len()
         };
         self.payload = Some(Payload {
             bytes,
             position: usize::from(pusi),
-            fresh_at,
-            fresh: false,
-            stuffing: false,
+            region: Region::Tail { until },
             entity,
             offset,
         });
@@ -255,9 +265,9 @@ impl SectionAssembler {
         self.target = None;
         self.crc = PsiCrc32::default();
         if let Some(payload) = self.payload.as_mut()
-            && !payload.fresh
+            && let Region::Tail { until } = payload.region
         {
-            payload.stuffing = true;
+            payload.region = Region::TailStuffing { until };
         }
         Ok(Section {
             pid: self.pid,
@@ -292,40 +302,35 @@ impl SectionAssembler {
                     Ok(AssemblyStep::NeedPayload)
                 };
             };
-            if payload.fresh_at == Some(payload.position) && !payload.fresh {
-                if length != 0 {
+            let end = payload.bytes.len();
+            let (until, stuffing) = match payload.region {
+                Region::Tail { until } => (until, false),
+                Region::TailStuffing { until } => (until, true),
+                Region::Sections => (end, false),
+                Region::Stuffing => (end, true),
+            };
+            if payload.position == until {
+                if until == end {
+                    self.payload = None;
+                } else if length != 0 {
                     return Err(Error::Invalid("PSI pointer before partial end"));
+                } else {
+                    payload.region = Region::Sections;
                 }
-                payload.fresh = true;
-                payload.stuffing = false;
                 continue;
             }
-            if payload.position == payload.bytes.len() {
-                self.payload = None;
-                continue;
-            }
-            let byte = payload.bytes.as_ref()[payload.position];
-            let prefix = payload.fresh_at.is_some_and(|end| payload.position < end);
-            if length == 0 && (prefix || payload.fresh_at.is_none()) && !payload.stuffing {
-                let end = payload
-                    .fresh_at
-                    .unwrap_or(payload.bytes.len())
-                    .min(payload.bytes.len());
-                let count = work.take((end - payload.position) as u64) as usize;
+            if length == 0 && matches!(payload.region, Region::Tail { .. }) {
+                // No section is in progress: the bytes before the next start are not ours.
+                let count = work.take((until - payload.position) as u64) as usize;
                 if count == 0 {
                     return Ok(AssemblyStep::Yield);
                 }
                 payload.position += count;
                 continue;
             }
-            if payload.stuffing || (length == 0 && byte == 0xff) {
-                // Check a bounded prefix of the stuffing run per cancellation
-                // poll. The pointer may start a fresh section inside this payload.
-                let end = payload
-                    .fresh_at
-                    .filter(|&start| payload.position < start)
-                    .unwrap_or(payload.bytes.len());
-                let available = (end - payload.position).min(64) as u64;
+            if stuffing || (length == 0 && payload.bytes.as_ref()[payload.position] == 0xff) {
+                // Check a bounded prefix of the stuffing run per cancellation poll.
+                let available = (until - payload.position).min(64) as u64;
                 let count = available.min(work.remaining()) as usize;
                 if count == 0 {
                     return Ok(AssemblyStep::Yield);
@@ -336,7 +341,9 @@ impl SectionAssembler {
                     return Err(Error::Invalid("PSI stuffing tail"));
                 }
                 work.take(count as u64);
-                payload.stuffing = true;
+                if !stuffing {
+                    payload.region = Region::Stuffing;
+                }
                 payload.position += count;
                 continue;
             }
@@ -344,12 +351,8 @@ impl SectionAssembler {
                 return Ok(AssemblyStep::Yield);
             }
             let target = self.target.unwrap_or(3);
-            let stop = payload
-                .fresh_at
-                .filter(|&start| payload.position < start)
-                .unwrap_or(payload.bytes.len());
             let count = (target - length)
-                .min(stop - payload.position)
+                .min(until - payload.position)
                 .min(work.remaining().min(63) as usize + 1);
             let run = &payload.bytes.as_ref()[payload.position..payload.position + count];
             let physical = payload
