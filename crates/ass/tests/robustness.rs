@@ -2,25 +2,13 @@
 //! panics or unbounded work. `cargo xtask fuzz --contract` mutates the whole
 //! fixture corpus through the measurement worker.
 
+#[path = "../../font/tests/support/mod.rs"]
+mod fonts;
 mod support;
 
+use fonts::Rng;
 use support::exercise;
 use triergon_ass::Limits;
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n.max(1) as u64) as usize
-    }
-}
 
 /// Bytes that matter to the grammar, for overwrites.
 const SYNTAX: &[u8] = b"{}()\\,:;.-+&H0123456789mnlbspc tkfr\n\r\t";

@@ -75,13 +75,11 @@ pub(super) fn history<'h>(
             }
         }
         histories.truncate(live);
-        histories
-            .try_push(History {
-                script: Arc::clone(lifetime),
-                revision: (0, 0),
-                placements: BudgetVec::new(budget),
-            })
-            .map_err(|e| e.error)?;
+        histories.try_push(History {
+            script: Arc::clone(lifetime),
+            revision: (0, 0),
+            placements: BudgetVec::new(budget),
+        })?;
         live
     };
     let history = &mut histories[index];
@@ -230,6 +228,8 @@ impl Fixed {
         Ok(())
     }
 
+    /// Adds a box and sorts them all again: where tops lie 2³¹ or more apart,
+    /// merging one box in would leave another order.
     fn insert(&mut self, rect: Rect, work: &mut WorkBudget) -> Result<()> {
         self.push(rect)?;
         self.sort(work)

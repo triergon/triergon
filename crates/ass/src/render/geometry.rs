@@ -128,11 +128,12 @@ pub struct Settings {
     /// shaping, outlines, layout and drawing (glyph bitmaps, composites,
     /// vector clips), and collision handling. Every lookup of a glyph bitmap
     /// or composite in the renderer's caches charges a unit per bitmap, and
-    /// per glyph of a composite; one that finds it charges nothing more, so a
-    /// frame drawn again from the caches spends little, and one that does not
-    /// charges the drawing besides, so a frame drawn anew near the bound may
-    /// now be refused. Running out is
-    /// `Error::Policy`, where libass would go on drawing;
+    /// per glyph of a composite; one that does not find it charges the drawing
+    /// besides, so a frame drawn from the caches spends less. The first frame
+    /// of a script also parses its embedded fonts, a unit for each 16 bytes of
+    /// the file per face. The scan of the script's events for those shown is
+    /// not charged; [`Limits::events`](crate::Limits::events) bounds it.
+    /// Running out is `Error::Policy`, where libass would go on drawing;
     /// [`Settings::DEFAULT_WORK`] by default, and a caller that wants libass's
     /// unbounded behaviour raises it.
     pub work: u64,
