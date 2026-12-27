@@ -788,6 +788,20 @@ impl Catalogue {
 
         Ok(())
     }
+    /// Whether `section` repeats the complete one-section PAT that last listed the selected
+    /// program, whichever PAT the source accepted since.
+    fn repeats_selected_pat(&self, section: &Section) -> bool {
+        let raw = section.bytes().as_ref();
+        self.selected_carriage
+            && self.pending_pat.is_none()
+            && raw.get(6..8) == Some(&[0, 0][..])
+            && self
+                .programs
+                .as_slice()
+                .iter()
+                .find(|entry| entry.program == self.program)
+                .is_some_and(|entry| self.is_whole_evidence(entry.evidence, raw))
+    }
     fn observe_psi_section(
         &mut self,
         s: &mut CompatibilityState,
@@ -802,7 +816,7 @@ impl Catalogue {
             return Ok(());
         }
         let is_pat = section.pid() == pid::PAT && raw[0] == fields::PAT_TABLE_ID;
-        // The source reports no table for a byte-identical repeat of its complete PAT.
+        // The source need not report a table for a repeat, so its section is the evidence.
         if is_pat && repeats_pat {
             let checked = SectionInput::capture(
                 section,
@@ -859,7 +873,7 @@ impl Catalogue {
                 self.observe_inner(event, cancel)?;
             }
             TraceEvent::Section(section) => {
-                let repeats_pat = self.selected_carriage && self.is_accepted_repeat(section);
+                let repeats_pat = self.repeats_selected_pat(section);
                 self.observe_inner(event, cancel)?;
                 self.observe_psi_section(s, section, context, repeats_pat, inner, cancel)?;
             }

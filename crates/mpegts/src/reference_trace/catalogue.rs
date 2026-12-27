@@ -395,8 +395,13 @@ impl Catalogue {
                 .map(|(_, index)| index),
             _ => None,
         };
-        index
-            .and_then(|index| self.evidence.as_slice().get(index))
+        index.is_some_and(|index| self.is_whole_evidence(index, raw))
+    }
+    /// Whether the evidence at `index` is the one section `raw`.
+    fn is_whole_evidence(&self, index: usize, raw: &[u8]) -> bool {
+        self.evidence
+            .as_slice()
+            .get(index)
             .is_some_and(|e| e.bytes.len() == 1 && e.bytes.as_slice()[0].as_ref() == raw)
     }
     fn retain(&mut self, backings: &[Bytes], ranges: &[SourceRange]) -> Result<usize> {
