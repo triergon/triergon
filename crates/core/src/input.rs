@@ -214,9 +214,7 @@ impl InputCursor {
         capabilities: SourceCapabilities,
         maximum_window: usize,
     ) -> Result<Self> {
-        if maximum_window == 0 {
-            return Err(Error::Invalid("zero input window policy"));
-        }
+        Error::require(maximum_window != 0, "zero input window policy")?;
         let token = InputToken {
             pool: pool.identity(),
             generation: pool.next_generation()?,
@@ -537,9 +535,7 @@ impl InputCursor {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Step<NonZeroUsize>> {
-        if output.is_empty() {
-            return Err(Error::Invalid("empty read destination"));
-        }
+        Error::require(!output.is_empty(), "empty read destination")?;
         Ok(match self.read_into(output, work, cancel)? {
             Step::Ready(count) => Step::Ready(
                 NonZeroUsize::new(count).ok_or(Error::Internal("nonempty cursor read"))?,
@@ -647,7 +643,7 @@ impl InputCursor {
 
     /// The next buffered bytes, at most `maximum` and the work left, as a
     /// span sharing the window's allocation: no copy. A `maximum` of zero is
-    /// [`Error::Invalid`].
+    /// [`Error::Misuse`].
     pub fn read_span(
         &mut self,
         maximum: usize,
@@ -655,9 +651,7 @@ impl InputCursor {
         cancel: &AtomicBool,
     ) -> Result<Step<Bytes>> {
         self.check_cancel(cancel)?;
-        if maximum == 0 {
-            return Err(Error::Invalid("zero span read"));
-        }
+        Error::require(maximum != 0, "zero span read")?;
         if self.remaining() == 0 {
             return Ok(self.wait());
         }
@@ -795,16 +789,17 @@ impl InputCursor {
     }
     /// Continues at offset zero of the next source of one stream, such as the
     /// next segment of a playlist, keeping the generation. The current source
-    /// must have ended and been read to its end ([`Error::Invalid`] otherwise).
+    /// must have ended and been read to its end ([`Error::Misuse`] otherwise).
     pub fn continue_source(
         &mut self,
         source: SourceId,
         capabilities: SourceCapabilities,
     ) -> Result<InputRequest> {
         self.healthy()?;
-        if self.end != Some(self.position) || self.remaining() != 0 {
-            return Err(Error::Invalid("source entity is not fully consumed"));
-        }
+        Error::require(
+            self.end == Some(self.position) && self.remaining() == 0,
+            "source entity is not fully consumed",
+        )?;
         let request = self.token.request.checked_add(1).ok_or(Error::Overflow)?;
         self.discard_at(0);
         self.source = source;

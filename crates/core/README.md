@@ -109,10 +109,20 @@ hand an allocation back as an empty `BudgetVec` for reuse without allocating.
 `OwnedInputBytes` adopts a caller `Vec<u8>` as immutable input. `used()` and `peak()`
 report requested capacity, not RSS or allocator overhead.
 
-[`Error`](src/error.rs) describes three resource outcomes. `Limit` reports a
-permanent byte bound with the request and maximum. `Policy` names a configured
-bound in another unit. Readers can surface a current pool shortfall as
-`Step::Backpressure`.
+[`Error`](src/error.rs) is a class with its detail:
+
+| Class | At fault | Can the same call succeed later? |
+|---|---|---|
+| `Invalid`, `Truncated`, `Unsupported`, `Overflow` | the media | no |
+| `Misuse`, `StaleGeneration`, `StaleRequest`, `ForeignPool`, `SourceMismatch` | the calling code | no; correct the call |
+| `Limit` (bytes, with request and maximum), `Policy` (a named bound in another unit) | a configured bound | only with a larger bound |
+| `Backpressure` | pool capacity now in use | yes, after charges are released |
+| `Allocation`, `Transport`, `Io`, `Cancelled` | the environment | perhaps |
+| `Closed` | an earlier failure or close | no |
+| `Internal` | this library | no; it is a defect |
+
+`Error::require(condition, "what")` checks a documented precondition and returns
+`Misuse`. Readers can surface `Backpressure` as `Step::Backpressure`.
 
 **Input cursor.** `InputCursor` holds at most one supplied window at a time
 (at most `maximum_window` bytes, or 12 inline bytes via `provide_inline`
@@ -128,7 +138,6 @@ source is the separate `finish` call, after which reads return
 `end_location` queries the confirmed, consumed end. Use `read_nonempty` for a
 nonzero transfer and `take_buffered` for an exact, allocation-free span of shared
 input. `BudgetVec::extend_reserved` appends within a reservation without growing it.
-`Error::Internal` identifies a library invariant failure.
 
 | Transition | Generation | Effect |
 |---|---|---|
