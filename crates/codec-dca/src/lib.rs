@@ -27,11 +27,13 @@ pub(crate) mod vq;
 mod x96;
 
 pub use pack::Packing;
-pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, DecodeError, Error, Speaker};
+pub use triergon_codec::{
+    AudioFrame, Budget, ChannelLayout, Concealment, DecodeError, Error, Speaker,
+};
 
 use compat::ffmpeg::Policy;
 use frame::FrameDecoder;
-use triergon_codec::{AudioDecoder, BudgetVec, Concealment, Decoded};
+use triergon_codec::{AudioDecoder, BudgetVec, Decoded};
 
 /// Storage limits of one decoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,21 +110,14 @@ impl Decoder {
     }
 
     /// Decodes exactly one DTS core frame.
-    /// Replaces `out`; a refusal leaves `samples_per_channel == 0`.
+    /// Replaces `out`; a refusal leaves `samples_per_channel == 0`. The report names what
+    /// was missing, cut short or left unchecked.
     ///
     /// # Errors
     ///
     /// Refuses malformed core frames, unsupported extensions and frames that exceed
     /// the decoder's storage limit.
-    pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<(), DecodeError> {
-        self.decode_frame(au, out).map(drop)
-    }
-
-    fn decode_frame(
-        &mut self,
-        au: &[u8],
-        out: &mut AudioFrame,
-    ) -> Result<Concealment, DecodeError> {
+    pub fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Concealment, DecodeError> {
         let result = self.decode_core(au, out);
         if result.is_err() {
             out.clear();
@@ -156,7 +151,7 @@ impl AudioDecoder for Decoder {
     fn decode(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<Decoded, DecodeError> {
         Ok(Decoded {
             downmix: None,
-            concealment: self.decode_frame(au, out)?,
+            concealment: Decoder::decode(self, au, out)?,
         })
     }
 

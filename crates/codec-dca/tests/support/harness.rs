@@ -90,7 +90,7 @@ fn decode_using(frames: &[&[u8]], mut dec: Decoder) -> Decoded {
     };
     for au in frames {
         match dec.decode(au, &mut f) {
-            Ok(()) => {
+            Ok(_) => {
                 if d.frames == 0 {
                     d.sample_rate = f.sample_rate;
                     d.speakers = f.layout.speakers().iter().map(|s| s.name()).collect();

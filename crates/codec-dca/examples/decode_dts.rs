@@ -135,7 +135,7 @@ fn main() {
             continue;
         }
         match dec.decode(&rest[..len], &mut frame) {
-            Ok(()) => {
+            Ok(_) => {
                 if first.is_none() {
                     first = Some((
                         frame.sample_rate,
