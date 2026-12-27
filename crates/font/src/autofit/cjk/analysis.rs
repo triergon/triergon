@@ -3,7 +3,7 @@
 //! into and the blue zones those edges lie in. Translated from FreeType
 //! 2.15.0 (see `docs/provenance.md`).
 
-use super::super::hints::{Dimension, EdgeId, GlyphHints, SegmentId};
+use super::super::hints::{Dimension, EdgeId, GlyphHints, SegmentId, SegmentSlice};
 use super::super::latin::{self, add_to_edge, edge_properties, start_edge};
 use super::{Axis, BlueFlags, Metrics};
 use crate::fixed::wrap32::abs;
@@ -136,6 +136,30 @@ fn link_segments(
     Ok(())
 }
 
+/// Whether the links of the segments of the edge starting at `first` all lie
+/// less than `threshold` from the segment `link`.
+fn links_lie_near(
+    segments: &SegmentSlice<'_>,
+    first: SegmentId,
+    link: SegmentId,
+    threshold: i64,
+) -> bool {
+    let pos = i64::from(segments[link].pos);
+    let mut s = first;
+    loop {
+        let segment = &segments[s];
+        if let Some(other) = segment.link
+            && (pos - i64::from(segments[other].pos)).abs() >= threshold
+        {
+            return false;
+        }
+        s = segment.edge_next.unwrap_or(first);
+        if s == first {
+            return true;
+        }
+    }
+}
+
 /// Groups each segment with the nearest edge of like direction and close
 /// stem links. A segment without a match starts its own edge.
 fn compute_edges(
@@ -169,27 +193,10 @@ fn compute_edges(
             if dist >= edge_distance_threshold || dist >= best {
                 continue;
             }
-            if let Some(link) = segment.link {
-                // The links of the edge's segments must all lie that close
-                // to the segment's own link.
-                let mut dist2 = 0;
-                let mut s1 = edge.first;
-                loop {
-                    if let Some(link1) = segments[s1].link {
-                        dist2 =
-                            (i64::from(segments[link].pos) - i64::from(segments[link1].pos)).abs();
-                        if dist2 >= edge_distance_threshold {
-                            break;
-                        }
-                    }
-                    s1 = segments[s1].edge_next.unwrap_or(edge.first);
-                    if s1 == edge.first {
-                        break;
-                    }
-                }
-                if dist2 >= edge_distance_threshold {
-                    continue;
-                }
+            if let Some(link) = segment.link
+                && !links_lie_near(&segments, edge.first, link, edge_distance_threshold)
+            {
+                continue;
             }
             best = dist;
             found = Some(e);
