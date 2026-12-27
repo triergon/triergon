@@ -10,9 +10,10 @@ use super::super::{
     segment::{OBJECT_FIRST, object_dimensions, object_header, object_length},
 };
 use super::{Clock, Limits, Refusal, reserve_amortised, reserve_room};
+use crate::bound_bytes;
 use std::ops::Range;
 use std::sync::Arc;
-use triergon_core::{Budget, BudgetVec, Error, Reservation, Result};
+use triergon_core::{Budget, BudgetVec, Error, Reservation, Result, Rounding, TimeBase};
 use triergon_pixel::{ChannelRounding, YcbcrMatrix};
 
 /// The most composition objects the receiver presents from one PCS.
@@ -32,8 +33,8 @@ fn word(raw: &[u8], at: usize) -> u16 {
 pub(super) fn microseconds(clock: Clock) -> Option<i64> {
     let pts = clock.pts.filter(|&pts| pts != i64::MIN)?;
     // `pts * num / den` seconds, rounded to the nearest microsecond with ties
-    // away from zero, in 64-bit arithmetic while the product fits; the exact
-    // rational path covers the rest.
+    // away from zero, in 64-bit arithmetic while the product fits; the time
+    // base's own conversion covers the rest.
     let fits = || {
         let scale = i64::try_from(clock.timebase.numerator())
             .ok()?
@@ -45,7 +46,11 @@ pub(super) fn microseconds(clock: Clock) -> Option<i64> {
         let away = rest >= den.unsigned_abs() - rest;
         Some(n / den + i64::from(away) * n.signum())
     };
-    let value = fits().or_else(|| clock.exact_microseconds().ok().flatten());
+    let value = fits().or_else(|| {
+        let base = clock.timebase;
+        base.rescale(pts, TimeBase::MICROSECONDS, Rounding::NearestAway)
+            .ok()
+    });
     value.filter(|&value| value != i64::MIN)
 }
 
@@ -95,7 +100,7 @@ fn stored(
         .len()
         .checked_add(additional)
         .ok_or(Error::Overflow)?;
-    held(requested, limits)?;
+    bound_bytes(requested, limits.max_encoded)?;
     reserve_amortised(encoded, additional, declared.min(limits.max_encoded))
 }
 
@@ -110,7 +115,7 @@ fn first_part(
     limits: &Limits,
     budget: &Budget,
 ) -> Result<BudgetVec<u8>> {
-    held(data.len(), limits)?;
+    bound_bytes(data.len(), limits.max_encoded)?;
     let room = declared
         .min(data.len().saturating_add(CONTINUATION_BYTES))
         .min(limits.max_encoded);
@@ -118,17 +123,6 @@ fn first_part(
     reserve_room(&mut encoded, data.len(), room)?;
     encoded.try_extend_from_slice(data)?;
     Ok(encoded)
-}
-
-/// `requested` RLE bytes of one object, refused beyond `limits.max_encoded`.
-fn held(requested: usize, limits: &Limits) -> Result<()> {
-    if requested > limits.max_encoded {
-        return Err(Error::Limit {
-            requested,
-            maximum: limits.max_encoded,
-        });
-    }
-    Ok(())
 }
 
 /// The count after one more fragment of an object.
@@ -501,7 +495,7 @@ impl ColourMatrix {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use triergon_core::TimeBase;
+    use triergon_core::Time;
 
     fn first(length: u32, width: u16, height: u16, data: &[u8]) -> Vec<u8> {
         let mut fragment = length.to_be_bytes()[1..].to_vec();
@@ -602,12 +596,14 @@ mod tests {
         ];
         for (num, den) in bases {
             for pts in values.into_iter().chain(-500..500) {
-                let clock = Clock::timestamps(Some(pts), None, TimeBase::new(num, den).unwrap());
-                let exact = clock
-                    .pts
-                    .filter(|&pts| pts != i64::MIN)
-                    .and_then(|_| clock.exact_microseconds().ok().flatten())
-                    .filter(|&pts| pts != i64::MIN);
+                let base = TimeBase::new(num, den).unwrap();
+                let clock = Clock::timestamps(Some(pts), None, base);
+                let exact = Time::from_ticks(i128::from(pts), base)
+                    .and_then(|time| {
+                        time.to_i64_ticks(TimeBase::MICROSECONDS, Rounding::NearestAway)
+                    })
+                    .ok()
+                    .filter(|&exact| pts != i64::MIN && exact != i64::MIN);
                 assert_eq!(microseconds(clock), exact, "{pts} {num}/{den}");
             }
         }

@@ -18,26 +18,13 @@ use state::{PaletteWords, Receiver, Reference};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{
-    Budget, BudgetVec, Bytes, BytesWriter, Error, Refused, Result, Rounding, Time, TimeBase,
-    WorkBudget,
+    Budget, BudgetVec, Bytes, BytesWriter, Error, Refused, Result, TimeBase, WorkBudget,
 };
 use work::Work;
 
 /// A packet's timestamps in its known stream time base. The receiver
 /// preserves DTS with the packet; display timing uses only PTS.
 pub type Clock = crate::PacketClock<i64, TimeBase, ()>;
-
-impl Clock {
-    /// The PTS in microseconds, rounded to nearest with ties away from zero.
-    fn exact_microseconds(self) -> Result<Option<i64>> {
-        self.pts
-            .map(|ticks| {
-                Time::from_ticks(i128::from(ticks), self.timebase)?
-                    .to_i64_ticks(TimeBase::new(1, 1_000_000)?, Rounding::NearestAway)
-            })
-            .transpose()
-    }
-}
 
 /// Bounds on what one decoder holds and does. Exceeding one fails the
 /// decoder with `Error::Limit` for bytes or `Error::Policy` for counts and
