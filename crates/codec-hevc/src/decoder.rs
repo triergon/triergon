@@ -101,12 +101,12 @@ impl CurPic {
     /// their ids since (7.4.2.4.2), and starts after the segments before it (7.4.2.4.5).
     fn next_segment(&self, rbsp: &[u8], h: NalHeader, pps_id: u8) -> Result<SliceHeader> {
         let active = &self.active;
-        if active.pps.id != pps_id {
+        if active.pps().id != pps_id {
             return Err(DecodeError::Invalid("PPS changed within a picture"));
         }
         let prev = self.prev_sh.as_ref();
         let sh = slice::parse_slice_header(rbsp, h.nal_unit_type, h.temporal_id, active, prev)?;
-        if active.layout.ctb_addr_rs_to_ts[sh.segment_address as usize] <= self.last_segment_ts {
+        if active.layout().ctb_addr_rs_to_ts[sh.segment_address as usize] <= self.last_segment_ts {
             return Err(DecodeError::Invalid("slice_segment_address"));
         }
         Ok(sh)
@@ -420,7 +420,7 @@ impl Context {
             cur.prev_sh = Some(sh.clone());
         }
         let active = &cur.active;
-        cur.last_segment_ts = active.layout.ctb_addr_rs_to_ts[sh.segment_address as usize];
+        cur.last_segment_ts = active.layout().ctb_addr_rs_to_ts[sh.segment_address as usize];
         let poc = cur.poc;
         match &mut cur.frame {
             AnyFrame::U8(f) => decode_slice_generic::<u8>(
@@ -459,8 +459,8 @@ impl Context {
             .as_ref()
             .ok_or(DecodeError::Invalid("SPS"))?;
         if let Some(active) = &self.active
-            && Arc::ptr_eq(&active.sps, sps)
-            && Arc::ptr_eq(&active.pps, pps)
+            && Arc::ptr_eq(active.sps(), sps)
+            && Arc::ptr_eq(active.pps(), pps)
         {
             return Ok(active.clone());
         }
@@ -481,7 +481,7 @@ impl Context {
         // Only an IRAP picture that starts a coded video sequence activates another SPS
         // (7.4.2.4.2), so the stored pictures a picture refers to have its geometry. A CRA
         // picture that does is handled as a BLA picture (HandleCraAsBlaFlag, 8.1.3).
-        let sps = &active.sps;
+        let sps = active.sps();
         if let Some(sequence) = &self.sequence_sps
             && !Arc::ptr_eq(sequence, sps)
             && ***sequence != ***sps
@@ -537,7 +537,7 @@ impl Context {
             self.prev_tid0_poc = poc;
         }
         self.entry.picture_started();
-        self.sequence_sps = Some(active.sps.clone());
+        self.sequence_sps = Some(active.sps().clone());
         self.cur = Some(CurPic {
             frame,
             poc,
@@ -727,7 +727,8 @@ impl Context {
         let Some(mut cur) = self.cur.take() else {
             return Ok(());
         };
-        let Active { sps, pps, layout } = &cur.active;
+        let active = &cur.active;
+        let (sps, pps, layout) = (active.sps(), active.pps(), active.layout());
         // In-loop filters (8.7) for the CTB rows not yet filtered during decoding.
         match &mut cur.frame {
             AnyFrame::U8(f) => {

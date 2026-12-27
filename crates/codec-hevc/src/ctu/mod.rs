@@ -166,9 +166,9 @@ impl<'a, P: Pixel> SliceDecoder<'a, P> {
         slice_idx: u16,
         poc: i32,
     ) -> Result<Self> {
-        let sps: &Sps = &active.sps;
-        let pps: &Pps = &active.pps;
-        let layout: &Layout = &active.layout;
+        let sps: &Sps = active.sps();
+        let pps: &Pps = active.pps();
+        let layout: &Layout = active.layout();
         let init_type = match sh.slice_type {
             SliceType::I => 0,
             SliceType::P => {

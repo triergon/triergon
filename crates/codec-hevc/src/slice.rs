@@ -181,8 +181,8 @@ pub(crate) fn parse_slice_header(
     active: &Active,
     prev: Option<&SliceHeader>,
 ) -> Result<SliceHeader> {
-    let sps: &Sps = &active.sps;
-    let pps: &Pps = &active.pps;
+    let sps: &Sps = active.sps();
+    let pps: &Pps = active.pps();
     let mut r = BitCursor::new(rbsp);
     let first_slice_segment_in_pic = r.flag()?;
     let mut no_output_of_prior_pics = false;

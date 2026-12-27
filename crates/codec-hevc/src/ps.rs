@@ -960,9 +960,9 @@ pub(crate) fn parse_pps(rbsp: &[u8]) -> Result<Pps> {
 /// coded picture, checked against each other.
 #[derive(Clone, Debug)]
 pub(crate) struct Active {
-    pub(crate) sps: Shared<Sps>,
-    pub(crate) pps: Shared<Pps>,
-    pub(crate) layout: std::sync::Arc<Layout>,
+    sps: Shared<Sps>,
+    pps: Shared<Pps>,
+    layout: std::sync::Arc<Layout>,
 }
 
 impl Active {
@@ -989,6 +989,18 @@ impl Active {
         }
         let layout = std::sync::Arc::new(Layout::new(&sps, &pps, budget)?);
         Ok(Active { sps, pps, layout })
+    }
+
+    pub(crate) fn sps(&self) -> &Shared<Sps> {
+        &self.sps
+    }
+
+    pub(crate) fn pps(&self) -> &Shared<Pps> {
+        &self.pps
+    }
+
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.layout
     }
 }
 
