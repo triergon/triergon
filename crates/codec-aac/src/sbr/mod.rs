@@ -440,7 +440,6 @@ pub(crate) struct Sbr {
     payload: Payload,
     ps: ps::Ps,
     policy: Policy,
-    // scratch
     x: BudgetVec<[Cpx; 64]>,
     #[cfg(feature = "reference-trace")]
     pub(crate) ps_input: Vec<f32>,
@@ -918,7 +917,6 @@ fn prepare_synthesis(ch: &mut Chan, x: &mut [[Cpx; 64]], (kx, m): (usize, usize)
         }
         row[hf.end..].fill(Cpx::default());
     }
-    // keep state for the next frame
     for xl in ch.xl.iter_mut() {
         xl.copy_within(32..32 + T_HFGEN, 0);
     }
@@ -1460,7 +1458,6 @@ fn hf_adjust(c: &mut Chan, ft: &FreqTables, hdr: &Header, reset: bool) {
     let mut e_curr = [[0f32; 64]; 5];
     map_envelopes(c, ft, &mut e_orig_m, &mut q_m, &mut s_idx, &mut s_map);
     estimate_envelope_energies(c, ft, hdr.interpol_freq, &mut e_curr);
-    // gains and limiter
     let mut gain = [[0f32; 64]; 5];
     let mut qm = [[0f32; 64]; 5];
     let mut sm = [[0f32; 64]; 5];

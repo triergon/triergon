@@ -952,23 +952,20 @@ pub(crate) fn correlate_noise(l: &ChannelData, r: &mut ChannelData, mask: &[bool
     }
 }
 
-/// Intensity stereo (ISO/IEC 14496-3 4.6.8.2). `inverted` holds the per-band M/S flags when the element codes
-/// them one by one; only then do they invert a band's sign.
-pub(crate) fn apply_intensity(l: &ChannelData, r: &mut ChannelData, inverted: Option<&[bool]>) {
+/// Intensity stereo (ISO/IEC 14496-3 4.6.8.2). `flags` holds the per-band M/S flags when
+/// the element codes them one by one; only then do they invert a band's sign.
+pub(crate) fn apply_intensity(l: &ChannelData, r: &mut ChannelData, flags: Option<&[bool]>) {
     for group in r.info.groups() {
         for band in group.bands() {
             let i = band.index;
-            let sign = match r.band_type[i] {
-                BandType::Intensity => 1.0,
-                BandType::IntensityInverted => -1.0,
+            let inverted = match r.band_type[i] {
+                BandType::Intensity => false,
+                BandType::IntensityInverted => true,
                 _ => continue,
             };
-            let sign = if inverted.is_some_and(|mask| mask[i]) {
-                -sign
-            } else {
-                sign
-            };
-            let scale = sign * pow2_quarter(-r.sf[i]);
+            let flip = inverted != flags.is_some_and(|f| f[i]);
+            let scale = pow2_quarter(-r.sf[i]);
+            let scale = if flip { -scale } else { scale };
             for range in band.coefficients() {
                 for (right, &left) in r.coef[range.clone()].iter_mut().zip(&l.coef[range]) {
                     *right = left * scale;

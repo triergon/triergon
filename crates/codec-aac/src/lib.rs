@@ -215,28 +215,19 @@ impl RawLcDecoder {
     }
 
     /// Creates a decoder with a pool of `limits.live_storage_bytes`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the configuration is invalid or storage is refused.
+    /// Refuses what [`Self::new`] refuses.
     pub fn with_limits(config: RawLcConfig, limits: Limits) -> Result<Self, DecodeError> {
         Self::new_in(config, &Budget::new(limits.live_storage_bytes)?)
     }
 
     /// Creates a decoder with the fixed layout, charging its state to `budget`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the configuration is invalid or storage is refused.
+    /// Refuses what [`Self::new`] refuses.
     pub fn new_in(config: RawLcConfig, budget: &Budget) -> Result<Self, DecodeError> {
         Self::with_policy_in(config, Policy::Specification, budget)
     }
 
     /// Creates a decoder with the selected AAC channel mapping, charging `budget`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the configuration is invalid or storage is refused.
+    /// Refuses what [`Self::new`] refuses.
     pub fn with_policy_in(
         config: RawLcConfig,
         policy: Policy,
@@ -251,10 +242,7 @@ impl RawLcDecoder {
     }
 
     /// Creates a decoder with an explicit speaker mapping.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the configuration is invalid or storage is refused.
+    /// Refuses what [`Self::new`] refuses.
     pub fn with_layout_in(
         config: RawLcConfig,
         layout: compat::ffmpeg::layout::Policy,

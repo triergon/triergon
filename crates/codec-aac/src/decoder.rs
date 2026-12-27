@@ -18,123 +18,16 @@ use triergon_bitstream::CachedBitReader;
 use triergon_codec::{AudioFrame, Budget, ChannelLayout, Charged, Reservation, Speaker};
 
 pub(crate) trait Framing {
-    /// Targets reserved for a coupling element when it is created.
-    const COUPLING_TARGETS: usize;
-    /// Charges room in `out` for the `blocks` of an access unit.
-    fn reserve(core: &mut Core, out: &mut AudioFrame, blocks: usize) -> Result<()>;
-    /// Acts on a program configuration element coded in a block: by default it is ignored.
-    fn program(_: &mut Core, _: Pce, _: &mut AudioFrame, _: usize) -> Result<()> {
-        Ok(())
-    }
-    /// Acts on the `extension` type of a fill element with `bits` of payload after it.
-    fn fill(core: &mut Core, br: &CachedBitReader<'_>, extension: u32, bits: usize) -> Result<()>;
-    /// The element a coded SCE, CPE or LFE with `tag` decodes into, and for a single
-    /// channel element that fills half of a pair in its place, which half.
-    fn locate(
-        core: &mut Core,
-        id: ElementId,
-        tag: u8,
-        walk: &mut Walk,
-        out: &mut AudioFrame,
-        blocks: usize,
-    ) -> Result<(usize, Option<usize>)>;
-    /// Checks a block that has reached its END element and byte alignment.
-    fn close(_: &Core, _: &CachedBitReader<'_>, _: &Walk) -> Result<()> {
-        Ok(())
-    }
+    const RAW: bool;
     /// Transforms the block's channels and delivers them to `frame`.
     fn finish(core: &mut Core, frame: &mut AudioFrame) -> Result<()>;
 }
-
-/// The audible elements a block has coded so far: by kind, and in all.
-#[derive(Default)]
-pub(crate) struct Walk {
-    occurrences: [usize; 4],
-    audible: usize,
-}
-
-/// An audible element the configuration has no place for.
-const UNPLACED: DecodeError = DecodeError::Invalid("element not in channel configuration");
 
 enum AdtsBlock {}
 enum RawBlock {}
 
 impl Framing for AdtsBlock {
-    const COUPLING_TARGETS: usize = 0;
-
-    /// Grows `out` only when it is too small: an earlier block's planes stay in it.
-    fn reserve(core: &mut Core, out: &mut AudioFrame, blocks: usize) -> Result<()> {
-        let (channels, len) = (core.layout.channels(), blocks * core.frame_len());
-        if out.planes.len() < channels || out.planes[..channels].iter().any(|p| p.capacity() < len)
-        {
-            out.try_resize(channels, len, &mut core.output_charge)?;
-            out.clear();
-        }
-        Ok(())
-    }
-
-    /// A new program of channel configuration zero replaces the layout.
-    fn program(core: &mut Core, program: Pce, out: &mut AudioFrame, blocks: usize) -> Result<()> {
-        if core.configuration().channel_config == 0 && core.pce.as_ref() != Some(&program) {
-            let (slots, plane_order) = pce_slots(&program, true);
-            core.switch_layout(slots, plane_order, out, blocks)?;
-            core.pce = Some(program);
-        }
-        Ok(())
-    }
-
-    /// An encoder signature in plain fill data sets the priming discard when asked for.
-    fn fill(core: &mut Core, br: &CachedBitReader<'_>, extension: u32, bits: usize) -> Result<()> {
-        if extension == 0
-            && bits >= 13 + 7 * 8
-            && core.priming_policy == crate::compat::ffmpeg::priming::Policy::EncoderSignature
-            && has_libfaac_signature(br, bits)
-        {
-            core.skip_samples = 1024;
-        }
-        Ok(())
-    }
-
-    /// The element an ADTS block's SCE, CPE or LFE decodes into: the one its channel
-    /// configuration or program lists for it, or in reference mode a recovered layout.
-    fn locate(
-        core: &mut Core,
-        id: ElementId,
-        tag: u8,
-        walk: &mut Walk,
-        out: &mut AudioFrame,
-        blocks: usize,
-    ) -> Result<(usize, Option<usize>)> {
-        let occurrence = walk.occurrences[id as usize];
-        walk.occurrences[id as usize] += 1;
-        let mut found = core.element_index(id, tag, occurrence);
-        if found.is_none() && core.policy == Policy::Reference {
-            match (core.configuration().channel_config, id) {
-                // Two SCEs fill the front-left and front-right outputs of the CPE slot.
-                (2, ElementId::Sce) if occurrence < 2 => {
-                    if let Some(element) = core.element_index(ElementId::Cpe, 0, 0) {
-                        return Ok((element, Some(occurrence)));
-                    }
-                }
-                // A CPE switches configuration 1 to stereo.
-                (1, ElementId::Cpe) if occurrence == 0 => {
-                    core.switch_layout(
-                        fixed_config_slots(2, FixedLayout::Adts(core.policy)),
-                        core.plane_order,
-                        out,
-                        blocks,
-                    )?;
-                    core.configuration = Some(Configuration {
-                        channel_config: 2,
-                        ..core.configuration()
-                    });
-                    found = core.element_index(id, tag, occurrence);
-                }
-                _ => {}
-            }
-        }
-        Ok((found.ok_or(UNPLACED)?, None))
-    }
+    const RAW: bool = false;
 
     fn finish(core: &mut Core, frame: &mut AudioFrame) -> Result<()> {
         core.finish_adts();
@@ -143,56 +36,7 @@ impl Framing for AdtsBlock {
 }
 
 impl Framing for RawBlock {
-    const COUPLING_TARGETS: usize = 8;
-
-    /// Charges the caller's capacity before signal history advances.
-    fn reserve(core: &mut Core, out: &mut AudioFrame, blocks: usize) -> Result<()> {
-        let (channels, len) = (core.layout.channels(), blocks * core.frame_len());
-        Ok(out.try_resize(channels, len, &mut core.output_charge)?)
-    }
-
-    fn fill(_: &mut Core, _: &CachedBitReader<'_>, extension: u32, _: usize) -> Result<()> {
-        if matches!(extension, EXT_SBR_DATA | EXT_SBR_DATA_CRC) {
-            return Err(DecodeError::Unsupported(Feature::RawSbr));
-        }
-        Ok(())
-    }
-
-    /// The element a raw access unit's SCE, CPE or LFE decodes into: the next of a fixed
-    /// configuration in wire order, or the program's undecoded one of that kind and tag.
-    fn locate(
-        core: &mut Core,
-        id: ElementId,
-        tag: u8,
-        walk: &mut Walk,
-        _out: &mut AudioFrame,
-        _blocks: usize,
-    ) -> Result<(usize, Option<usize>)> {
-        let index = walk.audible;
-        walk.audible += 1;
-        let found = if core.configuration().channel_config != 0 {
-            core.elements
-                .get(index)
-                .filter(|element| element.kind == id)
-                .map(|_| index)
-        } else {
-            core.elements.iter().position(|element| {
-                element.kind == id && element.tag == tag && element.decoded == DecodedChannels::None
-            })
-        };
-        Ok((found.ok_or(UNPLACED)?, None))
-    }
-
-    /// A raw access unit is one block that codes every element of its layout.
-    fn close(core: &Core, br: &CachedBitReader<'_>, walk: &Walk) -> Result<()> {
-        if br.overrun() || br.left() != 0 {
-            return Err(DecodeError::Invalid("AAC access unit extent"));
-        }
-        if walk.audible != core.slots.len() {
-            return Err(DecodeError::Invalid("incomplete raw AAC channel layout"));
-        }
-        Ok(())
-    }
+    const RAW: bool = true;
 
     fn finish(core: &mut Core, frame: &mut AudioFrame) -> Result<()> {
         core.finish_raw(frame);
@@ -893,7 +737,28 @@ impl Core {
     /// Decodes one ADTS frame, header included, into `out`.
     pub(crate) fn decode_adts(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<()> {
         out.clear();
-        self.transact(out, |core, out| core.adts_frame(au, out))
+        self.transact(out, |core, out| {
+            core.decode_info = Concealment::default();
+            let h = crate::AdtsHeader::parse(au)?;
+            if au.len() < h.frame_length {
+                return Err(DecodeError::Truncated);
+            }
+            core.configure(
+                ObjectType::from_code(h.profile + 1)?,
+                h.frequency_index,
+                h.channel_config,
+                FixedLayout::Adts(core.policy),
+            )?;
+            if !h.protection_absent {
+                core.decode_info.insert(Concealment::CHECKSUM_UNVERIFIED);
+            }
+            core.decode_blocks::<AdtsBlock>(
+                &au[h.header_len()..h.frame_length],
+                h.raw_data_blocks,
+                !h.protection_absent && h.raw_data_blocks > 1,
+                out,
+            )
+        })
     }
 
     /// Decodes the single raw data block of a container sample into `out`, whose reserved
@@ -901,16 +766,13 @@ impl Core {
     pub(crate) fn decode_raw(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<()> {
         out.samples_per_channel = 0;
         let coupling_elements = self.cce.len();
-        let result = self.transact(out, |core, out| {
+        self.transact(out, |core, out| {
             if au.len() > crate::RawLcDecoder::MAX_ACCESS_UNIT_BYTES {
                 return Err(DecodeError::Policy("raw AAC access unit"));
             }
             core.decode_blocks::<RawBlock>(au, 1, false, out)
-        });
-        if result.is_err() {
-            self.cce.truncate(coupling_elements);
-        }
-        result
+        })
+        .inspect_err(|_| self.cce.truncate(coupling_elements))
     }
 
     /// Runs `decode`; a refusal empties `out` and restores the delay and noise state.
@@ -930,29 +792,6 @@ impl Core {
         result
     }
 
-    fn adts_frame(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<()> {
-        self.decode_info = Concealment::default();
-        let h = crate::AdtsHeader::parse(au)?;
-        if au.len() < h.frame_length {
-            return Err(DecodeError::Truncated);
-        }
-        self.configure(
-            ObjectType::from_code(h.profile + 1)?,
-            h.frequency_index,
-            h.channel_config,
-            FixedLayout::Adts(self.policy),
-        )?;
-        if !h.protection_absent {
-            self.decode_info.insert(Concealment::CHECKSUM_UNVERIFIED);
-        }
-        self.decode_blocks::<AdtsBlock>(
-            &au[h.header_len()..h.frame_length],
-            h.raw_data_blocks,
-            !h.protection_absent && h.raw_data_blocks > 1,
-            out,
-        )
-    }
-
     fn decode_blocks<F: Framing>(
         &mut self,
         payload: &[u8],
@@ -961,7 +800,7 @@ impl Core {
         out: &mut AudioFrame,
     ) -> Result<()> {
         let mut br = CachedBitReader::new(payload);
-        F::reserve(self, out, usize::from(blocks))?;
+        self.reserve_output::<F>(out, usize::from(blocks))?;
         for block in 0..blocks {
             let start = br.position();
             self.decode_block::<F>(
@@ -1004,7 +843,9 @@ impl Core {
             c.point = None;
         }
         let cfg = self.spectral_config();
-        let mut walk = Walk::default();
+        let mut occ = [0usize; 4];
+        let fixed_raw = F::RAW && self.configuration().channel_config != 0;
+        let mut raw_elements = 0;
         let mut last_elem: Option<usize> = None;
         loop {
             if br.left() < 3 {
@@ -1014,18 +855,71 @@ impl Core {
             match id {
                 ElementId::Sce | ElementId::Lfe | ElementId::Cpe => {
                     let tag = br.read(4) as u8;
-                    let (element, half) = F::locate(self, id, tag, &mut walk, out, blocks)?;
-                    self.elements[element].bs_tag = tag;
-                    last_elem = Some(element);
-                    if let Some(half) = half {
-                        self.decode_sce(br, &cfg, element, half)?;
-                        continue;
-                    }
-                    if id == ElementId::Cpe {
-                        self.decode_cpe(br, &cfg, element)?;
+                    let o = occ[id as usize];
+                    let mut ei = if fixed_raw {
+                        // Fixed configurations list the audible elements in wire order.
+                        let index = raw_elements;
+                        raw_elements += 1;
+                        self.elements
+                            .get(index)
+                            .filter(|element| element.kind == id)
+                            .map(|_| index)
+                    } else if F::RAW {
+                        raw_elements += 1;
+                        self.elements.iter().position(|element| {
+                            element.kind == id
+                                && element.tag == tag
+                                && element.decoded == DecodedChannels::None
+                        })
                     } else {
-                        self.decode_sce(br, &cfg, element, 0)?;
+                        occ[id as usize] += 1;
+                        self.element_index(id, tag, o)
+                    };
+                    if ei.is_none()
+                        && self.configuration().channel_config == 2
+                        && id == ElementId::Sce
+                        && o < 2
+                        && !F::RAW
+                        && self.policy == Policy::Reference
+                    {
+                        // Reference mode places the two SCEs in the front-left and
+                        // front-right outputs of the CPE slot.
+                        if let Some(i) = self.element_index(ElementId::Cpe, 0, 0) {
+                            self.elements[i].bs_tag = tag;
+                            self.decode_sce(br, &cfg, i, o)?;
+                            last_elem = Some(i);
+                            continue;
+                        }
                     }
+                    if ei.is_none()
+                        && self.configuration().channel_config == 1
+                        && id == ElementId::Cpe
+                        && o == 0
+                        && !F::RAW
+                        && self.policy == Policy::Reference
+                    {
+                        // Reference mode switches configuration 1 to stereo for a CPE.
+                        self.switch_layout(
+                            fixed_config_slots(2, FixedLayout::Adts(self.policy)),
+                            self.plane_order,
+                            out,
+                            blocks,
+                        )?;
+                        self.configuration = Some(Configuration {
+                            channel_config: 2,
+                            ..self.configuration()
+                        });
+                        ei = self.element_index(id, tag, o);
+                    }
+                    let ei =
+                        ei.ok_or(DecodeError::Invalid("element not in channel configuration"))?;
+                    self.elements[ei].bs_tag = tag;
+                    if id == ElementId::Cpe {
+                        self.decode_cpe(br, &cfg, ei)?;
+                    } else {
+                        self.decode_sce(br, &cfg, ei, 0)?;
+                    }
+                    last_elem = Some(ei);
                 }
                 ElementId::Cce => {
                     self.parse_coupling::<F>(br, &cfg)?;
@@ -1036,8 +930,16 @@ impl Core {
                     last_elem = None;
                 }
                 ElementId::Pce => {
-                    let program = parse_pce(br, block_start)?;
-                    F::program(self, program, out, blocks)?;
+                    let p = parse_pce(br, block_start)?;
+                    // The out-of-band program stays in effect for raw access units.
+                    if !F::RAW
+                        && self.configuration().channel_config == 0
+                        && self.pce.as_ref() != Some(&p)
+                    {
+                        let (slots, plane_order) = pce_slots(&p, true);
+                        self.switch_layout(slots, plane_order, out, blocks)?;
+                        self.pce = Some(p);
+                    }
                     last_elem = None;
                 }
                 ElementId::Fil => {
@@ -1052,7 +954,12 @@ impl Core {
         // byte_alignment after END
         let rel = br.position() - block_start;
         br.skip((8 - (rel & 7)) & 7);
-        F::close(self, br, &walk)?;
+        if F::RAW && (br.overrun() || br.left() != 0) {
+            return Err(DecodeError::Invalid("AAC access unit extent"));
+        }
+        if F::RAW && raw_elements != self.slots.len() {
+            return Err(DecodeError::Invalid("incomplete raw AAC channel layout"));
+        }
         if self.slots.is_empty() {
             return Err(DecodeError::Invalid(
                 "no channel configuration (missing PCE)",
@@ -1089,8 +996,18 @@ impl Core {
             return Err(DecodeError::Invalid("fill element overrun"));
         }
         let ext = br.read(4);
+        if F::RAW && matches!(ext, EXT_SBR_DATA | EXT_SBR_DATA_CRC) {
+            return Err(DecodeError::Unsupported(Feature::RawSbr));
+        }
         let bits = count * 8 - 4;
-        F::fill(self, br, ext, bits)?;
+        if !F::RAW
+            && ext == 0
+            && bits >= 13 + 7 * 8
+            && self.priming_policy == crate::compat::ffmpeg::priming::Policy::EncoderSignature
+            && has_libfaac_signature(br, bits)
+        {
+            self.skip_samples = 1024;
+        }
         if let (EXT_SBR_DATA | EXT_SBR_DATA_CRC, Some(ei)) = (ext, last_elem) {
             let saved_end = br.end();
             br.set_end(end);
@@ -1310,6 +1227,24 @@ impl Core {
                     .insert(s.process(&mut o0[0], &mut o1[0], ps, &mut self.qmf));
             }
         }
+    }
+
+    /// Charge the output of `blocks` raw data blocks in the configured layout before any is
+    /// decoded. `emit_planes` grows the frame again only when the access unit reconfigures
+    /// the decoder in band (a PCE, a CPE in a mono stream, the start of SBR or PS), which
+    /// creates state when it appears.
+    fn reserve_output<F: Framing>(&mut self, out: &mut AudioFrame, blocks: usize) -> Result<()> {
+        let (channels, len) = (self.layout.channels(), blocks * self.frame_len());
+        if F::RAW {
+            // Charge caller-provided capacity before advancing signal history.
+            return Ok(out.try_resize(channels, len, &mut self.output_charge)?);
+        }
+        if out.planes.len() < channels || out.planes[..channels].iter().any(|p| p.capacity() < len)
+        {
+            out.try_resize(channels, len, &mut self.output_charge)?;
+            out.clear();
+        }
+        Ok(())
     }
 
     /// Append this block's output (frame_len samples per plane) in layout order; planes
