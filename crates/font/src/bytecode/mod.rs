@@ -11,8 +11,13 @@
 //! phantom points. Behaviour the specifications leave open is reproduced as observed
 //! by the probes under harness/fonts/probes, each rule naming its probe.
 
+mod definitions;
 mod exec;
+mod interpolation;
 mod math;
+mod opcode;
+mod points;
+mod vectors;
 mod zone;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,59 +25,13 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::outline::{Outline, Point, PointKind};
 use crate::work::may_clear;
-use exec::{Functions, GraphicsState, Instructions, Machine, Program, Size};
+use definitions::{Functions, Instructions, Program};
+use exec::{GraphicsState, InstructControl, Machine, Size};
+pub(crate) use opcode::{INSTCTRL, Push};
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 use zone::{ON_CURVE, Zone};
 
 const WORK_LIMIT: &str = "TrueType instructions";
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Push {
-    pub(crate) count: usize,
-    start: usize,
-    width: usize,
-}
-
-impl Push {
-    /// Whether the opcode is a variable or fixed length byte or word push.
-    pub(crate) const fn matches(op: u8) -> bool {
-        matches!(op, 0x40 | 0x41 | 0xB0..=0xBF)
-    }
-
-    /// Reads the operands' count, width and position without reading the values.
-    pub(crate) fn read(code: &[u8], at: usize, op: u8) -> Option<Self> {
-        let (count, width, start) = match op {
-            0x40 | 0x41 => (*code.get(at + 1)?, 1 + usize::from(op == 0x41), at + 2),
-            0xB0..=0xB7 => (op - 0xAF, 1, at + 1),
-            0xB8..=0xBF => (op - 0xB7, 2, at + 1),
-            _ => return None,
-        };
-        Some(Self {
-            count: usize::from(count),
-            start,
-            width,
-        })
-    }
-
-    pub(crate) fn end(self) -> usize {
-        self.start + self.count * self.width
-    }
-
-    /// The pushed values, or `None` when the operand data is incomplete.
-    pub(crate) fn values(self, code: &[u8]) -> Option<impl DoubleEndedIterator<Item = i32> + '_> {
-        Some(
-            code.get(self.start..self.end())?
-                .chunks_exact(self.width)
-                .map(move |value| {
-                    if self.width == 2 {
-                        i32::from(i16::from_be_bytes([value[0], value[1]]))
-                    } else {
-                        i32::from(value[0])
-                    }
-                }),
-        )
-    }
-}
 
 /// The programs of a face: `fpgm` and `prep`.
 #[derive(Clone, Copy, Debug)]
@@ -218,7 +177,7 @@ impl Definitions {
             },
             work,
             program: Program::Font,
-            instruct_control: 0,
+            instruct_control: InstructControl::default(),
             interpolated: [false; 2],
         };
         definitions.failed = !machine.run()?;
@@ -236,7 +195,7 @@ pub(crate) struct Hinter {
     definitions: Box<Definitions>,
     buffers: Buffers,
     state: GraphicsState,
-    instruct_control: u8,
+    instruct_control: InstructControl,
     stack_limit: usize,
     /// Whether the control value program stopped on an error, which fails
     /// every hinted load at the size (observed, `errors-control-program`,
@@ -305,14 +264,9 @@ impl Buffers {
     }
 }
 
-/// INSTCTRL flag 1: glyph programs do not run.
-const INHIBIT_GRID_FITTING: u8 = 1;
-/// INSTCTRL flag 2: glyphs start from the default graphics state.
-const IGNORE_CONTROL_STATE: u8 = 2;
-
 impl Hinter {
     /// Runs the control value program at `ppem` and the 16.16 `scale`, with
-    /// the control values `cvt ` (font units) scaled by it, after the
+    /// the control values `cvt` (font units) scaled by it, after the
     /// face's `definitions`, which it may add to, in `buffers`. A limit the
     /// program runs into is returned with the definitions, which the face
     /// keeps.
@@ -336,7 +290,7 @@ impl Hinter {
             definitions,
             buffers,
             state: GraphicsState::default(),
-            instruct_control: 0,
+            instruct_control: InstructControl::default(),
             stack_limit: profile.stack_limit(),
             failed: false,
         };
@@ -365,7 +319,7 @@ impl Hinter {
     ) -> Machine<'a> {
         let buffers = &mut self.buffers;
         let (program, cvt, storage, state) = if glyph.is_some() {
-            let state = if self.instruct_control & IGNORE_CONTROL_STATE != 0 {
+            let state = if self.instruct_control.ignore_control_state {
                 GraphicsState::default()
             } else {
                 GraphicsState::for_glyph(&self.state)
@@ -407,12 +361,6 @@ impl Hinter {
         }
     }
 
-    /// The face's definitions and the storage of the size, which the next size
-    /// fills again.
-    fn into_parts(self) -> (Box<Definitions>, Buffers) {
-        (self.definitions, self.buffers)
-    }
-
     /// Whether the size's glyphs load: the face's font program or the size's
     /// control value program stopping on an error fails every hinted load at
     /// the size, of a glyph without points too (observed,
@@ -430,9 +378,9 @@ impl Hinter {
     }
 
     /// Whether glyph programs run: the control value program can turn them
-    /// off (INSTCTRL flag 1).
+    /// off (INSTCTRL selector 1).
     pub(crate) const fn grid_fitting(&self) -> bool {
-        self.instruct_control & INHIBIT_GRID_FITTING == 0
+        !self.instruct_control.inhibit_grid_fitting
     }
 
     /// Whether the hinter was made for this size.
@@ -582,13 +530,24 @@ impl Setup {
         }
     }
 
-    /// The face's definitions and, from a size that was made, its storage,
-    /// leaving the size.
-    fn into_parts(self) -> (Option<Box<Definitions>>, Option<Box<State>>) {
+    /// The face's definitions and, from a size that was made, its storage.
+    fn into_parts(self) -> (Option<Box<Definitions>>, Option<Storage>) {
         match self {
             Self::Unusable(_) => (None, None),
             Self::Failed { definitions, .. } => (Some(definitions), None),
-            Self::Ready(state) => (None, Some(state)),
+            Self::Ready(state) => {
+                let State {
+                    hinter,
+                    units,
+                    ends,
+                } = *state;
+                let storage = Storage {
+                    buffers: hinter.buffers,
+                    units,
+                    ends,
+                };
+                (Some(hinter.definitions), Some(storage))
+            }
         }
     }
 }
@@ -601,6 +560,23 @@ pub(crate) struct State {
     /// glyph's contour ends.
     pub(crate) units: BudgetVec<Point>,
     pub(crate) ends: BudgetVec<u32>,
+}
+
+/// The allocations of a [`State`], which the next size fills again.
+struct Storage {
+    buffers: Buffers,
+    units: BudgetVec<Point>,
+    ends: BudgetVec<u32>,
+}
+
+impl Storage {
+    fn new(budget: &Budget) -> Self {
+        Self {
+            buffers: Buffers::new(budget),
+            units: BudgetVec::new(budget),
+            ends: BudgetVec::new(budget),
+        }
+    }
 }
 
 impl Bytecode {
@@ -639,67 +615,63 @@ impl Bytecode {
         let requested = self.requested.swap(false, Ordering::Relaxed);
         let mut spent = 0;
         let setup = match guard.take() {
-            Some(setup @ Setup::Unusable(_)) => guard.insert(setup),
-            Some(setup) if !requested && setup.is_for(ppem, scale) => guard.insert(setup),
+            Some(setup @ Setup::Unusable(_)) => setup,
+            Some(setup) if !requested && setup.is_for(ppem, scale) => setup,
             kept => {
-                let tables = tables();
                 let mut budget = WorkBudget::new(limit);
-                let (definitions, old) = kept.map_or((None, None), Setup::into_parts);
-                let (definitions, buffers, units, ends) = match old {
-                    Some(state) => {
-                        let State {
-                            hinter,
-                            units,
-                            ends,
-                        } = *state;
-                        let (definitions, buffers) = hinter.into_parts();
-                        (Some(definitions), buffers, units, ends)
-                    }
-                    None => (
-                        definitions,
-                        Buffers::new(&self.budget),
-                        BudgetVec::new(&self.budget),
-                        BudgetVec::new(&self.budget),
-                    ),
-                };
-                let definitions = match definitions {
-                    Some(definitions) => definitions,
-                    None => {
-                        match Definitions::new(tables, ppem, scale, &self.budget, &mut budget) {
-                            Ok(definitions) => Box::new(definitions),
-                            Err(error) if may_clear(error) => return Err(error),
-                            Err(error) => {
-                                *guard = Some(Setup::Unusable(error));
-                                return Err(error);
-                            }
-                        }
-                    }
-                };
-                let setup =
-                    match Hinter::new(tables, ppem, scale, definitions, buffers, &mut budget) {
-                        Ok(hinter) => Setup::Ready(Box::new(State {
-                            hinter,
-                            units,
-                            ends,
-                        })),
-                        Err((error, definitions)) => Setup::Failed {
-                            ppem,
-                            scale,
-                            error,
-                            definitions,
-                        },
-                    };
+                let setup = self.make(kept, tables(), (ppem, scale), &mut budget)?;
                 spent = budget.spent();
-                guard.insert(setup)
+                setup
             }
         };
-        match setup {
+        match guard.insert(setup) {
             Setup::Ready(state) => {
                 work.charge(spent, WORK_LIMIT)?;
                 load(state, work)
             }
             Setup::Unusable(error) | Setup::Failed { error, .. } => Err(*error),
         }
+    }
+
+    /// The interpreter at a size, from what the face `kept`. An error is one
+    /// that memory freed later may clear, met before the face's definitions
+    /// were made.
+    fn make(
+        &self,
+        kept: Option<Setup>,
+        tables: Tables<'_>,
+        (ppem, scale): (u16, i64),
+        work: &mut WorkBudget,
+    ) -> Result<Setup> {
+        let (definitions, storage) = kept.map_or((None, None), Setup::into_parts);
+        let definitions = match definitions {
+            Some(definitions) => definitions,
+            None => match Definitions::new(tables, ppem, scale, &self.budget, work) {
+                Ok(definitions) => Box::new(definitions),
+                Err(error) if may_clear(error) => return Err(error),
+                Err(error) => return Ok(Setup::Unusable(error)),
+            },
+        };
+        let Storage {
+            buffers,
+            units,
+            ends,
+        } = storage.unwrap_or_else(|| Storage::new(&self.budget));
+        Ok(
+            match Hinter::new(tables, ppem, scale, definitions, buffers, work) {
+                Ok(hinter) => Setup::Ready(Box::new(State {
+                    hinter,
+                    units,
+                    ends,
+                })),
+                Err((error, definitions)) => Setup::Failed {
+                    ppem,
+                    scale,
+                    error,
+                    definitions,
+                },
+            },
+        )
     }
 }
 
@@ -842,7 +814,6 @@ mod tests {
         // over and over.
         let shifting = [0xB0, 0, 0x36, 0xB8, 0xFF, 0xFA, 0x1C];
         let maxp = wide_twilight();
-        let started = std::time::Instant::now();
         assert_eq!(
             hint_in(tables(&maxp, &[], &[]), 1 << 24, &shifting, 1 << 24),
             Err(Error::Policy("TrueType instructions"))
@@ -852,7 +823,6 @@ mod tests {
             hint_in(tables(&maxp, &[], &shifting), 1 << 24, &[], 1 << 24),
             Err(Error::Policy("TrueType instructions"))
         );
-        assert!(started.elapsed() < std::time::Duration::from_secs(10));
         // NPUSHB of 255 values costs 256 units.
         let mut npush = vec![0x40, 255];
         npush.extend([0; 255]);

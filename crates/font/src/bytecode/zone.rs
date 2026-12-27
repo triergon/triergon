@@ -10,6 +10,22 @@ pub(super) const ON_CURVE: u8 = 1;
 pub(super) const TOUCHED_X: u8 = 2;
 pub(super) const TOUCHED_Y: u8 = 4;
 
+/// One of the two zones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ZoneId {
+    Twilight,
+    Glyph,
+}
+
+/// The graphics state's zone pointers, which instructions find their points
+/// through.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ZonePointer {
+    Zp0 = 0,
+    Zp1 = 1,
+    Zp2 = 2,
+}
+
 /// A zone's points.
 #[derive(Debug)]
 pub(super) struct Zone {

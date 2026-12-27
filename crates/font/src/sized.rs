@@ -7,7 +7,7 @@
 //! `docs/provenance.md`).
 
 use crate::autofit::Autofit;
-use crate::bytecode::{Bytecode, GlyphPoints, Hinter, Phantoms, Programs, Push, Tables};
+use crate::bytecode::{Bytecode, GlyphPoints, Hinter, INSTCTRL, Phantoms, Programs, Push, Tables};
 use crate::fixed::{Scale, div_fix, mul_div, mul_fix, pix_ceil, pix_floor, pix_round, wrap32};
 use crate::glyf::{self, Glyf};
 use crate::name::NameRecord;
@@ -251,7 +251,7 @@ fn keeps_compatibility(program: &[u8]) -> bool {
     let mut i = 0;
     let mut last = None;
     while let Some(&op) = program.get(i) {
-        if op == 0x8E && !matches!(last, Some(1 | 2)) {
+        if op == INSTCTRL && !matches!(last, Some(1 | 2)) {
             return false;
         }
         if Push::matches(op) {
