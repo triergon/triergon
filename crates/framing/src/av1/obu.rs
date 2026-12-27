@@ -8,6 +8,11 @@ use triergon_core::{
     SourceCapabilities, SourceFailure, SourceId, SourceLocation, Step, WorkBudget,
 };
 
+// `obu_type` values, section 6.2.2.
+pub(super) const SEQUENCE_HEADER: u8 = 1;
+pub(super) const TEMPORAL_DELIMITER: u8 = 2;
+pub(super) const METADATA: u8 = 5;
+
 /// How the OBUs of a source are delimited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Av1ObuFraming {
@@ -105,18 +110,28 @@ impl Av1ObuExtension {
     }
 }
 
-/// Nonzero must-be-zero header fields are retained and reported, not repaired.
-/// Bits: 1 forbidden bit, 2 reserved header bit, 4 reserved extension bits.
+/// Which must-be-zero fields of an OBU header are set. The header keeps them as coded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Av1ObuHeaderIssues(u8);
 
 impl Av1ObuHeaderIssues {
-    /// The issue bits listed on the type; 0 when no field is set.
+    /// `obu_forbidden_bit`.
+    pub const FORBIDDEN: Self = Self(1);
+    /// `obu_reserved_1bit`.
+    pub const RESERVED: Self = Self(2);
+    /// `extension_header_reserved_3bits`.
+    pub const EXTENSION_RESERVED: Self = Self(4);
+    /// The set as bits, one for each constant.
     pub const fn bits(self) -> u8 {
         self.0
     }
-    pub(super) const fn is_empty(self) -> bool {
+    /// Whether no field is set.
+    pub const fn is_empty(self) -> bool {
         self.0 == 0
+    }
+    /// Whether every issue of `issues` is in the set.
+    pub const fn contains(self, issues: Self) -> bool {
+        self.0 & issues.0 == issues.0
     }
 }
 

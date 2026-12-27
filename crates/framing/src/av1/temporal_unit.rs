@@ -1,7 +1,7 @@
 //! Temporal units (AV1 §5.2) from complete container samples. The AV1 ISOBMFF
 //! binding v1.3.0 §2.4 lets the last OBU of a sample omit its size; a decoder also
 //! needs a temporal delimiter, and the configuration OBUs at random access.
-use crate::av1::obu::push_leb_byte;
+use crate::av1::obu::{METADATA, SEQUENCE_HEADER, TEMPORAL_DELIMITER, push_leb_byte};
 use crate::check_limit;
 use crate::{
     BuildStep,
@@ -10,9 +10,6 @@ use crate::{
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Error, Result, WorkBudget};
 
-const SEQUENCE_HEADER: u8 = 1;
-const TEMPORAL_DELIMITER: u8 = 2;
-const METADATA: u8 = 5;
 const DELIMITER: &[u8] = &[0x12, 0];
 
 /// Checked, reusable view of the configuration needed at random access.
@@ -37,7 +34,7 @@ impl<'a> Av1TemporalUnitConfig<'a> {
             .is_some_and(|obu| obu.facts().header.obu_type() == SEQUENCE_HEADER);
         let obus = if has_sequence { obus } else { &[] };
         let mut length = 0usize;
-        for obu in obus.iter().filter(|obu| receiver_configuration(obu)) {
+        for obu in obus.iter().filter(|obu| random_access_obu(obu)) {
             if !obu.facts().header.syntax_issues().is_empty() {
                 return Err(Error::Invalid("AV1 configuration OBU header"));
             }
@@ -51,12 +48,13 @@ impl<'a> Av1TemporalUnitConfig<'a> {
     fn segments(self) -> impl Iterator<Item = &'a [u8]> {
         self.obus
             .iter()
-            .filter(|obu| receiver_configuration(obu))
+            .filter(|obu| random_access_obu(obu))
             .map(|obu| obu.wire_bytes().as_ref())
     }
 }
 
-fn receiver_configuration(obu: &Av1Obu) -> bool {
+/// Whether a sample that starts a coded video sequence carries this configuration OBU.
+fn random_access_obu(obu: &Av1Obu) -> bool {
     matches!(obu.facts().header.obu_type(), SEQUENCE_HEADER | METADATA)
 }
 
