@@ -1,8 +1,9 @@
 //! A font and buffer for testing shaper steps in isolation.
 
 use super::syllabic::Machine;
-use crate::buffer::Buffer;
+use crate::buffer::{Buffer, ShaperProps, UnicodeProps};
 use crate::metrics::{Extents, Metrics, Scale, Scaled};
+use crate::unicode::GeneralCategory;
 use triergon_core::{Budget, Result};
 use triergon_font::GlyphId;
 
@@ -55,6 +56,36 @@ pub(crate) fn text_buffer(budget: &Budget, text: &[u32]) -> Buffer {
         .load(&chars, 0..chars.len())
         .expect("test text loads");
     buffer
+}
+
+/// The letters A, B, C and so on, each with the shaper values `props` gives it.
+pub(super) fn shaped_letters(
+    budget: &Budget,
+    props: impl ExactSizeIterator<Item = ShaperProps>,
+) -> Buffer {
+    let text: Vec<u32> = (0x41..).take(props.len()).collect();
+    let mut buffer = text_buffer(budget, &text);
+    for (info, props) in buffer.infos_mut().iter_mut().zip(props) {
+        info.shaper = props;
+    }
+    buffer
+}
+
+/// Nonspacing marks, each with its modified combining class.
+pub(super) fn marks(budget: &Budget, marks: &[(u32, u8)]) -> Buffer {
+    let text: Vec<u32> = marks.iter().map(|&(mark, _)| mark).collect();
+    let mut buffer = text_buffer(budget, &text);
+    for (info, &(_, class)) in buffer.infos_mut().iter_mut().zip(marks) {
+        info.unicode = UnicodeProps::new(GeneralCategory::NonSpacingMark);
+        info.set_combining_class(class);
+    }
+    buffer
+}
+
+/// The buffer's characters as text.
+pub(super) fn letters(buffer: &Buffer) -> String {
+    let char = |glyph| char::from_u32(glyph).expect("a character");
+    buffer.infos().iter().map(|info| char(info.glyph)).collect()
 }
 
 /// The characters (or glyphs) and clusters of the buffer.

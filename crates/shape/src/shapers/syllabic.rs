@@ -510,7 +510,7 @@ pub(super) fn insert_vowel_constraint_circles(script: Script, buffer: &mut Buffe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shapers::testing::{TestFont, contents, scaled, text_buffer};
+    use crate::shapers::testing::{TestFont, contents, scaled, shaped_letters, text_buffer};
     use crate::unicode::{IndicCategory, IndicPosition};
     use triergon_core::Budget;
 
@@ -544,12 +544,7 @@ mod tests {
     }
 
     fn categorised(budget: &Budget, categories: &[u8]) -> Buffer {
-        let text: Vec<u32> = (0..categories.len() as u32).map(|i| 0x41 + i).collect();
-        let mut buffer = text_buffer(budget, &text);
-        for (info, &category) in buffer.infos_mut().iter_mut().zip(categories) {
-            info.shaper = props(category);
-        }
-        buffer
+        shaped_letters(budget, categories.iter().map(|&category| props(category)))
     }
 
     fn syllable_list(buffer: &mut Buffer) -> Vec<(Range<usize>, u8)> {

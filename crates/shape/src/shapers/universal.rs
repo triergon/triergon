@@ -491,6 +491,8 @@ pub(super) fn compose(a: u32, b: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shapers::testing::{contents, shaped_letters};
+    use triergon_core::Budget;
 
     fn kinds(text: &[Cat]) -> Vec<(usize, Syllable)> {
         let types = [
@@ -527,5 +529,33 @@ mod tests {
             [(1, Syllable::NonCluster), (1, Syllable::NonCluster)]
         );
         assert_eq!(kinds(&[B, Zwnj]), [(2, Syllable::Standard)]);
+    }
+
+    fn reordered(categories: &[Cat]) -> Vec<(u32, u32)> {
+        let budget = Budget::new(1 << 16).unwrap();
+        let props = categories
+            .iter()
+            .map(|&category| ShaperProps::Use(category));
+        let mut buffer = shaped_letters(&budget, props);
+        for info in buffer.infos_mut() {
+            info.syllable = Syllable::Standard as u8;
+        }
+        reorder_syllable(&mut buffer, 0..categories.len()).unwrap();
+        contents(&buffer)
+    }
+
+    #[test]
+    fn repha_and_prebase_vowels_move_to_their_places() {
+        let [a, b, c, d] = [0x41, 0x42, 0x43, 0x44];
+        // Repha goes before the first post-base glyph, the vowel to the start.
+        assert_eq!(
+            reordered(&[Cat::R, Cat::B, Cat::VBlw, Cat::VPre]),
+            [(d, 0), (b, 0), (a, 0), (c, 0)]
+        );
+        // A halant keeps the vowel after it.
+        assert_eq!(
+            reordered(&[Cat::B, Cat::H, Cat::B, Cat::VPre]),
+            [(a, 0), (b, 1), (d, 2), (c, 2)]
+        );
     }
 }

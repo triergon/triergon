@@ -336,3 +336,21 @@ pub(super) fn reorder_marks(buffer: &mut Buffer, mut start: usize, end: usize) -
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::reorder_marks;
+    use crate::shapers::testing::{contents, marks};
+    use triergon_core::Budget;
+
+    #[test]
+    fn modifier_marks_move_before_the_marks_of_lower_classes() {
+        let budget = Budget::new(1 << 16).unwrap();
+        // Shadda, hamza below and hamza above.
+        let mut buffer = marks(&budget, &[(0x0651, 28), (0x0655, 220), (0x0654, 230)]);
+        reorder_marks(&mut buffer, 0, 3).unwrap();
+        assert_eq!(contents(&buffer), [(0x0655, 0), (0x0654, 0), (0x0651, 0)]);
+        let classes: Vec<u8> = buffer.infos().iter().map(|i| i.combining_class()).collect();
+        assert_eq!(classes, [25, 26, 28]);
+    }
+}

@@ -1054,6 +1054,8 @@ pub(super) fn compose(a: u32, b: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shapers::testing::shaped_letters;
+    use triergon_core::Budget;
 
     fn kinds(text: &[Cat]) -> Vec<(usize, Syllable)> {
         const ALL: [Syllable; 6] = [
@@ -1116,5 +1118,21 @@ mod tests {
         assert_eq!(decompose(0x0929), Some((0x0928, 0x093C)));
         assert_eq!(compose(0x09AF, 0x09BC), Some(0x09DF));
         assert_eq!(compose(0x093F, 0x0902), None);
+    }
+
+    #[test]
+    fn marks_take_the_position_of_what_they_follow() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let props = [
+            ShaperProps::Indic(Cat::C, Pos::BaseC),
+            ShaperProps::Indic(Cat::N, Pos::Start),
+            ShaperProps::Indic(Cat::M, Pos::PreM),
+            ShaperProps::Indic(Cat::H, Pos::Start),
+        ];
+        let mut buffer = shaped_letters(&budget, props.into_iter());
+        attach_marks(buffer.infos_mut());
+        // The halant after a left matra stays with what is before the matra.
+        let positions: Vec<Pos> = buffer.infos().iter().map(position).collect();
+        assert_eq!(positions, [Pos::BaseC, Pos::BaseC, Pos::PreM, Pos::BaseC]);
     }
 }

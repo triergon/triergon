@@ -222,6 +222,9 @@ fn reorder_syllable(buffer: &mut Buffer, range: Range<usize>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buffer::ShaperProps;
+    use crate::shapers::testing::{letters, shaped_letters};
+    use triergon_core::Budget;
 
     fn kinds(text: &[Cat]) -> Vec<(usize, Syllable)> {
         let types = [Syllable::Consonant, Syllable::Broken, Syllable::Other];
@@ -238,5 +241,16 @@ mod tests {
             [(1, Syllable::Other), (1, Syllable::Broken)]
         );
         assert_eq!(kinds(&[C, VPst, SM]), [(3, Syllable::Consonant)]);
+    }
+
+    #[test]
+    fn kinzi_goes_after_the_base_and_medial_ra_and_vowel_e_before_it() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let props = [Cat::Ra, Cat::As, Cat::H, Cat::C, Cat::MR, Cat::VPre]
+            .map(|category| ShaperProps::Indic(category, Pos::Start));
+        let mut buffer = shaped_letters(&budget, props.into_iter());
+        reorder_syllable(&mut buffer, 0..6).unwrap();
+        assert_eq!(letters(&buffer), "FEDABC");
+        assert!(buffer.infos().iter().all(|info| info.cluster == 0));
     }
 }
