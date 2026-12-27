@@ -118,10 +118,6 @@ impl LengthNalReader {
         cancel: &AtomicBool,
     ) -> Result<Step<NalUnit>> {
         let cursor = self.input.cursor()?;
-        if cancel.load(Ordering::Relaxed) {
-            self.stop(Error::Cancelled);
-            return Err(Error::Cancelled);
-        }
         let result = self.parser.step(cursor, work, cancel);
         if let Err(error) = result
             && !retryable(error)
