@@ -184,14 +184,10 @@ impl Painter {
         let Some(at) = Quantized::standalone(&outline.shape, matrix) else {
             return Ok(None);
         };
-        let key = BitmapKey {
-            source: BitmapSource::Outline(outline.clone()),
-            transform: at.transform,
-        };
-        let raster = &mut self.raster;
+        let (raster, source) = (&mut self.raster, BitmapSource::Outline(outline.clone()));
         self.bitmaps
-            .get(raster, &key, &outline.shape, None, at, work)
-            .map(Some)
+            .get(raster, source, &outline.shape, None, at, work)
+            .map(|(bitmap, _)| Some(bitmap))
     }
 
     pub(super) fn draw(
@@ -349,13 +345,11 @@ impl GlyphSource for CachedBitmaps<'_> {
         at: Quantized,
         work: &mut WorkBudget,
     ) -> Result<Option<PlacedBitmap<SharedBitmap>>> {
-        let key = BitmapKey {
-            source: BitmapSource::Outline(self.glyph.clone()),
-            transform: at.transform,
-        };
-        let found = self.bitmaps.drawn(raster, &key, shape, None, at, work)?;
-        self.fill = found.is_some().then_some(key);
-        Ok(found)
+        let source = BitmapSource::Outline(self.glyph.clone());
+        let drawn = self.bitmaps.drawn(raster, source, shape, None, at, work)?;
+        let (bitmap, key) = drawn.unzip();
+        self.fill = key;
+        Ok(bitmap)
     }
 
     fn opaque_box(
@@ -369,14 +363,12 @@ impl GlyphSource for CachedBitmaps<'_> {
         let Some(at) = at else {
             return Ok(None);
         };
-        let key = BitmapKey {
-            source: BitmapSource::Outline(unit_box.clone()),
-            transform: at.transform,
-        };
+        let source = BitmapSource::Outline(unit_box.clone());
         let shape = &unit_box.shape;
-        let found = self.bitmaps.drawn(raster, &key, shape, None, at, work)?;
-        self.border = found.is_some().then_some(key);
-        Ok(found)
+        let drawn = self.bitmaps.drawn(raster, source, shape, None, at, work)?;
+        let (bitmap, key) = drawn.unzip();
+        self.border = key;
+        Ok(bitmap)
     }
 
     fn border(
@@ -393,16 +385,14 @@ impl GlyphSource for CachedBitmaps<'_> {
         let Some(at) = placed.place(&border.shape) else {
             return Ok(None);
         };
-        let key = BitmapKey {
-            source: BitmapSource::Border(self.glyph.clone(), stroke),
-            transform: at.transform,
-        };
+        let source = BitmapSource::Border(self.glyph.clone(), stroke);
         let shape = &border.shape;
-        let found = self
+        let drawn = self
             .bitmaps
-            .drawn(raster, &key, shape, Some(&border), at, work)?;
-        self.border = found.is_some().then_some(key);
-        Ok(found)
+            .drawn(raster, source, shape, Some(&border), at, work)?;
+        let (bitmap, key) = drawn.unzip();
+        self.border = key;
+        Ok(bitmap)
     }
 }
 
@@ -413,18 +403,23 @@ struct Bitmaps {
 }
 
 impl Bitmaps {
-    /// Empty rasters have a cache entry too.
+    /// The placed bitmap of `source` and its key. Empty rasters have a cache
+    /// entry too.
     fn get(
         &mut self,
         raster: &mut Raster,
-        key: &BitmapKey,
+        source: BitmapSource,
         shape: &Shape,
         drawn_from: Option<&KeptOutline>,
         at: Quantized,
         work: &mut WorkBudget,
-    ) -> Result<PlacedBitmap<SharedBitmap>> {
+    ) -> Result<(PlacedBitmap<SharedBitmap>, BitmapKey)> {
         charge(work, LOOKUP_UNITS)?;
-        let kept = if let Some(Found::Value(kept)) = self.cache.get(key) {
+        let key = BitmapKey {
+            source,
+            transform: at.transform,
+        };
+        let kept = if let Some(Found::Value(kept)) = self.cache.get(&key) {
             kept
         } else {
             let bitmap = match raster.draw(shape, &at.transform, work)? {
@@ -445,24 +440,25 @@ impl Bitmaps {
             };
             self.cache.insert(key.clone(), kept, size)?
         };
-        Ok(PlacedBitmap {
+        let placed = PlacedBitmap {
             bitmap: SharedBitmap(kept),
             origin: at.position,
-        })
+        };
+        Ok((placed, key))
     }
 
     /// A glyph with no covered pixels contributes no bitmap.
     fn drawn(
         &mut self,
         raster: &mut Raster,
-        key: &BitmapKey,
+        source: BitmapSource,
         shape: &Shape,
         drawn_from: Option<&KeptOutline>,
         at: Quantized,
         work: &mut WorkBudget,
-    ) -> Result<Option<PlacedBitmap<SharedBitmap>>> {
-        let found = self.get(raster, key, shape, drawn_from, at, work)?;
-        Ok((found.bitmap.width() != 0).then_some(found))
+    ) -> Result<Option<(PlacedBitmap<SharedBitmap>, BitmapKey)>> {
+        let found = self.get(raster, source, shape, drawn_from, at, work)?;
+        Ok((found.0.bitmap.width() != 0).then_some(found))
     }
 }
 

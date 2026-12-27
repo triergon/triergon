@@ -80,9 +80,28 @@ impl Face {
     }
 }
 
+/// What a description asks of the faces of its family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Variant {
+    weight: u32,
+    slant: u32,
+    vertical: bool,
+}
+
+impl Variant {
+    const fn of(desc: &FontDesc<'_>) -> Self {
+        Self {
+            weight: desc.weight,
+            slant: desc.slant,
+            vertical: desc.vertical,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct RequestedFont {
-    key: Key,
+    family: Bytes,
+    variant: Variant,
     faces: BudgetVec<Face>,
 }
 
@@ -93,10 +112,10 @@ impl RequestedFont {
 
     pub(super) fn description(&self) -> FontDesc<'_> {
         FontDesc {
-            family: &self.key.family,
-            weight: self.key.weight,
-            slant: self.key.slant,
-            vertical: self.key.vertical,
+            family: &self.family,
+            weight: self.variant.weight,
+            slant: self.variant.slant,
+            vertical: self.variant.vertical,
         }
     }
 }
@@ -108,25 +127,9 @@ pub(super) struct FontId(u64);
 /// A cached description, including failed matches, stamped by its last frame.
 #[derive(Debug)]
 struct Requested {
-    weight: u32,
-    slant: u32,
-    vertical: bool,
+    variant: Variant,
     font: Option<FontId>,
     used: u64,
-}
-
-impl Requested {
-    fn is(&self, desc: &FontDesc<'_>) -> bool {
-        self.weight == desc.weight && self.slant == desc.slant && self.vertical == desc.vertical
-    }
-}
-
-#[derive(Debug)]
-struct Key {
-    family: Bytes,
-    weight: u32,
-    slant: u32,
-    vertical: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -323,13 +326,13 @@ impl Library {
         desc: &FontDesc<'_>,
         work: &mut WorkBudget,
     ) -> Result<Option<FontId>> {
-        let frame = self.frame;
+        let (frame, variant) = (self.frame, Variant::of(desc));
         let hash = self.family_hasher.hash_one(desc.family);
         let matches = |family: &Family| family.name.as_ref() == desc.family;
         if let Some(requested) = self
             .by_family
             .get_mut(hash, matches)
-            .and_then(|family| family.requests.iter_mut().find(|r| r.is(desc)))
+            .and_then(|family| family.requests.iter_mut().find(|r| r.variant == variant))
         {
             requested.used = frame;
             return Ok(requested.font);
@@ -346,9 +349,7 @@ impl Library {
         };
         let id = new.as_ref().map(|&(id, _)| id);
         let requested = Requested {
-            weight: desc.weight,
-            slant: desc.slant,
-            vertical: desc.vertical,
+            variant,
             font: id,
             used: frame,
         };
@@ -371,13 +372,11 @@ impl Library {
             name
         };
         if let Some((id, vacancy)) = new {
-            let key = Key {
+            let font = RequestedFont {
                 family: name,
-                weight: desc.weight,
-                slant: desc.slant,
-                vertical: desc.vertical,
+                variant,
+                faces,
             };
-            let font = RequestedFont { key, faces };
             self.fonts.insert(vacancy, id.0, (id, font));
             self.next_font += 1;
         }
@@ -468,10 +467,7 @@ impl Library {
             .ok()
             .filter(|family| !family.is_empty())
             .and_then(by_family);
-        let default = matches!(
-            self.default_font,
-            DefaultFont::Unopened(_) | DefaultFont::Opened(_)
-        );
+        let default = !matches!(self.default_font, DefaultFont::None);
         Ok(requested
             .or_else(|| {
                 self.default_family

@@ -57,12 +57,6 @@ impl Hash for KeptOutline {
     }
 }
 
-#[derive(Debug)]
-struct BorderKey {
-    glyph: KeptOutline,
-    stroke: BorderStroke,
-}
-
 impl OutlineValue {
     /// A shape that is not laid out: a border or the unit square.
     fn of_shape(shape: Shape) -> Self {
@@ -96,7 +90,8 @@ enum OutlineKey {
     Glyph(GlyphKey),
     /// A drawing by its text.
     Drawing(BudgetVec<u8>),
-    Border(BorderKey),
+    /// The stroked border of an outline.
+    Border(KeptOutline, BorderStroke),
     /// The unit square opaque boxes are drawn from.
     UnitBox,
 }
@@ -117,7 +112,7 @@ impl CacheKey for OutlineKey {
         match self {
             Self::Glyph(glyph) => KeyRef::Glyph(glyph),
             Self::Drawing(text) => KeyRef::Drawing(text),
-            Self::Border(border) => KeyRef::Border(&border.glyph, border.stroke),
+            Self::Border(glyph, stroke) => KeyRef::Border(glyph, *stroke),
             Self::UnitBox => KeyRef::UnitBox,
         }
     }
@@ -203,11 +198,7 @@ impl Outlines {
         let value = stroke
             .stroke(raster, &glyph.shape, work)?
             .map(OutlineValue::of_shape);
-        let key = BorderKey {
-            glyph: glyph.clone(),
-            stroke,
-        };
-        self.keep(OutlineKey::Border(key), value)
+        self.keep(OutlineKey::Border(glyph.clone(), stroke), value)
     }
 
     pub(super) fn unit_box(&mut self) -> Result<KeptOutline> {
