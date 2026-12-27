@@ -854,14 +854,7 @@ impl Decoder {
         // The sliding window drops an inferred frame again once as many follow it as the
         // buffer holds, so the frames before the last ones only step the frame numbers.
         while missing > INFERRED_FRAMES_KEPT {
-            if self.poc_state.prev_frame_num > unused {
-                self.poc_state.prev_frame_num_offset = self
-                    .poc_state
-                    .prev_frame_num_offset
-                    .wrapping_add(max as i32);
-            }
-            self.poc_state.prev_frame_num = unused;
-            self.poc_state.prev_ref_frame_num = unused;
+            self.poc_state.pass_inferred_frame(unused, max);
             unused = (unused + 1) % max;
             missing -= 1;
         }
@@ -884,14 +877,7 @@ impl Decoder {
             let mut entries = dpb::by_number(self.dpb.entries_mut().collect());
             dpb::sliding_window(&mut entries, None, &nums, sps.max_num_ref_frames);
             drop(entries);
-            // POC for type != 0 follows frame_num; FrameNumOffset update.
-            let fno = if self.poc_state.prev_frame_num > unused {
-                self.poc_state
-                    .prev_frame_num_offset
-                    .wrapping_add(max as i32)
-            } else {
-                self.poc_state.prev_frame_num_offset
-            };
+            // The order count of the other types follows frame_num.
             let poc = if !matches!(sps.poc, PocType::Lsb { .. }) {
                 let mut fake = SliceHeader {
                     frame_num: unused,
@@ -926,9 +912,7 @@ impl Decoder {
                 self.free.push(refused.picture);
                 return Err(refused.error.into());
             }
-            self.poc_state.prev_frame_num_offset = fno;
-            self.poc_state.prev_frame_num = unused;
-            self.poc_state.prev_ref_frame_num = unused;
+            self.poc_state.pass_inferred_frame(unused, max);
             unused = (unused + 1) % max;
         }
         Ok(())

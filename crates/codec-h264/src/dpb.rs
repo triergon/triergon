@@ -71,6 +71,20 @@ pub(crate) struct PocState {
     pub(crate) prev_mmco5: bool,
 }
 
+impl PocState {
+    /// Steps over the inferred frame `frame_num` of a frame number gap (8.2.5.2):
+    /// FrameNumOffset grows where the frame numbers wrap.
+    pub(crate) fn pass_inferred_frame(&mut self, frame_num: u32, max_frame_num: u32) {
+        if self.prev_frame_num > frame_num {
+            self.prev_frame_num_offset = self
+                .prev_frame_num_offset
+                .wrapping_add(max_frame_num as i32);
+        }
+        self.prev_frame_num = frame_num;
+        self.prev_ref_frame_num = frame_num;
+    }
+}
+
 /// PicOrderCntMsb (equation 8-3). The previous least significant bits follow a memory
 /// management operation 5 as a whole order count, so the difference wraps.
 fn poc_msb(prev_msb: i32, prev_lsb: i32, lsb: i32, max_lsb: i32) -> i32 {
