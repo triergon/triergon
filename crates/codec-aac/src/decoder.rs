@@ -19,7 +19,32 @@ use triergon_codec::{AudioFrame, Budget, ChannelLayout, Charged, Reservation, Sp
 
 pub(crate) trait Framing {
     const RAW: bool;
+    /// The element a coded SCE, CPE or LFE with `tag` decodes into.
+    fn locate(
+        core: &mut Core,
+        id: ElementId,
+        tag: u8,
+        walk: &mut Walk,
+        out: &mut AudioFrame,
+        blocks: usize,
+    ) -> Result<Located>;
+    /// Checks a block that has reached its END element and byte alignment.
+    fn close(core: &Core, br: &CachedBitReader<'_>, walk: &Walk) -> Result<()>;
     fn finish(core: &mut Core, frame: &mut AudioFrame);
+}
+
+/// The audible elements a block has coded so far: by kind, and in all.
+#[derive(Default)]
+pub(crate) struct Walk {
+    occurrences: [usize; 4],
+    audible: usize,
+}
+
+/// Where a coded SCE, CPE or LFE decodes to.
+pub(crate) struct Located {
+    element: usize,
+    /// The channel of a pair that a single channel element fills in its place.
+    half: Option<usize>,
 }
 
 pub(crate) enum AdtsBlock {}
@@ -28,6 +53,21 @@ pub(crate) enum RawBlock {}
 impl Framing for AdtsBlock {
     const RAW: bool = false;
 
+    fn locate(
+        core: &mut Core,
+        id: ElementId,
+        tag: u8,
+        walk: &mut Walk,
+        out: &mut AudioFrame,
+        blocks: usize,
+    ) -> Result<Located> {
+        core.locate_adts(id, tag, walk, out, blocks)
+    }
+
+    fn close(_core: &Core, _br: &CachedBitReader<'_>, _walk: &Walk) -> Result<()> {
+        Ok(())
+    }
+
     fn finish(core: &mut Core, _frame: &mut AudioFrame) {
         core.finish_adts();
     }
@@ -35,6 +75,28 @@ impl Framing for AdtsBlock {
 
 impl Framing for RawBlock {
     const RAW: bool = true;
+
+    fn locate(
+        core: &mut Core,
+        id: ElementId,
+        tag: u8,
+        walk: &mut Walk,
+        _out: &mut AudioFrame,
+        _blocks: usize,
+    ) -> Result<Located> {
+        core.locate_raw(id, tag, walk)
+    }
+
+    /// A raw access unit is one block that codes every element of its layout.
+    fn close(core: &Core, br: &CachedBitReader<'_>, walk: &Walk) -> Result<()> {
+        if br.overrun() || br.left() != 0 {
+            return Err(DecodeError::Invalid("AAC access unit extent"));
+        }
+        if walk.audible != core.slots.len() {
+            return Err(DecodeError::Invalid("incomplete raw AAC channel layout"));
+        }
+        Ok(())
+    }
 
     fn finish(core: &mut Core, frame: &mut AudioFrame) {
         core.finish_raw(frame);
@@ -708,6 +770,78 @@ impl Core {
             .position(|e| e.kind == s.kind && e.tag == s.tag)
     }
 
+    /// The element an ADTS block's SCE, CPE or LFE decodes into: the one its channel
+    /// configuration or program lists for it, or in reference mode a recovered layout.
+    fn locate_adts(
+        &mut self,
+        id: ElementId,
+        tag: u8,
+        walk: &mut Walk,
+        out: &mut AudioFrame,
+        blocks: usize,
+    ) -> Result<Located> {
+        let occurrence = walk.occurrences[id as usize];
+        walk.occurrences[id as usize] += 1;
+        let mut found = self.element_index(id, tag, occurrence);
+        if found.is_none() && self.policy == Policy::Reference {
+            match (self.configuration().channel_config, id) {
+                // Two SCEs fill the front-left and front-right outputs of the CPE slot.
+                (2, ElementId::Sce) if occurrence < 2 => {
+                    if let Some(element) = self.element_index(ElementId::Cpe, 0, 0) {
+                        return Ok(Located {
+                            element,
+                            half: Some(occurrence),
+                        });
+                    }
+                }
+                // A CPE switches configuration 1 to stereo.
+                (1, ElementId::Cpe) if occurrence == 0 => {
+                    self.switch_layout(
+                        fixed_config_slots(2, FixedLayout::Adts(self.policy)),
+                        self.plane_order,
+                        out,
+                        blocks,
+                    )?;
+                    self.configuration = Some(Configuration {
+                        channel_config: 2,
+                        ..self.configuration()
+                    });
+                    found = self.element_index(id, tag, occurrence);
+                }
+                _ => {}
+            }
+        }
+        found
+            .map(|element| Located {
+                element,
+                half: None,
+            })
+            .ok_or(DecodeError::Invalid("element not in channel configuration"))
+    }
+
+    /// The element a raw access unit's SCE, CPE or LFE decodes into: the next of a fixed
+    /// configuration in wire order, or the program's undecoded one of that kind and tag.
+    fn locate_raw(&self, id: ElementId, tag: u8, walk: &mut Walk) -> Result<Located> {
+        let index = walk.audible;
+        walk.audible += 1;
+        let found = if self.configuration().channel_config != 0 {
+            self.elements
+                .get(index)
+                .filter(|element| element.kind == id)
+                .map(|_| index)
+        } else {
+            self.elements.iter().position(|element| {
+                element.kind == id && element.tag == tag && element.decoded == DecodedChannels::None
+            })
+        };
+        found
+            .map(|element| Located {
+                element,
+                half: None,
+            })
+            .ok_or(DecodeError::Invalid("element not in channel configuration"))
+    }
+
     /// Decode one raw_data_block() of the `blocks` (this one included) the access unit has
     /// left; `out` gets room for an in-band reconfiguration before it applies.
     pub(crate) fn decode_block<F: Framing>(
@@ -725,9 +859,7 @@ impl Core {
             c.point = None;
         }
         let cfg = self.spectral_config();
-        let mut occ = [0usize; 4];
-        let fixed_raw = F::RAW && self.configuration().channel_config != 0;
-        let mut raw_elements = 0;
+        let mut walk = Walk::default();
         let mut last_elem: Option<usize> = None;
         loop {
             if br.left() < 3 {
@@ -737,71 +869,19 @@ impl Core {
             match id {
                 ElementId::Sce | ElementId::Lfe | ElementId::Cpe => {
                     let tag = br.read(4) as u8;
-                    let o = occ[id as usize];
-                    let mut ei = if fixed_raw {
-                        // Fixed configurations list the audible elements in wire order.
-                        let index = raw_elements;
-                        raw_elements += 1;
-                        self.elements
-                            .get(index)
-                            .filter(|element| element.kind == id)
-                            .map(|_| index)
-                    } else if F::RAW {
-                        raw_elements += 1;
-                        self.elements.iter().position(|element| {
-                            element.kind == id
-                                && element.tag == tag
-                                && element.decoded == DecodedChannels::None
-                        })
-                    } else {
-                        occ[id as usize] += 1;
-                        self.element_index(id, tag, o)
-                    };
-                    if ei.is_none()
-                        && self.configuration().channel_config == 2
-                        && id == ElementId::Sce
-                        && o < 2
-                        && !F::RAW
-                        && self.policy == Policy::Reference
-                    {
-                        // Reference mode places the two SCEs in the front-left and
-                        // front-right outputs of the CPE slot.
-                        if let Some(i) = self.element_index(ElementId::Cpe, 0, 0) {
-                            self.elements[i].bs_tag = tag;
-                            self.decode_sce(br, &cfg, i, o)?;
-                            last_elem = Some(i);
-                            continue;
-                        }
+                    let Located { element, half } =
+                        F::locate(self, id, tag, &mut walk, out, blocks)?;
+                    self.elements[element].bs_tag = tag;
+                    last_elem = Some(element);
+                    if let Some(half) = half {
+                        self.decode_sce(br, &cfg, element, half)?;
+                        continue;
                     }
-                    if ei.is_none()
-                        && self.configuration().channel_config == 1
-                        && id == ElementId::Cpe
-                        && o == 0
-                        && !F::RAW
-                        && self.policy == Policy::Reference
-                    {
-                        // Reference mode switches configuration 1 to stereo for a CPE.
-                        self.switch_layout(
-                            fixed_config_slots(2, FixedLayout::Adts(self.policy)),
-                            self.plane_order,
-                            out,
-                            blocks,
-                        )?;
-                        self.configuration = Some(Configuration {
-                            channel_config: 2,
-                            ..self.configuration()
-                        });
-                        ei = self.element_index(id, tag, o);
-                    }
-                    let ei =
-                        ei.ok_or(DecodeError::Invalid("element not in channel configuration"))?;
-                    self.elements[ei].bs_tag = tag;
                     if id == ElementId::Cpe {
-                        self.decode_cpe(br, &cfg, ei)?;
+                        self.decode_cpe(br, &cfg, element)?;
                     } else {
-                        self.decode_sce(br, &cfg, ei, 0)?;
+                        self.decode_sce(br, &cfg, element, 0)?;
                     }
-                    last_elem = Some(ei);
                 }
                 ElementId::Cce => {
                     self.parse_coupling::<F>(br, &cfg)?;
@@ -836,12 +916,7 @@ impl Core {
         // byte_alignment after END
         let rel = br.position() - block_start;
         br.skip((8 - (rel & 7)) & 7);
-        if F::RAW && (br.overrun() || br.left() != 0) {
-            return Err(DecodeError::Invalid("AAC access unit extent"));
-        }
-        if F::RAW && raw_elements != self.slots.len() {
-            return Err(DecodeError::Invalid("incomplete raw AAC channel layout"));
-        }
+        F::close(self, br, &walk)?;
         if self.slots.is_empty() {
             return Err(DecodeError::Invalid(
                 "no channel configuration (missing PCE)",
