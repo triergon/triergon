@@ -81,6 +81,8 @@ struct CurPic {
     frame: AnyFrame,
     poc: i32,
     active: Active,
+    /// Where the last slice segment admitted starts, in tile scan order.
+    last_segment_ts: u32,
     output: bool,
     pts: Option<i64>,
     prev_sh: Option<SliceHeader>,
@@ -364,12 +366,17 @@ impl Context {
         // set stored since under the same id is for a later picture (7.4.2.4.2).
         let sh = match &self.cur {
             Some(cur) if !first => {
-                let Active { sps, pps, .. } = &cur.active;
+                let Active { sps, pps, layout } = &cur.active;
                 if pps.id != pps_id {
                     return Err(DecodeError::Invalid("PPS changed within a picture"));
                 }
                 let prev = cur.prev_sh.as_ref();
-                slice::parse_slice_header(rbsp, t, h.temporal_id, sps, pps, prev)?
+                let sh = slice::parse_slice_header(rbsp, t, h.temporal_id, sps, pps, prev)?;
+                // Slice segments come in increasing tile scan order (7.4.2.4.5).
+                if layout.ctb_addr_rs_to_ts[sh.segment_address as usize] <= cur.last_segment_ts {
+                    return Err(DecodeError::Invalid("slice_segment_address"));
+                }
+                sh
             }
             _ => {
                 let pps = self.pps[pps_id as usize]
@@ -407,6 +414,7 @@ impl Context {
             cur.prev_sh = Some(sh.clone());
         }
         let Active { sps, pps, layout } = &cur.active;
+        cur.last_segment_ts = layout.ctb_addr_rs_to_ts[sh.segment_address as usize];
         let poc = cur.poc;
         match &mut cur.frame {
             AnyFrame::U8(f) => decode_slice_generic::<u8>(
@@ -524,6 +532,7 @@ impl Context {
             frame,
             poc,
             active,
+            last_segment_ts: 0,
             output: sh.pic_output_flag,
             pts: self.pending_pts.take(),
             prev_sh: None,

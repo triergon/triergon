@@ -249,6 +249,24 @@ fn a_reference_picture_set_is_bounded_by_the_decoded_picture_buffer() {
     );
 }
 
+/// Slice segments of a picture come in increasing address order: one at an address
+/// already passed would decode its coding tree blocks a second time.
+#[test]
+fn a_slice_segment_address_must_increase_within_a_picture() {
+    let mut decoder = Decoder::new();
+    let _ = decoder.send(&access_unit(), None);
+    let _ = decoder.send_nal(&bare_nal(1, &slice_segment(1, 0, 0)), None);
+    let refused = Err(DecodeError::Invalid("slice_segment_address"));
+    assert_ne!(
+        decoder.send_nal(&bare_nal(1, &slice_segment(1, 4, 0)), None),
+        refused
+    );
+    for address in [4, 2] {
+        let segment = bare_nal(1, &slice_segment(1, address, 0));
+        assert_eq!(decoder.send_nal(&segment, None), refused);
+    }
+}
+
 /// A quantisation group cannot be smaller than the SPS's smallest coding block: with
 /// 16x16 CTBs and 8x8 coding blocks diff_cu_qp_delta_depth is at most 1 (7.4.3.3.1).
 #[test]
