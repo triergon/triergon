@@ -547,15 +547,18 @@ impl Operation {
         let delay_ns = completion.plan.subtitle_recovery_delay_ns;
         let lower_ns = i64::try_from(i128::from(completion.actual_ns) - i128::from(delay_ns))
             .map_err(|_| Error::Overflow)?;
-        let block_start_ticks = if self.audio == RecoveryAudio::BlockStart {
-            Some(crate::compat::seek::cutoff_ticks(
-                completion.actual_ns,
-                stream.tracks()[self.request.track].codec_delay_ns,
-                delay_ns,
-                stream.scale,
-            )?)
-        } else {
-            None
+        let blocks = match self.audio {
+            RecoveryAudio::Overlap => None,
+            RecoveryAudio::Blocks(clock) => {
+                let video_delay_ns = stream.tracks()[self.request.track].codec_delay_ns;
+                let cutoff = (clock.cutoff_ticks)(
+                    completion.actual_ns,
+                    video_delay_ns,
+                    delay_ns,
+                    stream.scale,
+                )?;
+                Some((clock, cutoff))
+            }
         };
         let used = completion
             .scanned
@@ -565,10 +568,7 @@ impl Operation {
         self.recovery = Some(SubtitleRecovery {
             actual_ns: completion.actual_ns,
             destination_block: completion.location.block_offset(),
-            cutoff: RecoveryCutoff {
-                lower_ns,
-                block_start_ticks,
-            },
+            cutoff: RecoveryCutoff { lower_ns, blocks },
             used_index: completion.used_index,
             source: stream.envelope.request().source,
             generation: stream.generation(),

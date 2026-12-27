@@ -120,7 +120,7 @@ fn recovery_uses_the_exact_end_of_a_fractional_audio_lace() {
     assert_eq!(packet.duration_ns, Some(20_000_001));
     let cutoff = |lower_ns| RecoveryCutoff {
         lower_ns,
-        block_start_ticks: None,
+        blocks: None,
     };
     assert!(!keep_recovery_packet(Track::AUDIO, &packet, cutoff(40_000_001)).unwrap());
     assert!(keep_recovery_packet(Track::AUDIO, &packet, cutoff(40_000_000)).unwrap());

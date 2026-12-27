@@ -4,6 +4,7 @@
 use super::Cue;
 use crate::configuration::Configuration;
 use crate::step::{ParseStep, check};
+use crate::timing::BlockTiming;
 use crate::track::Track;
 use crate::{Error, Result};
 use std::num::NonZeroU64;
@@ -37,17 +38,41 @@ pub(crate) struct SeekPlan {
     pub landing: LandingPlan,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Which audio a playback seek replays from before its landing for subtitles.
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum RecoveryAudio {
+    /// Every packet that overlaps the recovered span.
     Overlap,
-    BlockStart,
+    /// Whole Blocks, by their place on another clock.
+    Blocks(&'static BlockClock),
+}
+
+/// A clock that places whole Blocks against a cutoff in its own ticks.
+#[derive(Debug)]
+pub(crate) struct BlockClock {
+    /// How far a track's audio lags its Block timestamps, in nanoseconds.
+    pub delay_ns: fn(&Track, NonZeroU64) -> Result<u64>,
+    /// The cutoff for a landing time in nanoseconds, the video track's CodecDelay
+    /// and the longest audio lag.
+    pub cutoff_ticks: fn(i64, u64, u64, NonZeroU64) -> Result<i64>,
+    /// Whether a Block starts at or after the cutoff.
+    pub keeps_block: fn(BlockTiming, i64) -> Result<bool>,
 }
 
 impl RecoveryAudio {
     pub(crate) fn delay_ns(self, track: &Track, scale_ns: NonZeroU64) -> Result<u64> {
         match self {
             Self::Overlap => Ok(track.codec_delay_ns),
-            Self::BlockStart => crate::compat::seek::delay_ns(track, scale_ns),
+            Self::Blocks(clock) => (clock.delay_ns)(track, scale_ns),
+        }
+    }
+}
+impl PartialEq for RecoveryAudio {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Overlap, Self::Overlap) => true,
+            (Self::Blocks(a), Self::Blocks(b)) => std::ptr::eq(*a, *b),
+            _ => false,
         }
     }
 }

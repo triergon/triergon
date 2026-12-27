@@ -745,7 +745,7 @@ impl TracksJob {
             old: 0,
             private_bytes: 0,
             failed: false,
-            additions: Additions::Declared,
+            additions: Additions::DECLARED,
         })
     }
     pub(crate) fn with_additions(mut self, additions: Additions) -> Self {

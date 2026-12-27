@@ -8,12 +8,15 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 use triergon_core::{Budget, BudgetVec, Bytes, Reservation, WorkBudget};
-/// Admission for additions beyond those declared by the track.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub(crate) enum Additions {
-    Declared,
-    ImplicitWebmVp9,
+/// Admission of block additions a track does not declare; none by default.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Additions {
+    /// Whether to admit a group whose largest BlockAddID, given last, is above the
+    /// track's maximum. Asked only of a WebM source.
+    pub undeclared: Option<fn(&Track, &crate::BlockGroupSource, u64) -> bool>,
+}
+impl Additions {
+    pub(crate) const DECLARED: Self = Self { undeclared: None };
 }
 
 #[derive(Debug)]
@@ -139,8 +142,11 @@ impl Configuration {
         if maximum <= track.max_block_addition_id {
             return Ok(());
         }
-        if self.data.additions == Additions::ImplicitWebmVp9
-            && crate::compat::block_additions::accepts_implicit_addition(track, group, maximum)
+        if self
+            .data
+            .additions
+            .undeclared
+            .is_some_and(|admits| admits(track, group, maximum))
         {
             return Ok(());
         }
@@ -194,7 +200,7 @@ impl ConfigurationJob {
             revision,
             failed: false,
             states: None,
-            additions: Additions::Declared,
+            additions: Additions::DECLARED,
         }
     }
     /// Retains CodecState for the unchanged track prefix. Appended tracks have

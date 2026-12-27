@@ -26,7 +26,7 @@ fn block_start_seek_accepts_positive_sub_hz_audio_rate() {
     let mut reader =
         BlockingReader::open(Cursor::new(raw).into(), crate::Limits::default()).unwrap();
     let mut audio = reader.tracks()[1].clone();
-    let recovery = RecoveryAudio::BlockStart;
+    let recovery = crate::compat::seek::AUDIO_AT_BLOCK_START;
     assert_eq!(
         recovery
             .delay_ns(&audio, NonZeroU64::new(1_000_000).unwrap())

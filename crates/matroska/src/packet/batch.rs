@@ -10,6 +10,7 @@ use crate::zlib::restore::{COPY_CHUNK_BYTES, RestoreJob, RestorePlan};
 use crate::{
     Error, Limits, Result, ebml,
     packet::{Packet, PacketData},
+    seek::plan::BlockClock,
     step::ParseStep,
     storage::SharedBytes,
     timing::BlockTiming,
@@ -155,15 +156,16 @@ fn validate_track_lacing(flags: u8, track: &Track) -> Result<()> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RecoveryCutoff {
     pub(crate) lower_ns: i64,
-    pub(crate) block_start_ticks: Option<i64>,
+    /// Selects audio by whole Block: a cutoff on this clock.
+    pub(crate) blocks: Option<(&'static BlockClock, i64)>,
 }
 
 fn keep_recovery_packet(kind: u64, packet: &Packet, cutoff: RecoveryCutoff) -> Result<bool> {
     let lower = cutoff.lower_ns;
     if kind == Track::AUDIO
-        && let Some(cutoff_ticks) = cutoff.block_start_ticks
+        && let Some((clock, cutoff_ticks)) = cutoff.blocks
     {
-        return crate::compat::seek::keeps_block(packet.timing, cutoff_ticks);
+        return (clock.keeps_block)(packet.timing, cutoff_ticks);
     }
     let Some(pts) = packet.pts_ns else {
         return Ok(true);
@@ -172,6 +174,7 @@ fn keep_recovery_packet(kind: u64, packet: &Packet, cutoff: RecoveryCutoff) -> R
         return Ok(kind == Track::SUBTITLE || pts >= lower);
     }
     let mut timing = packet.timing;
+    // A zero BlockDuration says nothing; DefaultDuration does.
     let zero_block_duration = timing.duration_ticks == Some(0);
     if zero_block_duration {
         timing.duration_ticks = None;

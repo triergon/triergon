@@ -63,7 +63,7 @@ fn recovery_prefix_still_drops_early_video_and_keeps_unknown_second_lace() {
             .step_ready(
                 Some(RecoveryCutoff {
                     lower_ns: 1,
-                    block_start_ticks: None,
+                    blocks: None,
                 }),
                 &mut work,
                 &AtomicBool::new(false),

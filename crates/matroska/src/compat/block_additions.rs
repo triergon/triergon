@@ -2,30 +2,35 @@
 //! Matroska demuxer exports it. RFC 9559 defines the wire fields and the mapping
 //! registry; the policy is documented on
 //! [`compat::block_additions`](crate::compat::block_additions).
+use crate::configuration::Additions;
 use crate::hdr10_plus::{Hdr10Plus, MAX_BODY, T35_HEADER};
 use crate::packet::{batch::TypedPacket, block_group::BlockGroupSource};
 use crate::step::check;
 use crate::track::{Track, extensions::TrackExtensions};
-use crate::{Error, ReaderOptions, Result};
+use crate::{BlockingSource, Error, ReaderOptions, Result};
 
-pub use crate::reader::blocking::owned_source;
-use std::{mem::discriminant, sync::atomic::AtomicBool};
-use triergon_core::{Step, WorkBudget};
+use std::{io::Cursor, mem::discriminant, sync::atomic::AtomicBool};
+use triergon_core::{OwnedInputBytes, Step, WorkBudget};
+
+const IMPLICIT_WEBM_VP9: Additions = Additions {
+    undeclared: Some(accepts_implicit_addition),
+};
 
 /// Allow the implicit ITU-T T.35 addition for a VP9 track in a WebM source.
 #[must_use]
-pub const fn reader_options(mut options: ReaderOptions) -> ReaderOptions {
-    options.enable_implicit_webm_additions();
-    options
+pub const fn reader_options(options: ReaderOptions) -> ReaderOptions {
+    options.with_additions(IMPLICIT_WEBM_VP9)
+}
+
+/// Configure immutable input to admit WebM VP9's implicit ITU-T T.35 addition.
+/// Pass the source to [`BlockingReader::open`](crate::BlockingReader::open) to use
+/// the input's pool.
+pub fn owned_source(source: OwnedInputBytes) -> BlockingSource<Cursor<OwnedInputBytes>> {
+    BlockingSource::owned(source).with_additions(IMPLICIT_WEBM_VP9)
 }
 
 /// WebM VP9 uses the single undeclared BlockAddID 4 for ITU-T T.35.
-#[inline(always)]
-pub(crate) fn accepts_implicit_addition(
-    track: &Track,
-    group: &BlockGroupSource,
-    maximum: u64,
-) -> bool {
+fn accepts_implicit_addition(track: &Track, group: &BlockGroupSource, maximum: u64) -> bool {
     maximum == 4
         && group.additions().len() == 1
         && !track.block_additions_declared

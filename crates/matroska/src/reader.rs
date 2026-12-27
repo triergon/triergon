@@ -426,7 +426,7 @@ impl Reader {
                 cluster_time: None,
                 codec_state_coverage_contiguous: true,
                 codec_state_seen: false,
-                additions: Additions::Declared,
+                additions: Additions::DECLARED,
                 envelope: ElementReader::new(pool, source, capabilities, limits, maximum_window)?,
                 segment_end: None,
                 last_location: None,
@@ -1687,7 +1687,7 @@ impl Stream {
             State::Ebml { header, job } => match job.step(work, cancel)? {
                 ParseStep::Event(doctype) => {
                     if doctype != head::DocType::WebM {
-                        self.additions = Additions::Declared;
+                        self.additions = Additions::DECLARED;
                     }
                     self.metadata_used = job.source().len();
                     let event = ElementEvent::Leaf {
