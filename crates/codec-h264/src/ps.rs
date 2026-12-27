@@ -8,7 +8,7 @@ use triergon_codec::SampleAspectRatio;
 
 pub(crate) type R<T> = Result<T, DecodeError>;
 
-fn inval(what: &'static str) -> DecodeError {
+pub(crate) fn inval(what: &'static str) -> DecodeError {
     DecodeError::Invalid(what)
 }
 
@@ -113,7 +113,7 @@ impl PocType {
 
 impl Sps {
     pub(crate) fn frame_height_in_mbs(&self) -> u32 {
-        (2 - self.frame_mbs_only as u32).wrapping_mul(self.pic_height_in_map_units)
+        (2 - self.frame_mbs_only as u32) * self.pic_height_in_map_units
     }
     pub(crate) fn chroma_array_type(&self) -> u32 {
         if self.separate_colour_plane {
@@ -174,13 +174,20 @@ pub(crate) struct Pps {
     pub(crate) constrained_intra_pred: bool,
     pub(crate) redundant_pic_cnt_present: bool,
     pub(crate) transform_8x8_mode: bool,
-    pub(crate) pic_scaling_matrix_present: bool,
-    pub(crate) scaling4: [[u8; 16]; 6],
-    pub(crate) scaling8: [[u8; 64]; 6],
+    /// The picture's scaling matrix, when it codes one.
+    pub(crate) scaling: Option<CodedScaling>,
 }
 
-/// Sequence-level 4x4 and 8x8 lists used by fall-back rule B.
-type ScalingFallback<'a> = (&'a [[u8; 16]; 6], &'a [[u8; 64]; 6]);
+impl Pps {
+    /// The scaling lists in force while `sps` is active: the sequence's, or the picture's own
+    /// matrix with each list it leaves out taken from the sequence (fall-back rule B).
+    pub(crate) fn scaling_lists(&self, sps: &Sps) -> ([[u8; 16]; 6], [[u8; 64]; 6]) {
+        match &self.scaling {
+            Some(coded) => coded.resolve(&sps.scaling4, &sps.scaling8),
+            None => (sps.scaling4, sps.scaling8),
+        }
+    }
+}
 
 /// scaling_list() syntax, clause 7.3.2.1.1.1. Returns true when useDefaultScalingMatrixFlag.
 fn scaling_list(r: &mut BitReader<'_>, list: &mut [u8]) -> R<bool> {
@@ -203,61 +210,67 @@ fn scaling_list(r: &mut BitReader<'_>, list: &mut [u8]) -> R<bool> {
     Ok(false)
 }
 
-/// Parse the scaling matrix lists with fall-back rule A (SPS, `fallback = None`) or B (PPS,
-/// `fallback = Some(sps lists)`), Table 7-2.
-fn parse_scaling_matrix(
+/// One list of a scaling matrix: the coded one, `default` where it says so, and `before`
+/// (the list before it in its chain, if any) where it is absent.
+fn coded_list<const N: usize>(
     r: &mut BitReader<'_>,
-    n_lists: usize,
-    s4: &mut [[u8; 16]; 6],
-    s8: &mut [[u8; 64]; 6],
-    fallback: Option<ScalingFallback<'_>>,
-) -> R<()> {
-    for i in 0..n_lists {
-        let present = r.bit();
-        if i < 6 {
-            let use_default = if present {
-                scaling_list(r, &mut s4[i])?
+    default: [u8; N],
+    before: Option<[u8; N]>,
+) -> R<Option<[u8; N]>> {
+    if !r.bit() {
+        return Ok(before);
+    }
+    let mut list = [0; N];
+    Ok(Some(if scaling_list(r, &mut list)? {
+        default
+    } else {
+        list
+    }))
+}
+
+/// The lists of one scaling matrix as coded. `None` is a list that falls back outside the
+/// matrix (Table 7-2): to the default lists in a sequence parameter set (rule A), and to the
+/// lists of the active sequence in a picture parameter set (rule B).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct CodedScaling {
+    lists4: [Option<[u8; 16]>; 6],
+    lists8: [Option<[u8; 64]>; 6],
+}
+
+impl CodedScaling {
+    /// The first `count` lists of a scaling matrix (7.3.2.1.1, 7.3.2.2).
+    fn parse(r: &mut BitReader<'_>, count: usize) -> R<Self> {
+        let mut coded = Self::default();
+        for i in 0..count {
+            if let Some(k) = i.checked_sub(6) {
+                let before = if k < 2 { None } else { coded.lists8[k - 2] };
+                let default = [DEFAULT_8X8_INTRA, DEFAULT_8X8_INTER][k % 2];
+                coded.lists8[k] = coded_list(r, default, before)?;
             } else {
-                false
-            };
-            if use_default {
-                s4[i] = if i < 3 {
-                    DEFAULT_4X4_INTRA
+                let before = if i % 3 == 0 {
+                    None
                 } else {
-                    DEFAULT_4X4_INTER
+                    coded.lists4[i - 1]
                 };
-            } else if !present {
-                s4[i] = match (i, fallback) {
-                    (0, None) => DEFAULT_4X4_INTRA,
-                    (3, None) => DEFAULT_4X4_INTER,
-                    (0 | 3, Some((f4, _))) => f4[i],
-                    _ => s4[i - 1],
-                };
-            }
-        } else {
-            let k = i - 6;
-            let use_default = if present {
-                scaling_list(r, &mut s8[k])?
-            } else {
-                false
-            };
-            if use_default {
-                s8[k] = if k % 2 == 0 {
-                    DEFAULT_8X8_INTRA
-                } else {
-                    DEFAULT_8X8_INTER
-                };
-            } else if !present {
-                s8[k] = match (k, fallback) {
-                    (0, None) => DEFAULT_8X8_INTRA,
-                    (1, None) => DEFAULT_8X8_INTER,
-                    (0 | 1, Some((_, f8))) => f8[k],
-                    _ => s8[k - 2],
-                };
+                let default = [DEFAULT_4X4_INTRA, DEFAULT_4X4_INTER][i / 3];
+                coded.lists4[i] = coded_list(r, default, before)?;
             }
         }
+        Ok(coded)
     }
-    Ok(())
+
+    /// The matrix with each list that falls back taken from the list of `fallback4` or
+    /// `fallback8` that heads its chain.
+    fn resolve(
+        &self,
+        fallback4: &[[u8; 16]; 6],
+        fallback8: &[[u8; 64]; 6],
+    ) -> ([[u8; 16]; 6], [[u8; 64]; 6]) {
+        (
+            std::array::from_fn(|i| self.lists4[i].unwrap_or(fallback4[i - i % 3])),
+            std::array::from_fn(|k| self.lists8[k].unwrap_or(fallback8[k % 2])),
+        )
+    }
 }
 
 /// hrd_parameters() (E.1.2), which the decoder skips.
@@ -397,11 +410,11 @@ pub(crate) fn parse_sps(r: &mut BitReader<'_>) -> R<Sps> {
         sps.seq_scaling_matrix_present = r.bit();
         if sps.seq_scaling_matrix_present {
             let n = if sps.chroma_format_idc != 3 { 8 } else { 12 };
-            let mut s4 = [[16u8; 16]; 6];
-            let mut s8 = [[16u8; 64]; 6];
-            parse_scaling_matrix(r, n, &mut s4, &mut s8, None)?;
-            sps.scaling4 = s4;
-            sps.scaling8 = s8;
+            let mut default4 = [DEFAULT_4X4_INTRA; 6];
+            default4[3] = DEFAULT_4X4_INTER;
+            let mut default8 = [DEFAULT_8X8_INTRA; 6];
+            default8[1] = DEFAULT_8X8_INTER;
+            (sps.scaling4, sps.scaling8) = CodedScaling::parse(r, n)?.resolve(&default4, &default8);
         }
     }
     sps.log2_max_frame_num = r.ue().saturating_add(4);
@@ -451,6 +464,10 @@ pub(crate) fn parse_sps(r: &mut BitReader<'_>) -> R<Sps> {
         return Err(DecodeError::Policy("picture dimensions"));
     }
     sps.crop = sps.read_crop(r)?;
+    // The fields above size every buffer; the usability information after them is optional.
+    if r.overrun() {
+        return Err(inval("sequence parameter set truncated"));
+    }
     if r.bit() {
         sps.vui = Some(parse_vui(r)?);
     }
@@ -496,10 +513,12 @@ pub(crate) fn parse_pps(r: &mut BitReader<'_>, spss: &[Option<Arc<Sps>>]) -> R<P
                 if n > 1 << 20 {
                     return Err(DecodeError::Policy("slice group map units"));
                 }
-                let bits = 32 - (num_slice_groups - 1).leading_zeros();
-                for _ in 0..n {
-                    r.read(bits);
+                let bits = (32 - (num_slice_groups - 1).leading_zeros()) as usize;
+                let ids = n as usize * bits;
+                if r.left() < ids as isize {
+                    return Err(inval("pic_size_in_map_units_minus1"));
                 }
+                r.skip(ids);
             }
             _ => {}
         }
@@ -521,28 +540,25 @@ pub(crate) fn parse_pps(r: &mut BitReader<'_>, spss: &[Option<Arc<Sps>>]) -> R<P
     let deblocking_filter_control_present = r.bit();
     let constrained_intra_pred = r.bit();
     let redundant_pic_cnt_present = r.bit();
-    // PPS scaling-list fallback uses the SPS present when the PPS is parsed.
-    let sps = spss.get(sps_id as usize).and_then(|s| s.as_deref());
-    let (mut s4, mut s8) = match sps {
-        Some(s) => (s.scaling4, s.scaling8),
-        None => ([[16; 16]; 6], [[16; 64]; 6]),
-    };
     let mut transform_8x8_mode = false;
-    let mut pic_scaling_matrix_present = false;
+    let mut scaling = None;
     let mut second = chroma_qp_index_offset;
     if r.more_rbsp_data() {
         transform_8x8_mode = r.bit();
-        pic_scaling_matrix_present = r.bit();
-        if pic_scaling_matrix_present {
+        if r.bit() {
+            // The number of lists is the one field read with the sequence stored now.
+            let sps = spss.get(sps_id as usize).and_then(|s| s.as_deref());
             let chroma_format_idc = sps.map_or(1, |s| s.chroma_format_idc);
             let n = 6 + if chroma_format_idc != 3 { 2 } else { 6 } * transform_8x8_mode as usize;
-            let (f4, f8) = (s4, s8);
-            parse_scaling_matrix(r, n, &mut s4, &mut s8, Some((&f4, &f8)))?;
+            scaling = Some(CodedScaling::parse(r, n)?);
         }
         second = r.se();
         if !(-12..=12).contains(&second) {
             return Err(inval("second_chroma_qp_index_offset"));
         }
+    }
+    if r.overrun() {
+        return Err(inval("picture parameter set truncated"));
     }
     Ok(Pps {
         id,
@@ -560,8 +576,75 @@ pub(crate) fn parse_pps(r: &mut BitReader<'_>, spss: &[Option<Arc<Sps>>]) -> R<P
         constrained_intra_pred,
         redundant_pic_cnt_present,
         transform_8x8_mode,
-        pic_scaling_matrix_present,
-        scaling4: s4,
-        scaling8: s8,
+        scaling,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bytes of a bit string, with the padding the reader's window loads.
+    fn pack(bits: &str) -> Vec<u8> {
+        let mut data = vec![0; bits.len() / 8 + 9];
+        for (i, bit) in bits.bytes().enumerate() {
+            data[i / 8] |= (bit - b'0') << (7 - i % 8);
+        }
+        data
+    }
+
+    #[test]
+    fn a_parameter_set_that_ends_inside_its_fields_is_refused() {
+        // Baseline, one macroblock: 40 bits with the stop bit.
+        let sps = [66, 0, 30, 0xda, 0x79, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert!(parse_sps(&mut BitReader::with_end(&sps, 40)).is_ok());
+        assert_eq!(
+            parse_sps(&mut BitReader::with_end(&sps, 36)).err(),
+            Some(DecodeError::Invalid("sequence parameter set truncated"))
+        );
+        let pps = [0xce, 0x3c, 0x80, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert!(parse_pps(&mut BitReader::with_end(&pps, 24), &[]).is_ok());
+        assert_eq!(
+            parse_pps(&mut BitReader::with_end(&pps, 10), &[]).err(),
+            Some(DecodeError::Invalid("picture parameter set truncated"))
+        );
+    }
+
+    #[test]
+    fn a_picture_matrix_falls_back_to_the_sequence_active_with_it() {
+        // Picture parameter set first: a matrix that codes none of its six lists.
+        let bits = "11001110001110000100000011";
+        let pps = parse_pps(&mut BitReader::with_end(&pack(bits), bits.len()), &[]).unwrap();
+        // High profile, one macroblock; the first list is 9 throughout, the others absent.
+        let bits = concat!(
+            "011001000000000000011110", // profile 100, level 30
+            "1010110",                  // id, 4:2:0, 8 bits, no bypass
+            "1",                        // seq_scaling_matrix_present_flag
+            "1010000010011",            // list 0: 9, then the end of the list
+            "0000000",                  // lists 1 to 7
+            "101101001111001",          // frame numbers to the stop bit
+        );
+        let sps = parse_sps(&mut BitReader::with_end(&pack(bits), bits.len())).unwrap();
+        assert_eq!(sps.scaling4[2], [9; 16]);
+        let (lists4, lists8) = pps.scaling_lists(&sps);
+        assert_eq!(lists4, sps.scaling4);
+        assert_eq!(lists8[..2], sps.scaling8[..2]);
+    }
+
+    #[test]
+    fn slice_group_ids_must_be_present_before_they_are_read() {
+        // Two slice groups, map type 6, 2^20 map units and then nothing.
+        let bits = format!(
+            "1100{}{}{}1{}",
+            "010",
+            "00111",
+            "0".repeat(20),
+            "0".repeat(20)
+        );
+        let data = pack(&bits);
+        assert_eq!(
+            parse_pps(&mut BitReader::with_end(&data, bits.len()), &[]).err(),
+            Some(DecodeError::Invalid("pic_size_in_map_units_minus1"))
+        );
+    }
 }

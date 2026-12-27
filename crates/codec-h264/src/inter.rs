@@ -671,11 +671,7 @@ impl SliceDecoder<'_> {
         let cur_poc = self.pic.pic_poc();
         // Select colPic motion, mbAddrCol, yM, vertMvScale (Tables 8-6, 8-8).
         let (motion, mb_col, ym, vs): (&Motion, usize, i32, VertScale);
-        let top_closer = {
-            let t = (st.poc[0] - cur_poc).abs();
-            let b = (st.poc[1] - cur_poc).abs();
-            t < b
-        };
+        let top_closer = top_field_is_closer(st.poc, cur_poc);
         if let Some(field) = self.pic.structure.field() {
             match st.coding {
                 Coding::Fields => {
@@ -808,10 +804,10 @@ impl SliceDecoder<'_> {
             let p1 = self
                 .ref_pic(1, 0)
                 .ok_or(SliceError::Invalid("direct ref_idx_l1"))?;
-            let (mv0, mv1) = if p0.long || p1.poc - p0.poc == 0 {
+            let (mv0, mv1) = if p0.long || p1.poc == p0.poc {
                 (mv_col, [0, 0])
             } else {
-                let dsf = dist_scale_factor(self.cur_poc() - p0.poc, p1.poc - p0.poc);
+                let dsf = dist_scale_factor(self.cur_poc(), p0.poc, p1.poc);
                 let m0 = [(dsf * mv_col[0] + 128) >> 8, (dsf * mv_col[1] + 128) >> 8];
                 (m0, [m0[0] - mv_col[0], m0[1] - mv_col[1]])
             };
@@ -1095,10 +1091,10 @@ impl SliceDecoder<'_> {
 
     /// Implicit bi-predictive weights (8.4.2.3.1, equations 8-275 .. 8-280).
     fn implicit_weights(&self, p0: &RefPic, p1: &RefPic) -> (i32, i32) {
-        if p1.poc - p0.poc == 0 || p0.long || p1.long {
+        if p1.poc == p0.poc || p0.long || p1.long {
             return (32, 32);
         }
-        let dsf = dist_scale_factor(self.cur_poc() - p0.poc, p1.poc - p0.poc);
+        let dsf = dist_scale_factor(self.cur_poc(), p0.poc, p1.poc);
         if (dsf >> 2) < -64 || (dsf >> 2) > 128 {
             return (32, 32);
         }
@@ -1122,13 +1118,22 @@ const TX: [i32; 256] = {
     tx
 };
 
-/// DistScaleFactor (8.4.1.2.3, 8.4.2.3.1) for the POC distances tb and td, td != 0, both
-/// clipped to -128..=127.
+/// DistScaleFactor (8.4.1.2.3, 8.4.2.3.1) of the current picture between two references of
+/// different picture order counts. The differences wrap, as a conforming stream keeps them
+/// within 16 bits, and are clipped to -128..=127.
 #[inline]
-fn dist_scale_factor(tb: i32, td: i32) -> i32 {
-    let (tb, td) = (tb.clamp(-128, 127), td.clamp(-128, 127));
+fn dist_scale_factor(cur_poc: i32, poc0: i32, poc1: i32) -> i32 {
+    let tb = cur_poc.wrapping_sub(poc0).clamp(-128, 127);
+    let td = poc1.wrapping_sub(poc0).clamp(-128, 127);
     let tx = TX[(td + 128) as usize];
     ((tb * tx + 32) >> 6).clamp(-1024, 1023)
+}
+
+/// Whether the top field of a frame with field order counts `poc` is nearer in output order to
+/// the picture at `cur_poc` than its bottom field is (8.4.1.2.1).
+fn top_field_is_closer(poc: [i32; 2], cur_poc: i32) -> bool {
+    let distance = |field: i32| field.wrapping_sub(cur_poc).unsigned_abs();
+    distance(poc[0]) < distance(poc[1])
 }
 
 /// Motion of one prediction block.
@@ -1522,8 +1527,16 @@ mod tests {
                 let (b, d) = (i32::clamp(tb, -128, 127), i32::clamp(td, -128, 127));
                 let tx = (16384 + (d / 2).abs()) / d;
                 let want = ((b * tx + 32) >> 6).clamp(-1024, 1023);
-                assert_eq!(dist_scale_factor(tb, td), want, "{tb} {td}");
+                assert_eq!(dist_scale_factor(tb, 0, td), want, "{tb} {td}");
             }
         }
+    }
+
+    #[test]
+    fn picture_order_count_differences_wrap() {
+        assert_eq!(dist_scale_factor(i32::MAX, i32::MIN, 0), 2);
+        assert_eq!(dist_scale_factor(i32::MIN, i32::MAX, i32::MIN), 256);
+        assert!(top_field_is_closer([i32::MIN, 0], i32::MAX));
+        assert!(!top_field_is_closer([0, i32::MAX], i32::MIN));
     }
 }

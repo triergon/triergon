@@ -59,6 +59,16 @@ impl Stored for Entry<'_, FrameStore> {
     }
 }
 
+/// What a picture's order counts were counted from, by pic_order_cnt_type: the state the
+/// next picture of that type continues.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PocBase {
+    /// PicOrderCntMsb of type 0.
+    Msb(i32),
+    /// FrameNumOffset of types 1 and 2.
+    FrameNumOffset(i32),
+}
+
 /// POC decoding state carried between pictures.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PocState {
@@ -71,10 +81,36 @@ pub(crate) struct PocState {
     pub(crate) prev_mmco5: bool,
 }
 
+impl PocState {
+    /// Steps over the inferred frame `frame_num` of a frame number gap (8.2.5.2):
+    /// FrameNumOffset grows where the frame numbers wrap.
+    pub(crate) fn pass_inferred_frame(&mut self, frame_num: u32, max_frame_num: u32) {
+        if self.prev_frame_num > frame_num {
+            self.prev_frame_num_offset = self
+                .prev_frame_num_offset
+                .wrapping_add(max_frame_num as i32);
+        }
+        self.prev_frame_num = frame_num;
+        self.prev_ref_frame_num = frame_num;
+    }
+}
+
+/// PicOrderCntMsb (equation 8-3). The previous least significant bits follow a memory
+/// management operation 5 as a whole order count, so the difference wraps.
+fn poc_msb(prev_msb: i32, prev_lsb: i32, lsb: i32, max_lsb: i32) -> i32 {
+    if lsb < prev_lsb && prev_lsb.wrapping_sub(lsb) >= max_lsb / 2 {
+        prev_msb.wrapping_add(max_lsb)
+    } else if lsb > prev_lsb && lsb.wrapping_sub(prev_lsb) > max_lsb / 2 {
+        prev_msb.wrapping_sub(max_lsb)
+    } else {
+        prev_msb
+    }
+}
+
 /// Compute TopFieldOrderCnt / BottomFieldOrderCnt for the current picture (8.2.1).
 /// Returns ([top, bottom], frame_num_offset). The offsets and counts come from
 /// unbounded Exp-Golomb values, so the sums wrap as two's complement.
-pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 2], i32) {
+pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 2], PocBase) {
     let fnum = sh.frame_num as i32;
     // FrameNumOffset (8-6, 8-11) of the types that count from frame_num.
     let frame_num_offset = || {
@@ -97,20 +133,14 @@ pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 
                 (st.prev_poc_msb, st.prev_poc_lsb)
             };
             let lsb = sh.poc_lsb as i32;
-            let msb = if lsb < prev_lsb && (prev_lsb - lsb) >= max_lsb / 2 {
-                prev_msb.wrapping_add(max_lsb)
-            } else if lsb > prev_lsb && (lsb - prev_lsb) > max_lsb / 2 {
-                prev_msb.wrapping_sub(max_lsb)
-            } else {
-                prev_msb
-            };
+            let msb = poc_msb(prev_msb, prev_lsb, lsb, max_lsb);
             let poc = msb.wrapping_add(lsb);
             let counts = if sh.structure.is_field() {
                 [poc; 2]
             } else {
                 [poc, poc.wrapping_add(sh.delta_poc_bottom)]
             };
-            (counts, msb)
+            (counts, PocBase::Msb(msb))
         }
         PocType::Cycle {
             offset_for_non_ref_pic,
@@ -146,7 +176,7 @@ pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 
                 Structure::Top => [poc; 2],
                 Structure::Bottom => [poc.wrapping_add(to_bottom); 2],
             };
-            (counts, offset)
+            (counts, PocBase::FrameNumOffset(offset))
         }
         PocType::FrameNum => {
             let offset = frame_num_offset();
@@ -157,7 +187,7 @@ pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 
             } else {
                 offset.wrapping_add(fnum).wrapping_mul(2)
             };
-            ([temp, temp], offset)
+            ([temp, temp], PocBase::FrameNumOffset(offset))
         }
     }
 }
@@ -298,7 +328,7 @@ fn append_references(
 /// Initial reference picture lists (8.2.4.2) from the stored pictures `dpb`, in storage
 /// order. The picture being decoded is not stored, but the first field of its frame is
 /// when it is a second field, and is then available to it.
-pub(crate) fn init_ref_lists(
+fn init_ref_lists(
     dpb: &[View<'_, FrameStore>],
     nums: &PicNums,
     st: SliceType,
@@ -383,8 +413,30 @@ pub(crate) fn init_ref_lists(
     [l0, l1]
 }
 
+/// RefPicList0 and RefPicList1 of a slice: initialised (8.2.4.2), then modified and cut to
+/// the active length (8.2.4.3). Both are empty in an intra slice, and the second outside a
+/// B slice.
+pub(crate) fn slice_ref_lists(
+    dpb: &[View<'_, FrameStore>],
+    nums: &PicNums,
+    sh: &SliceHeader,
+    cur_poc: i32,
+) -> Result<[Vec<RefPic>; 2], DecodeError> {
+    if sh.slice_type.is_intra() {
+        return Ok([Vec::new(), Vec::new()]);
+    }
+    let mut lists = init_ref_lists(dpb, nums, sh.slice_type, cur_poc);
+    let used = if sh.slice_type == SliceType::B { 2 } else { 1 };
+    for l in 0..used {
+        let active = sh.num_ref_idx_active[l] as usize;
+        modify_ref_list(dpb, nums, &mut lists[l], &sh.ref_mods[l], active)?;
+    }
+    lists[used..].iter_mut().for_each(Vec::clear);
+    Ok(lists)
+}
+
 /// Apply ref_pic_list_modification (8.2.4.3) and truncate to num_ref_idx_active.
-pub(crate) fn modify_ref_list(
+fn modify_ref_list(
     dpb: &[View<'_, FrameStore>],
     nums: &PicNums,
     list: &mut Vec<RefPic>,
@@ -720,5 +772,18 @@ fn mark_current_long_term(
             d.set_marking(Some(nums.structure.parity()), Marking::LongTerm);
             d.picture_mut().long_term_frame_idx = idx;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::poc_msb;
+
+    #[test]
+    fn the_order_count_step_wraps_after_an_extreme_previous_count() {
+        assert_eq!(poc_msb(0, 200, 10, 256), 256);
+        assert_eq!(poc_msb(0, 10, 200, 256), -256);
+        assert_eq!(poc_msb(0, i32::MIN, 1, 256), 0);
+        assert_eq!(poc_msb(0, i32::MAX, 0, 256), 256);
     }
 }

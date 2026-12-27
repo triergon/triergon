@@ -35,13 +35,13 @@ mod tables;
 mod tables_cabac_init;
 mod tables_vlc;
 
-use dpb::{Current, NewMarking, PicNums, PocState, Stored as _};
+use dpb::{Current, NewMarking, PicNums, PocBase, PocState, Stored as _};
 use mbinfo::{MbInfo, MbWidth, SliceDbk};
 use nal::{parse_header, unescape};
 use output::output_picture;
 use picture::{
     Coding, DecodedFields, Field, FrameBuf, FrameStore, MacroblockFlags, Motion, OutputInfo,
-    RefPic, Structure,
+    Structure,
 };
 use ps::{PocType, Pps, Sps, Vui};
 use slice::{Mmco, RefPicMarking, SliceHeader, SliceType};
@@ -122,8 +122,7 @@ struct ActivePic {
     sps: Arc<Sps>,
     /// TopFieldOrderCnt and BottomFieldOrderCnt (8.2.1).
     poc: [i32; 2],
-    /// PicOrderCntMsb for pic_order_cnt_type 0, FrameNumOffset for the other types.
-    poc_base: i32,
+    poc_base: PocBase,
     /// The header of the picture's first slice: what later slices are compared with
     /// (7.4.1.2.4) and the reference marking.
     sh: SliceHeader,
@@ -158,11 +157,34 @@ struct PictureScratch {
     dbk: deblock::Progress,
 }
 
+/// The parameter sets a scaling matrix comes from: the sequence, and the picture parameter
+/// set when it codes a matrix of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScaleSource {
-    Sequence(u32),
-    Picture(u32),
+struct ScaleSource {
+    sps: u32,
+    pps: Option<u32>,
 }
+
+/// How pictures of the sequence `sps` are cropped, shaped and coloured.
+fn output_info(sps: &Sps) -> OutputInfo {
+    let vui = sps.vui.unwrap_or_else(Vui::inferred);
+    OutputInfo {
+        crop: sps.crop,
+        sar: vui.sar,
+        colour: ColourDescription {
+            primaries: vui.colour_primaries,
+            transfer: vui.transfer_characteristics,
+            matrix: vui.matrix_coefficients,
+            full_range: vui.video_full_range,
+            video_signal_type_present: vui.video_signal_type_present,
+            colour_description_present: vui.colour_description_present,
+        },
+    }
+}
+
+/// The inferred frames made at the end of a frame number gap: twice the largest decoded
+/// picture buffer, so that the buffer ends as it would with every frame of the gap made.
+const INFERRED_FRAMES_KEPT: u32 = 32;
 
 /// One decoder's reusable LevelScale tables (8.5.12 and 8.5.13).
 #[derive(Debug)]
@@ -184,19 +206,14 @@ impl Default for LevelScale {
 
 impl LevelScale {
     fn activate(&mut self, sps: &Sps, pps: &Pps) {
-        let source = if pps.pic_scaling_matrix_present {
-            ScaleSource::Picture(pps.id)
-        } else {
-            ScaleSource::Sequence(sps.id)
+        let source = ScaleSource {
+            sps: sps.id,
+            pps: pps.scaling.is_some().then_some(pps.id),
         };
         if self.source == Some(source) {
             return;
         }
-        let (s4, s8) = if pps.pic_scaling_matrix_present {
-            (pps.scaling4, pps.scaling8)
-        } else {
-            (sps.scaling4, sps.scaling8)
-        };
+        let (s4, s8) = pps.scaling_lists(sps);
         for (out, list) in self.ls4.iter_mut().zip(&s4) {
             level_scale::<16, 4>(list, &ZIGZAG4, norm_adjust4, out);
         }
@@ -452,11 +469,14 @@ impl Decoder {
         self.out.pop_front()
     }
 
-    /// End of stream: output all remaining pictures.
+    /// End of stream: output all remaining pictures. The next unit starts a new sequence,
+    /// as after [`Decoder::reset`].
     pub fn flush(&mut self) {
         self.finish_picture();
         self.close_pending_field();
         self.dpb.flush(leave(&mut self.out, &mut self.free));
+        self.poc_state = PocState::default();
+        self.max_lt_idx = None;
     }
 
     /// Discontinuity: drop the DPB (parameter sets are kept).
@@ -476,6 +496,9 @@ impl Decoder {
     }
 
     fn decode_nal(&mut self, nal: &[u8]) -> Result<(), DecodeError> {
+        if nal.is_empty() {
+            return Err(DecodeError::Invalid("empty NAL unit"));
+        }
         let Some(h) = parse_header(nal) else {
             return Err(DecodeError::Invalid("forbidden_zero_bit"));
         };
@@ -489,19 +512,25 @@ impl Decoder {
                 let len = unescape(&nal[1..], &mut self.rbsp)?;
                 let mut r = BitReader::with_end(&self.rbsp, len * 8);
                 // A replaced parameter set no longer supplies the cached level scales.
-                let replaced = if h.nal_unit_type == avc::SPS {
+                let is_sps = h.nal_unit_type == avc::SPS;
+                let id = if is_sps {
                     let sps = ps::parse_sps(&mut r)?;
                     let id = sps.id;
                     self.spss[id as usize] = Some(Arc::new(sps));
-                    ScaleSource::Sequence(id)
+                    id
                 } else {
                     let pps = ps::parse_pps(&mut r, &self.spss)?;
                     let id = pps.id;
                     self.ppss[id as usize] = Some(Arc::new(pps));
-                    ScaleSource::Picture(id)
+                    id
                 };
                 if let Some(scale) = &mut self.level_scale
-                    && scale.source == Some(replaced)
+                    && let Some(source) = scale.source
+                    && (if is_sps {
+                        source.sps == id
+                    } else {
+                        source.pps == Some(id)
+                    })
                 {
                     scale.source = None;
                 }
@@ -627,7 +656,7 @@ impl Decoder {
         if first.is_none() {
             self.close_pending_field();
         }
-        let (poc, fno) = dpb::compute_poc(sps, sh, &self.poc_state);
+        let (poc, poc_base) = dpb::compute_poc(sps, sh, &self.poc_state);
         let mut target = match (first, structure.field()) {
             (Some(id), Some(field)) => Target::SecondField(id, field),
             _ => Target::New(self.alloc_store(sps)?),
@@ -646,7 +675,7 @@ impl Decoder {
             target,
             sps: Arc::clone(sps),
             poc,
-            poc_base: fno,
+            poc_base,
             sh: sh.clone(),
         });
         Ok(())
@@ -737,19 +766,7 @@ impl Decoder {
             fs.pts = self.pending_pts;
             fs.non_existing = false;
             fs.idr = sh.is_idr();
-            let vui = sps.vui.unwrap_or_else(Vui::inferred);
-            fs.info = OutputInfo {
-                crop: sps.crop,
-                sar: vui.sar,
-                colour: ColourDescription {
-                    primaries: vui.colour_primaries,
-                    transfer: vui.transfer_characteristics,
-                    matrix: vui.matrix_coefficients,
-                    full_range: vui.video_full_range,
-                    video_signal_type_present: vui.video_signal_type_present,
-                    colour_description_present: vui.colour_description_present,
-                },
-            };
+            fs.info = output_info(sps);
             if sps.chroma_format_idc == 0 {
                 buf.planes[1].data.fill(128);
                 buf.planes[2].data.fill(128);
@@ -796,8 +813,9 @@ impl Decoder {
                 break FrameStore::new(self.stores - 1, &self.budget);
             }
             if !self.dpb.bump(leave(&mut self.out, &mut self.free)) {
-                // Every store holds a reference picture none of which waits for output.
-                return Err(DecodeError::Policy("decoded picture buffer overflow"));
+                // Every store holds a reference picture none of which waits for output: more
+                // references than the stream's own max_num_ref_frames allows.
+                return Err(DecodeError::Invalid("decoded picture buffer overflow"));
             }
         };
         if fs.buf.as_ref().is_none_or(|b| !b.same_geometry(w, h)) {
@@ -835,9 +853,15 @@ impl Decoder {
         }
         self.close_pending_field();
         let mut unused = (prev + 1) % max;
-        let mut guard = 0;
-        while unused != sh.frame_num && guard < max {
-            guard += 1;
+        let mut missing = (sh.frame_num + max - unused) % max;
+        // The sliding window drops an inferred frame again once as many follow it as the
+        // buffer holds, so the frames before the last ones only step the frame numbers.
+        while missing > INFERRED_FRAMES_KEPT {
+            self.poc_state.pass_inferred_frame(unused, max);
+            unused = (unused + 1) % max;
+            missing -= 1;
+        }
+        for _ in 0..missing {
             let mut fs = self.alloc_store(sps)?;
             let mbs = sps.pic_width_in_mbs as usize * sps.frame_height_in_mbs() as usize;
             if let Err(error) = self
@@ -856,14 +880,7 @@ impl Decoder {
             let mut entries = dpb::by_number(self.dpb.entries_mut().collect());
             dpb::sliding_window(&mut entries, None, &nums, sps.max_num_ref_frames);
             drop(entries);
-            // POC for type != 0 follows frame_num; FrameNumOffset update.
-            let fno = if self.poc_state.prev_frame_num > unused {
-                self.poc_state
-                    .prev_frame_num_offset
-                    .wrapping_add(max as i32)
-            } else {
-                self.poc_state.prev_frame_num_offset
-            };
+            // The order count of the other types follows frame_num.
             let poc = if !matches!(sps.poc, PocType::Lsb { .. }) {
                 let mut fake = SliceHeader {
                     frame_num: unused,
@@ -898,9 +915,7 @@ impl Decoder {
                 self.free.push(refused.picture);
                 return Err(refused.error.into());
             }
-            self.poc_state.prev_frame_num_offset = fno;
-            self.poc_state.prev_frame_num = unused;
-            self.poc_state.prev_ref_frame_num = unused;
+            self.poc_state.pass_inferred_frame(unused, max);
             unused = (unused + 1) % max;
         }
         Ok(())
@@ -920,7 +935,7 @@ impl Decoder {
         &mut self,
         sps: &Sps,
         pps: &Pps,
-        sh: SliceHeader,
+        mut sh: SliceHeader,
         len: usize,
     ) -> Result<(), DecodeError> {
         let Some(active) = self.active.as_mut() else {
@@ -939,19 +954,7 @@ impl Decoder {
             Target::SecondField(id, _) => dpb.iter().position(|d| d.id() == id),
             Target::New(_) => None,
         };
-        // Reference lists.
-        let mut ref_list: [Vec<RefPic>; 2] = [Vec::new(), Vec::new()];
-        if !sh.slice_type.is_intra() {
-            ref_list = dpb::init_ref_lists(&dpb, &nums, sh.slice_type, pic.pic_poc());
-            for l in 0..2 {
-                let n = sh.num_ref_idx_active[l] as usize;
-                if l == 1 && sh.slice_type != SliceType::B {
-                    ref_list[1].clear();
-                    continue;
-                }
-                dpb::modify_ref_list(&dpb, &nums, &mut ref_list[l], &sh.ref_mods[l], n)?;
-            }
-        }
+        let ref_list = dpb::slice_ref_lists(&dpb, &nums, &sh, pic.pic_poc())?;
         let chroma = sps.chroma_format_idc != 0;
         let scale = self
             .level_scale
@@ -963,18 +966,10 @@ impl Decoder {
             SliceType::B if pps.weighted_bipred_idc == 2 => Wp::Implicit,
             _ => Wp::Default,
         };
-        let mut weights = Box::new([[[(0i32, 0i32); 3]; 32]; 2]);
-        let log_wd = sh.weights.as_ref().map_or([0; 2], |table| table.log2_denom);
-        if let Some(table) = sh.weights.as_ref() {
-            for l in 0..2 {
-                for i in 0..32 {
-                    let entry = table.entries[l][i];
-                    weights[l][i][0] = entry.luma.unwrap_or((1 << log_wd[0], 0));
-                    weights[l][i][1] = entry.chroma[0].unwrap_or((1 << log_wd[1], 0));
-                    weights[l][i][2] = entry.chroma[1].unwrap_or((1 << log_wd[1], 0));
-                }
-            }
-        }
+        let (weights, log_wd) = match sh.weights.take() {
+            Some(table) => (table.entries, table.log2_denom),
+            None => (Box::new([[[(0, 0); 3]; 32]; 2]), [0; 2]),
+        };
         let col = if sh.slice_type == SliceType::B {
             // A list holds short-term and long-term references (a frame's two fields alike).
             ref_list[1].first().map(|r| ColInfo {
@@ -1170,7 +1165,7 @@ impl Decoder {
         &mut self,
         target: &mut Target,
         sh: &SliceHeader,
-        poc_base: i32,
+        poc_base: PocBase,
         mut poc: [i32; 2],
         mmco5: bool,
         is_ref: bool,
@@ -1193,21 +1188,27 @@ impl Decoder {
             // After mmco 5 the picture is treated as having frame_num 0 (7.4.3).
             fs.frame_num = 0;
         }
-        if is_ref {
-            if mmco5 {
+        match poc_base {
+            PocBase::Msb(_) if !is_ref => {}
+            PocBase::Msb(_) if mmco5 => {
                 self.poc_state.prev_poc_msb = 0;
                 self.poc_state.prev_poc_lsb = if structure != Structure::Bottom {
                     poc[0]
                 } else {
                     0
                 };
-            } else {
-                self.poc_state.prev_poc_msb = poc_base;
+            }
+            PocBase::Msb(msb) => {
+                self.poc_state.prev_poc_msb = msb;
                 self.poc_state.prev_poc_lsb = sh.poc_lsb as i32;
             }
+            PocBase::FrameNumOffset(offset) => {
+                self.poc_state.prev_frame_num_offset = if mmco5 { 0 } else { offset };
+            }
+        }
+        if is_ref {
             self.poc_state.prev_ref_frame_num = if mmco5 { 0 } else { sh.frame_num };
         }
-        self.poc_state.prev_frame_num_offset = if mmco5 { 0 } else { poc_base };
         self.poc_state.prev_frame_num = if mmco5 { 0 } else { sh.frame_num };
         self.poc_state.prev_mmco5 = mmco5;
     }

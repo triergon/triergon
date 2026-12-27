@@ -1,6 +1,6 @@
 //! Intra prediction (clause 8.3) and inverse transforms / scaling (clause 8.5) kernels.
 //!
-//! The scaling and transform arithmetic wraps, as FFmpeg's int arithmetic does: a
+//! The scaling and transform arithmetic wraps as 32-bit two's complement: a
 //! conforming stream keeps every value within 16 bits (8.5.12.1, 8.5.13.1), and a corrupt
 //! one's levels can take any i32.
 

@@ -17,7 +17,7 @@ pub(crate) struct NalHeader {
     pub(crate) nal_unit_type: u8,
 }
 
-/// `None` for an empty unit or a set forbidden_zero_bit.
+/// `None` for a set forbidden_zero_bit, and for an empty unit.
 pub(crate) fn parse_header(nal: &[u8]) -> Option<NalHeader> {
     match triergon_framing::nal::NalHeader::parse(triergon_framing::nal::Codec::Avc, nal).ok()? {
         triergon_framing::nal::NalHeader::Avc {
