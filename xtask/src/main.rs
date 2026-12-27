@@ -1564,32 +1564,26 @@ fn check_features(root: &Path, (index, count): (usize, usize)) -> Task {
             output.display()
         ));
     }
-    let passed = contracts
+    let mut unresolved = Vec::new();
+    for contract in contracts
         .iter()
         .filter(|contract| !configured_aac(contract) && !dsp(contract))
-        .all(|contract| {
-            json::read(&output.join(&contract.id).join("report.json"))
-                .ok()
-                .and_then(|report| {
-                    report
-                        .get("cases")
-                        .and_then(json::Value::as_array)
-                        .map(|cases| {
-                            !cases.is_empty()
-                                && cases.iter().all(harness::acceptance::parity_passes)
-                        })
-                })
-                == Some(true)
-        });
-    if passed {
-        std::fs::remove_dir_all(&output)
-            .map_err(|error| format!("{}: {error}", output.display()))?;
-    } else {
-        println!(
-            "Feature reports with unresolved parity in {}",
-            output.display()
-        );
+    {
+        let report = json::read(&output.join(&contract.id).join("report.json"))?;
+        let open = harness::acceptance::unresolved_parity(&contract.document, &report)
+            .map_err(|error| format!("{}: {error}", contract.id))?;
+        if !open.is_empty() {
+            unresolved.push(format!("{}: {}", contract.id, open.join(", ")));
+        }
     }
+    if !unresolved.is_empty() {
+        return Err(format!(
+            "unresolved parity, reports in {}:\n{}",
+            output.display(),
+            unresolved.join("\n")
+        ));
+    }
+    std::fs::remove_dir_all(&output).map_err(|error| format!("{}: {error}", output.display()))?;
     if index == 0 {
         for generator in generators::GENERATORS {
             smoke_campaigns(root, generator.smoke.iter().copied())?;
