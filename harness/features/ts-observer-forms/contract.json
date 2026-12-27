@@ -163,7 +163,7 @@
     {
       "policy": "A PES in a carrier whose PCR extension is out of range",
       "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.5 codes program_clock_reference_extension modulo 300; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
-      "rule": "Our rule (triergon-mpegts README, Recovery from nonconforming input): the strict source walk rejects the carrier with its payload, so none of the three observers sees the PES.",
+      "rule": "The strict source walk rejects the carrier with its payload, so none of the three observers sees the PES.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: ignores the extension and returns the 27-byte PES at PTS 90000.",
       "compat": "compat::pes::TransportFaultRecovery with PesFaultPolicy extracts the demuxer's PES from a finite TS188 AVC carrier with this fault (ts-fault-facts pcr-extension-invalid passes)",
@@ -177,7 +177,7 @@
     {
       "policy": "A PES in a carrier that codes OPCR without PCR",
       "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.5 allows OPCR only in a packet that carries PCR; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
-      "rule": "Our rule (triergon-mpegts README, Recovery from nonconforming input): the strict source walk rejects the carrier with the unpaired OPCR, so no observer emits a packet.",
+      "rule": "The strict source walk rejects the carrier with the unpaired OPCR, so no observer emits a packet.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: ignores the OPCR and returns both 27-byte PES.",
       "compat": "compat::pes::TransportFaultRecovery with PesFaultPolicy extracts the demuxer's PES from a finite TS188 AVC carrier with this fault (ts-fault-facts opcr-without-pcr-invalid passes)",
@@ -191,7 +191,7 @@
     {
       "policy": "A PES header with a zero timestamp marker bit",
       "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.7 Table 2-21 requires each PTS marker_bit to be 1; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
-      "rule": "Our rule (triergon-mpegts README, FFmpeg-compatible view): DemuxObserver refuses the operation at the PES with Invalid (PES timestamp markers) and emits no packet; the fold ends with that refusal.",
+      "rule": "DemuxObserver refuses the operation at the PES with Invalid (PES timestamp markers) and emits no packet; the fold ends with that refusal.",
       "documented": "crates/mpegts/README.md#ffmpeg-compatible-view",
       "reference_rule": "Observed rule: reads the timestamp regardless and returns the 27 bytes with PTS and DTS 90000.",
       "compat": "compat::pes::TransportFaultRecovery with PesFaultPolicy extracts the demuxer's PES from a finite TS188 AVC carrier with this fault (ts-fault-facts pes-timestamp-marker passes)",
@@ -205,7 +205,7 @@
     {
       "policy": "A PES header with PTS_DTS_flags 01",
       "undecided": "ITU-T H.222.0 (08/2023) §2.4.3.7 forbids PTS_DTS_flags value 01; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
-      "rule": "Our rule (triergon-mpegts README, FFmpeg-compatible view): DemuxObserver refuses the operation at the PES with Invalid (forbidden PES time flags) and emits no packet; the fold ends with that refusal.",
+      "rule": "DemuxObserver refuses the operation at the PES with Invalid (forbidden PES time flags) and emits no packet; the fold ends with that refusal.",
       "documented": "crates/mpegts/README.md#ffmpeg-compatible-view",
       "reference_rule": "Observed rule: returns the 27 bytes with neither clock.",
       "compat": "compat::pes::TransportFaultRecovery with PesFaultPolicy extracts the demuxer's PES from a finite TS188 AVC carrier with this fault (ts-fault-facts pes-forbidden-time-flags passes)",

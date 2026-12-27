@@ -93,7 +93,7 @@
       "rule": "Refuses the binding as unsupported: DVB bridge requires one subtitling service",
       "reference_rule": "Decodes the subtitles of the PID",
       "documented": "crates/bridge/README.md#subtitles",
-      "compat": "none: callers select the intended service explicitly with DvbTsBridge::new_for_service; assuming a service can attach a different language or page",
+      "compat": "none: assuming a service can attach a different language or page, so the caller names the one it wants",
       "cases": [
         "dvb-services-two-ts",
         "dvb-services-two-ordered-ts",
