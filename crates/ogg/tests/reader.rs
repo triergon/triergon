@@ -1116,6 +1116,32 @@ fn chained_seeks_land_in_the_link_holding_the_target() {
     }
 }
 
+#[test]
+fn a_link_without_media_ends_where_its_stream_begins_again() {
+    let mut file = Vec::new();
+    let mut muxer = Muxer::new(1);
+    muxer.packet(&opus_head(312), 0, &mut file);
+    muxer.flush(false, &mut file);
+    muxer.packet(b"OpusTags\0\0\0\0\0\0\0\0", 0, &mut file);
+    muxer.flush(true, &mut file);
+    let second = file.len() as u64;
+    opus_stream(1, 10, 5, 0, &mut file);
+    let (reader, events, error) = read_with(&file, 1 << 16, 1 << 20, true, Limits::default());
+    assert_eq!(error, None);
+    let tracks: Vec<_> = reader
+        .tracks()
+        .iter()
+        .map(|t| (t.link(), t.offset(), t.header_error()))
+        .collect();
+    assert_eq!(tracks, [(0, 0, None), (1, 0, None)]);
+    assert!(events.iter().any(
+        |e| matches!(e, Event::Other(ReaderEvent::Link { index: 1, offset }) if *offset == second)
+    ));
+    let packets = packets(&events);
+    assert_eq!(packets.len(), 10);
+    assert_eq!(packets[0].pts(), Some(-312));
+}
+
 /// Damage the body of the `index`th page after `start`, so that its CRC fails.
 fn damage_page(file: &mut [u8], start: usize, index: usize) {
     let mut at = start;

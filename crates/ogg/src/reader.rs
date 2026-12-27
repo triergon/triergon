@@ -466,17 +466,14 @@ impl Reader {
     }
 
     /// The stream a page belongs to; a new one for a beginning-of-stream page, which
-    /// after media starts the next link. `None` ignores the page.
+    /// after media, or for a stream that has begun, starts the next link. `None` ignores
+    /// the page.
     fn stream_for(&mut self, header: &PageHeader, offset: u64) -> Result<Option<usize>> {
         let found = self.streams.iter().position(|s| s.serial == header.serial);
-        // A stream that begins again after media is a chained link reusing the serial.
-        let restarted = header.begin_of_stream() && self.link_media;
-        match found {
-            Some(index) if !restarted => return Ok(Some(index)),
-            None if !header.begin_of_stream() => return Ok(None),
-            _ => {}
+        if !header.begin_of_stream() {
+            return Ok(found);
         }
-        if self.link_media {
+        if self.link_media || found.is_some() {
             self.next_link();
         }
         if self.streams.len() >= self.limits.streams {
@@ -511,10 +508,11 @@ impl Reader {
             if let (Some(link), Some(clock)) = (&mut track.reference, &stream.reference) {
                 link.end = clock.end();
             }
+            // A stream that ends inside its pre-skip presents nothing.
             let ticks = stream
                 .clock
                 .end()
-                .and_then(|ticks| ticks.checked_add(track.offset));
+                .and_then(|ticks| ticks.max(0).checked_add(track.offset));
             if let Some(time) =
                 ticks.and_then(|t| Time::from_ticks(i128::from(t), track.time_base).ok())
                 && track.timeline().timed()
