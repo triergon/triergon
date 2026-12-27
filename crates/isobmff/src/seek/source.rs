@@ -81,13 +81,6 @@ pub struct SourceSeekLanding {
     pub validated_samples: u64,
 }
 
-fn count_limit(count: usize, maximum: usize, name: &'static str) -> Result<()> {
-    if count > maximum {
-        return Err(Error::Policy(name));
-    }
-    Ok(())
-}
-
 #[derive(Debug)]
 enum LocatedIn<'a> {
     Regular(SampleLocator<'a>),
@@ -256,16 +249,12 @@ impl<'a> SourceSeekPlanner<'a> {
         if request.target_ordinal == 0 {
             return Err(Error::Invalid("zero seek sample ordinal"));
         }
-        count_limit(
-            source.fragment_indexes().len(),
-            limits.max_fragments,
-            "seek fragment indexes",
-        )?;
-        count_limit(
-            media_extents.len(),
-            limits.max_media_extents,
-            "seek media extents",
-        )?;
+        if source.fragment_indexes().len() > limits.max_fragments {
+            return Err(Error::Policy("seek fragment indexes"));
+        }
+        if media_extents.len() > limits.max_media_extents {
+            return Err(Error::Policy("seek media extents"));
+        }
         let next_ordinal = source
             .regular_index()
             .map_or(0, SampleTable::sample_count)
