@@ -57,7 +57,8 @@ while let Some(output) = media.next_output()? {
 
 `MediaDecoder::with_sessions` takes a `session::VideoSession` and
 `session::AudioSession` you configured, for another canvas size or queue limits.
-Outputs are not paced. To follow a clock, choose tracks or seek, drive the parts
+`seek` moves the source and restarts both decoders at the landing point.
+Outputs are not paced. To follow a clock or choose tracks, drive the parts
 yourself: a `TrackFeed` binds one track to the session that decodes it. It loads
 the track's software decoder into the session, frames each of the track's
 packets as that decoder takes it, and queues the result. A packet of another

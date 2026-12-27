@@ -1,6 +1,8 @@
 //! A container source decoded to pictures and PCM.
 use crate::session::{AudioSession, PcmBlock, Published, QueueLimits, SessionState, VideoSession};
-use crate::{Blocking, Budget, ContainerReader, Error, Result, TrackFeed, TrackId};
+use crate::{
+    Blocking, Budget, ContainerReader, Error, Result, SeekReceipt, SeekRequest, TrackFeed, TrackId,
+};
 use std::io::Read;
 
 /// One decoded output of a [`MediaDecoder`], borrowed until the next call.
@@ -52,7 +54,7 @@ enum Ready {
 /// Outputs are not paced: each call returns the next picture or PCM block that
 /// can be decoded from the packets read so far, and reads another packet only
 /// when there is none. Drive [`TrackFeed`] and the sessions yourself to follow
-/// a clock, choose other tracks, seek, or bound the work of one call.
+/// a clock, choose other tracks or bound the work of one call.
 #[derive(Debug)]
 pub struct MediaDecoder<R, S> {
     source: Blocking<R, S>,
@@ -111,6 +113,27 @@ impl<R: ContainerReader, S: Read> MediaDecoder<R, S> {
     /// The audio track being decoded, as [`video_track`](Self::video_track).
     pub fn audio_track(&self) -> Option<TrackId> {
         self.audio_feed.as_ref().map(TrackFeed::track)
+    }
+
+    /// Seeks the source and restarts both decoders at the landing point the
+    /// receipt names. Queued input and undelivered output are dropped; the next
+    /// outputs are decoded from the landing point, which can precede the target.
+    /// Take the track from [`video_track`](Self::video_track) or
+    /// [`audio_track`](Self::audio_track), known after the first output.
+    pub fn seek(&mut self, request: SeekRequest) -> Result<SeekReceipt> {
+        let receipt = self.source.seek(request)?;
+        self.video.flush();
+        self.audio.flush();
+        if let Some(feed) = &mut self.video_feed {
+            feed.reset();
+        }
+        if let Some(feed) = &mut self.audio_feed {
+            feed.reset();
+        }
+        if self.stage == Stage::Ended {
+            self.stage = Stage::Reading;
+        }
+        Ok(receipt)
     }
 
     /// The next picture or PCM block, or `None` once the source has ended and both

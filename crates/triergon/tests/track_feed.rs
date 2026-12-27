@@ -3,7 +3,8 @@
 use std::{env, fs::File, path::Path};
 use triergon::session::{AudioSession, QueueLimits, SessionState, VideoSession};
 use triergon::{
-    Budget, ContainerReader, Error, MediaDecoder, MediaKind, Output, PacketInfo, TrackFeed,
+    Budget, ContainerReader, Error, MediaDecoder, MediaKind, Output, PacketInfo, SeekPolicy,
+    SeekRequest, Time, TrackFeed,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -86,5 +87,28 @@ fn a_media_decoder_yields_every_picture_and_all_pcm_then_ends() -> TestResult {
     assert!(samples >= 48_000);
     assert!(media.video_track().is_some() && media.audio_track().is_some());
     assert!(media.next_output()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_media_decoder_decodes_again_from_a_seek_after_the_end() -> TestResult {
+    let media = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/playback/tests/fixtures/mkv-feed/three-tracks.mkv");
+    let pool = Budget::new(128 << 20)?;
+    let mut media = MediaDecoder::new(triergon::open_seekable(File::open(media)?, &pool)?, &pool);
+    let pictures = |media: &mut MediaDecoder<_, _>| -> triergon::Result<usize> {
+        let mut count = 0;
+        while let Some(output) = media.next_output()? {
+            count += usize::from(matches!(output, Output::Picture(_)));
+        }
+        Ok(count)
+    };
+    assert_eq!(pictures(&mut media)?, 8);
+    media.seek(SeekRequest {
+        track: media.video_track().ok_or("video track")?,
+        target: Time::new(0, 1)?,
+        policy: SeekPolicy::PreviousRandomAccess,
+    })?;
+    assert_eq!(pictures(&mut media)?, 8);
     Ok(())
 }
