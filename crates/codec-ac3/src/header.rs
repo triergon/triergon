@@ -215,7 +215,7 @@ impl FrameHeader {
     }
 }
 
-/// Parse the header of the syncframe at the start of `data` (at least 8 bytes needed).
+/// Parses the header of the syncframe at the start of `data` (at least 8 bytes needed).
 pub fn parse_header(data: &[u8]) -> Result<FrameHeader, DecodeError> {
     syncframe_header(data).map(|(header, _)| header)
 }
@@ -303,7 +303,7 @@ pub(crate) fn syncframe_header(data: &[u8]) -> Result<(FrameHeader, BsiPrefix), 
     ))
 }
 
-/// Split the leading access unit off `data`: one AC-3 syncframe, or one E-AC-3
+/// Splits the leading access unit off `data`: one AC-3 syncframe, or one E-AC-3
 /// independent syncframe together with all following dependent/other-program syncframes
 /// up to the next independent substream 0.
 /// Returns the AU length in bytes (may exceed `data.len()` for a truncated final frame).

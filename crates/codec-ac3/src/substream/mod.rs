@@ -27,6 +27,16 @@ pub(crate) const CPL: usize = 5;
 pub(crate) const LFE: usize = 6;
 pub(crate) const NCH: usize = 7;
 
+/// Decoder state that the substreams of an access unit share.
+pub(crate) struct UnitContext<'a> {
+    pub(crate) imdct: &'a mut Imdct,
+    pub(crate) rng: &'a mut Rng,
+    pub(crate) options: DecoderOptions,
+    pub(crate) trace: &'a mut Trace,
+    /// The reference rewrites the overlap at the stream's first block of mixed transforms.
+    pub(crate) mixed_transform_pending: &'a mut bool,
+}
+
 pub(crate) struct BlockFailure {
     pub(crate) blocks_written: usize,
     pub(crate) reason: DecodeError,
@@ -370,24 +380,23 @@ impl Substream {
             .chain(self.lfeon.then_some(LFE))
     }
 
-    /// Decode one syncframe already copied (with zero padding) into `buf`.
+    /// Decodes one syncframe already copied (with zero padding) into `buf`.
     /// On error returns the number of blocks fully output before the error.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the decoder state a syncframe decodes against, borrowed field by field"
-    )]
     pub(crate) fn decode_frame(
         &mut self,
         buf: &[u8],
         header: &FrameHeader,
         prefix: BsiPrefix,
-        imdct: &mut Imdct,
-        rng: &mut Rng,
-        options: DecoderOptions,
         sink: &mut BlockSink<'_>,
-        trace: &mut Trace,
-        mixed_transform_pending: &mut bool,
+        unit: UnitContext<'_>,
     ) -> Result<(), BlockFailure> {
+        let UnitContext {
+            imdct,
+            rng,
+            options,
+            trace,
+            mixed_transform_pending,
+        } = unit;
         let frame_bytes = header.frame_bytes;
         let eac3 = header.syntax == Syntax::Eac3;
         self.features = FrameFeatures::default();

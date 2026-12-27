@@ -28,8 +28,8 @@ fn decode_stream(stream: &[u8]) -> Result<(), DecodeError> {
 `Decoder::with_limits(Limits { live_storage_bytes })` gives the decoder its own storage
 pool and `Decoder::new_in(&budget)` charges a caller's `Budget`.
 `.with_options(DecoderOptions { crc, noise, compat })` selects the CRC policy
-(`CrcPolicy::Ignore`, `Report` or `Reject`), the noise mode (`NoiseMode::Normal` or `Off`) and the
-output conventions (`compat::ffmpeg::Policy`).
+(`CrcPolicy::Ignore`, `Report` or `Reject`), the noise mode (`NoiseMode::Normal` or
+`Off`) and the output conventions (`compat::ffmpeg::Policy`).
 `examples/decode_ac3.rs` writes interleaved f32le.
 
 ## Features
@@ -85,10 +85,11 @@ Further independent programs are skipped.
 
 ### Reference compatibility
 
-`Decoder::new()` follows A/52. It refuses AC-3 bitstream IDs 9 and 10, accepts
-Annex E reduced rates, and reports the independent substream's downmix levels,
-including any levels from Annex D. It refuses enhanced coupling as unsupported.
-The default also publishes an Annex D preferred stereo downmix when signalled.
+`Decoder::new()` follows A/52. It refuses AC-3 bitstream IDs 9 and 10 and enhanced
+coupling, and accepts Annex E reduced rates. A/52 prints no hearing threshold for those
+rates; the column used is this crate's choice. The default reports the independent
+substream's downmix levels, including any levels and preferred stereo downmix from
+Annex D.
 
 `Decoder::with_policy(compat::ffmpeg::Policy::Reference)` selects these conventions
 for compatible playback and comparisons.
@@ -134,7 +135,7 @@ under `CrcPolicy::Reject` with FFmpeg under `crccheck+explode`. Results are in
 
 - Not compared with FFmpeg: dual mono, 2/3-block E-AC-3 frames, `blkswe`, AHT on
   coupling and LFE channels, dependents without channel map, and E-AC-3 reduced sample
-  rates with `Policy::Specification` (its hearing-threshold column is a guess).
-  The bsid 9/10 comparison covers synthetic probe streams.
+  rates with `Policy::Specification`. The bsid 9/10 comparison covers synthetic probe
+  streams.
 - Error concealment on corrupt mono/stereo/2.1 input can differ from FFmpeg in a few
   frames.

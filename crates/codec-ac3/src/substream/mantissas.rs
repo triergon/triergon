@@ -1,6 +1,8 @@
 //! Mantissa unpacking (7.3) including the E-AC-3 adaptive hybrid transform (Annex E
 //! 3.4).
 
+use core::array::from_fn;
+
 use super::{Aht, CPL, LFE, NCH, NoiseMode, Substream};
 use crate::DecoderOptions;
 use crate::compat::ffmpeg::Policy;
@@ -42,12 +44,70 @@ impl Groups {
 
 /// Gain-adaptive quantization mode (Annex E Table E3.3).
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
 enum Gaq {
     Scalar,
     Double,
     Quadruple,
     Grouped,
+}
+
+impl Gaq {
+    fn read(br: &mut BitReader<'_>) -> Self {
+        match br.read(2) {
+            0 => Self::Scalar,
+            1 => Self::Double,
+            2 => Self::Quadruple,
+            _ => Self::Grouped,
+        }
+    }
+
+    /// The first quantizer above 7 that carries no gain.
+    fn end_hebap(self) -> u8 {
+        match self {
+            Self::Scalar | Self::Double => 12,
+            Self::Quadruple | Self::Grouped => 17,
+        }
+    }
+
+    /// Reads the log2 gains (0, 1 or 2) of `active` bins, in bin order.
+    fn read_gains(self, br: &mut BitReader<'_>, active: usize) -> [u8; 256] {
+        let mut gains = [0u8; 256];
+        match self {
+            Self::Scalar => {}
+            Self::Double | Self::Quadruple => {
+                let gain = if self == Self::Double { 1 } else { 2 };
+                for v in gains.iter_mut().take(active) {
+                    *v = if br.bit() { gain } else { 0 };
+                }
+            }
+            Self::Grouped => {
+                for group in gains.chunks_mut(3).take(active.div_ceil(3)) {
+                    let code = br.read(5) as u8;
+                    for (v, digit) in group.iter_mut().zip([code / 9, code % 9 / 3, code % 3]) {
+                        *v = digit.min(2);
+                    }
+                }
+            }
+        }
+        gains
+    }
+}
+
+/// The six coefficients of vector-quantized `hebap` 1 to 7 (Tables E4.1 to E4.7).
+fn aht_vector(hebap: usize, index: usize, policy: Policy) -> [f32; 6] {
+    let row: &[i16; 6] = match hebap {
+        1 => &VQ_HEBAP1[index],
+        2 => &VQ_HEBAP2[index],
+        3 => &VQ_HEBAP3[index],
+        // The reference decodes index i with Table E4.4 row i + 1 and index 31 as zero
+        // (observed on its output).
+        4 if policy == Policy::Reference => VQ_HEBAP4.get(index + 1).unwrap_or(&[0; 6]),
+        4 => &VQ_HEBAP4[index],
+        5 => &VQ_HEBAP5[index],
+        6 => &VQ_HEBAP6[index],
+        _ => &VQ_HEBAP7[index],
+    };
+    row.map(|v| f32::from(v) / 32768.0)
 }
 
 impl Substream {
@@ -109,6 +169,7 @@ impl Substream {
         );
     }
 
+    // Rare; kept out of the mantissa loop that every channel runs.
     #[inline(never)]
     fn decode_aht(
         &mut self,
@@ -136,104 +197,36 @@ impl Substream {
         noise: NoiseMode,
         policy: Policy,
     ) {
-        let (start, end) = (self.strtmant[ch], self.endmant[ch]);
-        let gaq = match br.read(2) {
-            0 => Gaq::Scalar,
-            1 => Gaq::Double,
-            2 => Gaq::Quadruple,
-            _ => Gaq::Grouped,
-        };
-        let endbap = match gaq {
-            Gaq::Scalar | Gaq::Double => 12,
-            Gaq::Quadruple | Gaq::Grouped => 17,
-        };
-        let hebap = &self.bap[ch];
-        let mut active = 0usize;
-        for bin in start..end {
-            let h = hebap[bin];
-            if h > 7 && h < endbap {
-                active += 1;
-            }
-        }
-        let nsections = match gaq {
-            Gaq::Double | Gaq::Quadruple => active,
-            Gaq::Grouped => active.div_ceil(3),
-            Gaq::Scalar => 0,
-        };
-        if gaq != Gaq::Scalar {
-            self.features.gaq = true;
-        }
-        // Gains in active-bin order; stored as log2 gain (0, 1, 2).
-        let mut gains = [0u8; 256];
-        match gaq {
-            Gaq::Double | Gaq::Quadruple => {
-                let g = if gaq == Gaq::Double { 1 } else { 2 };
-                for v in gains.iter_mut().take(nsections) {
-                    *v = if br.bit() { g } else { 0 };
-                }
-            }
-            Gaq::Grouped => {
-                for s in 0..nsections {
-                    let grp = br.read(5) as usize;
-                    let m = [grp / 9, (grp % 9) / 3, grp % 3];
-                    for (k, &mv) in m.iter().enumerate() {
-                        if 3 * s + k < 256 {
-                            gains[3 * s + k] = (mv.min(2)) as u8;
-                        }
-                    }
-                }
-            }
-            Gaq::Scalar => {}
-        }
-        let idct = &AHT_IDCT;
-        let mut active_idx = 0usize;
-        for bin in start..end {
-            let h = hebap[bin] as usize;
-            let mut x = [0f32; 6];
-            if h == 0 {
+        let bins = self.strtmant[ch]..self.endmant[ch];
+        let gaq = Gaq::read(br);
+        self.features.gaq |= gaq != Gaq::Scalar;
+        let with_gain = 8..gaq.end_hebap();
+        let active = bins
+            .clone()
+            .filter(|&bin| with_gain.contains(&self.bap[ch][bin]))
+            .count();
+        let gains = gaq.read_gains(br, active);
+        let mut gains = gains.iter();
+        for bin in bins {
+            let hebap = self.bap[ch][bin];
+            let h = usize::from(hebap);
+            let x: [f32; 6] = match hebap {
                 // Compatibility fills the six AHT coefficients before the inverse DCT.
-                if noise == NoiseMode::Normal {
-                    for xj in &mut x {
-                        *xj = rng.aht_coefficient();
-                    }
+                0 if noise == NoiseMode::Normal => from_fn(|_| rng.aht_coefficient()),
+                0 => [0.0; 6],
+                1..8 => aht_vector(h, br.read(HEBAP_BITS[h].into()) as usize, policy),
+                _ => {
+                    let gain = if with_gain.contains(&hebap) {
+                        gains.next().copied().unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    from_fn(|_| gaq_mantissa(br, h, HEBAP_BITS[h].into(), gain))
                 }
-            } else if h < 8 {
-                let bits = HEBAP_BITS[h] as u32;
-                let idx = br.read(bits) as usize;
-                let row: &[i16; 6] = match h {
-                    1 => &VQ_HEBAP1[idx],
-                    2 => &VQ_HEBAP2[idx],
-                    3 => &VQ_HEBAP3[idx],
-                    // FFmpeg 9.0.2 compatibility (black-box observation): FFmpeg
-                    // decodes hebap-4 index i with Table E4.4 row i + 1 and index 31 as zero.
-                    4 if policy == Policy::Reference => VQ_HEBAP4.get(idx + 1).unwrap_or(&[0; 6]),
-                    4 => &VQ_HEBAP4[idx],
-                    5 => &VQ_HEBAP5[idx],
-                    6 => &VQ_HEBAP6[idx],
-                    _ => &VQ_HEBAP7[idx],
-                };
-                for j in 0..6 {
-                    x[j] = row[j] as f32 / 32768.0;
-                }
-            } else {
-                let m = HEBAP_BITS[h] as u32;
-                let gain_log = if h < endbap as usize {
-                    let g = gains[active_idx];
-                    active_idx += 1;
-                    g
-                } else {
-                    0
-                };
-                for xj in &mut x {
-                    *xj = gaq_mantissa(br, h, m, gain_log);
-                }
-            }
-            for (blk, row) in idct.iter().enumerate() {
-                let mut s = 0f32;
-                for j in 0..6 {
-                    s += row[j] * x[j];
-                }
-                self.aht_coef[ch][blk][bin] = s * 8388608.0;
+            };
+            for (row, block) in AHT_IDCT.iter().zip(&mut self.aht_coef[ch]) {
+                let sum = row.iter().zip(x).fold(0f32, |sum, (&a, x)| sum + a * x);
+                block[bin] = sum * 8_388_608.0;
             }
         }
     }
@@ -274,7 +267,7 @@ fn round_to_i32(x: f32) -> i32 {
 static AHT_IDCT: std::sync::LazyLock<[[f32; 6]; 6]> =
     std::sync::LazyLock::new(crate::quant::aht_idct_matrix);
 
-/// Unpack the mantissas of a run of bins (7.3) as Q23 integers shifted by the exponent.
+/// Unpacks the mantissas of a run of bins (7.3) as Q23 integers shifted by the exponent.
 /// Local state, zipped bins and 32-bit reads save up to 3% of ARMv7 instructions.
 #[inline]
 fn read_mantissas(

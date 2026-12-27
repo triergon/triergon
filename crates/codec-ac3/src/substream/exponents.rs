@@ -150,7 +150,7 @@ impl ExpStrategy {
     }
 }
 
-/// Decode grouped differential exponents (7.1.3) into exps[first..].
+/// Decodes grouped differential exponents (7.1.3) into `exps[first..]`.
 fn decode_exponents(
     br: &mut BitReader<'_>,
     exps: &mut [u8; 256],

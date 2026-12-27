@@ -290,12 +290,10 @@ impl Substream {
             t.transproc_data_bit = Some(br.position());
         }
         if transproce {
-            // Skip transient pre-noise processing parameters.
+            // Transient pre-noise processing is not applied.
             self.features.tpnp = true;
             for _ in 0..nfch {
-                if br.bit() {
-                    br.skip(18); // transprocloc, transproclen
-                }
+                skip_present::<18>(br); // transprocloc, transproclen
             }
         }
         self.spectral.attenuated = [false; 5];
@@ -307,13 +305,10 @@ impl Substream {
                 }
             }
         }
-        let blkstrtinfoe = if nblk != 1 { br.bit() } else { false };
-        if blkstrtinfoe {
-            let mut lg = 0usize;
-            while (1usize << lg) < frame_words {
-                lg += 1;
-            }
-            br.skip((nblk - 1) * (4 + lg));
+        if nblk != 1 && br.bit() {
+            // blkstrtinfo: 4 + ceil(log2(words per frame)) bits for every block but the first.
+            let word_bits = frame_words.next_power_of_two().trailing_zeros() as usize;
+            br.skip((nblk - 1) * (4 + word_bits));
         }
         self.spectral.first_coordinates = [true; 5];
         self.coupling.first_coordinates = [true; 5];

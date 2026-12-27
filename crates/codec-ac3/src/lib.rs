@@ -38,7 +38,7 @@ use compat::ffmpeg::Policy;
 use downmix::downmix_info;
 use header::AudioCodingMode;
 use header::{BsiPrefix, SyncframeCrc, check_crc, peek_eac3_prefix, syncframe_header};
-use substream::{BlockFailure, BlockSink, LFE, NCH, PlaneMap, Substream};
+use substream::{BlockFailure, BlockSink, LFE, NCH, PlaneMap, Substream, UnitContext};
 use triergon_codec::SampleFormat;
 use triergon_codec::{AudioDecoder, Charged, Concealment, Decoded, Reservation};
 
@@ -256,7 +256,7 @@ impl Decoder {
         self.with_options(opts)
     }
 
-    /// Drop overlap/delay history and restart the compatible noise stream.
+    /// Drops overlap/delay history and restart the compatible noise stream.
     pub fn reset(&mut self) {
         self.rng.reset_compatible();
         self.indep.reset();
@@ -412,12 +412,14 @@ impl Decoder {
                 &self.buf[..fb.len() + PAD],
                 &h,
                 f.prefix,
-                &mut self.imdct,
-                &mut self.rng,
-                self.opts,
                 &mut sink,
-                &mut self.trace,
-                &mut self.mixed_transform_pending,
+                UnitContext {
+                    imdct: &mut self.imdct,
+                    rng: &mut self.rng,
+                    options: self.opts,
+                    trace: &mut self.trace,
+                    mixed_transform_pending: &mut self.mixed_transform_pending,
+                },
             );
             if let Some(t) = self.trace.frames.get_mut(ntrace) {
                 t.offset = f.offset;
