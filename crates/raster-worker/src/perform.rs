@@ -5,8 +5,7 @@ use std::io;
 
 use triergon_core::{Budget, Error, Result as CoreResult, WorkBudget};
 use triergon_raster::compat::libass::{
-    Border, Clip, ClipFrame, Colour, Composite, Effects, FrameScale, GlyphBitmaps, GlyphRequest,
-    Placement, Run, Shadow,
+    Clip, ClipFrame, Colour, Composite, GlyphBitmaps, GlyphRequest, Run,
 };
 use triergon_raster::{
     Bitmap, Limits, Matrix, OUTLINE_MAX, Outline, Pen, Projection, Raster, Rect, Shape, Vector,
@@ -99,114 +98,79 @@ impl<'g> Runner<'g> {
             sink.begin(Kind::Unparsed)?;
             return sink.end();
         };
+        sink.begin(case.kind())?;
         match case {
-            Case::Convert(source) => {
-                sink.begin(Kind::Convert)?;
-                self.record_outline(source, sink, Ok)?;
-            }
-            Case::Rotate(offset, source) => {
-                sink.begin(Kind::Rotate)?;
-                self.record_outline(source, sink, |mut outline| {
-                    outline.rotate_90(*offset)?;
-                    Ok(outline)
-                })?;
-            }
+            Case::Convert(source) => self.record_outline(source, sink, Ok),
+            Case::Rotate(offset, source) => self.record_outline(source, sink, |mut outline| {
+                outline.rotate_90(*offset)?;
+                Ok(outline)
+            }),
             Case::Stroke([bx, by, eps], source) => {
-                sink.begin(Kind::Stroke)?;
-                self.stroke(Vector::new(*bx, *by), *eps, source, sink)?;
+                self.stroke(Vector::new(*bx, *by), *eps, source, sink)
             }
             Case::Transform(projection, m, source) => {
-                sink.begin(Kind::Transform)?;
                 self.record_outline(source, sink, |outline| {
                     let mut out = Outline::new(&self.budget);
                     outline.transform_into(m, *projection, &mut out)?;
                     Ok(out)
-                })?;
+                })
             }
-            Case::Raster(projection, m, sources) => {
-                sink.begin(Kind::Raster)?;
-                self.rasterize(*projection, m, sources, sink)?;
-            }
-            Case::Run(run) => {
-                sink.begin(Kind::Run)?;
-                self.run(run, sink)?;
-            }
+            Case::Raster(projection, m, sources) => self.rasterize(*projection, m, sources, sink),
+            Case::Run(run) => self.run(run, sink),
             Case::Blur {
                 bitmap,
                 variance,
                 be,
-            } => {
-                sink.begin(Kind::Blur)?;
-                self.result(sink, |runner| {
-                    let mut out = runner.random(*bitmap)?;
-                    runner
-                        .raster
-                        .blur(&mut out, *be, *variance, &mut runner.work)?;
-                    Ok(Some(out))
-                })?;
-            }
+            } => self.result(sink, |runner| {
+                let mut out = runner.random(*bitmap)?;
+                runner
+                    .raster
+                    .blur(&mut out, *be, *variance, &mut runner.work)?;
+                Ok(Some(out))
+            }),
             Case::Add {
                 seed,
                 target,
                 added,
                 at,
-            } => {
-                sink.begin(Kind::Add)?;
-                self.result(sink, |runner| {
-                    let mut rng = Rng::seeded(*seed);
-                    let mut out = rng.bitmap(&runner.budget, *target)?;
-                    let added = rng.bitmap(&runner.budget, *added)?;
-                    out.add(&added, at[0], at[1]);
-                    Ok(Some(out))
-                })?;
-            }
-            Case::Multiply { bitmap, inverse } => {
-                sink.begin(if *inverse {
-                    Kind::MultiplyInverse
+            } => self.result(sink, |runner| {
+                let mut rng = Rng::seeded(*seed);
+                let mut out = rng.bitmap(&runner.budget, *target)?;
+                let added = rng.bitmap(&runner.budget, *added)?;
+                out.add(&added, at[0], at[1]);
+                Ok(Some(out))
+            }),
+            Case::Multiply { bitmap, inverse } => self.result(sink, |runner| {
+                let mut rng = Rng::seeded(bitmap.seed);
+                let size = [bitmap.width, bitmap.height];
+                let mut out = rng.bitmap(&runner.budget, size)?;
+                let other = rng.bitmap(&runner.budget, size)?;
+                if *inverse {
+                    out.multiply_inverse(&other, 0, 0);
                 } else {
-                    Kind::Multiply
-                })?;
-                self.result(sink, |runner| {
-                    let mut rng = Rng::seeded(bitmap.seed);
-                    let size = [bitmap.width, bitmap.height];
-                    let mut out = rng.bitmap(&runner.budget, size)?;
-                    let other = rng.bitmap(&runner.budget, size)?;
-                    if *inverse {
-                        out.multiply_inverse(&other, 0, 0);
-                    } else {
-                        out.multiply(&other, 0, 0);
-                    }
-                    Ok(Some(out))
-                })?;
-            }
-            Case::Fix { seed, fill, border } => {
-                sink.begin(Kind::Fix)?;
-                self.result(sink, |runner| {
-                    let mut rng = Rng::seeded(*seed);
-                    let mut placed = |(size, [left, top]): ([usize; 2], [i32; 2])| {
-                        let mut bitmap = rng.bitmap(&runner.budget, size)?;
-                        bitmap.position = Vector::new(left, top);
-                        CoreResult::Ok(bitmap)
-                    };
-                    let fill = placed(*fill)?;
-                    let mut out = placed(*border)?;
-                    out.subtract_fill(&fill);
-                    Ok(Some(out))
-                })?;
-            }
-            Case::Shift { bitmap, by } => {
-                sink.begin(Kind::Shift)?;
-                self.result(sink, |runner| {
-                    let mut out = runner.random(*bitmap)?;
-                    out.shift_by(Vector::new(by[0], by[1]));
-                    Ok(Some(out))
-                })?;
-            }
-            Case::Clip { bitmap, values } => {
-                sink.begin(Kind::Clip)?;
-                self.clip(*bitmap, values, sink)?;
-            }
-        }
+                    out.multiply(&other, 0, 0);
+                }
+                Ok(Some(out))
+            }),
+            Case::Fix { seed, fill, border } => self.result(sink, |runner| {
+                let mut rng = Rng::seeded(*seed);
+                let mut placed = |(size, [left, top]): ([usize; 2], [i32; 2])| {
+                    let mut bitmap = rng.bitmap(&runner.budget, size)?;
+                    bitmap.position = Vector::new(left, top);
+                    CoreResult::Ok(bitmap)
+                };
+                let fill = placed(*fill)?;
+                let mut out = placed(*border)?;
+                out.subtract_fill(&fill);
+                Ok(Some(out))
+            }),
+            Case::Shift { bitmap, by } => self.result(sink, |runner| {
+                let mut out = runner.random(*bitmap)?;
+                out.shift_by(Vector::new(by[0], by[1]));
+                Ok(Some(out))
+            }),
+            Case::Clip { bitmap, values } => self.clip(*bitmap, values, sink),
+        }?;
         sink.end()
     }
 
@@ -345,40 +309,9 @@ impl<'g> Runner<'g> {
     }
 
     /// One run: every glyph's origin and bitmaps, the run's karaoke leftmost
-    /// x, then the composite's fill, border and shadow. The case's flags are
-    /// the style's: an opaque box, a border, a shadow, a shadow and a border
-    /// that keep the fill, and `\kf` karaoke.
+    /// x, then the composite's fill, border and shadow.
     fn run(&mut self, case: &RunCase, sink: &mut impl Values) -> io::Result<()> {
-        let bit = |b: u32| case.flags & b != 0;
-        let r = &case.reals;
-        let frame = FrameScale {
-            blur: [r[3], r[4]],
-            border: [r[5], r[6]],
-            pixel_aspect: r[7],
-        };
-        // The case gives each glyph its border size, which libass keeps for a
-        // whole run; the composite does not depend on it.
-        let effects = |size| Effects {
-            border: if bit(1) {
-                Border::OpaqueBox {
-                    size,
-                    shown: bit(2),
-                }
-            } else if bit(2) {
-                Border::Outline {
-                    size,
-                    keeps_fill: bit(16),
-                }
-            } else {
-                Border::None
-            },
-            shadow: Shadow {
-                offset: if bit(4) { [r[1], r[2]] } else { [0.0, 0.0] },
-                keeps_fill: bit(8),
-            },
-            blur: r[0],
-            be: case.be,
-        };
+        let frame = case.frame();
         let mut run = Run::default();
         let mut leftmost_x = OUTLINE_MAX;
         let mut drawn = Vec::new();
@@ -392,23 +325,10 @@ impl<'g> Runner<'g> {
                 Err(error) => return sink.int(refused(&error) as i64),
             };
             let shape = Shape::from_outlines(outline, Outline::new(&self.budget));
-            let (gr, gi) = (&glyph.reals, &glyph.ints);
-            let glyph_effects = effects([gr[11], gr[12]]);
-            let placement = Placement {
-                rotation: [gr[0], gr[1], gr[2]],
-                shear: [gr[3], gr[4]],
-                scale: [gr[5], gr[6]],
-                outline_scale: [gr[7], gr[8]],
-                outline_offset: [gr[9], gr[10]],
-                shift: Vector::new(gi[0], gi[1]),
-                ascender: gi[2],
-                descender: gi[3],
-                position: Vector::new(gi[4], gi[5]),
-                advance: gi[6].wrapping_add(gi[7]),
-                scale_fix: gr[13],
-            };
-            let request = GlyphRequest::new(&shape, &placement, &frame, &glyph_effects);
-            if bit(32) {
+            let effects = case.effects(glyph.border_size());
+            let placement = glyph.placement();
+            let request = GlyphRequest::new(&shape, &placement, &frame, &effects);
+            if case.fills_karaoke() {
                 leftmost_x = shape.outlines()[0].min_transformed_x(request.matrix(), leftmost_x);
             }
             let bitmaps = match run.render(&mut self.raster, &request, &mut self.work) {
@@ -434,16 +354,13 @@ impl<'g> Runner<'g> {
             }
             return Ok(());
         }
-        let composite = match Composite::new(
-            &mut self.raster,
-            &effects([0.0; 2]),
-            &frame,
-            &drawn,
-            &mut self.work,
-        ) {
-            Ok(composite) => composite,
-            Err(error) => return sink.int(refused(&error) as i64),
-        };
+        // The composite does not depend on the border's size.
+        let effects = case.effects([0.0; 2]);
+        let composite =
+            match Composite::new(&mut self.raster, &effects, &frame, &drawn, &mut self.work) {
+                Ok(composite) => composite,
+                Err(error) => return sink.int(refused(&error) as i64),
+            };
         for bitmap in [&composite.fill, &composite.border, &composite.shadow] {
             sink.bitmap(bitmap.as_ref())?;
         }

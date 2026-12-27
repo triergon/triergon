@@ -32,7 +32,10 @@
 //! inside its target, clip values within ±2²⁴. A line outside the grammar is recorded as unparsed.
 
 use triergon_font::{OutlinePoint, Point, PointKind};
+use triergon_raster::compat::libass::{Border, Effects, FrameScale, Placement, Shadow};
 use triergon_raster::{Matrix, Projection, Vector};
+
+use crate::record::Kind;
 
 /// Bounds on one case, so no input can demand unbounded work or reach the
 /// reference's unchecked arithmetic.
@@ -68,6 +71,30 @@ pub struct RunGlyph {
     pub source: Source,
 }
 
+impl RunGlyph {
+    /// The glyph's border widths, XBORD and YBORD.
+    pub fn border_size(&self) -> [f64; 2] {
+        [self.reals[11], self.reals[12]]
+    }
+
+    pub fn placement(&self) -> Placement {
+        let (r, i) = (&self.reals, &self.ints);
+        Placement {
+            rotation: [r[0], r[1], r[2]],
+            shear: [r[3], r[4]],
+            scale: [r[5], r[6]],
+            outline_scale: [r[7], r[8]],
+            outline_offset: [r[9], r[10]],
+            shift: Vector::new(i[0], i[1]),
+            ascender: i[2],
+            descender: i[3],
+            position: Vector::new(i[4], i[5]),
+            advance: i[6].wrapping_add(i[7]),
+            scale_fix: r[13],
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RunCase {
     pub flags: u32,
@@ -75,6 +102,53 @@ pub struct RunCase {
     /// BLUR .. PAR.
     pub reals: [f64; 8],
     pub glyphs: Vec<RunGlyph>,
+}
+
+impl RunCase {
+    fn has(&self, flag: u32) -> bool {
+        self.flags & flag != 0
+    }
+
+    /// Whether the run is `\kf` karaoke.
+    pub fn fills_karaoke(&self) -> bool {
+        self.has(32)
+    }
+
+    pub fn frame(&self) -> FrameScale {
+        let r = &self.reals;
+        FrameScale {
+            blur: [r[3], r[4]],
+            border: [r[5], r[6]],
+            pixel_aspect: r[7],
+        }
+    }
+
+    /// The run's effects with a border of `size`: the case gives each glyph
+    /// its own, which libass keeps for a whole run.
+    pub fn effects(&self, size: [f64; 2]) -> Effects {
+        let r = &self.reals;
+        Effects {
+            border: if self.has(1) {
+                Border::OpaqueBox {
+                    size,
+                    shown: self.has(2),
+                }
+            } else if self.has(2) {
+                Border::Outline {
+                    size,
+                    keeps_fill: self.has(16),
+                }
+            } else {
+                Border::None
+            },
+            shadow: Shadow {
+                offset: if self.has(4) { [r[1], r[2]] } else { [0.0; 2] },
+                keeps_fill: self.has(8),
+            },
+            blur: r[0],
+            be: self.be,
+        }
+    }
 }
 
 /// A bitmap of random content: its seed and size.
@@ -122,6 +196,27 @@ pub enum Case {
         /// LEFT TOP DX DY SPLIT X0 Y0 X1 Y1 INVERSE FW FH CX0 CY0 CX1 CY1.
         values: [i32; 16],
     },
+}
+
+impl Case {
+    /// The kind of record the case is reported as.
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::Convert(..) => Kind::Convert,
+            Self::Rotate(..) => Kind::Rotate,
+            Self::Stroke(..) => Kind::Stroke,
+            Self::Transform(..) => Kind::Transform,
+            Self::Raster(..) => Kind::Raster,
+            Self::Run(..) => Kind::Run,
+            Self::Blur { .. } => Kind::Blur,
+            Self::Add { .. } => Kind::Add,
+            Self::Multiply { inverse: false, .. } => Kind::Multiply,
+            Self::Multiply { inverse: true, .. } => Kind::MultiplyInverse,
+            Self::Fix { .. } => Kind::Fix,
+            Self::Shift { .. } => Kind::Shift,
+            Self::Clip { .. } => Kind::Clip,
+        }
+    }
 }
 
 struct Tokens<'a>(std::str::Split<'a, char>);

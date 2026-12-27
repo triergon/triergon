@@ -639,7 +639,11 @@ impl GlyphSource for Drawing {
         let Some(at) = at else {
             return Ok(None);
         };
-        Ok(Self::placed(draw_box(raster, &at.transform, work)?, at))
+        let unit_box = Shape::unit_box(&raster.budget)?;
+        Ok(Self::placed(
+            raster.draw(&unit_box, &at.transform, work)?,
+            at,
+        ))
     }
 
     fn border(
@@ -708,22 +712,6 @@ impl Run {
         };
         Ok(self.add(fill, border))
     }
-}
-
-/// The bitmap of an opaque box: [`Shape::unit_box`] under the quantised
-/// `transform`, drawn from the one unit square the raster keeps.
-fn draw_box(
-    raster: &mut Raster,
-    transform: &BitmapTransform,
-    work: &mut WorkBudget,
-) -> Result<Option<Bitmap>> {
-    let unit_box = match raster.unit_box.take() {
-        Some(unit_box) => unit_box,
-        None => Shape::unit_box(&raster.budget)?,
-    };
-    let drawn = raster.draw(&unit_box, transform, work);
-    raster.unit_box = Some(unit_box);
-    drawn
 }
 
 #[cfg(test)]
