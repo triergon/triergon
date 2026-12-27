@@ -138,19 +138,23 @@ fn random_headers_after_valid_parameter_sets() {
     }
 }
 
-#[test]
-fn a_frame_number_gap_wider_than_the_buffer_decodes_on() {
-    // Baseline, one macroblock, 16-bit frame numbers with gaps allowed, one reference frame.
-    let sps = [0x67, 66, 0, 30, 0x8d, 0x6b, 0xe4];
-    // An IDR picture of one I_PCM macroblock.
+/// Baseline, one macroblock, 16-bit frame numbers with gaps allowed, one reference frame.
+const GAP_SPS: [u8; 7] = [0x67, 66, 0, 30, 0x8d, 0x6b, 0xe4];
+/// A skipped P picture with frame_num 60000, and one with frame_num 60001.
+const FAR: [u8; 5] = [0x41, 0x9b, 0xd4, 0xc0, 0x2a];
+const NEXT: [u8; 5] = [0x41, 0x9b, 0xd4, 0xc2, 0x2a];
+
+/// An IDR picture of one I_PCM macroblock for `GAP_SPS`.
+fn pcm_idr() -> Vec<u8> {
     let mut idr = vec![0x65, 0x88, 0x80, 0x00, 0x48, 0x68];
     idr.extend([0x80; 385]);
-    // A skipped P picture with frame_num 60000, then one with frame_num 60001.
-    let far = [0x41, 0x9b, 0xd4, 0xc0, 0x2a];
-    let next = [0x41, 0x9b, 0xd4, 0xc2, 0x2a];
-    let mut decoder = Decoder::new();
+    idr
+}
+
+/// The result of each unit and, after a flush, the samples of every picture.
+fn decode(decoder: &mut Decoder, nals: &[&[u8]]) -> (Vec<Result<(), DecodeError>>, Vec<Vec<u8>>) {
     let mut pictures = Vec::new();
-    let mut samples = |decoder: &mut Decoder| {
+    let mut drain = |decoder: &mut Decoder| {
         while let Some(picture) = decoder.receive() {
             let mut raw = Vec::new();
             for plane in &picture.planes {
@@ -159,16 +163,82 @@ fn a_frame_number_gap_wider_than_the_buffer_decodes_on() {
             pictures.push(raw);
         }
     };
-    for nal in [&sps[..], &PPS, &idr, &far, &next] {
-        assert_eq!(decoder.send_nal(nal, None), Ok(()));
-        samples(&mut decoder);
+    let mut results = Vec::new();
+    for nal in nals {
+        results.push(decoder.send_nal(nal, None));
+        drain(decoder);
     }
     decoder.flush();
-    samples(&mut decoder);
+    drain(decoder);
+    (results, pictures)
+}
+
+#[test]
+fn a_frame_number_gap_wider_than_the_buffer_decodes_on() {
+    let idr = pcm_idr();
+    let (results, pictures) = decode(&mut Decoder::new(), &[&GAP_SPS, &PPS, &idr, &FAR, &NEXT]);
+    assert_eq!(results, [Ok(()); 5]);
     // The second picture copies the frame inferred before it, and the third the second.
     assert_eq!(pictures.len(), 3);
     assert_eq!(pictures[0], [0x80; 384]);
     assert_eq!(pictures[1], pictures[2]);
+}
+
+#[test]
+fn a_flushed_decoder_starts_the_next_sequence_as_a_new_one() {
+    let idr = pcm_idr();
+    let mut flushed = Decoder::new();
+    decode(&mut flushed, &[&GAP_SPS, &PPS, &idr, &FAR, &NEXT]);
+    let mut new = Decoder::new();
+    decode(&mut new, &[&GAP_SPS, &PPS]);
+    // Neither holds a picture or a frame number for the unit to continue from.
+    for sequence in [&[&FAR[..]][..], &[&idr[..], &FAR[..]][..]] {
+        assert_eq!(decode(&mut flushed, sequence), decode(&mut new, sequence));
+    }
+}
+
+/// `value` as an Exp-Golomb code.
+fn ue(value: u32) -> String {
+    let code = value + 1;
+    format!("{}{code:b}", "0".repeat(code.ilog2() as usize))
+}
+
+#[test]
+fn more_references_than_the_buffer_holds_is_invalid_input() {
+    let mut decoder = Decoder::new();
+    for nal in [&GAP_SPS[..], &PPS, &pcm_idr()] {
+        assert_eq!(decoder.send_nal(nal, None), Ok(()));
+    }
+    // Skipped P pictures that each stay as a long-term reference: memory management
+    // operations 4 (twenty long-term indices) and 6 (the next index), against the
+    // sequence's one reference frame.
+    for number in 1..=40u32 {
+        let bits = format!(
+            "1001101{number:016b}001{}{}{}{}{}1{}1",
+            ue(4),
+            ue(20),
+            ue(6),
+            ue(number - 1),
+            ue(0),
+            ue(1),
+        );
+        let mut nal = vec![0x41];
+        nal.resize(1 + bits.len().div_ceil(8), 0);
+        for (i, bit) in bits.bytes().enumerate() {
+            nal[1 + i / 8] |= (bit - b'0') << (7 - i % 8);
+        }
+        match decoder.send_nal(&nal, None) {
+            Ok(()) => while decoder.receive().is_some() {},
+            Err(error) => {
+                assert_eq!(
+                    error,
+                    DecodeError::Invalid("decoded picture buffer overflow")
+                );
+                return;
+            }
+        }
+    }
+    panic!("forty long-term references were stored");
 }
 
 #[test]
