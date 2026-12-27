@@ -2,7 +2,7 @@
 
 use triergon_core::{Error, Result, WorkBudget};
 
-const WORK_LIMIT: &str = "font work";
+pub(crate) const WORK_LIMIT: &str = "font work";
 
 /// Charges `units` before the work is done; running out is `Error::Policy`.
 pub(crate) fn charge(work: &mut WorkBudget, units: usize) -> Result<()> {
@@ -26,6 +26,12 @@ pub(crate) fn charge_pairs(
         .and_then(|units| units.checked_add(extra as u64))
         .ok_or(Error::Policy(WORK_LIMIT))?;
     work.charge(units, WORK_LIMIT)
+}
+
+/// Whether what failed with `error` may succeed once memory is released, so
+/// that the failure is not kept for later loads.
+pub(crate) const fn may_clear(error: Error) -> bool {
+    matches!(error, Error::Backpressure(_) | Error::Allocation)
 }
 
 #[cfg(test)]

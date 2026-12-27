@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use crate::outline::{Outline, Point, PointKind};
+use crate::work::may_clear;
 use exec::{Functions, GraphicsState, Instructions, Machine, Program, Size};
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 use zone::{ON_CURVE, Zone};
@@ -577,7 +578,7 @@ impl Setup {
                 scale: s,
                 error,
                 ..
-            } => (*p, *s) == (ppem, scale) && !matches!(error, Error::Backpressure { .. }),
+            } => (*p, *s) == (ppem, scale) && !may_clear(*error),
         }
     }
 
@@ -666,7 +667,7 @@ impl Bytecode {
                     None => {
                         match Definitions::new(tables, ppem, scale, &self.budget, &mut budget) {
                             Ok(definitions) => Box::new(definitions),
-                            Err(e @ Error::Backpressure { .. }) => return Err(e),
+                            Err(error) if may_clear(error) => return Err(error),
                             Err(error) => {
                                 *guard = Some(Setup::Unusable(error));
                                 return Err(error);

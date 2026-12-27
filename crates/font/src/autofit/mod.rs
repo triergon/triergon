@@ -23,6 +23,7 @@ use tables::{ADJUSTMENTS, STYLES};
 use crate::cmap::Charmap;
 use crate::fixed::{Scale, pix_floor};
 use crate::outline::Outline;
+use crate::work::{WORK_LIMIT, may_clear};
 use crate::{Advances, Font, GlyphId, GlyphMetrics, control_box};
 use triergon_core::{Budget, BudgetVec, Charged, Error, Result, WorkBudget};
 
@@ -46,9 +47,42 @@ impl Scaler {
 #[derive(Debug)]
 pub(crate) struct Autofit {
     budget: Budget,
-    globals: OnceLock<Globals>,
+    globals: Kept<Globals>,
     /// Concurrent loads each take or allocate their own scratch.
     scratch: Mutex<Option<Scratch>>,
+}
+
+/// What is made once for the face, or why it cannot be.
+type Kept<T> = OnceLock<Result<T>>;
+
+/// The value of `cell`, made by `make` when the cell is empty. It is made
+/// within a work budget of its own of `limit` units, so whichever load makes
+/// it, it comes out the same and is kept, a failure too unless it may clear;
+/// the units it used are then charged to `work`, which fails that load if it
+/// cannot pay them.
+fn kept<'c, T>(
+    cell: &'c Kept<T>,
+    limit: u64,
+    work: &mut WorkBudget,
+    make: impl FnOnce(&mut WorkBudget) -> Result<T>,
+) -> Result<&'c T> {
+    let mut paid = Ok(());
+    let value = match cell.get() {
+        Some(value) => value,
+        None => {
+            let mut own = WorkBudget::new(limit);
+            let made = make(&mut own);
+            if let Err(error) = made
+                && may_clear(error)
+            {
+                return Err(error);
+            }
+            paid = work.charge(own.spent(), WORK_LIMIT);
+            cell.get_or_init(|| made)
+        }
+    };
+    let value = value.as_ref().map_err(|&error| error)?;
+    paid.map(|()| value)
 }
 
 #[derive(Debug)]
@@ -58,7 +92,7 @@ struct Globals {
     /// wins in database order.
     reverse: BudgetVec<(u16, u32)>,
     /// Measured per style. Latin without blue zones uses dummy fitting.
-    metrics: BudgetVec<OnceLock<Option<Charged<Box<StyleMetrics>>>>>,
+    metrics: BudgetVec<Kept<Option<Charged<Box<StyleMetrics>>>>>,
     fixed_pitch: bool,
 }
 
@@ -172,9 +206,12 @@ impl Autofit {
     }
 
     fn globals(&self, font: &Font, work: &mut WorkBudget) -> Result<&Globals> {
-        if let Some(globals) = self.globals.get() {
-            return Ok(globals);
-        }
+        kept(&self.globals, font.limits.work, work, |work| {
+            self.make_globals(font, work)
+        })
+    }
+
+    fn make_globals(&self, font: &Font, work: &mut WorkBudget) -> Result<Globals> {
         let charmap = font.unicode_charmap();
         let coverage = Coverage::new(charmap, font.glyph_count(), &self.budget, work)?;
         let mut reverse = BudgetVec::new(&self.budget);
@@ -190,13 +227,34 @@ impl Autofit {
         let mut metrics = BudgetVec::new(&self.budget);
         metrics.try_extend_with(STYLES.len(), |_| OnceLock::new())?;
         let post = font.tables.post.map(|t| t.bytes(font.data.as_ref()));
-        let globals = Globals {
+        Ok(Globals {
             coverage,
             reverse,
             metrics,
             fixed_pitch: crate::metrics::fixed_pitch(post),
+        })
+    }
+
+    /// The metrics of `style`, a latin or CJK one, measured on the face;
+    /// `None` for a latin style without blue zones.
+    fn measure(
+        &self,
+        font: &Font,
+        style: usize,
+        work: &mut WorkBudget,
+    ) -> Result<Option<Charged<Box<StyleMetrics>>>> {
+        let face = Face {
+            font,
+            charmap: font.unicode_charmap(),
+            budget: &self.budget,
         };
-        Ok(self.globals.get_or_init(|| globals))
+        let measured = match STYLES[style].writing_system {
+            WritingSystem::Cjk => Some(StyleMetrics::Cjk(cjk::Metrics::new(&face, style, work)?)),
+            _ => latin::Metrics::new(&face, style, work)?.map(StyleMetrics::Latin),
+        };
+        Ok(measured
+            .map(|metrics| Charged::boxed(&self.budget, metrics))
+            .transpose()?)
     }
 
     /// The writing system that hints `glyph` at `scaler` for `scope`, with a
@@ -225,29 +283,10 @@ impl Autofit {
             WritingSystem::Indic => return Ok(Hinter::Indic),
             WritingSystem::Latin | WritingSystem::Cjk => {}
         }
-        let cell = &globals.metrics[style];
-        if cell.get().is_none() {
-            let face = Face {
-                font,
-                charmap: font.unicode_charmap(),
-                budget: &self.budget,
-            };
-            let measured = match STYLES[style].writing_system {
-                WritingSystem::Cjk => {
-                    Some(StyleMetrics::Cjk(cjk::Metrics::new(&face, style, work)?))
-                }
-                _ => latin::Metrics::new(&face, style, work)?.map(StyleMetrics::Latin),
-            };
-            let charged = measured
-                .map(|m| Charged::boxed(&self.budget, m))
-                .transpose()?;
-            let _ = cell.set(charged);
-        }
-        let metrics: Option<&StyleMetrics> = match cell.get() {
-            Some(Some(metrics)) => Some(metrics),
-            _ => None,
-        };
-        Ok(match metrics {
+        let metrics = kept(&globals.metrics[style], font.limits.work, work, |work| {
+            self.measure(font, style, work)
+        })?;
+        Ok(match metrics.as_deref().map(|metrics| &**metrics) {
             Some(StyleMetrics::Latin(metrics)) => Hinter::Latin(metrics.scaled(scaler.scales)),
             Some(StyleMetrics::Cjk(metrics)) => Hinter::Cjk(metrics.scaled(scaler.scales)),
             None => Hinter::Dummy,
@@ -499,5 +538,49 @@ impl Globals {
             Some((g, code)) if g == glyph.0 => latin::adjustment(code),
             _ => latin::Adjustment::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Kept, kept};
+    use triergon_core::{Error, WorkBudget};
+
+    #[test]
+    fn a_failure_is_kept_unless_memory_may_clear_it() {
+        for (error, made) in [
+            (Error::Policy("font work"), 1),
+            (Error::Unsupported("a table"), 1),
+            (Error::Allocation, 3),
+        ] {
+            let cell: Kept<()> = Kept::new();
+            let mut work = WorkBudget::new(100);
+            let mut calls = 0;
+            for _ in 0..3 {
+                let value = kept(&cell, 10, &mut work, |own| {
+                    calls += 1;
+                    own.charge(10, "own")?;
+                    Err(error)
+                });
+                assert_eq!(value, Err(error));
+            }
+            assert_eq!(calls, made, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_value_is_kept_though_the_load_that_made_it_cannot_pay() {
+        let cell = Kept::new();
+        let make = |own: &mut WorkBudget| own.charge(10, "own").map(|()| 7);
+        let mut work = WorkBudget::new(9);
+        assert_eq!(
+            kept(&cell, 10, &mut work, make),
+            Err(Error::Policy("font work"))
+        );
+        assert_eq!(kept(&cell, 10, &mut work, make), Ok(&7));
+        assert_eq!(
+            kept(&Kept::new(), 9, &mut WorkBudget::new(20), make),
+            Err(Error::Policy("own"))
+        );
     }
 }
