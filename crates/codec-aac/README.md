@@ -150,7 +150,10 @@ channel elements and unchecked CRCs across the raw blocks of an ADTS access unit
   and reference extension recovery. An explicit container edit can take
   precedence via `Decoder::with_priming_policy`.
 - Perceptual noise substitution uses a deterministic linear congruential
-  generator with seed `0x1f2e3d4c`.
+  generator with seed `0x1f2e3d4c`. A band coded as noise in both channels of a pair
+  with its M/S flag set uses the left channel's noise in both.
+- M/S flags invert an intensity band's sign only when the element codes them per band
+  (`ms_mask_present` 1), not when it sets M/S for the whole element.
 
 ## Known differences from FFmpeg
 

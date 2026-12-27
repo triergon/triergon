@@ -1243,6 +1243,7 @@ fn fixed_config_slots(cfg: u8, layout: FixedLayout) -> Vec<Slot> {
             lfe,
             cpe_slot(0, TopFrontLeft, TopFrontRight),
         ],
+        // Configuration 12, and 7 in the conventional layout.
         _ => vec![
             mono,
             stereo,

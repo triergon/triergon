@@ -123,8 +123,6 @@ pub(crate) enum WindowShape {
 }
 
 #[derive(Debug, Clone, Copy)]
-// Pinning the original 64-bit field order changed instruction counts by 0.000000%.
-#[cfg_attr(target_pointer_width = "64", repr(C))]
 #[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct IcsInfo {
     pub(crate) ltp: [Option<Ltp>; 2],
