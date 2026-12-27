@@ -83,8 +83,9 @@ the decoder to assess.
 MPEG audio follows FFmpeg 9.0.2 where the specification leaves room: a first Layer III
 frame with a Xing, Info or VBRI description is not delivered; a LAME tag written by
 LAME or FFmpeg trims `delay + 529` samples from the first packet and `padding - 529`
-from frame `frames - 1`, unless the source holds more than a sixteenth more bytes than
-the Info frame states; the reserved emphasis value is accepted.
+from frame `frames - 1`; when the source holds more than a sixteenth more bytes than
+the information frame states, its end trim, duration and table of contents are not used;
+the reserved emphasis value is accepted.
 
 Seeking reports a receipt and, through `Reader::last_seek`, whether the landing is
 exact. FLAC bisects by frame header timestamps within the SEEKTABLE interval (or the

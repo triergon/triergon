@@ -603,6 +603,18 @@ fn a_flac_seek_reads_from_earlier_when_a_point_misstates_its_sample() {
 }
 
 #[test]
+fn an_mpeg_audio_seek_ignores_an_information_frame_the_length_contradicts() {
+    // The information frame describes the first 20 of 200 frames.
+    let audio = mp3_stream(200);
+    let mut file = mp3_info(20, 21 * 417, 576, 1260);
+    file.extend(&audio);
+    let (reading, detail) = seek::<MpegAudio>(&file, (2, 1), SeekPolicy::PreviousRandomAccess);
+    // The bit rate leads into a frame, so the reader counts frames to the target.
+    assert_eq!(detail.basis, SeekBasis::Exact);
+    assert_eq!(reading.packets[0].pts, 88200 / 1152 * 1152);
+}
+
+#[test]
 fn an_mpeg_audio_seek_says_what_its_landing_rests_on() {
     let audio = mp3_stream(200);
     let (reading, detail) = seek::<MpegAudio>(&audio, (2, 1), SeekPolicy::PlaybackPreroll);
