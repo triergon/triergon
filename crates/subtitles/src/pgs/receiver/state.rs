@@ -75,35 +75,6 @@ pub(super) struct Object {
     fragments: usize,
 }
 
-/// What an ODS does to its object, decided and allocated before the object
-/// cache changes.
-enum Update<'a> {
-    /// The receiver rejects the fragment.
-    Keep,
-    /// A first fragment whose length leaves no room for its size fields: the
-    /// object it starts has that size and no data, and the packet is refused.
-    Unallocated(Object),
-    /// An accepted first fragment: the object it starts.
-    Replace(Object),
-    /// An accepted continuation: bytes for which the object has room.
-    Append(&'a [u8]),
-}
-
-/// Grows only for bytes received, within the declared and configured bounds.
-fn stored(
-    encoded: &mut BudgetVec<u8>,
-    additional: usize,
-    declared: usize,
-    limits: &Limits,
-) -> Result<()> {
-    let requested = encoded
-        .len()
-        .checked_add(additional)
-        .ok_or(Error::Overflow)?;
-    bound_bytes(requested, limits.max_encoded)?;
-    reserve_amortised(encoded, additional, declared.min(limits.max_encoded))
-}
-
 /// The RLE bytes one continuation segment can carry: a 16-bit segment length
 /// less the object id, version and sequence flags.
 const CONTINUATION_BYTES: usize = 0xffff - 4;
@@ -146,36 +117,38 @@ impl Object {
         }
     }
 
-    /// Reads the declared extent, dimensions and RLE bytes, in that order.
-    /// A length below the four-byte dimensions clears the object's data and
-    /// refuses the packet. Invalid dimensions or too much data keep the old object.
-    fn start<'a>(
+    /// The object a first fragment starts, from its declared length, its
+    /// dimensions and its RLE bytes; `None` when invalid dimensions or too
+    /// much data keep the old object. A length that leaves no room for the
+    /// four bytes of the dimensions gives an object without data, and the
+    /// packet is refused.
+    fn start(
         id: u16,
-        fragment: &'a [u8],
+        fragment: &[u8],
         canvas: [u16; 2],
         limits: &Limits,
         budget: &Budget,
-    ) -> Result<Update<'a>> {
+    ) -> Result<Option<Self>> {
         let Some((length, dimensions)) = object_length(fragment) else {
-            return Ok(Update::Keep);
+            return Ok(None);
         };
         let Some((width, height, data)) = object_dimensions(dimensions) else {
-            return Ok(Update::Keep);
+            return Ok(None);
         };
         if data.is_empty() || width == 0 || height == 0 || width > canvas[0] || height > canvas[1] {
-            return Ok(Update::Keep);
+            return Ok(None);
         }
         let Some(declared) = (length as usize).checked_sub(4) else {
-            return Ok(Update::Unallocated(Object {
+            return Ok(Some(Self {
                 width,
                 height,
                 ..Self::empty(id, budget)
             }));
         };
         if data.len() > declared {
-            return Ok(Update::Keep);
+            return Ok(None);
         }
-        Ok(Update::Replace(Object {
+        Ok(Some(Self {
             id,
             width,
             height,
@@ -185,15 +158,19 @@ impl Object {
         }))
     }
 
-    /// A continuation fragment's data, accepted while it fits the length the
-    /// first fragment declared. Room for it is reserved here.
-    fn continuation<'a>(&mut self, data: &'a [u8], limits: &Limits) -> Result<Update<'a>> {
+    /// Appends a continuation fragment's data while it fits the length the
+    /// first fragment declared; more leaves the object as it is.
+    fn append(&mut self, data: &[u8], limits: &Limits) -> Result<()> {
         if self.width == 0 || data.len() > self.declared - self.encoded.len() {
-            return Ok(Update::Keep);
+            return Ok(());
         }
-        next_fragment(self.fragments, limits)?;
-        stored(&mut self.encoded, data.len(), self.declared, limits)?;
-        Ok(Update::Append(data))
+        let fragments = next_fragment(self.fragments, limits)?;
+        bound_bytes(self.encoded.len() + data.len(), limits.max_encoded)?;
+        let bound = self.declared.min(limits.max_encoded);
+        reserve_amortised(&mut self.encoded, data.len(), bound)?;
+        self.encoded.try_extend_from_slice(data)?;
+        self.fragments = fragments;
+        Ok(())
     }
 
     /// Whether the object has a bitmap to decode.
@@ -413,34 +390,24 @@ impl Receiver {
         if index.is_none() && self.objects.len() >= limits.max_objects {
             return Ok(None);
         }
-        let update = if flags & OBJECT_FIRST != 0 {
+        let started = if flags & OBJECT_FIRST != 0 {
             Object::start(id, fragment, self.canvas, limits, budget)?
-        } else if let Some(index) = index {
-            self.objects.as_mut_slice()[index].continuation(fragment, limits)?
         } else {
-            Update::Keep
+            if let Some(index) = index {
+                self.objects.as_mut_slice()[index].append(fragment, limits)?;
+            }
+            None
         };
-        let refusal = matches!(update, Update::Unallocated(_)).then_some(Refusal::ObjectLength);
-        match (index, update) {
-            (Some(index), Update::Replace(object) | Update::Unallocated(object)) => {
-                self.objects.as_mut_slice()[index] = object;
-            }
-            (Some(index), Update::Append(data)) => {
-                let object = &mut self.objects.as_mut_slice()[index];
-                object.encoded.try_extend_from_slice(data)?;
-                object.fragments += 1;
-            }
-            (Some(_), Update::Keep) => {}
-            (None, Update::Replace(object) | Update::Unallocated(object)) => {
+        let refused = started.as_ref().is_some_and(|object| !object.has_data());
+        match (index, started) {
+            (Some(index), Some(object)) => self.objects.as_mut_slice()[index] = object,
+            (Some(_), None) => {}
+            (None, started) => {
+                let object = started.unwrap_or_else(|| Object::empty(id, budget));
                 self.objects.try_push(object).map_err(|e| e.error)?;
             }
-            (None, _) => {
-                self.objects
-                    .try_push(Object::empty(id, budget))
-                    .map_err(|e| e.error)?;
-            }
         }
-        Ok(refusal)
+        Ok(refused.then_some(Refusal::ObjectLength))
     }
 }
 
@@ -510,15 +477,14 @@ mod tests {
     /// refuses the packet, and a replacement shows its declared RLE length.
     fn outcome(fragment: &[u8]) -> String {
         let budget = Budget::new(1 << 20).unwrap();
-        let update = Object::start(1, fragment, [16, 4], &Limits::default(), &budget);
-        match update.unwrap() {
-            Update::Keep => "keep".into(),
-            Update::Unallocated(object) => {
+        let started = Object::start(1, fragment, [16, 4], &Limits::default(), &budget);
+        match started.unwrap() {
+            None => "keep".into(),
+            Some(object) if !object.has_data() => {
                 assert_eq!(object.declared, 0);
-                assert!(!object.has_data());
                 format!("refuse {}x{}", object.width, object.height)
             }
-            Update::Replace(object) => {
+            Some(object) => {
                 assert_eq!(object.fragments, 1);
                 // Room for a continuation, not for the whole declared length.
                 let room = object.declared.min(fragment.len() - 7 + CONTINUATION_BYTES);
@@ -527,7 +493,6 @@ mod tests {
                 assert_eq!(data, &fragment[7..]);
                 format!("{}x{} {}", object.width, object.height, object.declared)
             }
-            Update::Append(_) => unreachable!(),
         }
     }
 
