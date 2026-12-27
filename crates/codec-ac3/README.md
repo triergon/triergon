@@ -74,6 +74,8 @@ Further independent programs are skipped.
   and a truncated AC-3 frame, whose CRC words are missing, with `DecodeError::Truncated`;
   `CrcPolicy::Report`, the default, decodes them and reports the failure.
   `CrcPolicy::Ignore` leaves `FrameInfo::crc_ok` false and reports an unchecked checksum.
+- Grouped mantissa codes above the quantizer's range, which A/52 does not define, decode
+  with the formula of the valid codes.
 - Not applied, as in FFmpeg: dialnorm, compr, transient pre-noise processing (parsed).
 - `FrameInfo::downmix` supplies complete stereo downmix gains for a multichannel
   program. The specification policy uses the independent substream's metadata.
