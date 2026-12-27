@@ -221,13 +221,13 @@ impl Alignment {
 pub enum Justify {
     /// Lines are justified as the event is aligned.
     #[default]
-    Auto,
+    Auto = 0,
     /// Lines start at the left of the event's box.
-    Left,
+    Left = 1,
     /// Lines are centred in the event's box.
-    Center,
+    Center = 2,
     /// Lines end at the right of the event's box.
-    Right,
+    Right = 3,
 }
 
 impl Justify {

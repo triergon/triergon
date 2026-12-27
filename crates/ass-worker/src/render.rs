@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use triergon_ass::{
-    Change, Fonts, FrameMargins, Image, ImageKind, Options, Renderer, Script, Settings, Timestamp,
+    Change, Fonts, FrameMargins, Image, Options, Renderer, Script, Settings, Size, Timestamp,
     compat::libass::cache_limits,
 };
 use triergon_core::{Budget, Bytes};
@@ -39,23 +39,12 @@ const MAX_SIDE: u32 = 16384;
 const MAX_FONT: u64 = 64 << 20;
 
 /// A frame or storage size.
-#[derive(Clone, Copy, Debug)]
-pub struct Size {
-    pub width: u32,
-    pub height: u32,
-}
-
-impl Size {
-    fn read(width: &str, height: &str) -> Result<Self> {
-        let side = |text: &str| match text.parse() {
-            Ok(side) if (1..=MAX_SIDE).contains(&side) => Ok(side),
-            _ => Err(USAGE),
-        };
-        Ok(Self {
-            width: side(width)?,
-            height: side(height)?,
-        })
-    }
+fn size(width: &str, height: &str) -> Result<Size> {
+    let side = |text: &str| match text.parse() {
+        Ok(side) if (1..=MAX_SIDE).contains(&side) => Ok(side),
+        _ => Err(USAGE),
+    };
+    Ok(Size::new(side(width)?, side(height)?))
 }
 
 fn font_path(fonts: &Path, path: &[u8]) -> Result<PathBuf> {
@@ -81,8 +70,8 @@ pub struct Case<'a> {
 }
 
 fn settings(frame: Size, storage: Size, overrides: &[String]) -> Result<Settings> {
-    let mut settings = Settings::new(triergon_ass::Size::new(frame.width, frame.height));
-    settings.storage = Some(triergon_ass::Size::new(storage.width, storage.height));
+    let mut settings = Settings::new(frame);
+    settings.storage = Some(storage);
     // A player's cache limits, as the libass worker sets them.
     settings.cache = cache_limits(1000, 24);
     for option in overrides {
@@ -121,27 +110,6 @@ fn settings(frame: Size, storage: Size, overrides: &[String]) -> Result<Settings
     Ok(settings)
 }
 
-/// libass's number for an image's kind (`IMAGE_TYPE_CHARACTER`, `_OUTLINE`,
-/// `_SHADOW`), and 3 for the box behind a `BorderStyle` 4 event, whose type
-/// libass leaves uninitialised: the libass worker tells the box by its buffer.
-const fn image_type(kind: ImageKind) -> i64 {
-    match kind {
-        ImageKind::Fill => 0,
-        ImageKind::Border => 1,
-        ImageKind::Shadow => 2,
-        ImageKind::Background => 3,
-    }
-}
-
-/// libass's number for a frame's change, as `ass_render_frame` reports it.
-const fn change_number(change: Change) -> i64 {
-    match change {
-        Change::None => 0,
-        Change::Positions => 1,
-        Change::Content => 2,
-    }
-}
-
 /// The images of every frame of one operation, folded or printed.
 trait FrameSink {
     fn frame(&mut self, now: i64, change: Change, images: &[Image]) -> io::Result<()>;
@@ -155,11 +123,11 @@ impl FrameSink for Folded {
     fn frame(&mut self, now: i64, change: Change, images: &[Image]) -> io::Result<()> {
         let work = &mut self.0;
         fold(&mut work.digest, signed(now));
-        fold(&mut work.digest, signed(change_number(change)));
+        fold(&mut work.digest, signed(change as i64));
         fold(&mut work.digest, images.len() as u64);
         for image in images {
             for value in [
-                image_type(image.kind),
+                image.kind as i64,
                 i64::from(image.x),
                 i64::from(image.y),
                 image.width() as i64,
@@ -178,22 +146,18 @@ impl FrameSink for Folded {
     }
 }
 
-/// The dump lines, as the libass worker prints them.
+/// The dump lines, as the libass worker prints them. The box behind an event
+/// has a number of its own on both sides: that worker tells it by its buffer.
 struct Printed<W: Write>(W);
 
 impl<W: Write> FrameSink for Printed<W> {
     fn frame(&mut self, now: i64, change: Change, images: &[Image]) -> io::Result<()> {
-        writeln!(
-            self.0,
-            "frame {now} {} {}",
-            change_number(change),
-            images.len()
-        )?;
+        writeln!(self.0, "frame {now} {} {}", change as i64, images.len())?;
         for image in images {
             write!(
                 self.0,
                 "image {} {} {} {} {} {:08x}",
-                image_type(image.kind),
+                image.kind as i64,
                 image.x,
                 image.y,
                 image.width(),
@@ -355,8 +319,8 @@ pub fn run(args: &[String]) -> Result<()> {
             .map(|path| font_path(fonts, path))
             .transpose()?,
         settings: settings(
-            Size::read(frame_w, frame_h)?,
-            Size::read(storage_w, storage_h)?,
+            size(frame_w, frame_h)?,
+            size(storage_w, storage_h)?,
             overrides,
         )?,
         stream,

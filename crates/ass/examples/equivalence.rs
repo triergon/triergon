@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fixture::{Command, Fixture};
 use triergon_ass::{
-    CacheLimits, Change, FrameMargins, Image, Options, Renderer, Script, Settings, Size, Timestamp,
+    CacheLimits, FrameMargins, Image, Options, Renderer, Script, Settings, Size, Timestamp,
     compat::libass::cache_limits,
 };
 use triergon_core::{Budget, Bytes};
@@ -312,11 +312,7 @@ impl Case {
 fn frame(renderer: &mut Renderer, script: &Script, now: i64, out: &mut String) {
     let outcome = match renderer.render(script, Timestamp::from_milliseconds(now)) {
         Ok(frame) => {
-            let change = match frame.change {
-                Change::None => 0,
-                Change::Positions => 1,
-                Change::Content => 2,
-            };
+            let change = frame.change as i32;
             let (count, digest) = (frame.images.len(), digest(frame.images));
             format!("change {change} images {count} digest {digest:016x}")
         }

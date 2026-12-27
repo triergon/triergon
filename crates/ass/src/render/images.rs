@@ -11,31 +11,31 @@ use super::bitmaps::{Combined, Composited, SharedBitmap};
 use super::kept::Kept;
 use crate::{Karaoke, Rgba, charge};
 
-/// What an image draws.
+/// What an image draws, by libass's number for its type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ImageKind {
     /// Glyph fills (libass's `IMAGE_TYPE_CHARACTER`).
-    Fill,
+    Fill = 0,
     /// Borders (`IMAGE_TYPE_OUTLINE`).
-    Border,
+    Border = 1,
     /// Shadows (`IMAGE_TYPE_SHADOW`).
-    Shadow,
-    /// The opaque box of `BorderStyle` 4 behind an event, for which libass
-    /// leaves the type uninitialised.
-    Background,
+    Shadow = 2,
+    /// The opaque box of `BorderStyle` 4 behind an event. libass has no number
+    /// for it: it leaves the type uninitialised.
+    Background = 3,
 }
 
 /// How a frame differs from the one rendered before it, as
-/// `ass_render_frame` reports it: a player may keep showing the previous
+/// `ass_render_frame` numbers it: a player may keep showing the previous
 /// images when nothing changed, or move them when only positions did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Change {
-    /// The same images, pixels and places (libass's 0).
-    None,
-    /// The same images and pixels, some in other places (1).
-    Positions,
-    /// Other images or pixels (2): a different count, size, colour or bitmap.
-    Content,
+    /// The same images, pixels and places.
+    None = 0,
+    /// The same images and pixels, some in other places.
+    Positions = 1,
+    /// Other images or pixels: a different count, size, colour or bitmap.
+    Content = 2,
 }
 
 impl Change {

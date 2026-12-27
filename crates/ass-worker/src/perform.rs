@@ -4,8 +4,7 @@
 
 use std::io;
 use triergon_ass::{
-    Context, Drawing, Glyph, Karaoke, KaraokeGlyph, Placement, Script, ScriptType, ScrollDirection,
-    Style, Syllables, Symbol, WrapStyle, YCbCrMatrix,
+    Context, Drawing, Glyph, Karaoke, KaraokeGlyph, Placement, Script, Style, Syllables, Symbol,
 };
 use triergon_core::Budget;
 use triergon_raster::Outline;
@@ -16,31 +15,8 @@ use triergon_harness_runner::records::{FNV_OFFSET, fnv};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const fn wrap_code(wrap: WrapStyle) -> i64 {
-    match wrap {
-        WrapStyle::Smart => 0,
-        WrapStyle::EndOfLine => 1,
-        WrapStyle::Manual => 2,
-        WrapStyle::SmartLower => 3,
-    }
-}
-
-const fn justify_code(justify: triergon_ass::Justify) -> i64 {
-    match justify {
-        triergon_ass::Justify::Auto => 0,
-        triergon_ass::Justify::Left => 1,
-        triergon_ass::Justify::Center => 2,
-        triergon_ass::Justify::Right => 3,
-    }
-}
-
-const fn karaoke_code(kind: Option<Karaoke>) -> i64 {
-    match kind {
-        None => 0,
-        Some(Karaoke::Switch) => 1,
-        Some(Karaoke::Fill) => 2,
-        Some(Karaoke::Outline) => 3,
-    }
+fn karaoke_code(kind: Option<Karaoke>) -> i64 {
+    kind.map_or(0, |kind| kind as i64)
 }
 
 fn style(sink: &mut impl Values, index: usize, s: &Style) -> io::Result<()> {
@@ -72,7 +48,7 @@ fn style(sink: &mut impl Values, index: usize, s: &Style) -> io::Result<()> {
         i64::from(s.encoding.charset().unwrap_or(-1)),
     ])?;
     sink.real(s.blur)?;
-    sink.int(justify_code(s.justify))?;
+    sink.int(s.justify as i64)?;
     sink.end()
 }
 
@@ -80,36 +56,18 @@ fn style(sink: &mut impl Values, index: usize, s: &Style) -> io::Result<()> {
 pub fn record_script(sink: &mut impl Values, script: &Script) -> io::Result<()> {
     let info = script.info();
     sink.begin(Kind::Track)?;
-    let kind = match info.script_type {
-        ScriptType::Unknown => 0,
-        ScriptType::Ass => 1,
-        ScriptType::Ssa => 2,
-    };
-    let matrix = match info.ycbcr_matrix {
-        YCbCrMatrix::Default => 0,
-        YCbCrMatrix::Unknown => 1,
-        YCbCrMatrix::None => 2,
-        YCbCrMatrix::Bt601Tv => 3,
-        YCbCrMatrix::Bt601Pc => 4,
-        YCbCrMatrix::Bt709Tv => 5,
-        YCbCrMatrix::Bt709Pc => 6,
-        YCbCrMatrix::Smpte240mTv => 7,
-        YCbCrMatrix::Smpte240mPc => 8,
-        YCbCrMatrix::FccTv => 9,
-        YCbCrMatrix::FccPc => 10,
-    };
     sink.ints(&[
-        kind,
+        info.script_type as i64,
         info.play_res_x.into(),
         info.play_res_y.into(),
         info.layout_res_x.into(),
         info.layout_res_y.into(),
     ])?;
     sink.real(info.timer)?;
-    sink.int(wrap_code(info.wrap_style))?;
+    sink.int(info.wrap_style as i64)?;
     sink.flag(info.scaled_border_and_shadow)?;
     sink.flag(info.kerning)?;
-    sink.int(matrix)?;
+    sink.int(info.ycbcr_matrix as i64)?;
     sink.optional(info.language())?;
     sink.ints(&[
         script.default_style() as i64,
@@ -387,8 +345,8 @@ fn record_state(sink: &mut impl Values, context: &Context<'_>) -> io::Result<()>
     sink.begin(Kind::State)?;
     sink.ints(&[
         s.alignment.bits().into(),
-        justify_code(s.justify),
-        wrap_code(s.wrap_style),
+        s.justify as i64,
+        s.wrap_style as i64,
     ])?;
     let (positioned, (x, y)) = match s.placement {
         Placement::Margins => (false, (0.0, 0.0)),
@@ -416,13 +374,7 @@ fn record_state(sink: &mut impl Values, context: &Context<'_>) -> io::Result<()>
     sink.real(s.drawing_baseline)?;
     match s.scroll {
         Some(scroll) => {
-            let direction = match scroll.direction {
-                ScrollDirection::LeftToRight => 0,
-                ScrollDirection::RightToLeft => 1,
-                ScrollDirection::TopToBottom => 2,
-                ScrollDirection::BottomToTop => 3,
-            };
-            sink.int(direction)?;
+            sink.int(scroll.direction as i64)?;
             sink.real(scroll.shift)?;
             match scroll.band {
                 Some((y0, y1)) => sink.ints(&[y0.into(), y1.into()])?,

@@ -4,31 +4,32 @@
 use crate::number::{header_bool, header_int, strtod};
 use crate::scan::{is_space, skip_while, trim_end, trim_start};
 
-/// The script dialect, from `ScriptType` or the styles section header.
+/// The script dialect, from `ScriptType` or the styles section header, by
+/// libass's number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ScriptType {
     /// Neither declared; a whole script without one is rejected.
     #[default]
-    Unknown,
+    Unknown = 0,
     /// v4.00+, `[V4+ Styles]`.
-    Ass,
+    Ass = 1,
     /// v4.00, `[V4 Styles]`.
-    Ssa,
+    Ssa = 2,
 }
 
 /// How lines wrap (`WrapStyle`, `\q`). Values other than 0 to 3 wrap as
 /// [`WrapStyle::Smart`] does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum WrapStyle {
-    /// 0: smart wrapping into lines of even width, the upper one wider.
+    /// Smart wrapping into lines of even width, the upper one wider.
     #[default]
-    Smart,
-    /// 1: wrapping at the end of a line; only `\N` breaks.
-    EndOfLine,
-    /// 2: no wrapping; `\n` and `\N` break.
-    Manual,
-    /// 3: smart wrapping, the lower line wider.
-    SmartLower,
+    Smart = 0,
+    /// Wrapping at the end of a line; only `\N` breaks.
+    EndOfLine = 1,
+    /// No wrapping; `\n` and `\N` break.
+    Manual = 2,
+    /// Smart wrapping, the lower line wider.
+    SmartLower = 3,
 }
 
 impl WrapStyle {
@@ -43,32 +44,32 @@ impl WrapStyle {
     }
 }
 
-/// The `YCbCr Matrix` header.
+/// The `YCbCr Matrix` header, by libass's number.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum YCbCrMatrix {
     /// No header, or an empty one.
     #[default]
-    Default,
+    Default = 0,
     /// An unrecognised value.
-    Unknown,
+    Unknown = 1,
     /// `None`: colours are not converted.
-    None,
+    None = 2,
     /// `TV.601`.
-    Bt601Tv,
+    Bt601Tv = 3,
     /// `PC.601`.
-    Bt601Pc,
+    Bt601Pc = 4,
     /// `TV.709`.
-    Bt709Tv,
+    Bt709Tv = 5,
     /// `PC.709`.
-    Bt709Pc,
+    Bt709Pc = 6,
     /// `TV.240M`.
-    Smpte240mTv,
+    Smpte240mTv = 7,
     /// `PC.240M`.
-    Smpte240mPc,
+    Smpte240mPc = 8,
     /// `TV.FCC`.
-    FccTv,
+    FccTv = 9,
     /// `PC.FCC`.
-    FccPc,
+    FccPc = 10,
 }
 
 impl YCbCrMatrix {

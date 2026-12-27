@@ -5,17 +5,17 @@ use triergon_core::ordered_max;
 
 use crate::c_long::atoi;
 
-/// Which way a transition moves the text.
+/// Which way a transition moves the text, by libass's number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ScrollDirection {
     /// `Banner` with its left-to-right flag.
-    LeftToRight,
+    LeftToRight = 0,
     /// `Banner`.
-    RightToLeft,
+    RightToLeft = 1,
     /// `Scroll down`.
-    TopToBottom,
+    TopToBottom = 2,
     /// `Scroll up`.
-    BottomToTop,
+    BottomToTop = 3,
 }
 
 /// A scrolling event at one time.

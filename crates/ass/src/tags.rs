@@ -92,15 +92,15 @@ pub enum Fade {
     },
 }
 
-/// The karaoke tags.
+/// The karaoke tags, by libass's number; its 0 is no karaoke.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Karaoke {
     /// `\k`: the syllable switches to the primary colour at its start.
-    Switch,
+    Switch = 1,
     /// `\kf`, `\K`: the primary colour sweeps across the syllable.
-    Fill,
+    Fill = 2,
     /// `\ko`: the outline appears at the syllable's start.
-    Outline,
+    Outline = 3,
 }
 
 /// A vector clip: `\clip` or `\iclip` with a drawing.
