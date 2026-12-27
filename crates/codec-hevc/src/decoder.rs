@@ -179,6 +179,8 @@ struct Context {
     /// The pool every stream-sized buffer of this decoder is charged to.
     budget: Budget,
     layout_cache: Option<(Shared<Sps>, Shared<Pps>, Arc<Layout>)>,
+    /// The SPS of the pictures decoded since the last discontinuity.
+    sequence_sps: Option<Shared<Sps>>,
     prev_tid0_poc: i32,
     entry: SequenceEntry,
 }
@@ -269,12 +271,12 @@ impl Decoder {
         }
         match h.nal_unit_type {
             hevc::EOS | hevc::EOB => {
-                if self.ctx.cur.is_some() {
-                    self.ctx.finish_picture()?;
-                }
+                // The sequence ends even when its last picture cannot be stored.
+                let finished = self.ctx.finish_picture();
                 self.ctx.entry.end_sequence();
+                finished?;
             }
-            0..=9 | 16..=21 | hevc::VPS | hevc::SPS | hevc::PPS => {
+            t if hevc::is_slice(t) || matches!(t, hevc::VPS | hevc::SPS | hevc::PPS) => {
                 nal::unescape_rbsp(nalu, &mut self.rbsp)?;
                 self.ctx.decode_rbsp(&self.rbsp, h)?;
             }
@@ -290,6 +292,7 @@ impl Context {
             sps: (0..ps::MAX_SPS).map(|_| None).collect(),
             pps: (0..ps::MAX_PPS).map(|_| None).collect(),
             layout_cache: None,
+            sequence_sps: None,
             dpb: DecodedPictures::new(budget),
             out: VecDeque::new(),
             held: None,
@@ -315,6 +318,7 @@ impl Context {
         self.cur = None;
         self.dpb.discard(|_| {});
         self.out.clear();
+        self.sequence_sps = None;
         self.entry = SequenceEntry::AwaitingIrap;
     }
 
@@ -357,31 +361,28 @@ impl Context {
             // Continuation of a skipped (or lost) picture.
             return Ok(());
         }
-        let pps = self.pps[pps_id as usize]
-            .clone()
-            .ok_or(DecodeError::Invalid("PPS"))?;
-        let sps = self.sps[pps.sps_id as usize]
-            .clone()
-            .ok_or(DecodeError::Invalid("SPS"))?;
-        if !first
-            && let Some(cur) = &self.cur
-            && !Arc::ptr_eq(&cur.pps, &pps)
-            && cur.pps.id != pps.id
-        {
-            return Err(DecodeError::Invalid("PPS changed within a picture"));
-        }
-        let prev = self.cur.as_ref().and_then(|c| c.prev_sh.as_ref());
-        let sh = slice::parse_slice_header(
-            rbsp,
-            t,
-            h.temporal_id,
-            &sps,
-            &pps,
-            if first { None } else { prev },
-        )?;
-        if first {
-            self.start_picture(&sh, h, sps.clone(), pps.clone())?;
-        }
+        // A picture's parameter sets are the ones its first slice segment activated: a
+        // set stored since under the same id is for a later picture (7.4.2.4.2).
+        let sh = match &self.cur {
+            Some(cur) if !first => {
+                if cur.pps.id != pps_id {
+                    return Err(DecodeError::Invalid("PPS changed within a picture"));
+                }
+                let prev = cur.prev_sh.as_ref();
+                slice::parse_slice_header(rbsp, t, h.temporal_id, &cur.sps, &cur.pps, prev)?
+            }
+            _ => {
+                let pps = self.pps[pps_id as usize]
+                    .clone()
+                    .ok_or(DecodeError::Invalid("PPS"))?;
+                let sps = self.sps[pps.sps_id as usize]
+                    .clone()
+                    .ok_or(DecodeError::Invalid("SPS"))?;
+                let sh = slice::parse_slice_header(rbsp, t, h.temporal_id, &sps, &pps, None)?;
+                self.start_picture(&sh, h, sps, pps)?;
+                sh
+            }
+        };
         self.st.reserve_slice()?;
         let Some(cur) = self.cur.as_mut() else {
             return Ok(());
@@ -405,15 +406,21 @@ impl Context {
         if !sh.dependent_slice_segment {
             cur.prev_sh = Some(sh.clone());
         }
-        let layout = cur.layout.clone();
-        let poc = cur.poc;
-
-        match &mut cur.frame {
+        let CurPic {
+            sps,
+            pps,
+            layout,
+            frame,
+            poc,
+            ..
+        } = cur;
+        let poc = *poc;
+        match frame {
             AnyFrame::U8(f) => decode_slice_generic::<u8>(
-                &sps,
-                &pps,
+                sps,
+                pps,
                 &sh,
-                &layout,
+                layout,
                 f,
                 &mut self.st,
                 &dpb,
@@ -424,10 +431,10 @@ impl Context {
                 poc,
             ),
             AnyFrame::U16(f) => decode_slice_generic::<u16>(
-                &sps,
-                &pps,
+                sps,
+                pps,
                 &sh,
-                &layout,
+                layout,
                 f,
                 &mut self.st,
                 &dpb,
@@ -461,6 +468,18 @@ impl Context {
         if pps.scc_ext && sps.profile_idc >= 9 {
             return Err(DecodeError::Unsupported("pps_scc_extension (SCC)"));
         }
+        let irap_no_rasl_output = irap && self.entry.suppresses_rasl();
+        // Only an IRAP picture with NoRaslOutputFlag 1 activates another SPS (7.4.2.4.2):
+        // the stored pictures a later one refers to have this sequence's geometry.
+        if !irap_no_rasl_output
+            && let Some(active) = &self.sequence_sps
+            && !Arc::ptr_eq(active, &sps)
+            && ***active != **sps
+        {
+            return Err(DecodeError::Invalid(
+                "SPS changed within a coded video sequence",
+            ));
+        }
         let layout = match &self.layout_cache {
             Some((s, p, l)) if Arc::ptr_eq(s, &sps) && Arc::ptr_eq(p, &pps) => l.clone(),
             _ => {
@@ -478,7 +497,6 @@ impl Context {
         } else {
             Rps::new(sh, poc, max_lsb)?
         };
-        let irap_no_rasl_output = irap && self.entry.suppresses_rasl();
         if irap_no_rasl_output {
             self.dpb.mark_unused();
         }
@@ -515,6 +533,7 @@ impl Context {
             self.prev_tid0_poc = poc;
         }
         self.entry.picture_started();
+        self.sequence_sps = Some(sps.clone());
         self.cur = Some(CurPic {
             frame,
             poc,

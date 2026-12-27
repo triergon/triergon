@@ -165,3 +165,70 @@ fn a_nal_timestamp_applies_only_to_the_picture_it_starts() {
         assert_eq!(decoder.receive().unwrap().pts, pts);
     }
 }
+
+/// A second SPS under the same id between two slice segments of a picture is for a
+/// later picture: the segment is read and decoded with the picture's own 64x64 sequence,
+/// not with one whose 64 CTBs the picture has no storage for.
+#[test]
+fn a_later_slice_segment_uses_its_pictures_parameter_sets() {
+    let mut decoder = Decoder::new();
+    let _ = decoder.send_nal(&bare_nal(33, &sps(64, 64, 8, 2)), None);
+    let _ = decoder.send_nal(&bare_nal(34, &pps()), None);
+    let _ = decoder.send_nal(&bare_nal(19, &idr_slice()), None);
+    assert_eq!(
+        decoder.send_nal(&bare_nal(33, &sps(128, 128, 8, 2)), None),
+        Ok(())
+    );
+    let mut b = support::Bits::default();
+    b.flag(false); // first_slice_segment_in_pic_flag
+    b.flag(false); // no_output_of_prior_pics_flag
+    b.ue(0); // slice_pic_parameter_set_id
+    b.put(40, 6); // slice_segment_address in a picture of 64 CTBs
+    b.ue(2); // slice_type: I
+    b.ue(0); // slice_qp_delta (se(v) 0)
+    let _ = decoder.send_nal(&bare_nal(19, &support::with_filler(b)), None);
+    decoder.flush();
+    let picture = decoder.receive().expect("the 64x64 picture");
+    assert_eq!((picture.width, picture.height), (64, 64));
+}
+
+#[test]
+fn a_slice_segment_naming_another_pps_than_its_picture_is_refused() {
+    let mut decoder = Decoder::new();
+    let _ = decoder.send(&access_unit(), None);
+    let _ = decoder.send_nal(&bare_nal(1, &slice_segment(1, 0, 0)), None);
+    let mut b = support::Bits::default();
+    b.flag(false); // first_slice_segment_in_pic_flag
+    b.ue(1); // slice_pic_parameter_set_id
+    assert_eq!(
+        decoder.send_nal(&bare_nal(1, &support::with_filler(b)), None),
+        Err(DecodeError::Invalid("PPS changed within a picture"))
+    );
+}
+
+/// Only an IRAP picture that starts a coded video sequence activates another SPS: a
+/// trailing picture may not refer to stored pictures of another size.
+#[test]
+fn an_sps_change_within_a_coded_video_sequence_is_refused() {
+    let changed = Err(DecodeError::Invalid(
+        "SPS changed within a coded video sequence",
+    ));
+    let mut decoder = Decoder::new();
+    let _ = decoder.send(&access_unit(), None);
+    assert_eq!(
+        decoder.send_nal(&bare_nal(33, &sps(128, 128, 8, 2)), None),
+        Ok(())
+    );
+    let trailing = bare_nal(1, &slice_segment(1, 0, 1));
+    assert_eq!(decoder.send_nal(&trailing, None), changed);
+
+    // The same SPS sent again is no change.
+    let _ = decoder.send_nal(&bare_nal(33, &sps(64, 64, 8, 2)), None);
+    assert_ne!(decoder.send_nal(&trailing, None), changed);
+
+    // An IDR picture starts a sequence with the new SPS.
+    let _ = decoder.send_nal(&bare_nal(33, &sps(128, 128, 8, 2)), None);
+    assert_ne!(decoder.send_nal(&bare_nal(19, &idr_slice()), None), changed);
+    decoder.flush();
+    while decoder.receive().is_some() {}
+}

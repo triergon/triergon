@@ -16,7 +16,7 @@ pub(crate) const MAX_PPS: usize = 64;
 pub(crate) const MAX_LUMA_PS: u64 = 35_651_584;
 pub(crate) const MAX_DIM: u32 = 16888;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct ShortTermRps {
     pub(crate) num_negative: u8,
     pub(crate) num_positive: u8,
@@ -138,7 +138,7 @@ pub(crate) fn parse_st_rps(
 }
 
 /// Scaling factors (clause 7.4.5) expanded to full block sizes, stored as [y][x] row-major.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ScalingList {
     /// sizeId 0: 6 matrices of 16.
     pub(crate) sl4: [[u8; 16]; 6],
@@ -314,7 +314,7 @@ pub(crate) fn parse_vps(rbsp: &[u8]) -> Result<()> {
 }
 
 /// The VUI fields the output pictures carry (E.2.1).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Vui {
     pub(crate) sar: (u32, u32),
     pub(crate) video_signal_type_present: bool,
@@ -455,7 +455,7 @@ fn parse_vui(r: &mut BitCursor<'_>, max_sub_layers_minus1: u32) -> Result<Vui> {
     Ok(v)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Sps {
     pub(crate) id: u8,
     pub(crate) max_sub_layers_minus1: u32,
