@@ -58,6 +58,13 @@ impl Configuration {
     pub fn tracks(&self) -> &[Track] {
         self.data.tracks.as_slice()
     }
+    /// The track a packet, Cue or seek of this configuration names by index.
+    #[inline(always)]
+    pub(crate) fn track(&self, index: usize) -> Result<&Track> {
+        self.tracks()
+            .get(index)
+            .required("track index outside its configuration")
+    }
     /// Whether this configuration is charged to `pool`.
     pub fn belongs_to(&self, pool: &Budget) -> bool {
         self.data.pool.same_pool(pool)

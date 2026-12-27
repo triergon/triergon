@@ -158,14 +158,7 @@ impl SeekPlanJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<SeekPlan>> {
-        if self.failed {
-            return Err(Error::Closed);
-        }
-        let result = self.advance(cues, work, cancel);
-        if result.is_err() {
-            self.failed = true;
-        }
-        result
+        crate::step::finish_job_step!(self, ParseStep, self.advance(cues, work, cancel))
     }
     fn advance(
         &mut self,
@@ -184,7 +177,7 @@ impl SeekPlanJob {
             match self.phase {
                 Phase::Preroll => {
                     if self.preroll && self.at < self.configuration.tracks().len() {
-                        let track = &self.configuration.tracks()[self.at];
+                        let track = self.configuration.track(self.at)?;
                         self.roll = self.roll.max(track.seek_preroll_ns);
                         self.subtitle_tracks |= track.kind == Track::SUBTITLE;
                         if track.kind == Track::AUDIO && track.sample_rate != 0.0 {
@@ -203,7 +196,7 @@ impl SeekPlanJob {
                     self.target = i64::try_from(i128::from(self.requested) - i128::from(self.roll))
                         .map_err(|_| Error::Overflow)?;
                     let delay = Time::new(
-                        i128::from(self.configuration.tracks()[self.track].codec_delay_ns),
+                        i128::from(self.configuration.track(self.track)?.codec_delay_ns),
                         1_000_000_000,
                     )?;
                     let base = TimeBase::new(self.scale.get(), 1_000_000_000)?;
@@ -241,7 +234,7 @@ impl SeekPlanJob {
                     }
                     let cue = cues[self.at];
                     self.at += 1;
-                    if cue.track != self.configuration.tracks()[self.track].number {
+                    if cue.track != self.configuration.track(self.track)?.number {
                         continue;
                     }
                     self.track_count += 1;
@@ -285,7 +278,7 @@ impl SeekPlanJob {
                     if self.at == cues.len() {
                         // Every audio Block is a landing, also those before the later
                         // Cue's in its Cluster, so audio is scanned through that Cluster.
-                        let audio = self.configuration.tracks()[self.track].kind == Track::AUDIO;
+                        let audio = self.configuration.track(self.track)?.kind == Track::AUDIO;
                         let stop = self.later[usize::from(audio)];
                         self.finish(LandingPlan::Cue {
                             cue,

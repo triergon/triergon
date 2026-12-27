@@ -188,7 +188,7 @@ impl SimplePacketJob {
             if !work.try_charge(1) {
                 return Ok(SimpleProgress::Yield);
             }
-            let track = &configuration.tracks()[self.track];
+            let track = configuration.track(self.track)?;
             let fields = FrameParameters {
                 cluster_ticks: self.cluster_ticks,
                 offset: self.offset,
@@ -214,7 +214,7 @@ impl SimplePacketJob {
             }
             if let Some(cutoff) = prefix {
                 let packet = self.staged.as_ref().required("missing staged packet")?;
-                let kind = configuration.tracks()[packet.track].kind;
+                let kind = configuration.track(packet.track)?.kind;
                 if !keep_recovery_packet(kind, packet, cutoff)? {
                     self.staged = None;
                     self.phase = SimplePhase::Done;

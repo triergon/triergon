@@ -547,7 +547,10 @@ impl Operation {
         let blocks = match self.audio {
             RecoveryAudio::Overlap => None,
             RecoveryAudio::Blocks(clock) => {
-                let landing_delay_ns = stream.tracks()[self.request.track].codec_delay_ns;
+                let landing_delay_ns = stream
+                    .configuration()?
+                    .track(self.request.track)?
+                    .codec_delay_ns;
                 let cutoff = (clock.cutoff_ticks)(
                     completion.actual_ns,
                     landing_delay_ns,

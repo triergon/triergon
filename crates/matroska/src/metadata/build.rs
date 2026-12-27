@@ -19,7 +19,7 @@ use crate::step::check;
 use crate::{
     Error, Result, ebml,
     step::ParseStep,
-    storage::{SharedBytes, heap::Heap, text::TextCheck},
+    storage::{SharedBytes, copy_vec::finish_growth, heap::Heap, text::TextCheck},
 };
 use std::{
     mem::size_of,
@@ -300,9 +300,9 @@ pub(crate) struct DocumentJob {
     source_offset: Option<u64>,
     nodes: BudgetVec<Node>,
     owner: Reservation,
-    /// The larger node arena and how many nodes it holds so far; the copy finishes
+    /// The larger node arena, holding the nodes copied so far; the copy finishes
     /// before the phase goes on.
-    growth: Option<(BudgetVec<Node>, usize)>,
+    growth: Option<BudgetVec<Node>>,
     // The node being admitted, its payload and its index once appended.
     pending: Node,
     pending_range: Range<usize>,
@@ -526,21 +526,8 @@ impl DocumentJob {
     ) -> Result<ParseStep<SharedDocument>> {
         let raw: &[u8] = &self.raw;
         'document: loop {
-            if let Some((replacement, copied)) = &mut self.growth {
-                check(cancel)?;
-                if *copied < self.nodes.len() {
-                    let count = work.take((self.nodes.len() - *copied).min(64) as u64) as usize;
-                    if count == 0 {
-                        return Ok(ParseStep::Yield);
-                    }
-                    replacement
-                        .try_extend_from_slice(&self.nodes.as_slice()[*copied..*copied + count])?;
-                    *copied += count;
-                    continue;
-                }
-                if let Some((replacement, _)) = self.growth.take() {
-                    self.nodes = replacement;
-                }
+            if !finish_growth(&mut self.nodes, &mut self.growth, work, cancel)? {
+                return Ok(ParseStep::Yield);
             }
             loop {
                 check(cancel)?;
@@ -585,7 +572,7 @@ impl DocumentJob {
                             self.retained_with_capacity(replacement.capacity())?,
                             self.storage_limit,
                         )?;
-                        self.growth = Some((replacement, 0));
+                        self.growth = Some(replacement);
                         *phase = Phase::NodeAppend;
                         continue 'document;
                     }
@@ -1041,7 +1028,8 @@ pub(crate) struct CatalogueCommit {
     pub timestamp_scale: Option<NonZeroU64>,
 }
 
-/// The next catalogue capacity, if inserting requires an allocation.
+/// The next catalogue capacity, if inserting requires an allocation. One document at
+/// a time: the storage limit counts the capacity, and there are few documents.
 #[inline(always)]
 fn catalogue_growth(catalogue: &Catalogue, storage_limit: usize) -> Result<Option<usize>> {
     const MAX_DOCUMENTS: usize = 256;
@@ -1068,15 +1056,14 @@ fn catalogue_growth(catalogue: &Catalogue, storage_limit: usize) -> Result<Optio
 
 #[derive(Debug)]
 pub(crate) struct CataloguePrepareJob {
+    // The larger list, holding the documents copied so far.
     replacement: Option<BudgetVec<SharedDocument>>,
-    at: usize,
     ready: bool,
 }
 impl CataloguePrepareJob {
     pub(crate) fn new() -> Self {
         Self {
             replacement: None,
-            at: 0,
             ready: false,
         }
     }
@@ -1095,20 +1082,19 @@ impl CataloguePrepareJob {
                     catalogue.retained_bytes(),
                 )?));
             }
-            let copied = self.at == catalogue.documents.len();
-            if let Some(replacement) = self.replacement.take_if(|_| copied) {
-                catalogue.documents = replacement;
-                self.ready = true;
-                continue;
-            }
             if let Some(replacement) = &mut self.replacement {
+                let Some(document) = catalogue.documents.get(replacement.len()) else {
+                    std::mem::swap(&mut catalogue.documents, replacement);
+                    self.replacement = None;
+                    self.ready = true;
+                    continue;
+                };
                 if !work.try_charge(1) {
                     return Ok(ParseStep::Yield);
                 }
                 replacement
-                    .try_push(catalogue.documents[self.at].clone())
+                    .try_push(document.clone())
                     .map_err(|e| e.error)?;
-                self.at += 1;
                 continue;
             }
             if !work.try_charge(1) {
@@ -1329,13 +1315,7 @@ crate::storage::usage::storage!(Catalogue, |s| [
     s.documents,
     crate::storage::usage::Documents(&s.documents)
 ]);
-crate::storage::usage::storage!(DocumentJob, |s| [
-    s.raw,
-    s.nodes,
-    s.owner,
-    s.growth.as_ref().map(|(buffer, _)| buffer),
-    s.uids
-]);
+crate::storage::usage::storage!(DocumentJob, |s| [s.raw, s.nodes, s.owner, s.growth, s.uids]);
 crate::storage::usage::storage!(CataloguePrepareJob, |s| [
     s.replacement,
     crate::storage::usage::Documents(s.replacement.as_ref().map_or(&[][..], BudgetVec::as_slice))

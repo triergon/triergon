@@ -315,24 +315,10 @@ impl EpochRestoreJob {
                 received: self.configuration.generation(),
             });
         }
-        let result = (|| {
-            reader.healthy_for_job(work, cancel)?;
-            self.advance(reader, work, cancel)
-        })();
-        match result {
-            Err(Error::Backpressure(triergon_core::Backpressure {
-                requested,
-                available,
-            })) => Ok(ParseStep::Backpressure {
-                requested,
-                available,
-            }),
-            Err(error) => {
-                self.failed = true;
-                Err(error)
-            }
-            other => other,
-        }
+        let result = reader
+            .healthy_for_job(work, cancel)
+            .and_then(|()| self.advance(reader, work, cancel));
+        crate::step::finish_job_step!(self, ParseStep, result)
     }
     // Keep the epoch dispatcher outside the seek entry point.
     #[inline(never)]

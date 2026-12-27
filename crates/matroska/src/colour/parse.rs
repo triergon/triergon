@@ -2,7 +2,7 @@
 use crate::ebml::{ChildCursor, ChildStep, Occurrences};
 use crate::step::check;
 use crate::{
-    Error, Result,
+    Result,
     colour::{Colour, MasteringMetadata},
     ebml,
     step::ParseStep,
@@ -53,14 +53,7 @@ impl ColourJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<Colour>> {
-        if self.failed {
-            return Err(Error::Closed);
-        }
-        let result = self.advance(work, cancel);
-        if result.is_err() {
-            self.failed = true;
-        }
-        result
+        crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<ParseStep<Colour>> {
         loop {

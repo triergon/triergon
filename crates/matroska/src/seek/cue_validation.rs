@@ -220,7 +220,7 @@ impl CueValidationJob {
                         TimeBase::new(self.scale.get(), 1_000_000_000)?,
                     )?
                     .checked_sub(Time::new(
-                        i128::from(self.configuration.tracks()[self.track].codec_delay_ns),
+                        i128::from(self.configuration.track(self.track)?.codec_delay_ns),
                         1_000_000_000,
                     )?)?
                     .to_nanoseconds(Rounding::Floor)?;

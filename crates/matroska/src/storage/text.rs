@@ -185,10 +185,7 @@ impl TextJob {
             let text = if range.is_empty() {
                 SharedText::constant("")
             } else {
-                SharedText {
-                    bytes: self.source.slice(range.clone())?,
-                    constant: None,
-                }
+                SharedText::checked(self.source.slice(range.clone())?)
             };
             self.result.insert(TextValue { text, range })
         };

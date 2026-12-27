@@ -356,6 +356,7 @@ enum SideJob {
 #[derive(Debug)]
 pub(crate) struct PacketBatchJob {
     source: SharedBytes,
+    // The block's last packet takes it, so a block of one frame counts no reference.
     configuration: Option<Configuration>,
     limits: Limits,
     phase: Phase,
@@ -617,7 +618,7 @@ impl PacketBatchJob {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
                         }
-                        let track = &self.live_configuration()?.tracks()[self.track];
+                        let track = self.live_configuration()?.track(self.track)?;
                         let laced = frames != 1;
                         let plain = scan_track_is_plain(track);
                         if !laced && plain {
@@ -701,7 +702,7 @@ impl PacketBatchJob {
                         }
                         if let Some(cutoff) = prefix {
                             let packet = self.staged.peek(self.publish)?;
-                            let kind = self.live_configuration()?.tracks()[packet.track].kind;
+                            let kind = self.live_configuration()?.track(packet.track)?.kind;
                             // Consumer recovery selection at the real replay input
                             // boundary. Every subtitle packet in this prefix is kept,
                             // including known ends before the cutoff. This is not a visibility test:
@@ -725,7 +726,7 @@ impl PacketBatchJob {
     #[inline]
     fn store_frame(&mut self) -> Result<()> {
         let frames = self.frames;
-        let track = &self.live_configuration()?.tracks()[self.track];
+        let track = self.live_configuration()?.track(self.track)?;
         let capacity = if frames != 1 {
             self.decoded_capacity
                 .checked_add(self.ready.retained_capacity())
@@ -775,41 +776,26 @@ impl PacketBatchJob {
         if self.failed {
             return Err(Error::Closed);
         }
+        let packet = self.publish_ready();
+        self.failed = packet.is_err();
+        packet
+    }
+    #[inline(always)]
+    fn publish_ready(&mut self) -> Result<TypedPacket> {
         if !matches!(self.phase, Phase::Ready) {
-            self.failed = true;
             return Err(Error::Internal("packet is not ready"));
         }
-        let packet = match self.staged.take(self.publish) {
-            Ok(packet) => packet,
-            Err(error) => {
-                self.failed = true;
-                return Err(error);
-            }
-        };
+        let packet = self.staged.take(self.publish)?;
         self.publish += 1;
-        let last = self.publish == self.staged.len();
-        let configuration = if last {
-            let Some(configuration) = self.configuration.take() else {
-                self.failed = true;
-                return Err(Error::Internal("missing packet configuration"));
-            };
-            configuration
+        let (configuration, group) = if self.publish == self.staged.len() {
+            (self.configuration.take(), self.group.take())
         } else {
-            let Some(configuration) = self.configuration.as_ref() else {
-                self.failed = true;
-                return Err(Error::Internal("missing packet configuration"));
-            };
-            configuration.clone()
-        };
-        let group = if last {
-            self.group.take()
-        } else {
-            self.group.clone()
+            (self.configuration.clone(), self.group.clone())
         };
         self.phase = Phase::Publish;
         Ok(TypedPacket {
             packet,
-            configuration,
+            configuration: configuration.required("missing packet configuration")?,
             group,
         })
     }

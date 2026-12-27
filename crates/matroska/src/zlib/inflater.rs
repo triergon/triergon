@@ -578,18 +578,7 @@ impl State {
         } else {
             &mut self.grown
         };
-        buffer.try_reserve_exact(target).or_else(|error| {
-            if target > needed
-                && matches!(
-                    error,
-                    Error::Backpressure { .. } | Error::Limit { .. } | Error::Overflow
-                )
-            {
-                buffer.try_reserve_exact(needed)
-            } else {
-                Err(error)
-            }
-        })?;
+        crate::storage::copy_vec::reserve_up_to(buffer, target, needed)?;
         if empty {
             return Ok(true);
         }

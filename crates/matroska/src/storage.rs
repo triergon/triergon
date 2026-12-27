@@ -99,16 +99,20 @@ impl Eq for SharedBytes {}
 
 /// Valid UTF-8 backed by a shared charged byte span, or a static default/codec ID.
 #[derive(Clone, Debug)]
-pub struct SharedText {
-    bytes: SharedBytes,
-    constant: Option<&'static str>,
+pub struct SharedText(Text);
+#[derive(Clone, Debug)]
+enum Text {
+    Static(&'static str),
+    /// Valid UTF-8.
+    Shared(SharedBytes),
 }
 impl SharedText {
     pub(crate) fn constant(value: &'static str) -> Self {
-        Self {
-            bytes: SharedBytes::default(),
-            constant: Some(value),
-        }
+        Self(Text::Static(value))
+    }
+    /// The text of `bytes`, which the caller has checked to be UTF-8.
+    pub(crate) fn checked(bytes: SharedBytes) -> Self {
+        Self(Text::Shared(bytes))
     }
     #[expect(
         clippy::expect_used,
@@ -116,8 +120,10 @@ impl SharedText {
     )]
     /// The text, borrowed from the validated source bytes or a static default.
     pub fn as_str(&self) -> &str {
-        self.constant
-            .unwrap_or_else(|| std::str::from_utf8(&self.bytes).expect("validated immutable UTF-8"))
+        match &self.0 {
+            Text::Static(text) => text,
+            Text::Shared(bytes) => std::str::from_utf8(bytes).expect("validated immutable UTF-8"),
+        }
     }
 }
 impl Deref for SharedText {
@@ -157,7 +163,10 @@ impl usage::Storage for SharedBytes {
         })
     }
 }
-crate::storage::usage::storage!(SharedText, |s| [s.bytes]);
+crate::storage::usage::storage!(SharedText, |s| [match &s.0 {
+    Text::Static(_) => None,
+    Text::Shared(bytes) => Some(bytes),
+}]);
 
 /// Explicit typed-reader block-payload policy. Top-level metadata leaves remain
 /// OwnedExact; side data inside a borrowed BlockGroup shares its actual parent.
