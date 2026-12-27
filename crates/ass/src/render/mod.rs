@@ -12,13 +12,16 @@ mod font_fixture;
 mod fonts;
 mod geometry;
 mod images;
+mod items;
 mod kept;
 mod layout;
 mod outlines;
 mod placement;
+mod plans;
 mod shaping;
 mod table;
 mod text;
+mod vertical;
 mod wrap;
 
 use triergon_core::{Budget, BudgetVec, Error, Result, Rounding, Time, TimeBase, WorkBudget};

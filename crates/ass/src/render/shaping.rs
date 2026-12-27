@@ -1,23 +1,22 @@
-//! Text itemisation, bidi levels and OpenType shaping at the drawn size.
+//! Bidi levels and OpenType shaping at the drawn size.
 //! Translated from libass 0.17.5 (see `docs/provenance.md`).
 
 use std::cell::RefCell;
-use std::hash::{BuildHasher, RandomState};
 use std::ops::Range;
 
-use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
 use triergon_font::GlyphId;
 use triergon_font::compat::libass;
 use triergon_raster::{Vector, pixels_26_6, round_ties_even_i32};
 use triergon_shape::bidi::{BaseDirection, BidiClass, Level, Resolver, reorder_line};
 use triergon_shape::compat::libass::{FaceRotations, GlyphRotations, SizedMetrics};
-use triergon_shape::{
-    Buffer, Direction, Face, Feature, Language, Plan, Script as WritingScript, Tag,
-};
+use triergon_shape::{Buffer, Direction, Face, Language, Plan};
 
 use super::fonts::Library;
-use super::table::{Index, SlotId};
+use super::items::{Itemised, find_runs, language_code};
+use super::plans::{Features, PlanKey, Plans};
 use super::text::{Char, Text};
+use super::vertical::VerticalFonts;
 use super::wrap::Line;
 use crate::{Encoding, Info, charge};
 
@@ -105,41 +104,6 @@ pub(super) struct Bidi {
     directions: BudgetVec<Direction>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct PlanKey {
-    face: u32,
-    direction: Direction,
-    script: WritingScript,
-    language: [u8; 4],
-    features: Features,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Features {
-    /// `vert` and `vkna`, for `@` fonts.
-    vertical: bool,
-    /// `kern`, by the `Kerning` header.
-    kerning: bool,
-    /// `liga` and `clig`, without letter spacing.
-    ligatures: bool,
-}
-
-impl Features {
-    fn plan(self) -> [Feature; 5] {
-        let feature = |tag: &[u8; 4], on: bool| Feature {
-            tag: Tag::new(tag),
-            value: u32::from(on),
-        };
-        [
-            feature(b"vert", self.vertical),
-            feature(b"vkna", self.vertical),
-            feature(b"kern", self.kerning),
-            feature(b"liga", self.ligatures),
-            feature(b"clig", self.ligatures),
-        ]
-    }
-}
-
 /// The characters of context a shaping call reads on either side of its item:
 /// the five HarfBuzz reads, as `triergon-shape` keeps them.
 const CONTEXT: usize = 5;
@@ -147,46 +111,6 @@ const CONTEXT: usize = 5;
 /// face and finding the plan.
 const RUN_UNITS: usize = 16;
 
-/// Plans kept at most; more are built again when needed.
-const MAX_PLANS: usize = 256;
-
-#[derive(Debug)]
-struct Plans {
-    entries: BudgetVec<(PlanKey, Plan)>,
-    index: Index,
-    hasher: RandomState,
-}
-
-impl Plans {
-    fn new(budget: &Budget) -> Self {
-        Self {
-            entries: BudgetVec::new(budget),
-            index: Index::new(budget),
-            hasher: RandomState::new(),
-        }
-    }
-
-    fn get_or_build(
-        &mut self,
-        key: PlanKey,
-        build: impl FnOnce() -> Result<Plan>,
-    ) -> Result<&Plan> {
-        let hash = self.hasher.hash_one(key);
-        if let Some(&id) = self.index.get(hash, |id| self.entries[id.index()].0 == key) {
-            return Ok(&self.entries[id.index()].1);
-        }
-        if self.entries.len() == MAX_PLANS {
-            self.entries.clear();
-            self.index.clear();
-        }
-        let plan = build()?;
-        let vacancy = self.index.reserve()?;
-        let id = SlotId::new(self.entries.len()).ok_or(Error::Overflow)?;
-        self.entries.try_push((key, plan)).map_err(|e| e.error)?;
-        self.index.insert(vacancy, hash, id);
-        Ok(&self.entries[id.index()].1)
-    }
-}
 #[derive(Debug)]
 pub(super) struct Shaper {
     budget: Budget,
@@ -207,145 +131,10 @@ pub(super) struct Shaper {
 /// The font description, face and size of a cached glyph rotation.
 type RotationKey = (u32, u32, u64);
 
-/// Vertical font identifiers remain stable while their descriptions are sorted.
-#[derive(Debug)]
-struct VerticalFonts {
-    fonts: BudgetVec<VerticalFont>,
-    names: BudgetVec<u8>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct VerticalFont {
-    name: (usize, usize),
-    weight: u32,
-    slant: u32,
-    id: u32,
-}
-
-impl VerticalFonts {
-    fn new(budget: &Budget) -> Self {
-        Self {
-            fonts: BudgetVec::new(budget),
-            names: BudgetVec::new(budget),
-        }
-    }
-
-    fn id(&mut self, family: &[u8], weight: u32, slant: u32, work: &mut WorkBudget) -> Result<u32> {
-        let names = self.names.as_slice();
-        let found = self.fonts.as_slice().binary_search_by(|f| {
-            let (start, len) = f.name;
-            (&names[start..start + len], f.weight, f.slant).cmp(&(family, weight, slant))
-        });
-        let at = match found {
-            Ok(i) => return Ok(self.fonts.as_slice()[i].id),
-            Err(at) => at,
-        };
-        charge(work, self.fonts.len() - at)?;
-        let id = u32::try_from(self.fonts.len()).map_err(|_| Error::Overflow)?;
-        let name = (self.names.len(), family.len());
-        self.names.try_reserve(family.len())?;
-        let font = VerticalFont {
-            name,
-            weight,
-            slant,
-            id,
-        };
-        self.fonts.try_push(font).map_err(|e| e.error)?;
-        // The reserved name bytes can be filled once the description fits.
-        self.names.try_extend_from_slice(family)?;
-        self.fonts.as_mut_slice()[at..].rotate_right(1);
-        Ok(id)
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Itemised {
-    script: WritingScript,
-    glyph: GlyphId,
-    face: u16,
-    run: u32,
-}
-
 /// Whether a code point affects the shaping of its neighbours across runs:
 /// ZWNJ and ZWJ.
 const fn is_shaping_control(symbol: u32) -> bool {
     matches!(symbol, 0x200c | 0x200d)
-}
-
-/// Code points HarfBuzz replaces by an empty glyph whatever the font maps
-/// them to.
-const fn is_ignorable(symbol: u32) -> bool {
-    match symbol >> 8 {
-        0x00 => symbol == 0x00ad,
-        0x03 => symbol == 0x034f,
-        0x06 => symbol == 0x061c,
-        0x17 => matches!(symbol, 0x17b4..=0x17b5),
-        0x18 => matches!(symbol, 0x180b..=0x180e),
-        0x20 => matches!(symbol, 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x206f),
-        0xfe => matches!(symbol, 0xfe00..=0xfe0f | 0xfeff),
-        0xff => matches!(symbol, 0xfff0..=0xfff8),
-        0x1d1 => matches!(symbol, 0x1d173..=0x1d17a),
-        _ => matches!(symbol, 0xe0000..=0xe0fff),
-    }
-}
-
-/// The language libass shapes a script in when the script names none; `c`
-/// for the rest, the C locale's default.
-fn script_language(script: WritingScript) -> &'static str {
-    match &script.to_bytes() {
-        b"Arab" => "ar",
-        b"Armn" => "hy",
-        b"Beng" => "bn",
-        b"Cans" => "iu",
-        b"Cher" => "chr",
-        b"Copt" => "cop",
-        b"Cyrl" => "ru",
-        b"Deva" => "hi",
-        b"Geor" => "ka",
-        b"Grek" => "el",
-        b"Gujr" => "gu",
-        b"Guru" => "pa",
-        b"Hang" => "ko",
-        b"Hebr" => "he",
-        b"Hira" | b"Kana" => "ja",
-        b"Knda" => "kn",
-        b"Laoo" => "lo",
-        b"Latn" => "en",
-        b"Mlym" => "ml",
-        b"Mong" => "mn",
-        b"Orya" => "or",
-        b"Syrc" => "syr",
-        b"Taml" => "ta",
-        b"Telu" => "te",
-        b"Thai" => "th",
-        b"Tibt" => "bo",
-        b"Ethi" => "am",
-        b"Khmr" => "km",
-        b"Mymr" => "my",
-        b"Sinh" => "si",
-        b"Thaa" => "dv",
-        b"Buhd" => "bku",
-        b"Hano" => "hnn",
-        b"Tglg" => "tl",
-        b"Tagb" => "tbw",
-        b"Ugar" => "uga",
-        b"Bugi" => "bug",
-        b"Xpeo" => "peo",
-        b"Sylo" => "syl",
-        b"Nkoo" => "nko",
-        _ => "c",
-    }
-}
-
-/// The language a run is shaped in, zero padded: the `Language` header,
-/// else the script's own.
-fn language_code(header: Option<&[u8]>, script: WritingScript) -> [u8; 4] {
-    let code = header.unwrap_or_else(|| script_language(script).as_bytes());
-    let mut padded = [0; 4];
-    for (to, from) in padded.iter_mut().zip(code) {
-        *to = *from;
-    }
-    padded
 }
 
 /// A code point as a `char`, U+FFFD for what is not a scalar value, as
@@ -379,7 +168,7 @@ impl Shaper {
         work: &mut WorkBudget,
         out: &mut Shaped,
     ) -> Result<()> {
-        self.find_runs(text, library, shaping.whole_text, work)?;
+        find_runs(text, library, shaping.whole_text, work, &mut self.items)?;
         self.text.clear();
         self.text.try_reserve_exact(text.chars().len())?;
         for c in text.chars() {
@@ -421,60 +210,6 @@ impl Shaper {
         super::fit(&mut self.text)?;
         super::fit(&mut self.items)?;
         super::fit(&mut self.counts)
-    }
-
-    /// Each character's script, face and shape run.
-    fn find_runs(
-        &mut self,
-        text: &Text,
-        library: &mut Library,
-        whole_text: bool,
-        work: &mut WorkBudget,
-    ) -> Result<()> {
-        let chars = text.chars();
-        let items = &mut self.items;
-        items.clear();
-        items.try_reserve_exact(chars.len())?;
-        for c in chars {
-            // HarfBuzz gives no script to what is not a scalar value.
-            let script = char::from_u32(c.symbol).map_or(WritingScript::UNKNOWN, WritingScript::of);
-            items
-                .try_push(Itemised {
-                    script,
-                    glyph: GlyphId(0),
-                    face: 0,
-                    run: 0,
-                })
-                .map_err(|e| e.error)?;
-        }
-        inherit_scripts(items);
-        let items = items.as_mut_slice();
-        let mut run = 0;
-        for (i, c) in chars.iter().enumerate() {
-            let ignorable = is_ignorable(c.symbol);
-            if c.drawing.is_none() && !ignorable {
-                let (face, glyph) = library.glyph(c.font, c.symbol, work)?;
-                // A font holds at most `MAX_FACES` faces.
-                items[i].face = face as u16;
-                items[i].glyph = glyph;
-            }
-            if i > 0 {
-                let (previous, last) = (&chars[i - 1], items[i - 1]);
-                if previous.font != c.font
-                    || (!ignorable && last.face != items[i].face)
-                    || last.script != items[i].script
-                    || c.starts_run
-                    || (!whole_text && text.style(c).spacing != 0.0)
-                    || text.style(previous).decorations != text.style(c).decorations
-                {
-                    run += 1;
-                } else if ignorable {
-                    items[i].face = last.face;
-                }
-            }
-            items[i].run = run;
-        }
-        Ok(())
     }
 
     /// The bidi classes, and the levels resolved one paragraph at a time;
@@ -707,38 +442,6 @@ impl Shaper {
     }
 }
 
-/// Common and Inherited scripts take the script before them, or after them
-/// at the start.
-fn inherit_scripts(items: &mut [Itemised]) {
-    let inherits = |s: WritingScript| s == WritingScript::COMMON || s == WritingScript::INHERITED;
-    let mut last = WritingScript::UNKNOWN;
-    let mut backwards = false;
-    for item in items.iter_mut() {
-        if inherits(item.script) {
-            if last == WritingScript::UNKNOWN {
-                backwards = true;
-            } else {
-                item.script = last;
-            }
-        } else {
-            last = item.script;
-        }
-    }
-    if !backwards {
-        return;
-    }
-    let mut last = WritingScript::UNKNOWN;
-    for item in items.iter_mut().rev() {
-        if inherits(item.script) {
-            if last != WritingScript::UNKNOWN {
-                item.script = last;
-            }
-        } else {
-            last = item.script;
-        }
-    }
-}
-
 impl Bidi {
     /// The character shown at each position into `order`, each line
     /// reordered on its own and, without whole-text layout, each run and
@@ -794,92 +497,5 @@ impl Bidi {
             }
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::font_fixture;
-    use super::{
-        Budget, Direction, Face, Features, Language, MAX_PLANS, Plan, PlanKey, Plans,
-        VerticalFonts, WritingScript,
-    };
-    use triergon_font::{Font, Limits};
-
-    #[test]
-    fn clearing_plans_keeps_the_entry_capacity_charged() {
-        let budget = Budget::new(16 << 20).unwrap();
-        let (font_budget, data) = font_fixture::bytes(&font_fixture::font(
-            b"\0\x01\0\0",
-            &font_fixture::truetype_tables(400, 0x40, "Plan Test", "Regular"),
-        ));
-        let font = Font::new(data, 0, &font_budget, Limits::default()).unwrap();
-        let face = Face::new(&font);
-        let mut plans = Plans::new(&budget);
-        let mut key = PlanKey {
-            face: 0,
-            direction: Direction::LeftToRight,
-            script: WritingScript::of('A'),
-            language: *b"ENG ",
-            features: Features {
-                vertical: false,
-                kerning: true,
-                ligatures: true,
-            },
-        };
-        for i in 0..=MAX_PLANS {
-            key.face = i as u32;
-            plans
-                .get_or_build(key, || {
-                    Plan::new(
-                        &face,
-                        key.direction,
-                        key.script,
-                        &Language::new(key.language),
-                        &key.features.plan(),
-                        &budget,
-                    )
-                })
-                .unwrap();
-        }
-        assert_eq!(plans.entries.len(), 1);
-        let entry_bytes = plans.entries.capacity() * size_of::<(PlanKey, Plan)>();
-        let used = budget.used() - Budget::control_storage_bytes();
-        assert!(
-            used >= entry_bytes,
-            "{used} bytes charged for {entry_bytes} bytes of entries"
-        );
-    }
-
-    #[test]
-    fn vertical_font_insertion_charges_each_shifted_description() {
-        let budget = Budget::new(1 << 20).unwrap();
-        let mut fonts = VerticalFonts::new(&budget);
-        let mut work = triergon_core::WorkBudget::new(0);
-        assert_eq!(fonts.id(b"Z", 400, 0, &mut work), Ok(0));
-        assert_eq!(
-            fonts.id(b"A", 400, 0, &mut work),
-            Err(triergon_core::Error::Policy("ass work"))
-        );
-        assert_eq!(fonts.names.as_slice(), b"Z");
-        assert_eq!(fonts.id(b"Z", 400, 0, &mut work), Ok(0));
-        let mut work = triergon_core::WorkBudget::new(1);
-        assert_eq!(fonts.id(b"A", 400, 0, &mut work), Ok(1));
-        assert_eq!(work.spent(), 1);
-    }
-
-    #[test]
-    fn a_refused_font_description_leaves_no_name() {
-        let family = b"face";
-        let budget = Budget::new(Budget::control_storage_bytes() + family.len()).unwrap();
-        let mut fonts = VerticalFonts::new(&budget);
-        assert!(
-            fonts
-                .id(family, 400, 0, &mut triergon_core::WorkBudget::new(0))
-                .is_err()
-        );
-        assert!(fonts.names.capacity() >= family.len());
-        assert!(fonts.names.is_empty());
-        assert!(fonts.fonts.is_empty());
     }
 }
