@@ -18,6 +18,15 @@ struct Position {
     block: Option<u64>,
     codec_state: u64,
 }
+/// The first of each field of a CueTrackPositions.
+#[derive(Clone, Copy, Debug, Default)]
+struct Fields {
+    track: Option<u64>,
+    cluster: Option<u64>,
+    relative: Option<u64>,
+    block: Option<u64>,
+    codec_state: Option<u64>,
+}
 #[derive(Debug)]
 pub(crate) struct SourceOrderedCues {
     pub source: SharedBytes,
@@ -62,10 +71,9 @@ pub(crate) struct CuesJob {
     segment: u64,
     limit: usize,
     root: ChildCursor,
-    // The first CueTime and the first of each position field read in the current
-    // CuePoint and CueTrackPositions.
+    // The first CueTime of the current CuePoint.
     ticks: Option<u64>,
-    fields: [Option<u64>; 5],
+    fields: Fields,
     positions: CopyVec<Position>,
     output: CopyVec<Cue>,
     phase: Phase,
@@ -88,7 +96,7 @@ impl CuesJob {
             limit,
             root: ChildCursor::new(0..len),
             ticks: None,
-            fields: [None; 5],
+            fields: Fields::default(),
             positions: CopyVec::new(pool),
             output: CopyVec::new(pool),
             phase: Phase::Root,
@@ -104,22 +112,28 @@ impl CuesJob {
     }
     #[inline]
     fn position(&self) -> Result<Position> {
-        let track = self.fields[0]
+        let track = self
+            .fields
+            .track
             .filter(|n| *n != 0)
             .ok_or(Error::Invalid("missing CueTrack"))?;
         let cluster = self
             .segment
-            .checked_add(self.fields[1].ok_or(Error::Invalid("missing CueClusterPosition"))?)
+            .checked_add(
+                self.fields
+                    .cluster
+                    .ok_or(Error::Invalid("missing CueClusterPosition"))?,
+            )
             .ok_or(Error::Overflow)?;
-        if self.fields[3] == Some(0) {
+        if self.fields.block == Some(0) {
             return Err(Error::Invalid("zero CueBlockNumber"));
         }
         Ok(Position {
             track,
             cluster,
-            relative: self.fields[2],
-            block: self.fields[3],
-            codec_state: self.fields[4].unwrap_or(0),
+            relative: self.fields.relative,
+            block: self.fields.block,
+            codec_state: self.fields.codec_state.unwrap_or(0),
         })
     }
 
@@ -172,7 +186,7 @@ impl CuesJob {
                             {
                                 return Err(Error::Policy("cue entries"));
                             }
-                            self.fields = [None; 5];
+                            self.fields = Fields::default();
                             self.phase = Phase::Position {
                                 point: *point,
                                 cursor: ChildCursor::new(child.payload),
@@ -185,16 +199,16 @@ impl CuesJob {
                     match cursor.step(&self.source, work, cancel)? {
                         ChildStep::Yield => return Ok(ParseStep::Yield),
                         ChildStep::Child(child) => {
-                            let index = match child.id {
-                                CUE_TRACK => 0,
-                                CUE_CLUSTER_POSITION => 1,
-                                CUE_RELATIVE_POSITION => 2,
-                                CUE_BLOCK_NUMBER => 3,
-                                CUE_CODEC_STATE => 4,
+                            let field = match child.id {
+                                CUE_TRACK => &mut self.fields.track,
+                                CUE_CLUSTER_POSITION => &mut self.fields.cluster,
+                                CUE_RELATIVE_POSITION => &mut self.fields.relative,
+                                CUE_BLOCK_NUMBER => &mut self.fields.block,
+                                CUE_CODEC_STATE => &mut self.fields.codec_state,
                                 _ => continue,
                             };
-                            if self.fields[index].is_none() {
-                                self.fields[index] = Some(ebml::uint(&self.source[child.payload])?);
+                            if field.is_none() {
+                                *field = Some(ebml::uint(&self.source[child.payload])?);
                             }
                         }
                         ChildStep::End => {

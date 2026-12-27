@@ -61,7 +61,7 @@ pub(crate) struct CueValidationJob {
     first: bool,
     failed: bool,
     cue_refuted: bool,
-    segment_data: Option<u64>,
+    segment_data: u64,
     saw_state_change: bool,
 }
 /// A source Cue and the exact requested playback/replay target context.
@@ -71,6 +71,8 @@ pub(crate) struct CueTarget {
     pub track: usize,
     pub scale: NonZeroU64,
     pub anchor: ClusterCheckpoint,
+    /// Offset of the Segment's payload, where Segment Positions count from.
+    pub segment_data: u64,
     pub whole_cluster: bool,
 }
 impl CueValidationJob {
@@ -86,6 +88,7 @@ impl CueValidationJob {
             track,
             scale,
             anchor,
+            segment_data,
             whole_cluster,
         } = target;
         if !configuration.belongs_to(pool) {
@@ -120,13 +123,9 @@ impl CueValidationJob {
             first: true,
             failed: false,
             cue_refuted: false,
-            segment_data: None,
+            segment_data,
             saw_state_change: false,
         })
-    }
-    pub(crate) fn with_segment_data(mut self, segment_data: u64) -> Self {
-        self.segment_data = Some(segment_data);
-        self
     }
     /// Whether the job failed because the Cue does not describe the source, rather
     /// than on the source itself. The Segment can then still be searched without it.
@@ -281,17 +280,14 @@ impl CueValidationJob {
                                     let replay =
                                         reader.block_replay_location(header, self.cluster_time)?;
                                     self.first = true;
-                                    let location = match (header.id, self.segment_data) {
-                                        (BLOCK_GROUP, Some(segment_data)) => {
-                                            Some(crate::packet::block_group::GroupLocation {
-                                                source: reader.request().source,
-                                                segment_data,
-                                                header: header.start,
-                                                data: header.data,
-                                            })
+                                    let location = (header.id == BLOCK_GROUP).then(|| {
+                                        crate::packet::block_group::GroupLocation {
+                                            source: reader.request().source,
+                                            segment_data: self.segment_data,
+                                            header: header.start,
+                                            data: header.data,
                                         }
-                                        _ => None,
-                                    };
+                                    });
                                     let job = PacketBatchJob::new(
                                         data,
                                         header.id == SIMPLE_BLOCK,

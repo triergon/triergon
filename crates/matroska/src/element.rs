@@ -469,40 +469,35 @@ impl ElementReader {
         &mut self,
         checkpoint: &ClusterCheckpoint,
     ) -> Result<InputRequest> {
-        if !checkpoint.pool.same_pool(self.input.budget()) {
-            return Err(Error::ForeignPool);
-        }
-        if checkpoint.parser != self.parser || checkpoint.source != self.input.source() {
-            return Err(Error::SourceMismatch);
-        }
-        if !self.input.capabilities().random_access {
-            return Err(Error::Unsupported("random-access input"));
-        }
+        self.check_anchor(checkpoint, checkpoint.offset)?;
         let request = self.input.reset(checkpoint.offset)?;
-        self.phase = Phase::Between;
-        self.document = Document::Segment {
-            segment: checkpoint.segment,
-            cluster: None,
-        };
-        self.pending_header = None;
-        self.elements_left = self.limits.elements;
-        self.scan_left = self.limits.scan_bytes;
-        self.failed = false;
-        self.expected_cluster = true;
+        self.restart_at_cluster(checkpoint);
         Ok(request)
     }
     /// Reset the logical document. Caller-retained earlier events remain valid
     /// and charged; their old range tokens are rejected by the core cursor.
     pub(crate) fn reset(&mut self) -> Result<InputRequest> {
         let request = self.input.reset(0)?;
+        self.restart(Document::Start);
+        Ok(request)
+    }
+    /// Continues at an element header inside `document`, with fresh limits.
+    fn restart(&mut self, document: Document) {
         self.phase = Phase::Between;
-        self.document = Document::Start;
+        self.document = document;
         self.pending_header = None;
         self.elements_left = self.limits.elements;
         self.scan_left = self.limits.scan_bytes;
         self.failed = false;
         self.expected_cluster = false;
-        Ok(request)
+    }
+    /// Continues at the header of a Cluster in the Segment of `anchor`.
+    fn restart_at_cluster(&mut self, anchor: &ClusterCheckpoint) {
+        self.restart(Document::Segment {
+            segment: anchor.segment,
+            cluster: None,
+        });
+        self.expected_cluster = true;
     }
     fn ended<D: EnvelopeDelivery>(&self, master: Master) -> D::Event {
         D::end(master.id, self.position(), self.generation())
@@ -953,8 +948,7 @@ impl ElementReader {
                         }
                         return Ok(ParseStep::Event(event));
                     }
-                    let maximum =
-                        usize::try_from(body.remaining.min(8192)).map_err(|_| Error::Overflow)?;
+                    let maximum = body.remaining.min(8192) as usize;
                     let old = self.input.position();
                     if !body.collect {
                         match self.input.read_discard(maximum, work, cancel)? {

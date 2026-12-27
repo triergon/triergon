@@ -1,8 +1,12 @@
 //! RFC9559 §§5.1.3.5.1–6, 16; RFC8794 §§6.1,7.2,11.3.1.
 //! Raw group metadata, never an inferred codec/native side-data interpretation.
 use crate::ebml::{self, Child, ChildCursor, ChildStep};
+use crate::ids::{
+    BLOCK, BLOCK_ADD_ID, BLOCK_ADDITIONAL, BLOCK_ADDITIONS, BLOCK_DURATION, BLOCK_MORE,
+    CODEC_STATE, CRC32, DISCARD_PADDING, REFERENCE_BLOCK,
+};
 use crate::step::{ParseStep, check};
-use crate::storage::{SharedBytes, copy_vec::CopyVec};
+use crate::storage::{SharedBytes, copy_vec::CopyVec, heap::Heap};
 use crate::{Error, Limits, Result};
 use std::{
     mem::size_of,
@@ -339,17 +343,11 @@ impl<'a> StateView<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Scope {
-    Group,
-    Additions,
-    More(usize),
-}
 /// A master being read: the BlockGroup, its BlockAdditions or a BlockMore, with its
 /// CRC-32 child once read and whether that CRC has been checked.
 #[derive(Clone, Copy, Debug)]
 struct Frame {
-    scope: Scope,
+    scope: ExtensionScope,
     span: Span,
     cursor: ChildCursor,
     crc: Option<(Span, u32)>,
@@ -394,7 +392,7 @@ enum Phase {
     },
     IdSort {
         block: Span,
-        heap: crate::metadata::build::Heap,
+        heap: Heap,
     },
     IdCheck {
         block: Span,
@@ -451,7 +449,7 @@ impl GroupJob {
             end: raw.len(),
         };
         let group = Frame {
-            scope: Scope::Group,
+            scope: ExtensionScope::Group,
             span,
             cursor: ChildCursor::new(span.payload()),
             crc: None,
@@ -503,7 +501,7 @@ impl GroupJob {
         };
         Ok(())
     }
-    fn push_frame(&mut self, scope: Scope, span: Span) -> Result<()> {
+    fn push_frame(&mut self, scope: ExtensionScope, span: Span) -> Result<()> {
         if self.depth == self.frames.len() {
             return Err(Error::Policy("packet source nesting"));
         }
@@ -521,58 +519,56 @@ impl GroupJob {
         let span = Span::from_child(&child);
         let frame = &mut self.frames[self.depth - 1];
         let scope = frame.scope;
-        if child.id == crate::element::CRC32 {
-            if frame.crc.is_some() || child.header != frame.span.data || child.payload.len() != 4 {
+        if child.id == CRC32 {
+            let &[a, b, c, d] = &self.raw[child.payload] else {
+                return Err(Error::Invalid("packet source CRC element"));
+            };
+            if frame.crc.is_some() || child.header != frame.span.data {
                 return Err(Error::Invalid("packet source CRC element"));
             }
-            let value = u32::from_le_bytes(
-                self.raw[child.payload]
-                    .try_into()
-                    .map_err(|_| Error::Truncated)?,
-            );
-            frame.crc = Some((span, value));
+            frame.crc = Some((span, u32::from_le_bytes([a, b, c, d])));
             return Ok(());
         }
         match (scope, child.id) {
             // A child that may occur once is read at its first occurrence; a later one
             // is passed over (RFC 8794 §12).
-            (Scope::Group, 0xa1) => {
+            (ExtensionScope::Group, BLOCK) => {
                 self.block.get_or_insert(span);
             }
-            (Scope::Group, 0x9b) => {
+            (ExtensionScope::Group, BLOCK_DURATION) => {
                 if self.duration.is_none() {
                     self.duration = Some((span, ebml::uint(&self.raw[span.payload()])?));
                 }
             }
-            (Scope::Group, 0x75a2) => {
+            (ExtensionScope::Group, DISCARD_PADDING) => {
                 if self.discard.is_none() {
                     self.discard = Some((span, ebml::sint(&self.raw[span.payload()])?));
                 }
             }
-            (Scope::Group, 0xfb) => {
+            (ExtensionScope::Group, REFERENCE_BLOCK) => {
                 let value = ebml::sint(&self.raw[span.payload()])?;
                 self.zero_reference |= value == 0;
                 self.queue(Pending::Reference(value))?;
             }
-            (Scope::Group, 0xa4) => {
+            (ExtensionScope::Group, CODEC_STATE) => {
                 self.state.get_or_insert(span);
             }
-            (Scope::Group, 0x75a1) => {
+            (ExtensionScope::Group, BLOCK_ADDITIONS) => {
                 if !self.additions_seen {
                     self.additions_seen = true;
-                    self.push_frame(Scope::Additions, span)?;
+                    self.push_frame(ExtensionScope::Additions, span)?;
                 }
             }
-            (Scope::Additions, 0xa6) => {
+            (ExtensionScope::Additions, BLOCK_MORE) => {
                 self.more = More {
                     span,
                     id: 1,
                     id_field: None,
                     data: None,
                 };
-                self.push_frame(Scope::More(self.additions.len()), span)?;
+                self.push_frame(ExtensionScope::More(self.additions.len()), span)?;
             }
-            (Scope::More(_), 0xee) => {
+            (ExtensionScope::More(_), BLOCK_ADD_ID) => {
                 let more = &mut self.more;
                 if more.id_field.is_none() {
                     more.id_field = Some(span);
@@ -586,15 +582,10 @@ impl GroupJob {
                     }
                 }
             }
-            (Scope::More(_), 0xa5) => {
+            (ExtensionScope::More(_), BLOCK_ADDITIONAL) => {
                 self.more.data.get_or_insert(span);
             }
             _ => {
-                let scope = match scope {
-                    Scope::Group => ExtensionScope::Group,
-                    Scope::Additions => ExtensionScope::Additions,
-                    Scope::More(i) => ExtensionScope::More(i),
-                };
                 self.queue(Pending::Extension(Extension {
                     id: child.id,
                     scope,
@@ -607,7 +598,7 @@ impl GroupJob {
     fn close(&mut self) -> Result<()> {
         self.depth -= 1;
         match self.frames[self.depth].scope {
-            Scope::More(_) => {
+            ExtensionScope::More(_) => {
                 let more = self.more;
                 let Some(data) = more.data else {
                     return Err(Error::Invalid("BlockMore without BlockAdditional"));
@@ -620,11 +611,11 @@ impl GroupJob {
                     data,
                 }))?;
             }
-            Scope::Additions if self.additions.len() == 0 => {
+            ExtensionScope::Additions if self.additions.len() == 0 => {
                 return Err(Error::Invalid("BlockAdditions without BlockMore"));
             }
-            Scope::Additions => (),
-            Scope::Group => {
+            ExtensionScope::Additions => (),
+            ExtensionScope::Group => {
                 let Some(block) = self.block else {
                     return Err(Error::Invalid("BlockGroup without Block"));
                 };
@@ -735,7 +726,7 @@ impl GroupJob {
                     if self.at == self.additions.len() {
                         self.phase = Phase::IdSort {
                             block: *block,
-                            heap: crate::metadata::build::Heap::new(self.ids.len()),
+                            heap: Heap::new(self.ids.len()),
                         };
                         continue;
                     }

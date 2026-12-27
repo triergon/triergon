@@ -32,7 +32,9 @@ pub(crate) struct LaceJob {
     count: usize,
     frame: usize,
     xiph: usize,
-    // Sum of descriptor lengths during validation and payload offset during replay.
+    // Sum of the frame sizes the descriptors give.
+    described: usize,
+    // Where the next frame's payload starts.
     payload_at: usize,
     previous_size: usize,
     data_start: usize,
@@ -62,6 +64,7 @@ impl LaceJob {
             count: 0,
             frame: 0,
             xiph: 0,
+            described: 0,
             payload_at: 0,
             previous_size: 0,
             data_start: 0,
@@ -112,8 +115,11 @@ impl LaceJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<Range<usize>>> {
-        if self.failed || !matches!(self.phase, Phase::Done) || self.frame >= self.count {
-            return Err(Error::Internal("missing frame range"));
+        if self.failed {
+            return Err(Error::Closed);
+        }
+        if !matches!(self.phase, Phase::Done) || self.frame >= self.count {
+            return Err(Error::Internal("no frame left in the lace"));
         }
         let result = self.advance_range(work, cancel);
         if result.is_err() {
@@ -238,14 +244,14 @@ impl LaceJob {
                     let Some(size) = self.read_size(self.range.end)? else {
                         continue;
                     };
-                    self.payload_at = self.payload_at.checked_add(size).ok_or(Error::Overflow)?;
+                    self.described = self.described.checked_add(size).ok_or(Error::Overflow)?;
                     self.frame += 1;
                 }
                 Phase::Last => {
                     self.range
                         .end
                         .checked_sub(self.at)
-                        .and_then(|remaining| remaining.checked_sub(self.payload_at))
+                        .and_then(|remaining| remaining.checked_sub(self.described))
                         .ok_or(Error::Invalid("lace exceeds block"))?;
                     self.finish_descriptors();
                 }

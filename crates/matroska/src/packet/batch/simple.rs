@@ -1,6 +1,7 @@
 //! Small ordinary SimpleBlock transaction. Header grammar, track validation,
 //! packet time/fields, source owners and publication use the batch's helpers.
 //! Non-plain cases promote their already validated facts to the full batch.
+//! The phases that only charge work keep the batch's work units on this path.
 use super::*;
 use std::mem::size_of;
 use std::num::NonZeroU64;
@@ -82,7 +83,6 @@ impl SimplePacketJob {
             source: std::mem::take(&mut self.source),
             configuration: Some(configuration.clone()),
             limits,
-            simple: true,
             phase: Phase::StartLace,
             side: SideJob::Idle,
             lace: None,

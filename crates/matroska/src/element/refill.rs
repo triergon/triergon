@@ -89,8 +89,7 @@ impl ElementReader {
             return Ok(None);
         }
         let core = self.input.request();
-        let body_maximum =
-            usize::try_from(body.remaining.min(8192)).map_err(|_| Error::Overflow)?;
+        let body_maximum = body.remaining.min(8192) as usize;
         if exact.source != core.source
             || exact.token != core.token
             || exact.offset != core.offset

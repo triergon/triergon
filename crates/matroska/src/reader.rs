@@ -613,6 +613,7 @@ impl Reader {
     /// Restarts at offset 0 in a new input generation, dropping the configuration,
     /// metadata and seek state, and returns the first request. Packets and documents
     /// the caller holds stay valid and charged.
+    // The options and the adapter's own storage stay as they are.
     pub fn reset(&mut self) -> Result<InputRequest> {
         let stream = &mut self.stream;
         let request = stream.envelope.reset()?;
@@ -1073,7 +1074,9 @@ impl Stream {
         data: SharedBytes,
     ) -> Result<()> {
         let mut used = self.metadata_used;
-        if header.id > u64::from(u8::MAX) {
+        // Of the collected leaves, only a Cluster's children have one-byte IDs.
+        let segment_metadata = header.id > u64::from(u8::MAX);
+        if segment_metadata {
             if self.copies.needs_checksum(header.id, &data)
                 && !self
                     .copies

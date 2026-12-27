@@ -19,13 +19,11 @@ pub(crate) const fn vint_width(first: u8) -> usize {
 /// and the width is at most four, as an Element ID is read (§5).
 pub(crate) fn vint(data: &[u8], keep_marker: bool) -> Result<(u64, usize, bool)> {
     let first = *data.first().ok_or(Error::Truncated)?;
-    if first == 0 {
-        return Err(Error::Invalid("zero VINT marker"));
-    }
-    let width = vint_width(first);
-    if keep_marker && width > 4 {
-        return Err(Error::Invalid("element ID width"));
-    }
+    let width = if keep_marker {
+        id_width(first)?
+    } else {
+        size_width(first)?
+    };
     let bytes = data.get(..width).ok_or(Error::Truncated)?;
     let mask = (0xff_u64 >> width) as u8;
     let mut value = u64::from(if keep_marker { first } else { first & mask });
@@ -42,17 +40,14 @@ pub(crate) fn vint(data: &[u8], keep_marker: bool) -> Result<(u64, usize, bool)>
 /// Width of the Element ID that starts with `first`, at most four bytes.
 #[inline(always)]
 pub(crate) fn id_width(first: u8) -> Result<usize> {
-    if first == 0 {
-        return Err(Error::Invalid("zero VINT marker"));
-    }
-    let width = vint_width(first);
+    let width = size_width(first)?;
     if width > 4 {
         return Err(Error::Invalid("element ID width"));
     }
     Ok(width)
 }
 
-/// Width of the element data size that starts with `first`.
+/// Width of the variable-size integer, such as a data size, that starts with `first`.
 #[inline(always)]
 pub(crate) fn size_width(first: u8) -> Result<usize> {
     if first == 0 {
@@ -82,19 +77,8 @@ pub(crate) fn size_at(raw: &[u8], at: usize, width: usize) -> usize {
 /// wholly at the start of `bytes`; `None` when it is malformed or incomplete.
 #[inline]
 pub(crate) fn header_widths(bytes: &[u8]) -> Option<(usize, usize)> {
-    let first = *bytes.first()?;
-    if first == 0 {
-        return None;
-    }
-    let id_width = vint_width(first);
-    if id_width > 4 {
-        return None;
-    }
-    let size = *bytes.get(id_width)?;
-    if size == 0 {
-        return None;
-    }
-    let size_width = vint_width(size);
+    let id_width = id_width(*bytes.first()?).ok()?;
+    let size_width = size_width(*bytes.get(id_width)?).ok()?;
     (bytes.len() >= id_width + size_width).then_some((id_width, size_width))
 }
 

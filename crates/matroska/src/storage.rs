@@ -139,6 +139,7 @@ impl<T: AsRef<str> + ?Sized> PartialEq<T> for SharedText {
 impl Eq for SharedText {}
 
 pub(crate) mod copy_vec;
+pub(crate) mod heap;
 pub(crate) mod text;
 pub(crate) mod usage;
 

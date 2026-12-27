@@ -42,10 +42,19 @@ const HEIGHT_SEEN: u16 = 1 << 13;
 const CHANNELS_SEEN: u16 = 1 << 14;
 const RATE_SEEN: u16 = 1 << 15;
 
-// The first nine occurrence slots are track flags.
-const LANGUAGE_SEEN: u16 = 9;
-const LANGUAGE_BCP_47_SEEN: u16 = 10;
-const CONTENT_ENCODINGS_SEEN: u16 = 11;
+// The second set of occurrences, `options_seen`.
+const ENABLED_SEEN: u16 = 1;
+const LACING_SEEN: u16 = 1 << 1;
+const DEFAULT_SEEN: u16 = 1 << 2;
+const FORCED_SEEN: u16 = 1 << 3;
+const HEARING_IMPAIRED_SEEN: u16 = 1 << 4;
+const VISUAL_IMPAIRED_SEEN: u16 = 1 << 5;
+const TEXT_DESCRIPTIONS_SEEN: u16 = 1 << 6;
+const ORIGINAL_SEEN: u16 = 1 << 7;
+const COMMENTARY_SEEN: u16 = 1 << 8;
+const LANGUAGE_SEEN: u16 = 1 << 9;
+const LANGUAGE_BCP_47_SEEN: u16 = 1 << 10;
+const CONTENT_ENCODINGS_SEEN: u16 = 1 << 11;
 
 /// Bytes of a repeated TrackEntry compared between cancellation checks.
 const COPY_CHUNK_BYTES: usize = 4096;
@@ -348,12 +357,12 @@ impl TrackJob {
                                         continue;
                                     }
                                     if matches!(child.id, LANGUAGE | LANGUAGE_BCP_47) {
-                                        let slot = if child.id == LANGUAGE {
+                                        let seen = if child.id == LANGUAGE {
                                             LANGUAGE_SEEN
                                         } else {
                                             LANGUAGE_BCP_47_SEEN
                                         };
-                                        if !self.options_seen.first(1 << slot) {
+                                        if !self.options_seen.first(seen) {
                                             continue;
                                         }
                                         if child.id == LANGUAGE && bytes.is_empty() {
@@ -391,14 +400,24 @@ impl TrackJob {
                                 FLAG_ENABLED
                                 | FLAG_LACING
                                 | FLAG_DEFAULT
-                                | FLAG_FORCED..=FLAG_COMMENTARY => {
-                                    let index = match child.id {
-                                        FLAG_ENABLED => 0,
-                                        FLAG_LACING => 1,
-                                        FLAG_DEFAULT => 2,
-                                        _ => 3 + (child.id - FLAG_FORCED) as u16,
+                                | FLAG_FORCED
+                                | FLAG_HEARING_IMPAIRED
+                                | FLAG_VISUAL_IMPAIRED
+                                | FLAG_TEXT_DESCRIPTIONS
+                                | FLAG_ORIGINAL
+                                | FLAG_COMMENTARY => {
+                                    let seen = match child.id {
+                                        FLAG_ENABLED => ENABLED_SEEN,
+                                        FLAG_LACING => LACING_SEEN,
+                                        FLAG_DEFAULT => DEFAULT_SEEN,
+                                        FLAG_FORCED => FORCED_SEEN,
+                                        FLAG_HEARING_IMPAIRED => HEARING_IMPAIRED_SEEN,
+                                        FLAG_VISUAL_IMPAIRED => VISUAL_IMPAIRED_SEEN,
+                                        FLAG_TEXT_DESCRIPTIONS => TEXT_DESCRIPTIONS_SEEN,
+                                        FLAG_ORIGINAL => ORIGINAL_SEEN,
+                                        _ => COMMENTARY_SEEN,
                                     };
-                                    if !self.options_seen.first(1 << index) {
+                                    if !self.options_seen.first(seen) {
                                         continue;
                                     }
                                     let value = if bytes.is_empty()
@@ -445,7 +464,7 @@ impl TrackJob {
                                     return Err(Error::Unsupported("TrackTimestampScale"));
                                 }
                                 CONTENT_ENCODINGS
-                                    if self.options_seen.first(1 << CONTENT_ENCODINGS_SEEN) =>
+                                    if self.options_seen.first(CONTENT_ENCODINGS_SEEN) =>
                                 {
                                     self.side = TrackSide::Encodings(EncodingsJob::new(
                                         self.source.clone(),

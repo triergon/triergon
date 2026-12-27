@@ -1,7 +1,7 @@
 //! Ordered header-removal and bounded zlib content encoding, RFC 9559 §5.1.4.1.31.
 use crate::{Error, Result, storage::SharedBytes};
 
-const MAX_CONTENT_ENCODINGS: usize = 8;
+pub(crate) const MAX_CONTENT_ENCODINGS: usize = 8;
 
 #[derive(Debug, Clone)]
 pub(crate) enum DecodeStep {

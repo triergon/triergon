@@ -1020,13 +1020,13 @@ impl Seek {
                                             track: request.track,
                                             scale: stream.scale,
                                             anchor: first.clone(),
+                                            segment_data: stream.segment_data,
                                             whole_cluster,
                                         },
                                         stream.configuration()?.clone(),
                                         stream.limits,
                                         &stream.pool,
-                                    )?
-                                    .with_segment_data(stream.segment_data);
+                                    )?;
                                     stream.state = State::Cue {
                                         job,
                                         plan,

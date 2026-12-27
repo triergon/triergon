@@ -358,7 +358,6 @@ pub(crate) struct PacketBatchJob {
     source: SharedBytes,
     configuration: Option<Configuration>,
     limits: Limits,
-    simple: bool,
     phase: Phase,
     side: SideJob,
     // `None` for a block of one frame; `frames` is set once the lace is read.
@@ -410,7 +409,6 @@ impl PacketBatchJob {
             source,
             configuration: Some(configuration),
             limits,
-            simple,
             phase: Phase::Header,
             side,
             lace: None,
@@ -589,16 +587,16 @@ impl PacketBatchJob {
                             self.phase = Phase::Lace;
                         }
                     }
-                    Phase::Lace => match &mut self.lace {
-                        Some(lace) => match lace.step_descriptors(work, cancel)? {
+                    Phase::Lace => {
+                        let lace = self.lace.as_mut().required("missing lace")?;
+                        match lace.step_descriptors(work, cancel)? {
                             ParseStep::Event(frames) => {
                                 self.frames = frames;
                                 self.phase = Phase::Reserve;
                             }
                             other => return crate::step::pending(other),
-                        },
-                        None => self.phase = Phase::Reserve,
-                    },
+                        }
+                    }
                     Phase::Reserve => {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
@@ -747,7 +745,8 @@ impl PacketBatchJob {
         .fields(
             self.track,
             track,
-            if self.simple {
+            // Only a SimpleBlock carries the flag; a Block refers to others or not.
+            if self.group.is_none() {
                 self.flags & 0x80 != 0
             } else {
                 !self.reference

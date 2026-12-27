@@ -1,7 +1,7 @@
 //! Matroska source time.
 //!
-//! Container time never loses precision to satisfy another API's clock grid. The
-//! packet clock FFmpeg reports is a separate policy,
+//! Container time never loses precision to satisfy another API's clock grid. A
+//! packet clock in whole Segment ticks is a separate policy,
 //! [`compat::clock`](crate::compat::clock).
 use crate::{Error, Result};
 use std::num::NonZeroU64;

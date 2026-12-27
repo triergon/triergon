@@ -7,7 +7,7 @@ use crate::ids::CLUSTER;
 use crate::packet::block_group::{BlockGroupSource, GroupJob, GroupLocation};
 use crate::step::{ParseStep, Required, check};
 use crate::{
-    Error, Limits, Result, ebml,
+    Error, Limits, Result,
     element::{
         BLOCK_GROUP, ClusterCheckpoint, ElementEvent, ElementHeader, ElementReader, EpochAdmission,
         SIMPLE_BLOCK, control::EnvelopeProgress, replay::ReplayLocation,
@@ -484,8 +484,7 @@ impl EpochRestoreJob {
                             Source::Group(group) => &group.raw_body()[group.block()],
                             Source::Simple(data) => data,
                         };
-                        let (number, width, _) = ebml::vint(block, false)?;
-                        block.get(width..width + 3).ok_or(Error::Truncated)?;
+                        let number = crate::packet::batch::block_prefix(block)?.number;
                         *lookup = Lookup::Track { number, at: 0 };
                     }
                     Lookup::Track { number, at } => {

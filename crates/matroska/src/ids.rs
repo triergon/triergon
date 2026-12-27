@@ -7,6 +7,15 @@ pub(crate) const CRC32: u64 = 0xbf;
 pub(crate) const TIMESTAMP: u64 = 0xe7;
 pub(crate) const BLOCK_GROUP: u64 = 0xa0;
 pub(crate) const SIMPLE_BLOCK: u64 = 0xa3;
+pub(crate) const BLOCK: u64 = 0xa1;
+pub(crate) const BLOCK_DURATION: u64 = 0x9b;
+pub(crate) const REFERENCE_BLOCK: u64 = 0xfb;
+pub(crate) const DISCARD_PADDING: u64 = 0x75a2;
+pub(crate) const CODEC_STATE: u64 = 0xa4;
+pub(crate) const BLOCK_ADDITIONS: u64 = 0x75a1;
+pub(crate) const BLOCK_MORE: u64 = 0xa6;
+pub(crate) const BLOCK_ADD_ID: u64 = 0xee;
+pub(crate) const BLOCK_ADDITIONAL: u64 = 0xa5;
 /// EBML element ID of Info, the [`crate::metadata::Document::kind`] of segment information.
 pub const INFO: u64 = 0x1549a966;
 /// EBML element ID of Attachments, the [`crate::metadata::Document::kind`] of attached files.
@@ -35,6 +44,12 @@ pub(crate) const TRANSFER_CHARACTERISTICS: u64 = 0x55ba;
 pub(crate) const PRIMARIES: u64 = 0x55bb;
 pub(crate) const MAX_CLL: u64 = 0x55bc;
 pub(crate) const MAX_FALL: u64 = 0x55bd;
+pub(crate) const MASTERING_METADATA: u64 = 0x55d0;
+/// The first of the eight chromaticity coordinates: x and y of R, G, B and white.
+pub(crate) const PRIMARY_R_CHROMATICITY_X: u64 = 0x55d1;
+pub(crate) const WHITE_POINT_CHROMATICITY_Y: u64 = 0x55d8;
+pub(crate) const LUMINANCE_MAX: u64 = 0x55d9;
+pub(crate) const LUMINANCE_MIN: u64 = 0x55da;
 /// EBML element ID of TagTrackUID.
 pub const TAG_TRACK_UID: u64 = 0x63c5;
 /// EBML element ID of TagEditionUID.
