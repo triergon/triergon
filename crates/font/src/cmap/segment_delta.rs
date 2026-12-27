@@ -16,36 +16,22 @@ pub(super) enum SegmentOrder {
     Unsorted,
 }
 
-/// Where stepping through a format 4 subtable continues from: the last code
-/// it gave and the segment that code is in.
+/// How one segment maps its codes.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct SegmentState {
-    charcode: u32,
-    gindex: u32,
-    range: usize,
+struct Segment {
     start: u32,
     end: u32,
     delta: i32,
-    /// Where the segment's glyph array starts in the subtable, if it has one.
+    /// Where its glyph array starts in the subtable, if it has one.
     values: Option<usize>,
 }
 
-impl SegmentState {
-    const NO_CODE: u32 = u32::MAX;
-}
-
-impl Default for SegmentState {
-    fn default() -> Self {
-        Self {
-            charcode: Self::NO_CODE,
-            gindex: 0,
-            range: 0,
-            start: 0,
-            end: 0,
-            delta: 0,
-            values: None,
-        }
-    }
+/// Where stepping through a format 4 subtable goes on: a segment, and what
+/// it maps once it is read.
+#[derive(Debug, Default)]
+pub(super) struct SegmentState {
+    index: usize,
+    segment: Option<Segment>,
 }
 
 /// A format 4 subtable: a linear search through segments validation found
@@ -75,30 +61,32 @@ impl<'a> SegmentDelta<'a> {
         u16_at(self.table, at).map_or(0, u32::from)
     }
 
-    fn short(&self, at: usize) -> i32 {
-        i32::from(self.word(at) as u16 as i16)
+    /// The first and last code of segment `i`.
+    fn codes(&self, i: usize) -> (u32, u32) {
+        let start = self.word(16 + 2 * self.segments + 2 * i);
+        (start, self.word(14 + 2 * i))
     }
 
-    /// Repairs a last segment 0xFFFF..0xFFFF whose glyph array lies past the
-    /// table: delta 1 and no array. `at` is its offset word.
-    fn last_fix(
-        &self,
-        i: usize,
-        start: u32,
-        end: u32,
-        at: usize,
-        delta: &mut i32,
-        offset: &mut u32,
-    ) {
-        if i + 1 >= self.segments
-            && start == 0xffff
-            && end == 0xffff
-            && *offset != 0
-            && at + *offset as usize + 2 > self.table.len()
-        {
-            *delta = 1;
-            *offset = 0;
-        }
+    /// Segment `i`, of the codes `start` to `end`; `None` for one without
+    /// glyphs, which validation allows only a last segment for 0xFFFF. Such a
+    /// segment whose glyph array lies past the table has delta 1 and no array.
+    fn segment(&self, i: usize, (start, end): (u32, u32)) -> Option<Segment> {
+        let delta = self.word(16 + 4 * self.segments + 2 * i) as u16;
+        let at = 16 + 6 * self.segments + 2 * i;
+        let offset = self.word(at) as usize;
+        let sentinel = i + 1 == self.segments && start == 0xffff && end == 0xffff;
+        let (delta, values) = match offset {
+            0 => (i32::from(delta.cast_signed()), None),
+            _ if sentinel && at + offset + 2 > self.table.len() => (1, None),
+            0xffff => return None,
+            _ => (i32::from(delta.cast_signed()), Some(at + offset)),
+        };
+        Some(Segment {
+            start,
+            end,
+            delta,
+            values,
+        })
     }
 
     /// A glyph array entry adjusted by `delta`: zero for an empty entry or
@@ -117,6 +105,128 @@ impl<'a> SegmentDelta<'a> {
         (code as i32).wrapping_add(delta) as u32 & 0xffff
     }
 
+    /// The glyph of `code`, zero for none.
+    pub(super) fn glyph(&self, code: u32) -> u32 {
+        let segment = match self.order {
+            _ if code > 0xffff => None,
+            SegmentOrder::Unsorted => self.first_not_after(code),
+            SegmentOrder::Sorted | SegmentOrder::Overlapping => self.bisect(code),
+        };
+        match segment {
+            None => 0,
+            Some(Segment {
+                delta,
+                values: None,
+                ..
+            }) => Self::delta_glyph(code, delta),
+            Some(Segment {
+                start,
+                delta,
+                values: Some(values),
+                ..
+            }) => self.array_glyph(values + 2 * (code - start) as usize, delta),
+        }
+    }
+
+    /// The first segment in table order that holds `code`, unless one before
+    /// it starts after the code.
+    fn first_not_after(&self, code: u32) -> Option<Segment> {
+        for i in 0..self.segments {
+            let codes = self.codes(i);
+            if code < codes.0 {
+                return None;
+            }
+            if code <= codes.1
+                && let Some(segment) = self.segment(i, codes)
+            {
+                return Some(segment);
+            }
+        }
+        None
+    }
+
+    /// The segment that holds `code`, the first of overlapping ones.
+    fn bisect(&self, code: u32) -> Option<Segment> {
+        let (mut low, mut high) = (0, self.segments);
+        while low < high {
+            let mut i = (low + high) / 2;
+            let mut codes = self.codes(i);
+            if code < codes.0 {
+                high = i;
+            } else if code > codes.1 {
+                low = i + 1;
+            } else {
+                while self.order == SegmentOrder::Overlapping && i > 0 {
+                    let before = self.codes(i - 1);
+                    if code > before.1 {
+                        break;
+                    }
+                    (i, codes) = (i - 1, before);
+                }
+                return self.segment(i, codes);
+            }
+        }
+        None
+    }
+
+    /// The first code after `code` with a glyph of the face, and the glyph,
+    /// from the segment `state` is at on, which it leaves at that code's:
+    /// ascending segments hold no later code before it. Unsorted ones are
+    /// each read from the first. `steps` counts the segments and codes read.
+    pub(super) fn next_mapping(
+        &self,
+        state: &mut SegmentState,
+        code: u32,
+        steps: &mut Visits,
+    ) -> Option<(u32, u32)> {
+        let mut code = code + 1;
+        if code > 0xffff {
+            return None;
+        }
+        if self.order == SegmentOrder::Unsorted {
+            *state = SegmentState::default();
+        }
+        while state.index < self.segments {
+            if state.segment.is_none() {
+                steps.spend(1)?;
+                state.segment = self.segment(state.index, self.codes(state.index));
+            }
+            if let Some(segment) = &state.segment {
+                code = code.max(segment.start);
+                if let Some(glyph) = self.next_in(segment, &mut code, steps) {
+                    return Some((code, glyph));
+                }
+            }
+            *state = SegmentState {
+                index: state.index + 1,
+                segment: None,
+            };
+        }
+        None
+    }
+
+    /// Moves `code` to the first code from it on that `segment` gives a glyph
+    /// of the face, which it returns, or past those it gives none.
+    fn next_in(&self, segment: &Segment, code: &mut u32, steps: &mut Visits) -> Option<u32> {
+        while *code <= segment.end {
+            steps.spend(1)?;
+            let glyph = if let Some(values) = segment.values {
+                let at = values + 2 * (*code - segment.start) as usize;
+                if at > self.table.len() {
+                    return None;
+                }
+                self.array_glyph(at, segment.delta)
+            } else {
+                self.next_delta_glyph(code, segment.end, segment.delta)?
+            };
+            if glyph != 0 {
+                return Some(glyph);
+            }
+            *code += 1;
+        }
+        None
+    }
+
     /// A glyph within the face, or zero after jumping to the next wrap of
     /// the 16-bit glyph index. A segment with no wrap left yields `None`.
     fn next_delta_glyph(&self, code: &mut u32, end: u32, delta: i32) -> Option<u32> {
@@ -131,295 +241,6 @@ impl<'a> SegmentDelta<'a> {
         }
         *code = (boundary - delta) as u32;
         Some(0)
-    }
-
-    /// The glyph of `code`, zero for none.
-    pub(super) fn char_index(&self, code: u32) -> u32 {
-        if code >= 0x1_0000 {
-            0
-        } else if self.order == SegmentOrder::Unsorted {
-            self.linear::<false>(code, &mut Visits(None)).1
-        } else {
-            self.binary::<false>(code, &mut Visits(None)).1
-        }
-    }
-
-    /// The code after `code` that maps, and its glyph (zero at the end).
-    /// `steps` counts the segments and codes it passes over.
-    pub(super) fn char_next(
-        &self,
-        state: &mut SegmentState,
-        code: u32,
-        steps: &mut Visits,
-    ) -> (u32, u32) {
-        if code >= 0xffff {
-            return (code, 0);
-        }
-        if self.order == SegmentOrder::Unsorted {
-            return self.linear::<true>(code, steps);
-        }
-        if code == state.charcode {
-            self.next(state, steps);
-            let gindex = state.gindex;
-            return (if gindex != 0 { state.charcode } else { code }, gindex);
-        }
-        let (charcode, gindex, mid, end) = self.binary::<true>(code, steps);
-        if self.segments == 0 {
-            return (code, 0);
-        }
-        // Where the search stopped is the nearest segment to the code.
-        let mid = if charcode > end { mid + 1 } else { mid };
-        if mid == self.segments && charcode > end {
-            return (code, 0);
-        }
-        if !self.set_range(state, mid, steps) {
-            return (if gindex != 0 { charcode } else { code }, gindex);
-        }
-        state.charcode = charcode;
-        let gindex = if gindex != 0 {
-            state.gindex = gindex;
-            gindex
-        } else {
-            self.next(state, steps);
-            state.gindex
-        };
-        (if gindex != 0 { state.charcode } else { code }, gindex)
-    }
-
-    /// Searches the segments in table order for `code`, or with `next` for
-    /// the first mapped code after it: the code found and its glyph, zero
-    /// for none.
-    fn linear<const NEXT: bool>(&self, code: u32, steps: &mut Visits) -> (u32, u32) {
-        let n = self.segments;
-        if n == 0 {
-            return (code, 0);
-        }
-        let mut charcode = code + u32::from(NEXT);
-        let mut gindex = 0;
-        'segments: for i in 0..n {
-            if NEXT && steps.spend(1).is_none() {
-                return (code, 0);
-            }
-            let end = self.word(14 + 2 * i);
-            let start = self.word(16 + 2 * n + 2 * i);
-            if charcode < start {
-                if NEXT {
-                    charcode = start;
-                } else {
-                    break;
-                }
-            }
-            while charcode <= end {
-                if NEXT && steps.spend(1).is_none() {
-                    return (code, 0);
-                }
-                let at = 16 + 6 * n + 2 * i;
-                let mut delta = self.short(16 + 4 * n + 2 * i);
-                let mut offset = self.word(at);
-                self.last_fix(i, start, end, at, &mut delta, &mut offset);
-                if offset == 0xffff {
-                    continue 'segments;
-                }
-                if offset != 0 {
-                    let r = at + offset as usize + 2 * (charcode - start) as usize;
-                    if NEXT && r > self.table.len() {
-                        continue 'segments;
-                    }
-                    gindex = self.array_glyph(r, delta);
-                } else if NEXT {
-                    let Some(glyph) = self.next_delta_glyph(&mut charcode, end, delta) else {
-                        continue 'segments;
-                    };
-                    gindex = glyph;
-                } else {
-                    gindex = Self::delta_glyph(charcode, delta);
-                }
-                if NEXT && gindex == 0 {
-                    if charcode >= 0xffff {
-                        break 'segments;
-                    }
-                    charcode += 1;
-                    continue;
-                }
-                break 'segments;
-            }
-        }
-        (if NEXT { charcode } else { code }, gindex)
-    }
-
-    /// Searches the segments by bisection for `code`, or with `next` for the
-    /// code after it: the code, its glyph, and the segment and end the search
-    /// stopped at, from which stepping goes on.
-    fn binary<const NEXT: bool>(&self, code: u32, steps: &mut Visits) -> (u32, u32, usize, u32) {
-        let n = self.segments;
-        if n == 0 {
-            return (code, 0, 0, 0);
-        }
-        let n2 = 2 * n;
-        let mut charcode = code + u32::from(NEXT);
-        let mut gindex = 0;
-        let (mut min, mut max) = (0, n);
-        let (mut mid, mut end);
-        loop {
-            if NEXT && steps.spend(1).is_none() {
-                return (code, 0, 0, 0);
-            }
-            mid = (min + max) >> 1;
-            let mut p = 14 + 2 * mid;
-            end = self.word(p);
-            p += 2 + n2;
-            let mut start = self.word(p);
-            if charcode < start {
-                max = mid;
-            } else if charcode > end {
-                min = mid + 1;
-            } else {
-                p += n2;
-                let mut delta = self.short(p);
-                p += n2;
-                let mut offset = self.word(p);
-                self.last_fix(mid, start, end, p, &mut delta, &mut offset);
-                if self.order == SegmentOrder::Overlapping {
-                    // The first segment holding the code.
-                    let mut first = mid;
-                    while first > 0 {
-                        if NEXT && steps.spend(1).is_none() {
-                            return (code, 0, 0, 0);
-                        }
-                        if charcode > self.word(14 + 2 * (first - 1)) {
-                            break;
-                        }
-                        first -= 1;
-                    }
-                    if first != mid {
-                        mid = first;
-                        p = 14 + 2 * mid;
-                        end = self.word(p);
-                        p += 2 + n2;
-                        start = self.word(p);
-                        p += n2;
-                        delta = self.short(p);
-                        p += n2;
-                        offset = self.word(p);
-                    }
-                }
-                // Only a last segment for 0xFFFF passes validation so.
-                if offset == 0xffff {
-                    break;
-                }
-                if offset != 0 {
-                    let r = p + offset as usize + 2 * charcode.wrapping_sub(start) as usize;
-                    if NEXT && r > self.table.len() {
-                        break;
-                    }
-                    gindex = self.array_glyph(r, delta);
-                } else if NEXT {
-                    gindex = self
-                        .next_delta_glyph(&mut charcode, end, delta)
-                        .unwrap_or(0);
-                } else {
-                    gindex = Self::delta_glyph(charcode, delta);
-                }
-                break;
-            }
-            if min >= max {
-                break;
-            }
-        }
-        (charcode, gindex, mid, end)
-    }
-
-    /// Moves the state to the first segment from `range` whose glyphs are
-    /// not missing, or returns `false` past the last.
-    fn set_range(&self, state: &mut SegmentState, mut range: usize, steps: &mut Visits) -> bool {
-        let n = self.segments;
-        while range < n {
-            if steps.spend(1).is_none() {
-                return false;
-            }
-            let mut p = 14 + 2 * range;
-            state.end = self.word(p);
-            p += 2 + 2 * n;
-            state.start = self.word(p);
-            p += 2 * n;
-            state.delta = self.short(p);
-            p += 2 * n;
-            let mut offset = self.word(p);
-            let (start, end) = (state.start, state.end);
-            self.last_fix(range, start, end, p, &mut state.delta, &mut offset);
-            if offset != 0xffff {
-                state.values = (offset != 0).then_some(p + offset as usize);
-                state.range = range;
-                return true;
-            }
-            range += 1;
-        }
-        false
-    }
-
-    /// Moves the state to the code after its own that maps, from its segment
-    /// on.
-    fn next(&self, state: &mut SegmentState, steps: &mut Visits) {
-        let mut charcode = state.charcode.wrapping_add(1);
-        if charcode < state.start {
-            charcode = state.start;
-        }
-        loop {
-            let (end, delta) = (state.end, state.delta);
-            'segment: {
-                if charcode > end {
-                    break 'segment;
-                }
-                if let Some(values) = state.values {
-                    let mut p = values + 2 * (charcode - state.start) as usize;
-                    if p > self.table.len() {
-                        break 'segment;
-                    }
-                    loop {
-                        if steps.spend(1).is_none() {
-                            return;
-                        }
-                        let g = self.word(p);
-                        p += 2;
-                        if g != 0 {
-                            let g = (g as i32).wrapping_add(delta) as u32 & 0xffff;
-                            if g != 0 {
-                                (state.charcode, state.gindex) = (charcode, g);
-                                return;
-                            }
-                        }
-                        charcode += 1;
-                        if charcode > end {
-                            break;
-                        }
-                    }
-                } else {
-                    loop {
-                        if steps.spend(1).is_none() {
-                            return;
-                        }
-                        let Some(g) = self.next_delta_glyph(&mut charcode, end, delta) else {
-                            break 'segment;
-                        };
-                        if g != 0 {
-                            (state.charcode, state.gindex) = (charcode, g);
-                            return;
-                        }
-                        charcode += 1;
-                        if charcode > end {
-                            break;
-                        }
-                    }
-                }
-            }
-            if !self.set_range(state, state.range + 1, steps) {
-                break;
-            }
-            if charcode < state.start {
-                charcode = state.start;
-            }
-        }
-        (state.charcode, state.gindex) = (SegmentState::NO_CODE, 0);
     }
 }
 

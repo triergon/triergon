@@ -456,7 +456,7 @@ impl Subtable {
             }
             CmapFormat::HighByte => Some(u32::from(high_byte::glyph(table, code))),
             CmapFormat::SegmentDelta => {
-                Some(SegmentDelta::new(table, self.order, glyph_count).char_index(code))
+                Some(SegmentDelta::new(table, self.order, glyph_count).glyph(code))
             }
             CmapFormat::Trimmed => {
                 let first = u32::from(u16_at(table, 6)?);
@@ -485,12 +485,8 @@ impl Subtable {
         match self.format {
             CmapFormat::HighByte => high_byte::next_mapping(table, code, steps),
             CmapFormat::SegmentDelta => {
-                let (code, glyph) = SegmentDelta::new(table, self.order, glyph_count).char_next(
-                    &mut resume.segment,
-                    code,
-                    steps,
-                );
-                (glyph != 0).then_some((code, glyph))
+                let segments = SegmentDelta::new(table, self.order, glyph_count);
+                segments.next_mapping(&mut resume.segment, code, steps)
             }
             CmapFormat::Mixed => {
                 groups::next_mapping(table, code, glyph_count, &mut resume.group, steps)
@@ -906,7 +902,7 @@ mod tests {
         assert_eq!(charmap.glyph(0x1_0000), None);
         let pairs: Vec<_> = charmap.mappings().map(Result::unwrap).collect();
         assert_eq!(pairs, [(0x41, GlyphId(0x42)), (0x61, GlyphId(17))]);
-        // The work runs out within the first `char_next`.
+        // The work runs out within the first step.
         let [limited] = charmaps(&data, 0x43, 1)[..] else {
             panic!()
         };
@@ -960,6 +956,40 @@ mod tests {
         let codes: Vec<u32> = pairs.iter().map(|&(code, _)| code).collect();
         assert_eq!(codes, (0x41..=0x50).collect::<Vec<_>>());
         assert_eq!(pairs[8], (0x49, GlyphId(0x49 + 100)));
+    }
+
+    #[test]
+    fn format_4_steps_give_what_looking_every_code_up_gives() {
+        // Segments of up to 40 codes that overlap when `gap` is 0; every
+        // third has a glyph array, whose entries repeat 0 to 6, and the
+        // deltas wrap within some of the others.
+        for gap in [0, 1, 300] {
+            let mut list = Vec::new();
+            let (mut start, mut end) = (3_u16, 0_u16);
+            for i in 0..40_u16 {
+                end = end.max(start + i * 7 % 40);
+                list.push((start, end, 0_u16.wrapping_sub(start + i % 30)));
+                start = if gap == 0 { end - end % 3 } else { end + gap };
+            }
+            list.push((0xffff, 0xffff, 1));
+            let mut subtable = segments(&list);
+            let offsets = 16 + 6 * list.len();
+            for i in (0..40).step_by(3) {
+                let at = offsets + 2 * i;
+                let offset = (subtable.len() - at) as u16;
+                subtable[at..at + 2].copy_from_slice(&offset.to_be_bytes());
+                let glyphs: Vec<_> = (0..=list[i].1 - list[i].0).map(|n| n % 7).collect();
+                subtable.extend(words(&glyphs));
+            }
+            let data = cmap(&subtable);
+            let charmap = charmaps(&data, 20, u64::MAX)[0];
+            let pairs: Vec<_> = charmap.mappings().map(Result::unwrap).collect();
+            let mapped: Vec<_> = (0..=0xffff)
+                .filter_map(|code| Some((code, charmap.glyph(code)?)))
+                .collect();
+            assert_eq!(pairs, mapped, "{gap}");
+            assert!(pairs.len() > 40, "{gap}");
+        }
     }
 
     #[test]
