@@ -66,7 +66,7 @@ impl Synthesis {
                     history.reset();
                 }
             }
-            x96.rows.save_history(0..f.set.channels, blocks);
+            x96.rows.save_history(0..f.set.count, blocks);
         }
         Ok(())
     }
@@ -158,10 +158,7 @@ impl Synthesis {
             n += 1;
         }
         if extension == DecodedExtension::Xch {
-            order[n] = (
-                Speaker::BackCenter,
-                PlaneSource::Channel(set.channels as u8),
-            );
+            order[n] = (Speaker::BackCenter, PlaneSource::Channel(set.count as u8));
             n += 1;
         }
         if h.lfe_rate.is_some() {
@@ -201,7 +198,7 @@ pub(super) fn postprocess_subbands(
     let (h, set, mode) = (&f.h, &f.set, f.config.audio_mode);
     let samples = HIST..HIST + h.blocks;
     let (src, sbands) = if let Some(rows) = x96 {
-        for ch in 0..set.channels {
+        for ch in 0..set.count {
             for b in 0..32 {
                 let residual = &mut rows.row_mut(ch, b)[samples.clone()];
                 for (sample, &core) in residual.iter_mut().zip(&core.row(ch, b)[samples.clone()]) {
@@ -217,7 +214,7 @@ pub(super) fn postprocess_subbands(
             // Remove the centre-surround contribution from the core surrounds (6.4.1).
             for b in 0..32 {
                 for ch in [l, r] {
-                    let (row, cs) = core.row_pair_mut(ch, set.channels, b);
+                    let (row, cs) = core.row_pair_mut(ch, set.count, b);
                     for (v, &c) in row[samples.clone()].iter_mut().zip(&cs[samples.clone()]) {
                         *v -= c * core::f32::consts::FRAC_1_SQRT_2;
                     }

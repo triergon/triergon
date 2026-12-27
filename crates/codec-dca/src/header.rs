@@ -220,94 +220,95 @@ impl FrameHeader {
 /// Maximum primary channels carried by one channel set.
 pub(crate) const MAX_SET_CH: usize = 8;
 
-/// Primary audio coding header of a channel set (Table 5-21 / 6-18).
-#[derive(Clone, Copy)]
-pub(crate) struct SetHeader {
-    pub channels: usize,
-    pub coded_bands: [u8; MAX_SET_CH],
-    pub first_vq_band: [u8; MAX_SET_CH],
-    pub joint_sources: [u8; MAX_SET_CH],
-    pub transition_books: [u8; MAX_SET_CH],
-    pub scale_books: [u8; MAX_SET_CH],
-    pub allocation_books: [u8; MAX_SET_CH],
+/// Coding parameters of one channel of a set.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ChannelHeader {
+    /// End of the coded subbands (SUBS), at most 32.
+    pub end_band: usize,
+    /// First vector-quantized subband (VQSUB), at most 32.
+    pub first_vq_band: usize,
+    /// Slot that supplies the subbands from `end_band` up (JOINX).
+    pub joint_source: Option<usize>,
+    pub transition_book: u8,
+    pub scale_book: u8,
+    pub allocation_book: u8,
     /// SEL by ABITS-1 (ABITS 1..=10).
-    pub sample_books: [[u8; 10]; MAX_SET_CH],
+    pub sample_books: [u8; 10],
     /// Scale factor adjustment by ABITS-1 (Table 5-27).
-    pub scale_adjustments: [[f32; 10]; MAX_SET_CH],
+    pub scale_adjustments: [f32; 10],
+}
+
+/// Primary audio coding header of a channel set (Table 5-21 / 6-18).
+pub(crate) struct SetHeader {
+    pub count: usize,
+    channels: [ChannelHeader; MAX_SET_CH],
 }
 
 /// Table 5-27.
 const ADJ_TABLE: [f32; 4] = [1.0, 1.125, 1.25, 1.4375];
 
 impl SetHeader {
-    /// Parse from PCHS onwards (`SUBFS` is read by the caller for the core).
+    pub(crate) fn channels(&self) -> &[ChannelHeader] {
+        &self.channels[..self.count]
+    }
+
+    /// Parses from PCHS onwards (`SUBFS` is read by the caller for the core). Every field
+    /// is sent for all channels before the next.
     pub(crate) fn parse(br: &mut BitReader<'_>, crc_present: bool) -> Result<Self, DecodeError> {
-        let channels = br.read(3) as usize + 1;
-        let mut h = SetHeader {
-            channels,
-            coded_bands: [0; MAX_SET_CH],
-            first_vq_band: [0; MAX_SET_CH],
-            joint_sources: [0; MAX_SET_CH],
-            transition_books: [0; MAX_SET_CH],
-            scale_books: [0; MAX_SET_CH],
-            allocation_books: [0; MAX_SET_CH],
-            sample_books: [[0; 10]; MAX_SET_CH],
-            scale_adjustments: [[1.0; 10]; MAX_SET_CH],
+        let count = br.read(3) as usize + 1;
+        let mut set = SetHeader {
+            count,
+            channels: [ChannelHeader::default(); MAX_SET_CH],
         };
-        for ch in 0..channels {
-            h.coded_bands[ch] = br.read(5) as u8 + 2;
-            if h.coded_bands[ch] > 32 {
+        let channels = &mut set.channels[..count];
+        for channel in &mut *channels {
+            channel.end_band = br.read(5) as usize + 2;
+            if channel.end_band > 32 {
                 return Err(DecodeError::Invalid("SUBS above 32 subbands"));
             }
         }
-        for ch in 0..channels {
-            h.first_vq_band[ch] = br.read(5) as u8 + 1;
+        for channel in &mut *channels {
+            channel.first_vq_band = br.read(5) as usize + 1;
         }
-        for ch in 0..channels {
-            h.joint_sources[ch] = br.read(3) as u8;
+        for channel in &mut *channels {
+            channel.joint_source = (br.read(3) as usize).checked_sub(1);
         }
-        for ch in 0..channels {
-            h.transition_books[ch] = br.read(2) as u8;
+        for channel in &mut *channels {
+            channel.transition_book = br.read(2) as u8;
         }
-        for ch in 0..channels {
-            h.scale_books[ch] = br.read(3) as u8;
-            if h.scale_books[ch] == 7 {
+        for channel in &mut *channels {
+            channel.scale_book = br.read(3) as u8;
+            if channel.scale_book == 7 {
                 return Err(DecodeError::Invalid("SHUFF = 7"));
             }
         }
-        for ch in 0..channels {
-            h.allocation_books[ch] = br.read(3) as u8;
-            if h.allocation_books[ch] == 7 {
+        for channel in &mut *channels {
+            channel.allocation_book = br.read(3) as u8;
+            if channel.allocation_book == 7 {
                 return Err(DecodeError::Invalid("BHUFF = 7"));
             }
         }
-        read_quantizer_selectors(br, &mut h.sample_books[..channels], SELECTOR_WIDTHS.len());
-        for (n, width) in SELECTOR_WIDTHS.into_iter().enumerate() {
+        for (class, width) in SELECTOR_WIDTHS.into_iter().enumerate() {
+            for channel in &mut *channels {
+                channel.sample_books[class] = br.read(width) as u8;
+            }
+        }
+        for (class, width) in SELECTOR_WIDTHS.into_iter().enumerate() {
             let limit = (1 << width) - 1;
-            for ch in 0..channels {
-                if h.sample_books[ch][n] < limit {
-                    h.scale_adjustments[ch][n] = ADJ_TABLE[br.read(2) as usize];
-                }
+            for channel in &mut *channels {
+                channel.scale_adjustments[class] = if channel.sample_books[class] < limit {
+                    ADJ_TABLE[br.read(2) as usize]
+                } else {
+                    1.0
+                };
             }
         }
         if crc_present {
             let _ahcrc = br.read(16);
         }
-        Ok(h)
+        Ok(set)
     }
 }
 
-// Number of selector bits for the first ten quantizer classes (Tables 5-22 and 6-6).
-const SELECTOR_WIDTHS: [u32; 10] = [1, 2, 2, 2, 2, 3, 3, 3, 3, 3];
-
-pub(crate) fn read_quantizer_selectors(
-    br: &mut BitReader<'_>,
-    channels: &mut [[u8; 10]],
-    count: usize,
-) {
-    for (n, &width) in SELECTOR_WIDTHS[..count].iter().enumerate() {
-        for channel in &mut *channels {
-            channel[n] = br.read(width) as u8;
-        }
-    }
-}
+/// Selector bits of the first ten quantizer classes (Tables 5-22 and 6-6).
+pub(crate) const SELECTOR_WIDTHS: [u32; 10] = [1, 2, 2, 2, 2, 3, 3, 3, 3, 3];

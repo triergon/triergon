@@ -2,9 +2,11 @@
 //! sets (ETSI TS 102 114 clauses 5.5, 5.6, 6.4.4; inverse ADPCM C.3.3; joint intensity
 //! C.3.4; block codes C.3.2).
 
+use core::ops::Range;
+
 use crate::DecodeError;
 use crate::books;
-use crate::header::{MAX_SET_CH, SetHeader};
+use crate::header::{ChannelHeader, MAX_SET_CH, SetHeader};
 use crate::tables::{JOINT_SCALE, SCALE_6BIT, SCALE_7BIT, STEP_LOSSLESS, STEP_LOSSY};
 use crate::vq::{ADPCM_VQ, HF_VQ};
 use triergon_bitstream::CachedBitReader as BitReader;
@@ -107,7 +109,7 @@ impl SubBuf {
     /// Start a frame: load the saved history into the rows, or clear it.
     pub(crate) fn start_frame(
         &mut self,
-        slots: core::ops::Range<usize>,
+        slots: Range<usize>,
         samples: usize,
         keep: bool,
     ) -> Result<(), Error> {
@@ -123,7 +125,7 @@ impl SubBuf {
     }
 
     /// Save the last `HIST` samples of a frame of `len` samples as the next history.
-    pub(crate) fn save_history(&mut self, slots: core::ops::Range<usize>, len: usize) {
+    pub(crate) fn save_history(&mut self, slots: Range<usize>, len: usize) {
         for (row, hist) in self.rows_and_history(slots) {
             hist.copy_from_slice(&row[len..len + HIST]);
         }
@@ -132,7 +134,7 @@ impl SubBuf {
     #[inline]
     fn rows_and_history(
         &mut self,
-        slots: core::ops::Range<usize>,
+        slots: Range<usize>,
     ) -> impl Iterator<Item = (&mut [f32], &mut [f32; HIST])> {
         let stride = self.stride;
         let start = slots.start * self.bands;
@@ -153,29 +155,140 @@ pub(crate) fn sat24(v: f32) -> f32 {
     v.clamp(-8_388_608.0, 8_388_607.0)
 }
 
-/// Per-subframe side information of a channel set.
+/// ADPCM prediction of one channel's subbands.
 #[derive(Debug)]
-pub(crate) struct SideInfo {
-    pub prediction: [[bool; 32]; MAX_SET_CH],
-    pub predictors: [[u16; 32]; MAX_SET_CH],
-    pub allocation: [[u8; 32]; MAX_SET_CH],
-    pub transitions: [[u8; 32]; MAX_SET_CH],
-    pub scale: [[[f32; 2]; 32]; MAX_SET_CH],
-    pub joint_scale: [[f32; 32]; MAX_SET_CH],
+pub(crate) struct Prediction<const BANDS: usize> {
+    enabled: [bool; BANDS],
+    vectors: [u16; BANDS],
 }
 
-impl SideInfo {
-    pub(crate) fn new() -> Self {
-        Self {
-            prediction: [[false; 32]; MAX_SET_CH],
-            predictors: [[0; 32]; MAX_SET_CH],
-            allocation: [[0; 32]; MAX_SET_CH],
-            transitions: [[0; 32]; MAX_SET_CH],
-            scale: [[[0.0; 2]; 32]; MAX_SET_CH],
-            joint_scale: [[0.0; 32]; MAX_SET_CH],
+impl<const BANDS: usize> Prediction<BANDS> {
+    pub(crate) const NEW: Self = Self {
+        enabled: [false; BANDS],
+        vectors: [0; BANDS],
+    };
+
+    /// Reads the prediction flag of each band.
+    #[inline(always)]
+    pub(crate) fn read_flags(&mut self, br: &mut BitReader<'_>, bands: Range<usize>) {
+        self.enabled.fill(false);
+        for enabled in &mut self.enabled[bands] {
+            *enabled = br.bit();
+        }
+    }
+
+    /// Reads the vector index of each predicted band.
+    #[inline(always)]
+    pub(crate) fn read_vectors(&mut self, br: &mut BitReader<'_>, bands: Range<usize>) {
+        for (vector, &enabled) in self.vectors[bands.clone()]
+            .iter_mut()
+            .zip(&self.enabled[bands])
+        {
+            if enabled {
+                *vector = br.read(12) as u16;
+            }
+        }
+    }
+
+    /// The vector index of a predicted band.
+    #[inline(always)]
+    pub(crate) fn vector(&self, band: usize) -> Option<u16> {
+        self.enabled[band].then_some(self.vectors[band])
+    }
+}
+
+/// Joint intensity coding of one channel: the bands above its own coded bands are those of
+/// a source channel, scaled.
+#[derive(Debug)]
+pub(crate) struct Joint<const BANDS: usize> {
+    book: u8,
+    scale: [f32; BANDS],
+}
+
+impl<const BANDS: usize> Joint<BANDS> {
+    pub(crate) const NEW: Self = Self {
+        book: 0,
+        scale: [0.0; BANDS],
+    };
+
+    /// Reads the scale codebook of a joint channel.
+    #[inline(always)]
+    pub(crate) fn read_book<const X96: bool>(
+        &mut self,
+        br: &mut BitReader<'_>,
+    ) -> Result<(), DecodeError> {
+        self.book = br.read(3) as u8;
+        if !X96 && self.book == 7 {
+            return Err(DecodeError::Invalid("JOIN_SHUFF = 7"));
+        }
+        Ok(())
+    }
+
+    /// Reads the scale of each joint band.
+    #[inline(always)]
+    pub(crate) fn read_scales<const X96: bool>(
+        &mut self,
+        br: &mut BitReader<'_>,
+        bands: Range<usize>,
+    ) -> Result<(), DecodeError> {
+        for band in bands {
+            let index = read_scale_index::<X96>(br, self.book, &mut 0) + 64;
+            self.scale[band] =
+                *JOINT_SCALE
+                    .get(index as usize)
+                    .ok_or(DecodeError::Invalid(if X96 {
+                        "X96 joint scale index"
+                    } else {
+                        "joint scale index"
+                    }))?;
+        }
+        Ok(())
+    }
+
+    /// Reconstructs the joint bands of slot `target` from slot `source` (C.3.4).
+    #[inline(always)]
+    pub(crate) fn apply(
+        &self,
+        buf: &mut SubBuf,
+        source: usize,
+        target: usize,
+        bands: Range<usize>,
+        samples: Range<usize>,
+    ) {
+        for band in bands {
+            let (input, output) = buf.row_pair_mut(source, target, band);
+            for (sample, &source) in output[samples.clone()]
+                .iter_mut()
+                .zip(&input[samples.clone()])
+            {
+                *sample = sat24(source * self.scale[band]);
+            }
         }
     }
 }
+
+/// Side information of one channel's subframe (Table 5-28).
+#[derive(Debug)]
+pub(crate) struct ChannelSide {
+    prediction: Prediction<32>,
+    allocation: [u8; 32],
+    transitions: [u8; 32],
+    scale: [[f32; 2]; 32],
+    joint: Joint<32>,
+}
+
+impl ChannelSide {
+    pub(crate) const NEW: Self = Self {
+        prediction: Prediction::NEW,
+        allocation: [0; 32],
+        transitions: [0; 32],
+        scale: [[0.0; 2]; 32],
+        joint: Joint::NEW,
+    };
+}
+
+/// The side information of every channel a set may carry.
+pub(crate) type SetSide = [ChannelSide; MAX_SET_CH];
 
 /// Per-frame parameters that apply to every subframe of a channel set.
 #[derive(Clone, Copy)]
@@ -195,6 +308,8 @@ pub(crate) struct SetRows<'a> {
     pub slot0: usize,
     /// Index of the subframe's first sample in every row, the history included.
     pub start: usize,
+    /// End of the coded bands of every slot.
+    pub end_bands: &'a [usize; MAX_SET_CH],
 }
 
 impl SetRows<'_> {
@@ -207,11 +322,7 @@ impl SetRows<'_> {
 
 /// Reads a cumulative scale-book index or its uncoded absolute form.
 #[inline]
-pub(crate) fn read_scale_index<const X96: bool>(
-    br: &mut BitReader<'_>,
-    book: u8,
-    sum: &mut i32,
-) -> i32 {
+fn read_scale_index<const X96: bool>(br: &mut BitReader<'_>, book: u8, sum: &mut i32) -> i32 {
     match book {
         0..=4 => *sum += books::SCALE_BOOKS[usize::from(book)].decode(br),
         5 => *sum = br.read(6) as i32,
@@ -220,10 +331,14 @@ pub(crate) fn read_scale_index<const X96: bool>(
     *sum
 }
 
-/// Looks up the core scale table selected by the book, or the X96 6-bit table.
+/// Reads one scale factor: a core table selected by the book, or the X96 6-bit table.
 #[inline]
-pub(crate) fn scale_value<const X96: bool>(book: u8, index: i32) -> Result<f32, DecodeError> {
-    let index = index as usize;
+pub(crate) fn read_scale<const X96: bool>(
+    br: &mut BitReader<'_>,
+    book: u8,
+    sum: &mut i32,
+) -> Result<f32, DecodeError> {
+    let index = read_scale_index::<X96>(br, book, sum) as usize;
     let value = if !X96 && book == 6 {
         SCALE_7BIT[..125]
             .get(index)
@@ -244,132 +359,103 @@ pub(crate) fn scale_value<const X96: bool>(book: u8, index: i32) -> Result<f32, 
 /// decimated LFE samples, which only the core carries.
 pub(crate) fn decode_subframe(
     br: &mut BitReader<'_>,
-    hdr: &SetHeader,
-    side: &mut SideInfo,
+    set: &SetHeader,
+    side: &mut SetSide,
     p: &SubframeParams,
     rows: &mut SetRows<'_>,
     lfe: Option<&mut [f32]>,
-    band_counts: &[u8; 8],
 ) -> Result<(), DecodeError> {
-    read_side_information(br, hdr, side, p, rows.slot0, band_counts)?;
-    read_audio_arrays(br, hdr, side, p, rows, lfe)?;
-    apply_joint(
-        &hdr.joint_sources[..hdr.channels],
-        &side.joint_scale,
-        rows.buf,
-        rows.slot0,
-        rows.start..rows.start + p.nssc * 8,
-        |slot| usize::from(band_counts[slot]),
-    );
+    let side = &mut side[..set.count];
+    read_side_information(br, set.channels(), side, p, rows)?;
+    read_audio_arrays(br, set.channels(), side, p, rows, lfe)?;
+    let samples = rows.start..rows.start + p.nssc * 8;
+    for (ch, (channel, side)) in set.channels().iter().zip(side).enumerate() {
+        if let Some(source) = channel.joint_source {
+            let bands = channel.end_band..rows.end_bands[source];
+            side.joint
+                .apply(rows.buf, source, rows.slot0 + ch, bands, samples.clone());
+        }
+    }
     Ok(())
 }
 
-/// Reads prediction flags followed by predictor vector indices in channel order.
-#[inline(always)]
-pub(crate) fn read_prediction<const BANDS: usize>(
-    br: &mut BitReader<'_>,
-    modes: &mut [[bool; BANDS]],
-    vectors: &mut [[u16; BANDS]],
-    first: usize,
-    end: impl Fn(usize) -> usize,
-) {
-    for (ch, row) in modes.iter_mut().enumerate() {
-        let end = end(ch);
-        row.fill(false);
-        for mode in &mut row[first..end.max(first)] {
-            *mode = br.bit();
-        }
-    }
-    for (ch, (modes, row)) in modes.iter().zip(vectors).enumerate() {
-        for band in first..end(ch) {
-            if modes[band] {
-                row[band] = br.read(12) as u16;
-            }
-        }
-    }
-}
-
-/// Reads the core subframe side information (Table 5-28).
+/// Reads the core subframe side information (Table 5-28). Every field is sent for all
+/// channels before the next.
 #[inline(always)]
 fn read_side_information(
     br: &mut BitReader<'_>,
-    hdr: &SetHeader,
-    side: &mut SideInfo,
+    channels: &[ChannelHeader],
+    side: &mut [ChannelSide],
     p: &SubframeParams,
-    slot0: usize,
-    band_counts: &[u8; 8],
+    rows: &SetRows<'_>,
 ) -> Result<(), DecodeError> {
-    let channels = hdr.channels;
     // JOINX counts channels globally (core channels first, then extension channels);
     // the source must precede the joint channel (Table 5-22).
-    for ch in 0..channels {
-        let j = hdr.joint_sources[ch] as usize;
-        if j > slot0 + ch {
+    for (slot, channel) in (rows.slot0..).zip(channels) {
+        if channel.joint_source.is_some_and(|source| source >= slot) {
             return Err(DecodeError::Invalid("JOINX source channel"));
         }
     }
-    let nssc = p.nssc;
-    read_prediction(
-        br,
-        &mut side.prediction[..channels],
-        &mut side.predictors[..channels],
-        0,
-        |ch| usize::from(hdr.coded_bands[ch]),
-    );
-    for ch in 0..channels {
-        let sel = hdr.allocation_books[ch];
-        let nvq = (hdr.first_vq_band[ch] as usize).min(32);
-        for n in 0..nvq {
-            let a = match sel {
-                0..=4 => books::ABITS_BOOKS[sel as usize].decode(br) as u32,
+    for (channel, side) in channels.iter().zip(&mut *side) {
+        side.prediction.read_flags(br, 0..channel.end_band);
+    }
+    for (channel, side) in channels.iter().zip(&mut *side) {
+        side.prediction.read_vectors(br, 0..channel.end_band);
+    }
+    for (channel, side) in channels.iter().zip(&mut *side) {
+        for allocation in &mut side.allocation[..channel.first_vq_band] {
+            let abits = match channel.allocation_book {
+                book @ 0..=4 => books::ABITS_BOOKS[usize::from(book)].decode(br) as u32,
                 5 => br.read(4),
                 _ => br.read(5),
             };
-            if a > 26 {
+            if abits > 26 {
                 return Err(DecodeError::Invalid("ABITS above 26"));
             }
-            side.allocation[ch][n] = a as u8;
+            *allocation = abits as u8;
         }
     }
-    for (ch, modes) in side.transitions[..channels].iter_mut().enumerate() {
-        modes.fill(0);
-        if nssc > 1 {
-            let book = books::TMODE_BOOKS[hdr.transition_books[ch] as usize];
-            let nvq = (hdr.first_vq_band[ch] as usize).min(32);
-            for (mode, &allocation) in modes[..nvq].iter_mut().zip(&side.allocation[ch]) {
+    for (channel, side) in channels.iter().zip(&mut *side) {
+        side.transitions.fill(0);
+        if p.nssc > 1 {
+            let book = books::TMODE_BOOKS[usize::from(channel.transition_book)];
+            for (mode, &allocation) in side.transitions[..channel.first_vq_band]
+                .iter_mut()
+                .zip(&side.allocation)
+            {
                 if allocation > 0 {
                     *mode = book.decode(br) as u8;
                 }
             }
         }
     }
-    for ch in 0..channels {
-        let scale_book = hdr.scale_books[ch];
-        side.scale[ch] = [[0.0; 2]; 32];
+    for (channel, side) in channels.iter().zip(&mut *side) {
+        let (book, first_vq_band) = (channel.scale_book, channel.first_vq_band);
+        side.scale = [[0.0; 2]; 32];
         let mut sum = 0i32;
-        let nvq = (hdr.first_vq_band[ch] as usize).min(32);
-        for n in 0..nvq {
-            if side.allocation[ch][n] > 0 {
-                let i = read_scale_index::<false>(br, scale_book, &mut sum);
-                side.scale[ch][n][0] = scale_value::<false>(scale_book, i)?;
-                if side.transitions[ch][n] > 0 {
-                    let i = read_scale_index::<false>(br, scale_book, &mut sum);
-                    side.scale[ch][n][1] = scale_value::<false>(scale_book, i)?;
+        for (band, scale) in side.scale[..first_vq_band].iter_mut().enumerate() {
+            if side.allocation[band] > 0 {
+                scale[0] = read_scale::<false>(br, book, &mut sum)?;
+                if side.transitions[band] > 0 {
+                    scale[1] = read_scale::<false>(br, book, &mut sum)?;
                 }
             }
         }
-        for n in nvq..hdr.coded_bands[ch] as usize {
-            let i = read_scale_index::<false>(br, scale_book, &mut sum);
-            side.scale[ch][n][0] = scale_value::<false>(scale_book, i)?;
+        for band in first_vq_band..channel.end_band {
+            side.scale[band][0] = read_scale::<false>(br, book, &mut sum)?;
         }
     }
-    read_joint_information::<32, false>(
-        br,
-        &hdr.joint_sources[..channels],
-        &mut side.joint_scale,
-        slot0,
-        |slot| usize::from(band_counts[slot]),
-    )?;
+    for (channel, side) in channels.iter().zip(&mut *side) {
+        if channel.joint_source.is_some() {
+            side.joint.read_book::<false>(br)?;
+        }
+    }
+    for (channel, side) in channels.iter().zip(side) {
+        if let Some(source) = channel.joint_source {
+            let bands = channel.end_band..rows.end_bands[source];
+            side.joint.read_scales::<false>(br, bands)?;
+        }
+    }
     // RANGE (dynamic range coefficient): parsed, not applied — FFmpeg, the reference,
     // does not apply it (synthetic `dynf` stream).
     if p.dynamic_range_present {
@@ -382,42 +468,6 @@ fn read_side_information(
         return Err(DecodeError::Invalid("side information past frame end"));
     }
 
-    Ok(())
-}
-
-/// Reads all joint scale book selectors, then the joint scale of each added band.
-#[inline(always)]
-pub(crate) fn read_joint_information<const BANDS: usize, const X96: bool>(
-    br: &mut BitReader<'_>,
-    sources: &[u8],
-    scales: &mut [[f32; BANDS]],
-    slot0: usize,
-    end: impl Fn(usize) -> usize,
-) -> Result<(), DecodeError> {
-    let mut selectors = [0u8; MAX_SET_CH];
-    for (selector, &source) in selectors.iter_mut().zip(sources) {
-        if source != 0 {
-            *selector = br.read(3) as u8;
-            if !X96 && *selector == 7 {
-                return Err(DecodeError::Invalid("JOIN_SHUFF = 7"));
-            }
-        }
-    }
-    for (ch, (&source, &selector)) in sources.iter().zip(&selectors).enumerate() {
-        if let Some(source) = source.checked_sub(1) {
-            for band in end(slot0 + ch)..end(usize::from(source)) {
-                let index = read_scale_index::<X96>(br, selector, &mut 0) + 64;
-                scales[ch][band] =
-                    *JOINT_SCALE
-                        .get(index as usize)
-                        .ok_or(DecodeError::Invalid(if X96 {
-                            "X96 joint scale index"
-                        } else {
-                            "joint scale index"
-                        }))?;
-            }
-        }
-    }
     Ok(())
 }
 
@@ -442,28 +492,26 @@ pub(crate) fn check_subsubframe_sync<const X96: bool>(
 #[inline(always)]
 fn read_audio_arrays(
     br: &mut BitReader<'_>,
-    hdr: &SetHeader,
-    side: &SideInfo,
+    channels: &[ChannelHeader],
+    side: &[ChannelSide],
     p: &SubframeParams,
     rows: &mut SetRows<'_>,
     lfe: Option<&mut [f32]>,
 ) -> Result<(), DecodeError> {
-    let channels = hdr.channels;
     let nssc = p.nssc;
     let nsamp = nssc * 8;
     let start = rows.start;
     // Bands below NSUBS are written in full below (quantized or VQ samples); clear this
     // subframe's span of the others, which only joint intensity may fill.
-    for ch in 0..channels {
-        for b in hdr.coded_bands[ch] as usize..32 {
-            rows.row_mut(ch, b)[start..start + nsamp].fill(0.0);
+    for (ch, channel) in channels.iter().enumerate() {
+        for band in channel.end_band..32 {
+            rows.row_mut(ch, band)[start..start + nsamp].fill(0.0);
         }
     }
-    for ch in 0..channels {
-        let nvq = (hdr.first_vq_band[ch] as usize).min(32);
-        for n in nvq..hdr.coded_bands[ch] as usize {
-            let samples = &mut rows.row_mut(ch, n)[start..start + nsamp.min(32)];
-            read_hf_vq(br, side.scale[ch][n][0], samples);
+    for (ch, (channel, side)) in channels.iter().zip(side).enumerate() {
+        for band in channel.first_vq_band..channel.end_band {
+            let samples = &mut rows.row_mut(ch, band)[start..start + nsamp.min(32)];
+            read_hf_vq(br, side.scale[band][0], samples);
         }
     }
     if let Some(lfe) = lfe {
@@ -488,37 +536,32 @@ fn read_audio_arrays(
         &STEP_LOSSY
     };
     for ssf in 0..nssc {
-        for ch in 0..channels {
-            let nvq = (hdr.first_vq_band[ch] as usize).min(32);
-            for n in 0..nvq {
-                let abits = u32::from(side.allocation[ch][n]);
+        for (ch, (channel, side)) in channels.iter().zip(side).enumerate() {
+            for band in 0..channel.first_vq_band {
+                let abits = usize::from(side.allocation[band]);
                 let mut q = [0i32; 8];
                 let mut adjustment = 1.0f32;
                 if abits > 0 {
-                    let sel = if abits <= 10 {
-                        u32::from(hdr.sample_books[ch][abits as usize - 1])
-                    } else {
-                        0
-                    };
-                    if read_indices::<false>(br, abits, sel, &mut q)? == IndexCoding::Huffman {
-                        adjustment = hdr.scale_adjustments[ch][abits as usize - 1];
+                    let sel = channel.sample_books.get(abits - 1).copied().unwrap_or(0);
+                    if read_indices::<false>(br, abits as u32, sel.into(), &mut q)?
+                        == IndexCoding::Huffman
+                    {
+                        adjustment = channel.scale_adjustments[abits - 1];
                     }
                 }
-                let tm = side.transitions[ch][n] as usize;
-                let tm = if tm == 0 { nssc } else { tm };
-                let sf = if ssf < tm {
-                    side.scale[ch][n][0]
-                } else {
-                    side.scale[ch][n][1]
-                };
-                let scale = steps[abits as usize] as f32 * (1.0 / 4_194_304.0) * sf * adjustment;
-                let row = rows.row_mut(ch, n);
+                let transition = usize::from(side.transitions[band]);
+                let after = transition != 0 && ssf >= transition;
+                let scale = steps[abits] as f32
+                    * (1.0 / 4_194_304.0)
+                    * side.scale[band][usize::from(after)]
+                    * adjustment;
+                let row = rows.row_mut(ch, band);
                 let base = start + ssf * 8;
                 write_samples(&mut row[base..base + 8], q, scale);
-                if side.prediction[ch][n] {
+                if let Some(vector) = side.prediction.vector(band) {
                     // History lives immediately before `base` (previous subsubframe,
                     // subframe or, through the HIST area, the previous frame).
-                    adpcm(row, base..base + 8, side.predictors[ch][n]);
+                    adpcm(row, base..base + 8, vector);
                 }
             }
         }
@@ -546,34 +589,6 @@ pub(crate) fn read_hf_vq(br: &mut BitReader<'_>, scale: f32, out: &mut [f32]) {
 pub(crate) fn write_samples(out: &mut [f32], samples: impl IntoIterator<Item = i32>, scale: f32) {
     for (out, sample) in out.iter_mut().zip(samples) {
         *out = sat24(sample as f32 * scale);
-    }
-}
-
-/// Reconstructs higher bands by scaling the source subbands (C.3.4).
-#[inline(always)]
-pub(crate) fn apply_joint<const BANDS: usize>(
-    sources: &[u8],
-    scales: &[[f32; BANDS]],
-    buf: &mut SubBuf,
-    slot0: usize,
-    samples: core::ops::Range<usize>,
-    end: impl Fn(usize) -> usize,
-) {
-    for (ch, (&source, scales)) in sources.iter().zip(scales).enumerate() {
-        if source == 0 {
-            continue;
-        }
-        let src = usize::from(source - 1);
-        let dst = slot0 + ch;
-        for band in end(dst)..end(src) {
-            let (input, output) = buf.row_pair_mut(src, dst, band);
-            for (sample, &source) in output[samples.clone()]
-                .iter_mut()
-                .zip(&input[samples.clone()])
-            {
-                *sample = sat24(source * scales[band]);
-            }
-        }
     }
 }
 
@@ -620,7 +635,7 @@ pub(crate) fn read_indices<const X96: bool>(
 /// Inverse ADPCM (C.3.3) of `row[span]` with prediction vector `pvq`; each sample is
 /// predicted from the four before it.
 #[inline(always)]
-pub(crate) fn adpcm(row: &mut [f32], span: core::ops::Range<usize>, predictors: u16) {
+pub(crate) fn adpcm(row: &mut [f32], span: Range<usize>, predictors: u16) {
     let c = ADPCM_VQ[predictors as usize].map(|v| f32::from(v) * (1.0 / 8192.0));
     for m in span {
         let p = c[0] * row[m - 1] + c[1] * row[m - 2] + c[2] * row[m - 3] + c[3] * row[m - 4];

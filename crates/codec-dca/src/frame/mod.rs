@@ -7,10 +7,10 @@ mod synthesis;
 use std::sync::LazyLock;
 
 use crate::compat::ffmpeg::Policy;
-use crate::header::{ArrangementMode, ExtensionAudio, FrameHeader, LfeRate, SetHeader};
+use crate::header::{ArrangementMode, ExtensionAudio, FrameHeader, LfeRate, MAX_SET_CH, SetHeader};
 use crate::lfe::{Lfe2x, LfeFir, LfeState};
 use crate::qmf::{Qmf, QmfState};
-use crate::subframe::{self, SetRows, SideInfo, SubBuf, SubframeParams};
+use crate::subframe::{self, ChannelSide, SetRows, SetSide, SubBuf, SubframeParams};
 use crate::{AudioFrame, DecodeError, tables, x96};
 use triergon_bitstream::CachedBitReader as BitReader;
 use triergon_codec::{Budget, BudgetVec, Concealment, Error, Reservation};
@@ -85,7 +85,7 @@ struct X96Ready<'a> {
 #[derive(Debug)]
 struct X96Decoder {
     rows: Option<X96Rows>,
-    side: Box<x96::X96Side>,
+    side: Box<x96::X96SetSide>,
     noise: x96::Noise,
 }
 
@@ -112,7 +112,7 @@ impl<'a> X96Frame<'a> {
 #[derive(Debug)]
 pub(crate) struct FrameDecoder {
     sub: SubBuf,
-    side: Box<SideInfo>,
+    side: Box<SetSide>,
     previous: Option<PreviousFrame>,
     policy: Policy,
     x96: X96Decoder,
@@ -137,12 +137,12 @@ impl FrameDecoder {
     pub(crate) fn new(budget: &Budget, policy: Policy) -> Self {
         Self {
             sub: SubBuf::new(budget, MAX_SLOTS, 32),
-            side: Box::new(SideInfo::new()),
+            side: Box::new([ChannelSide::NEW; MAX_SET_CH]),
             previous: None,
             policy,
             x96: X96Decoder {
                 rows: None,
-                side: Box::new(x96::X96Side::new()),
+                side: Box::new([x96::X96Side::NEW; 5]),
                 noise: x96::Noise::INITIAL,
             },
             synthesis: Synthesis {
@@ -235,9 +235,11 @@ impl FrameDecoder {
         out: &mut AudioFrame,
     ) -> Result<Concealment, DecodeError> {
         let (mut f, mut br) = self.begin_frame(data)?;
-        let mut band_counts = [0u8; 8];
-        band_counts[..f.set.channels].copy_from_slice(&f.set.coded_bands[..f.set.channels]);
-        self.decode_core(&mut br, &mut f, &band_counts)?;
+        let mut end_bands = [0; MAX_SET_CH];
+        for (end, channel) in end_bands.iter_mut().zip(f.set.channels()) {
+            *end = channel.end_band;
+        }
+        self.decode_core(&mut br, &mut f, &end_bands)?;
         let core_end = optional_info(&mut br, &f);
 
         // Core-embedded extensions (clause 6).
@@ -252,12 +254,12 @@ impl FrameDecoder {
                 "XXCH channel extension in the core substream",
             ));
         }
-        let mut nslots = f.set.channels;
+        let mut nslots = f.set.count;
         let mut extension = DecodedExtension::None;
         if f.h.extension_type == ExtensionAudio::Xch
             && let Some(pos) = find_xch(f.data, core_end)
         {
-            self.decode_xch(&f, pos, &mut band_counts)?;
+            self.decode_xch(&f, pos, &mut end_bands)?;
             nslots += 1;
             extension = DecodedExtension::Xch;
         }
@@ -279,7 +281,7 @@ impl FrameDecoder {
             &f,
             nslots,
             (extension == DecodedExtension::Xch && f.previous_extension != DecodedExtension::Xch)
-                .then_some(f.set.channels),
+                .then_some(f.set.count),
             x96.as_mut(),
         )?;
         synthesis::postprocess_subbands(
@@ -345,7 +347,7 @@ impl FrameDecoder {
         }
         let nsubfs = br.read(4) as usize + 1;
         let set = SetHeader::parse(&mut br, h.crc_present)?;
-        if set.channels != audio_mode.speakers().len() {
+        if set.count != audio_mode.speakers().len() {
             return Err(DecodeError::Invalid("PCHS does not match AMODE"));
         }
         let cfg = Config {
@@ -363,7 +365,7 @@ impl FrameDecoder {
         // `lfe_mixed` / `size_changes_adpcm` synthetic streams).
         let grows = h.blocks > usize::from(max_blocks) && self.policy == Policy::Reference;
         let keep = !config_changed && h.predictor_history && !grows;
-        self.sub.start_frame(0..set.channels, h.blocks, keep)?;
+        self.sub.start_frame(0..set.count, h.blocks, keep)?;
 
         let params = SubframeParams {
             nssc: 0,
@@ -394,7 +396,7 @@ impl FrameDecoder {
         &mut self,
         br: &mut BitReader<'_>,
         f: &mut CoreFrame<'_>,
-        band_counts: &[u8; 8],
+        end_bands: &[usize; MAX_SET_CH],
     ) -> Result<(), DecodeError> {
         let h = &f.h;
         let mut t0 = 0usize;
@@ -420,9 +422,9 @@ impl FrameDecoder {
                     buf: &mut self.sub,
                     slot0: 0,
                     start: subframe::HIST + t0,
+                    end_bands,
                 },
                 lfe,
-                band_counts,
             )?;
             t0 += nssc * 8;
         }
@@ -437,19 +439,19 @@ impl FrameDecoder {
         &mut self,
         f: &CoreFrame<'_>,
         pos: usize,
-        band_counts: &mut [u8; 8],
+        end_bands: &mut [usize; MAX_SET_CH],
     ) -> Result<(), DecodeError> {
         let (h, set) = (&f.h, &f.set);
         let mut xb = BitReader::at(f.data, pos + 32 + 10 + 4);
         let xset = SetHeader::parse(&mut xb, h.crc_present)?;
-        if xset.channels != 1 {
+        let [channel] = xset.channels() else {
             return Err(DecodeError::Unsupported("XCh with more than one channel"));
-        }
+        };
+        end_bands[set.count] = channel.end_band;
         // History for the XCh slot follows the core's continuity rule.
-        band_counts[set.channels] = xset.coded_bands[0];
         let xkeep = f.keep && f.previous_extension == DecodedExtension::Xch;
         self.sub
-            .start_frame(set.channels..set.channels + 1, h.blocks, xkeep)?;
+            .start_frame(set.count..set.count + 1, h.blocks, xkeep)?;
         for (start, mut p) in f.subframes() {
             p.dynamic_range_present = false;
             subframe::decode_subframe(
@@ -459,11 +461,11 @@ impl FrameDecoder {
                 &p,
                 &mut SetRows {
                     buf: &mut self.sub,
-                    slot0: set.channels,
+                    slot0: set.count,
                     start: subframe::HIST + start,
+                    end_bands,
                 },
                 None,
-                band_counts,
             )?;
         }
         Ok(())
@@ -481,7 +483,7 @@ impl X96Decoder {
     ) -> Result<Option<X96Frame<'_>>, DecodeError> {
         let (h, set) = (&f.h, &f.set);
         let mut xb = BitReader::at(f.data, pos + 32);
-        let Some(xh) = x96::X96Header::parse(&mut xb, set.channels, h.crc_present)? else {
+        let Some(xh) = x96::X96Header::parse(&mut xb, set.count, h.crc_present)? else {
             return Ok(None);
         };
         let x96 = self.rows.get_or_insert_with(|| X96Rows {
@@ -489,7 +491,7 @@ impl X96Decoder {
             bank: None,
         });
         x96.rows.start_frame(
-            0..set.channels,
+            0..set.count,
             h.blocks,
             f.keep && f.previous_extension == DecodedExtension::X96,
         )?;
