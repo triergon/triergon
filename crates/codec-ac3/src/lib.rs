@@ -223,7 +223,7 @@ impl Decoder {
         self.with_options(opts)
     }
 
-    /// Drops overlap/delay history and restart the compatible noise stream.
+    /// Drops overlap/delay history and restarts the compatible noise stream.
     pub fn reset(&mut self) {
         self.rng.reset_compatible();
         self.indep.reset();
