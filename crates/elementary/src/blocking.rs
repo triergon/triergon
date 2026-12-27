@@ -99,7 +99,7 @@ impl<F: Format, S: Read> BlockingReader<F, S> {
                 Ok(())
             }
             None => Err(Error::Invalid("no frame in the source")),
-            Some(_) => Err(Error::Invalid("event before the stream is open")),
+            Some(_) => Err(Error::Internal("event before the stream is open")),
         }
     }
 
@@ -120,7 +120,9 @@ impl<F: Format, S: Read> BlockingReader<F, S> {
             match self.driver.next_event_or_cancel(cancel)? {
                 Some(Event::Seek(receipt)) => return Ok(receipt),
                 Some(Event::Other(event)) => self.pending = Some(event),
-                Some(Event::Packet(_)) => return Err(Error::Invalid("packet before seek receipt")),
+                Some(Event::Packet(_)) => {
+                    return Err(Error::Internal("packet before seek receipt"));
+                }
                 None => return Err(Error::Truncated),
             }
         }

@@ -1130,20 +1130,14 @@ fn flac_opening_accepts_the_maximum_frame_limit() {
 fn a_native_flac_stream_needs_exact_streaminfo_length() {
     let mut extended = streaminfo(4096).to_vec();
     extended.push(0);
-    for (body, expected) in [
-        (&[][..], Error::Truncated),
-        (
-            &extended[..],
-            Error::Invalid("FLAC STREAMINFO block length"),
-        ),
-    ] {
+    for body in [&[][..], &extended[..]] {
         let mut file = b"fLaC\x80\0\0".to_vec();
         file.push(body.len() as u8);
         file.extend_from_slice(body);
         file.extend((0..3).flat_map(|i| flac_frame(i, 300)));
         assert_eq!(
             read_file::<Flac>(&file, 100, 1, false).unwrap_err(),
-            expected
+            Error::Invalid("FLAC STREAMINFO block length")
         );
     }
 }

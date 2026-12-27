@@ -299,11 +299,7 @@ impl Syntax for Flac {
                         return Err(Error::Invalid("duplicate FLAC STREAMINFO"));
                     }
                     FlacBlockKind::StreamInfo if len != FlacStreamInfo::BYTES as u32 => {
-                        return Err(if len < FlacStreamInfo::BYTES as u32 {
-                            Error::Truncated
-                        } else {
-                            Error::Invalid("FLAC STREAMINFO block length")
-                        });
+                        return Err(Error::Invalid("FLAC STREAMINFO block length"));
                     }
                     FlacBlockKind::StreamInfo => {}
                     _ if first => {
