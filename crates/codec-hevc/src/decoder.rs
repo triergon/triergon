@@ -133,6 +133,7 @@ impl CurPic {
         let lists = ref_pic_lists(self, sh, dpb, &mut info)?;
         let slice_idx = u16::try_from(slices.len())
             .map_err(|_| DecodeError::Invalid("too many slice segments in a picture"))?;
+        // Cannot fail: `reserve_slice` made room before the picture state changed.
         slices.try_push(info).map_err(|e| e.error)?;
         if !sh.dependent_slice_segment {
             self.prev_sh = Some(sh.clone());
