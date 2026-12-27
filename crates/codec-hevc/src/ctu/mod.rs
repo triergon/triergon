@@ -12,7 +12,7 @@ mod transform_tree;
 use crate::cabac::{Bins, Cabac, ctx, init_contexts};
 use crate::inter::{McScratch, PRED_STRIDE};
 use crate::picture::{ColMotion, Frame, Pixel, PuMotion};
-use crate::ps::{Layout, Pps, Sps};
+use crate::ps::{Active, Layout, Pps, Sps};
 use crate::slice::{SliceHeader, SliceType};
 use crate::state::*;
 use crate::transform;
@@ -156,10 +156,8 @@ pub(crate) struct SliceDecoder<'a, P: Pixel> {
 
 impl<'a, P: Pixel> SliceDecoder<'a, P> {
     pub(crate) fn new(
-        sps: &'a Sps,
-        pps: &'a Pps,
+        active: &'a Active,
         sh: &'a SliceHeader,
-        layout: &'a Layout,
         frame: &'a mut Frame<P>,
         st: &'a mut PicState,
         refs: &'a RefLists<'a, P>,
@@ -168,6 +166,9 @@ impl<'a, P: Pixel> SliceDecoder<'a, P> {
         slice_idx: u16,
         poc: i32,
     ) -> Result<Self> {
+        let sps: &Sps = &active.sps;
+        let pps: &Pps = &active.pps;
+        let layout: &Layout = &active.layout;
         let init_type = match sh.slice_type {
             SliceType::I => 0,
             SliceType::P => {

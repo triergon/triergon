@@ -95,6 +95,24 @@ struct CurPic {
     col: ColMotion,
 }
 
+impl CurPic {
+    /// The header of a slice segment that continues this picture: it names the picture's
+    /// PPS (7.4.7.1), is read with the picture's parameter sets whatever was stored under
+    /// their ids since (7.4.2.4.2), and starts after the segments before it (7.4.2.4.5).
+    fn next_segment(&self, rbsp: &[u8], h: NalHeader, pps_id: u8) -> Result<SliceHeader> {
+        let active = &self.active;
+        if active.pps.id != pps_id {
+            return Err(DecodeError::Invalid("PPS changed within a picture"));
+        }
+        let prev = self.prev_sh.as_ref();
+        let sh = slice::parse_slice_header(rbsp, h.nal_unit_type, h.temporal_id, active, prev)?;
+        if active.layout.ctb_addr_rs_to_ts[sh.segment_address as usize] <= self.last_segment_ts {
+            return Err(DecodeError::Invalid("slice_segment_address"));
+        }
+        Ok(sh)
+    }
+}
+
 /// Coded video sequence entry and the associated IRAP's NoRaslOutputFlag (8.1.3).
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)] // The tag and flag fit in the 64-bit context's tail padding.
@@ -369,31 +387,12 @@ impl Context {
             // Continuation of a skipped (or lost) picture.
             return Ok(());
         }
-        // A picture's parameter sets are the ones its first slice segment activated: a
-        // set stored since under the same id is for a later picture (7.4.2.4.2).
         let sh = match &self.cur {
-            Some(cur) if !first => {
-                let Active { sps, pps, layout } = &cur.active;
-                if pps.id != pps_id {
-                    return Err(DecodeError::Invalid("PPS changed within a picture"));
-                }
-                let prev = cur.prev_sh.as_ref();
-                let sh = slice::parse_slice_header(rbsp, t, h.temporal_id, sps, pps, prev)?;
-                // Slice segments come in increasing tile scan order (7.4.2.4.5).
-                if layout.ctb_addr_rs_to_ts[sh.segment_address as usize] <= cur.last_segment_ts {
-                    return Err(DecodeError::Invalid("slice_segment_address"));
-                }
-                sh
-            }
+            Some(cur) if !first => cur.next_segment(rbsp, h, pps_id)?,
             _ => {
-                let pps = self.pps[pps_id as usize]
-                    .clone()
-                    .ok_or(DecodeError::Invalid("PPS"))?;
-                let sps = self.sps[pps.sps_id as usize]
-                    .clone()
-                    .ok_or(DecodeError::Invalid("SPS"))?;
-                let sh = slice::parse_slice_header(rbsp, t, h.temporal_id, &sps, &pps, None)?;
-                self.start_picture(&sh, h, sps, pps)?;
+                let active = self.activate(pps_id)?;
+                let sh = slice::parse_slice_header(rbsp, t, h.temporal_id, &active, None)?;
+                self.start_picture(&sh, h, active)?;
                 sh
             }
         };
@@ -420,15 +419,13 @@ impl Context {
         if !sh.dependent_slice_segment {
             cur.prev_sh = Some(sh.clone());
         }
-        let Active { sps, pps, layout } = &cur.active;
-        cur.last_segment_ts = layout.ctb_addr_rs_to_ts[sh.segment_address as usize];
+        let active = &cur.active;
+        cur.last_segment_ts = active.layout.ctb_addr_rs_to_ts[sh.segment_address as usize];
         let poc = cur.poc;
         match &mut cur.frame {
             AnyFrame::U8(f) => decode_slice_generic::<u8>(
-                sps,
-                pps,
+                active,
                 &sh,
-                layout,
                 f,
                 &mut self.st,
                 &dpb,
@@ -439,10 +436,8 @@ impl Context {
                 poc,
             ),
             AnyFrame::U16(f) => decode_slice_generic::<u16>(
-                sps,
-                pps,
+                active,
                 &sh,
-                layout,
                 f,
                 &mut self.st,
                 &dpb,
@@ -455,25 +450,41 @@ impl Context {
         }
     }
 
+    /// PPS `pps_id` and the SPS it refers to as the parameter sets of a picture.
+    fn activate(&mut self, pps_id: u8) -> Result<Active> {
+        let pps = self.pps[pps_id as usize]
+            .as_ref()
+            .ok_or(DecodeError::Invalid("PPS"))?;
+        let sps = self.sps[pps.sps_id as usize]
+            .as_ref()
+            .ok_or(DecodeError::Invalid("SPS"))?;
+        if let Some(active) = &self.active
+            && Arc::ptr_eq(&active.sps, sps)
+            && Arc::ptr_eq(&active.pps, pps)
+        {
+            return Ok(active.clone());
+        }
+        let (sps, pps) = (sps.clone(), pps.clone());
+        // Release the previous layout before the new one is charged.
+        self.active = None;
+        let active = Active::new(sps, pps, &self.budget)?;
+        Ok(self.active.insert(active).clone())
+    }
+
     /// Starts the picture whose first slice segment header is `sh`: its order count,
     /// reference marking, the output the buffer owes before it, its storage and its
     /// references. The order count state (prevTid0Pic, first picture, end of sequence)
     /// changes only once the picture has started.
-    fn start_picture(
-        &mut self,
-        sh: &SliceHeader,
-        h: NalHeader,
-        sps: Shared<Sps>,
-        pps: Shared<Pps>,
-    ) -> Result<()> {
+    fn start_picture(&mut self, sh: &SliceHeader, h: NalHeader, active: Active) -> Result<()> {
         let t = h.nal_unit_type;
         let irap = hevc::is_irap(t);
         // Only an IRAP picture that starts a coded video sequence activates another SPS
         // (7.4.2.4.2), so the stored pictures a picture refers to have its geometry. A CRA
         // picture that does is handled as a BLA picture (HandleCraAsBlaFlag, 8.1.3).
-        if let Some(active) = &self.sequence_sps
-            && !Arc::ptr_eq(active, &sps)
-            && ***active != **sps
+        let sps = &active.sps;
+        if let Some(sequence) = &self.sequence_sps
+            && !Arc::ptr_eq(sequence, sps)
+            && ***sequence != ***sps
         {
             if !irap {
                 return Err(DecodeError::Invalid(
@@ -483,17 +494,6 @@ impl Context {
             self.entry.begin_sequence();
         }
         let irap_no_rasl_output = irap && self.entry.suppresses_rasl();
-        let active = match &self.active {
-            Some(a) if Arc::ptr_eq(&a.sps, &sps) && Arc::ptr_eq(&a.pps, &pps) => a.clone(),
-            _ => {
-                // Release the previous layout before the new one is charged.
-                self.active = None;
-                self.active
-                    .insert(Active::new(sps, pps, &self.budget)?)
-                    .clone()
-            }
-        };
-        let sps = &active.sps;
         let poc = self.picture_order_count(&sps, sh, irap)?;
         let max_lsb = 1i32 << sps.log2_max_poc_lsb;
         let rps = if hevc::is_idr(t) {
@@ -1084,10 +1084,8 @@ fn prepare_band<P: Pixel>(
 }
 
 fn decode_slice_generic<P: Pixel>(
-    sps: &Sps,
-    pps: &Pps,
+    active: &Active,
     sh: &SliceHeader,
-    layout: &Layout,
     frame: &mut Frame<P>,
     st: &mut PicState,
     dpb: &[View<'_, DpbPic>],
@@ -1137,9 +1135,7 @@ fn decode_slice_generic<P: Pixel>(
             refs.col_poc = dpb[i].poc();
         }
     }
-    let mut dec = SliceDecoder::new(
-        sps, pps, sh, layout, frame, st, &refs, sc, rbsp, slice_idx, poc,
-    )?;
+    let mut dec = SliceDecoder::new(active, sh, frame, st, &refs, sc, rbsp, slice_idx, poc)?;
     dec.decode()
 }
 

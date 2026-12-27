@@ -1,7 +1,7 @@
 //! Slice segment header (clause 7.3.6, semantics 7.4.7).
 
 use crate::bits::BitCursor;
-use crate::ps::{Pps, ShortTermRps, Sps, parse_st_rps};
+use crate::ps::{Active, Pps, ShortTermRps, Sps, parse_st_rps};
 use crate::{DecodeError, Result};
 use triergon_framing::hevc;
 
@@ -171,16 +171,18 @@ fn parse_pwt(r: &mut BitCursor<'_>, sh: &SliceHeader) -> Result<PredWeightTable>
     Ok(t)
 }
 
-/// Parse a slice segment header. `prev` is the header of the preceding independent slice
-/// segment of the same picture (required for dependent slice segments).
+/// Parse a slice segment header with its picture's parameter sets. `prev` is the header
+/// of the preceding independent slice segment of the same picture (required for
+/// dependent slice segments).
 pub(crate) fn parse_slice_header(
     rbsp: &[u8],
     nal_unit_type: u8,
     temporal_id: u8,
-    sps: &Sps,
-    pps: &Pps,
+    active: &Active,
     prev: Option<&SliceHeader>,
 ) -> Result<SliceHeader> {
+    let sps: &Sps = &active.sps;
+    let pps: &Pps = &active.pps;
     let mut r = BitCursor::new(rbsp);
     let first_slice_segment_in_pic = r.flag()?;
     let mut no_output_of_prior_pics = false;
