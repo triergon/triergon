@@ -430,3 +430,109 @@ fn a_report_at_an_unknown_time() {
 fn latency_above_the_receiver_range_is_refused() {
     assert!(matches!(ReportLatency::new(501), Err(Error::Invalid(_))));
 }
+
+/// The events of `packets`, each decoded first with only `room` bytes left in
+/// the pool and, when that is refused, again with all of it; and how many were
+/// refused.
+fn run_in(
+    room: Option<usize>,
+    options: Options,
+    packets: &[Vec<u8>],
+) -> (Vec<(Option<i64>, u32, Vec<Vec<u8>>)>, usize) {
+    const POOL: usize = 1 << 16;
+    let pool = Budget::new(POOL).expect("pool");
+    let mut decoder = Decoder::new(&pool, options);
+    let mut out = Subtitle::new(&pool);
+    let mut events = Vec::new();
+    let mut refused = 0;
+    let hold = |room: usize| {
+        let mut held = BudgetVec::<u8>::new(&pool);
+        held.try_reserve_exact((POOL - pool.used()).saturating_sub(room))
+            .expect("held");
+        held
+    };
+    let mut take = |out: &Subtitle| {
+        events.push((
+            out.pts,
+            out.end_ms,
+            out.lines().map(<[u8]>::to_vec).collect(),
+        ));
+    };
+    for (packet, pts) in packets.iter().zip((1_000_000..).step_by(1_000_000)) {
+        let clock = Clock {
+            pts: Some(pts),
+            duration_ms: 1000,
+        };
+        let mut work = WorkBudget::new(Decoder::packet_work(packet.len()));
+        let mut status = None;
+        if let Some(room) = room {
+            let _held = hold(room);
+            match decoder.decode(packet, clock, &mut out, &mut work) {
+                Ok(done) => status = Some(done),
+                Err(error) => {
+                    assert!(matches!(error, Error::Backpressure(_)), "{error}");
+                    assert!(out.is_empty());
+                    assert_eq!(work.spent(), 0);
+                    refused += 1;
+                }
+            }
+        }
+        let status = status.unwrap_or_else(|| {
+            decoder
+                .decode(packet, clock, &mut out, &mut work)
+                .expect("decode")
+        });
+        if status == Status::Ready {
+            take(&out);
+        }
+    }
+    if let Some(room) = room {
+        let _held = hold(room);
+        if decoder.drain(&mut out).is_ok_and(|drained| drained) {
+            take(&out);
+        } else {
+            assert!(out.is_empty());
+        }
+    }
+    if decoder.drain(&mut out).expect("drain") {
+        take(&out);
+    }
+    (events, refused)
+}
+
+#[test]
+fn a_packet_refused_by_the_pool_decodes_the_same_when_retried() {
+    let caption = |s| [misc(RCL), pac15(), text(s), misc(EOC)].concat();
+    let long = "a caption of thirty-two letters.";
+    let packets: Vec<Vec<u8>> = [
+        // Two captions in one packet replace the waiting capture twice.
+        [caption("A"), caption(long)].concat(),
+        [caption("B"), caption(long), caption("C"), misc(EDM)].concat(),
+        [
+            misc(RU2),
+            pac15(),
+            text(long),
+            misc(CR),
+            text(long),
+            misc(CR),
+        ]
+        .concat(),
+        // A lone end of caption: its repeat is ignored, its retry is not.
+        [misc(RDC), pac15(), text("D"), vec![code(0x14, EOC)]].concat(),
+        text(long),
+        caption(long),
+    ]
+    .iter()
+    .map(|pairs| pairs.concat())
+    .collect();
+    for options in [Options::default(), REAL_TIME] {
+        let (expected, _) = run_in(None, options, &packets);
+        let mut refusals = 0;
+        for room in 0..1024 {
+            let (events, refused) = run_in(Some(room), options, &packets);
+            assert_eq!(events, expected, "{options:?} with {room} bytes");
+            refusals += refused;
+        }
+        assert!(refusals > 0, "{options:?}");
+    }
+}

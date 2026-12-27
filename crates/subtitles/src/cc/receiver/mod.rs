@@ -220,9 +220,8 @@ struct Snapshots {
     current: Text,
     /// The pop-on capture waiting to be reported.
     waiting: Text,
-    /// When the previous and the latest snapshot were reported, microseconds
-    /// (`i64::MIN` when a packet time was unknown).
-    times: [i64; 2],
+    /// The capture that was waiting before the packet being decoded.
+    before: Text,
 }
 
 /// When a packet is presented.
@@ -254,9 +253,20 @@ pub enum Status {
 #[derive(Debug)]
 pub struct Decoder {
     options: Options,
+    snapshots: Snapshots,
+    state: State,
+}
+
+/// What a packet changes besides the captured text. A refused packet puts its
+/// copy back.
+#[derive(Clone, Debug)]
+struct State {
+    /// The field decoded, once known.
     field: Option<u8>,
     memory: Memory,
-    snapshots: Snapshots,
+    /// When the previous and the latest snapshot were reported, microseconds
+    /// (`i64::MIN` when a packet time was unknown).
+    snapshot_times: [i64; 2],
     /// The control code of the last pair (first byte low), ignored while it
     /// repeats; zero after any other pair.
     last_control: u16,
@@ -277,21 +287,24 @@ impl Decoder {
     pub fn new(pool: &Budget, options: Options) -> Self {
         Self {
             options,
-            field: match options.data_field {
-                DataField::Auto => None,
-                DataField::First => Some(0),
-                DataField::Second => Some(1),
-            },
-            memory: Memory::default(),
             snapshots: Snapshots {
                 current: Text::new(pool),
                 waiting: Text::new(pool),
-                times: [0; 2],
+                before: Text::new(pool),
             },
-            last_control: 0,
-            touched: false,
-            last_real_time: 0,
-            read_order: 0,
+            state: State {
+                field: match options.data_field {
+                    DataField::Auto => None,
+                    DataField::First => Some(0),
+                    DataField::Second => Some(1),
+                },
+                memory: Memory::default(),
+                snapshot_times: [0; 2],
+                last_control: 0,
+                touched: false,
+                last_real_time: 0,
+                read_order: 0,
+            },
         }
     }
 
@@ -316,8 +329,11 @@ impl Decoder {
     /// [`Status::Yield`] when less than [`packet_work`](Self::packet_work)
     /// remains.
     ///
-    /// A storage error can leave the screen and snapshots partially updated
-    /// and `out` partially filled.
+    /// # Errors
+    ///
+    /// Only when the pool cannot hold the text. The receiver is then as it was
+    /// before the call, so the packet can be decoded again; `out` is empty and
+    /// no work is spent.
     pub fn decode(
         &mut self,
         packet: &[u8],
@@ -328,7 +344,27 @@ impl Decoder {
         if work.remaining() < Self::packet_work(packet.len()) {
             return Ok(Status::Yield);
         }
-        let reported = self.receive(packet, clock, out)?;
+        out.clear(clock.pts);
+        let before = if self.may_report(packet, clock) {
+            self.snapshots.before.clear();
+            self.snapshots
+                .before
+                .put(self.snapshots.waiting.as_bytes())?;
+            Some(self.state.clone())
+        } else {
+            None
+        };
+        let reported = match self.receive(packet, clock, out) {
+            Ok(reported) => reported,
+            Err(error) => {
+                if let Some(state) = before {
+                    self.state = state;
+                    std::mem::swap(&mut self.snapshots.waiting, &mut self.snapshots.before);
+                }
+                out.clear(None);
+                return Err(error);
+            }
+        };
         let constructs = (packet.len() / 3) as u64;
         let captions = out.ends.len() as u64;
         work.take(constructs * CONSTRUCT_WORK + captions * CAPTION_WORK);
@@ -339,14 +375,34 @@ impl Decoder {
         })
     }
 
+    /// Whether `packet` can report a caption. Only a report stores text, so
+    /// decoding any other packet cannot fail. The test reads every construct
+    /// as a pair of the decoded field, so it can hold for a packet that
+    /// reports nothing.
+    fn may_report(&self, packet: &[u8], clock: Clock) -> bool {
+        let due = self.options.real_time && self.is_due(clock.pts.unwrap_or(i64::MIN));
+        (due && self.state.touched)
+            || constructs(packet).iter().any(|&[_, hi, lo]| {
+                let command = matches!(hi & 0x7f, 0x14 | 0x15 | 0x1c);
+                (command && matches!(lo & 0x7f, 0x2c | 0x2d | 0x2f))
+                    || (due && (hi | lo) & 0x7f != 0)
+            })
+    }
+
+    /// Whether characters written by `at` (microseconds) are reported in
+    /// real-time mode.
+    fn is_due(&self, at: i64) -> bool {
+        let latency = i64::from(self.options.real_time_latency.milliseconds()) * 1000;
+        at >= self.state.last_real_time.saturating_add(latency)
+    }
+
     fn receive(&mut self, packet: &[u8], clock: Clock, out: &mut Subtitle) -> Result<bool> {
-        out.clear(clock.pts);
         let now = clock.pts.unwrap_or(i64::MIN);
         let constructs = constructs(packet);
         // Without a field set by the options, the first construct received
         // selects it, whatever the construct carries.
         if let Some(&[flags, ..]) = constructs.first() {
-            let field = *self.field.get_or_insert(flags & 1);
+            let field = *self.state.field.get_or_insert(flags & 1);
             for &[flags, hi, lo] in constructs {
                 if !is_field_pair(flags, field) {
                     continue;
@@ -371,18 +427,12 @@ impl Decoder {
         // The interval runs from the subtitle's time, which an erase or end of
         // caption in this packet has moved back to its snapshot's start.
         let at = out.pts.unwrap_or(i64::MIN);
-        if self.options.real_time
-            && self.touched
-            && at
-                >= self
-                    .last_real_time
-                    .saturating_add(i64::from(self.options.real_time_latency.milliseconds()) * 1000)
-        {
-            self.last_real_time = at;
-            self.touched = false;
-            self.memory.capture(&mut self.snapshots.current)?;
-            out.push(self.read_order, self.snapshots.current.as_bytes())?;
-            self.read_order = self.read_order.wrapping_add(1);
+        if self.options.real_time && self.state.touched && self.is_due(at) {
+            self.state.last_real_time = at;
+            self.state.touched = false;
+            self.state.memory.capture(&mut self.snapshots.current)?;
+            out.push(self.state.read_order, self.snapshots.current.as_bytes())?;
+            self.state.read_order = self.state.read_order.wrapping_add(1);
             out.end_ms = u32::MAX;
         }
         if out.is_empty() {
@@ -399,17 +449,21 @@ impl Decoder {
     ///
     /// # Errors
     ///
-    /// Only when the budget cannot hold the text.
+    /// Only when the pool cannot hold the text. The caption then stays waiting
+    /// and `out` is empty.
     pub fn drain(&mut self, out: &mut Subtitle) -> Result<bool> {
         out.clear(None);
         let waiting = &mut self.snapshots.waiting;
         if self.options.real_time || waiting.is_empty() {
             return Ok(false);
         }
-        out.push(self.read_order, waiting.as_bytes())?;
-        self.read_order = self.read_order.wrapping_add(1);
+        if let Err(error) = out.push(self.state.read_order, waiting.as_bytes()) {
+            out.clear(None);
+            return Err(error);
+        }
+        self.state.read_order = self.state.read_order.wrapping_add(1);
         waiting.clear();
-        let [start, end] = self.snapshots.times;
+        let [start, end] = self.state.snapshot_times;
         out.pts = known(end);
         out.end_ms = milliseconds(end.wrapping_sub(start));
         Ok(true)
@@ -420,20 +474,21 @@ impl Decoder {
     fn pair(&mut self, hi: u8, lo: u8, now: i64, out: &mut Subtitle) -> Result<()> {
         if matches!(hi, 0x10..=0x1f) {
             let code = u16::from_le_bytes([hi, lo]);
-            if self.last_control == code {
+            if self.state.last_control == code {
                 return Ok(());
             }
-            self.last_control = code;
+            self.state.last_control = code;
         } else {
             // No control code has a first byte of 0.
-            self.last_control = 0;
+            self.state.last_control = 0;
         }
         let effect =
-            self.memory
+            self.state
+                .memory
                 .apply(hi, lo, self.options.real_time, &mut self.snapshots.current)?;
         match effect {
             Effect::None => {}
-            Effect::Touched => self.touched = true,
+            Effect::Touched => self.state.touched = true,
             Effect::Snapshot => self.report(now, out)?,
         }
         Ok(())
@@ -444,17 +499,17 @@ impl Decoder {
     // Inlining the snapshot report into the pair loop adds 6.93% instructions on an MPEG-2 caption stream.
     #[inline(never)]
     fn report(&mut self, now: i64, out: &mut Subtitle) -> Result<()> {
-        let start = self.snapshots.times[1];
-        self.snapshots.times = [start, now];
-        self.touched = false;
+        let start = self.state.snapshot_times[1];
+        self.state.snapshot_times = [start, now];
+        self.state.touched = false;
         if self.options.real_time {
-            self.last_real_time = start;
+            self.state.last_real_time = start;
             out.end_ms = u32::MAX;
         } else {
             // A pop-on caption is reported when it leaves the screen, so the
             // capture before this one is reported and this one waits.
             let snapshots = &mut self.snapshots;
-            if self.memory.is_pop_on() {
+            if self.state.memory.is_pop_on() {
                 std::mem::swap(&mut snapshots.current, &mut snapshots.waiting);
             }
             if snapshots.current.is_empty() {
@@ -462,9 +517,9 @@ impl Decoder {
             }
             out.end_ms = milliseconds(now.wrapping_sub(start));
         }
-        out.push(self.read_order, self.snapshots.current.as_bytes())?;
+        out.push(self.state.read_order, self.snapshots.current.as_bytes())?;
         out.pts = known(start);
-        self.read_order = self.read_order.wrapping_add(1);
+        self.state.read_order = self.state.read_order.wrapping_add(1);
         Ok(())
     }
 }
