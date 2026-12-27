@@ -73,6 +73,8 @@ impl Part {
 enum Source {
     Run(Kept<Composited>, Part),
     Own(Arc<Bitmap>),
+    /// The one row that every row of a box repeats.
+    Box(Arc<Bitmap>),
 }
 
 /// One image of a frame: an alpha bitmap to blend in one colour at a frame
@@ -120,13 +122,6 @@ impl Image {
         }
     }
 
-    fn pixels(&self) -> Option<&Bitmap> {
-        match &self.source {
-            Source::Run(composite, part) => part.bitmap(composite),
-            Source::Own(bitmap) => Some(bitmap),
-        }
-    }
-
     /// The width in pixels.
     pub const fn width(&self) -> usize {
         self.width
@@ -140,9 +135,13 @@ impl Image {
     /// The alpha rows, top to bottom, each [`Image::width`] bytes: 255 is
     /// fully covered.
     pub fn rows(&self) -> impl ExactSizeIterator<Item = &[u8]> + '_ {
-        let (stride, data) = self
-            .pixels()
-            .map_or((0, &[][..]), |b| (b.stride(), b.data()));
+        let (stride, data) = match &self.source {
+            Source::Run(composite, part) => part
+                .bitmap(composite)
+                .map_or((0, &[][..]), |b| (b.stride(), b.data())),
+            Source::Own(bitmap) => (bitmap.stride(), bitmap.data()),
+            Source::Box(row) => (0, row.data()),
+        };
         (0..self.height).map(move |y| {
             let start = (self.row + y) * stride + self.column;
             &data[start..start + self.width]
@@ -381,12 +380,13 @@ fn apply_vector_clip(
 }
 
 /// The box of a `BorderStyle` 4 event, its positive shadow added around it,
-/// in the back colour.
+/// in the back colour. It stores one row, whatever its height.
 pub(super) fn background(
     area: Rect,
     frame: (i32, i32),
     colour: Rgba,
     budget: &Budget,
+    work: &mut WorkBudget,
 ) -> Result<Option<Image>> {
     let clamp = |v: i32, max: i32| v.clamp(0, max);
     let left = clamp(area.x_min, frame.0);
@@ -397,9 +397,10 @@ pub(super) fn background(
     if w < 1 || h < 1 {
         return Ok(None);
     }
-    let mut bitmap = Bitmap::new(budget, w as usize, h as usize, &Limits::default())?;
-    for row in bitmap.rows_mut() {
-        row.fill(0xff);
+    charge(work, (w as usize).div_ceil(16))?;
+    let mut row = Bitmap::new(budget, w as usize, 1, &Limits::default())?;
+    for pixels in row.rows_mut() {
+        pixels.fill(0xff);
     }
     Ok(Some(Image {
         kind: ImageKind::Background,
@@ -408,10 +409,10 @@ pub(super) fn background(
         colour,
         width: w as usize,
         height: h as usize,
-        stride: bitmap.stride(),
+        stride: row.stride(),
         column: 0,
         row: 0,
-        source: Source::Own(Arc::new(bitmap)),
+        source: Source::Box(Arc::new(row)),
     }))
 }
 
@@ -430,6 +431,27 @@ pub(super) fn drop_transparent(images: &mut BudgetVec<Image>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_box_stores_one_row_and_shows_them_all() -> Result<()> {
+        let budget = Budget::new(1 << 16)?;
+        let before = budget.used();
+        let area = Rect::new(-10, 100, 3850, 2000);
+        let work = &mut WorkBudget::new(240);
+        let Some(mut image) = background(area, (3840, 2160), Rgba(0), &budget, work)? else {
+            panic!("a box inside the frame");
+        };
+        assert_eq!(budget.used() - before, 3840);
+        assert_eq!((image.x, image.y), (0, 100));
+        // Moved above the frame, its first rows are cut.
+        for (shift, height) in [(0, 1900), (-150, 1850)] {
+            image.shift(shift, 2160);
+            assert_eq!((image.width(), image.height()), (3840, height));
+            assert_eq!(image.rows().len(), height);
+            assert!(image.rows().all(|row| row == [255; 3840]));
+        }
+        Ok(())
+    }
 
     #[test]
     fn straight_alpha_blend_clips_and_preserves_padding() -> Result<()> {
