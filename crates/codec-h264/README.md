@@ -94,8 +94,8 @@ The `decode_h264` example writes raw yuv420p and one JSON line per picture.
   none comes; pictures with equal order counts leave in decode order. A frame store is
   free once its picture is output and unused for reference; at most three more stores
   than the DPB size are made, and when every one holds a picture, pictures are output
-  until one is free (a buffer of reference pictures none of which waits is
-  `Policy`).
+  until one is free (a buffer of reference pictures none of which waits holds more
+  than the stream's `max_num_ref_frames` allows and is `Invalid`).
 - Storage: frame buffers (also while output pictures share them), motion and macroblock
   arrays, the decoded picture buffer, deblocking state, RBSP and slice lists are charged
   to a `Budget` before they are allocated. `Decoder::with_limits(Limits {

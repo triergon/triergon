@@ -811,8 +811,9 @@ impl Decoder {
                 break FrameStore::new(self.stores - 1, &self.budget);
             }
             if !self.dpb.bump(leave(&mut self.out, &mut self.free)) {
-                // Every store holds a reference picture none of which waits for output.
-                return Err(DecodeError::Policy("decoded picture buffer overflow"));
+                // Every store holds a reference picture none of which waits for output: more
+                // references than the stream's own max_num_ref_frames allows.
+                return Err(DecodeError::Invalid("decoded picture buffer overflow"));
             }
         };
         if fs.buf.as_ref().is_none_or(|b| !b.same_geometry(w, h)) {
