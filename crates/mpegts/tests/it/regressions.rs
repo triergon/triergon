@@ -1095,3 +1095,47 @@ fn forbidden_timing_flags_and_marker_bits_preserve_bad_header_for_diagnosis() {
         assert_eq!(reader.partial_header(), &raw[..14]);
     }
 }
+
+#[test]
+fn a_padding_stream_packet_is_skipped_without_interrupting_the_pid() {
+    let pool = pool();
+    let mut reader = PesAssembler::new(
+        PID,
+        true,
+        pool.clone(),
+        ParseLimits::default(),
+        SourceEpochs::default(),
+    )
+    .unwrap();
+    let padding = [0, 0, 1, 0xbe, 0, 10, 0xff, 0xff, 0xff, 0xff];
+    let payloads: [(Vec<u8>, bool); 4] = [
+        (pes(b"first", Some(1), None, false), true),
+        (padding.to_vec(), true),
+        (vec![0xff; 6], false),
+        (pes(b"second", Some(2), None, false), true),
+    ];
+    let mut packets = Vec::new();
+    for (position, (payload, start)) in payloads.iter().enumerate() {
+        reader
+            .push(
+                bytes(&pool, payload),
+                *start,
+                SourceId(9),
+                188 * position as u64,
+            )
+            .unwrap();
+        loop {
+            match reader.poll(&mut WorkBudget::new(3), &cancel()).unwrap() {
+                AssemblyStep::Output(packet) => packets.push(packet),
+                AssemblyStep::Yield => {}
+                AssemblyStep::NeedPayload => break,
+                AssemblyStep::Finished => panic!("not EOF"),
+            }
+        }
+    }
+    assert_eq!(packets.len(), 2);
+    assert_eq!(packets[1].header.pts_raw33, Some(2));
+    assert_eq!(packets[1].elementary_offset, 5);
+    assert_eq!(packets[1].byte_run_epoch, packets[0].byte_run_epoch);
+    assert_eq!(packets[1].header_source_ranges.as_slice()[0].offset, 564);
+}

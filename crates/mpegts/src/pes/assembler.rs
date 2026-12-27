@@ -696,6 +696,14 @@ impl PesAssembler {
                         let prefix = super::PacketPrefix::read(&self.raw_header.bytes)
                             .ok_or(Error::Invalid(START_CODE))?;
                         let id = prefix.stream_id();
+                        if id == stream_id::PADDING_STREAM {
+                            // Padding carries no elementary bytes: skip to the next start.
+                            self.active = false;
+                            self.raw_header.reset();
+                            self.header_ranges.clear();
+                            self.seen = 0;
+                            continue;
+                        }
                         if !(id == stream_id::PRIVATE_STREAM_1
                             || (stream_id::AUDIO_FIRST..=stream_id::VIDEO_LAST).contains(&id))
                         {
