@@ -11,7 +11,7 @@ mod khmer;
 mod myanmar;
 mod syllabic;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 mod thai;
 mod universal;
 

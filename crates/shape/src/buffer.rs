@@ -840,10 +840,12 @@ impl Buffer {
         Ok(())
     }
 
-    /// Opens a gap of `count` glyphs before the input (only with separate output).
+    /// Opens a gap of `count` glyphs before the input (only with separate output),
+    /// charging the input it moves.
     fn shift_forward(&mut self, count: usize) -> Result<()> {
         let len = self.len();
         self.check_glyphs(len + count)?;
+        self.charge(len - self.idx)?;
         reserve(&mut self.info, len + count)?;
         self.info.try_resize(len + count, Info::default())?;
         self.info
@@ -1137,6 +1139,18 @@ mod tests {
         let mut buffer = limited(1, 0);
         let ids: Vec<u8> = (0..9).map(|_| buffer.allocate_lig_id()).collect();
         assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 1, 2]);
+    }
+
+    #[test]
+    fn moving_back_past_the_start_charges_the_input_it_moves() {
+        let mut buffer = limited(4, 0);
+        buffer.load(&['a'; 100], 0..100).unwrap();
+        buffer.clear_output();
+        buffer.replace_glyphs(0, &[1, 2]).unwrap();
+        let before = buffer.work().remaining();
+        buffer.move_to(0).unwrap();
+        assert_eq!(before - buffer.work().remaining(), 2 + 100);
+        assert_eq!(buffer.len(), 102);
     }
 
     #[test]

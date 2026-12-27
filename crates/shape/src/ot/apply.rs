@@ -9,6 +9,7 @@ use super::layout::{LayoutTable, Lookup, LookupFlags, class, coverage};
 use crate::buffer::{Buffer, GlyphClass, GlyphProps, Info, LigProps, Substitution};
 use crate::metrics::Scaled;
 use crate::tag::Direction;
+use crate::work;
 use triergon_core::{Error, Result};
 
 /// Glyphs one rule may match, as HarfBuzz bounds them.
@@ -532,10 +533,12 @@ impl<'a, 'b> Apply<'a, 'b> {
         if !is_mark_ligature && last_lig_id != 0 {
             // Marks that followed the last component keep belonging to it.
             let idx = self.buffer.idx;
-            for info in &mut self.buffer.infos_mut()[idx..] {
+            let (infos, work) = self.buffer.infos_and_work();
+            for info in &mut infos[idx..] {
                 if info.lig.id() != last_lig_id || info.lig.component() == 0 {
                     break;
                 }
+                work::charge(work, 1)?;
                 let component =
                     component_of(info.lig.component(), components_so_far, last_components);
                 info.lig = LigProps::mark(lig_id, component);
@@ -545,7 +548,8 @@ impl<'a, 'b> Apply<'a, 'b> {
     }
 
     /// Applies nested lookups at positions of the last match (`count` glyphs ending
-    /// at `match_end`), then moves past the match.
+    /// at `match_end`), then moves past the match. Each record is charged, those
+    /// for positions the match does not have too.
     pub(crate) fn apply_records(
         &mut self,
         mut count: usize,
@@ -560,6 +564,7 @@ impl<'a, 'b> Apply<'a, 'b> {
             *p = (*p as isize + delta) as usize;
         }
         for r in 0..record_count {
+            self.buffer.charge(1)?;
             let index = usize::from(records.u16(4 * r));
             let lookup = records.u16(4 * r + 2);
             if index >= count {
@@ -613,7 +618,6 @@ impl<'a, 'b> Apply<'a, 'b> {
         if self.nesting_left == 0 {
             return Err(Error::Policy("nested lookups"));
         }
-        self.buffer.charge(1)?;
         self.nesting_left -= 1;
         let result = self.apply_nested(lookup);
         self.nesting_left += 1;
@@ -644,9 +648,13 @@ impl<'a, 'b> Apply<'a, 'b> {
     }
 
     /// Applies the first subtable of `lookup` that applies to the current glyph.
+    /// Each subtable tried or passed over is charged.
     pub(crate) fn apply_subtables(&mut self, lookup: &Lookup<'a>) -> Result<bool> {
-        for (kind, data) in lookup.subtables() {
+        for subtable in lookup.subtables() {
             self.buffer.charge(1)?;
+            let Some((kind, data)) = subtable else {
+                continue;
+            };
             let applied = match self.stage {
                 Stage::Substitute => super::gsub::apply(self, kind, data)?,
                 Stage::Position => super::gpos::apply(self, kind, data)?,
@@ -656,5 +664,75 @@ impl<'a, 'b> Apply<'a, 'b> {
             }
         }
         Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shapers::testing::{TestFont, scaled, text_buffer};
+    use triergon_core::Budget;
+
+    /// The work `step` charges on `buffer` in a substitution pass at its first
+    /// glyph.
+    fn charged<'a>(
+        buffer: &mut Buffer,
+        step: impl FnOnce(&mut Apply<'a, '_>) -> Result<bool>,
+    ) -> u64 {
+        buffer.clear_output();
+        let before = buffer.work().remaining();
+        let table = LayoutTable::new(Stage::Substitute, None);
+        let (gdef, font) = (Gdef::default(), TestFont(&[]));
+        let font = scaled(&font);
+        let direction = Direction::LeftToRight;
+        let mut ctx = Apply::new(Stage::Substitute, table, &gdef, buffer, &font, direction);
+        step(&mut ctx).unwrap();
+        before - buffer.work().remaining()
+    }
+
+    #[test]
+    fn the_marks_a_ligature_renumbers_are_charged() {
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut buffer = text_buffer(&budget, &[0x41; 102]);
+        // The second letter is a ligature part with a hundred marks after it.
+        for info in &mut buffer.infos_mut()[1..] {
+            info.lig = LigProps::mark(3, 1);
+        }
+        let work = charged(&mut buffer, |ctx| {
+            ctx.positions[1] = 1;
+            ctx.ligate(2, 2, 9, 2).map(|()| true)
+        });
+        // The two clusters merged and the marks.
+        assert_eq!(work, 2 + 100);
+        assert_eq!(buffer.infos()[101].lig.id(), 1);
+    }
+
+    #[test]
+    fn nested_lookup_records_for_other_positions_are_charged() {
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut buffer = text_buffer(&budget, &[0x41]);
+        // Position 1 of a match of one glyph, a hundred times over.
+        let records = [0, 1, 0, 0].repeat(100);
+        let work = charged(&mut buffer, |ctx| {
+            ctx.apply_records(1, Data(&records), 100, 1).map(|()| true)
+        });
+        // The records, and the move past the match.
+        assert_eq!(work, 100 + 1);
+    }
+
+    #[test]
+    fn subtables_passed_over_are_charged() {
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut buffer = text_buffer(&budget, &[0x41]);
+        // An extension lookup of a hundred subtables: the first names type 1,
+        // the others, all one table, type 2.
+        let (first, other) = (6 + 200, 6 + 200 + 8);
+        let mut lookup = vec![0, 7, 0, 0, 0, 100, 0, first];
+        lookup.extend([0, other].repeat(99));
+        lookup.extend([0, 1, 0, 1, 0, 0, 0, 0]);
+        lookup.extend([0, 1, 0, 2, 0, 0, 0, 0]);
+        let lookup = Lookup::new(Stage::Substitute, Data(&lookup));
+        let work = charged(&mut buffer, |ctx| ctx.apply_subtables(&lookup));
+        assert_eq!(work, 100);
     }
 }

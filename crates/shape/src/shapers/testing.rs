@@ -8,7 +8,7 @@ use triergon_font::GlyphId;
 
 /// Maps the listed characters, each to a glyph of its own with the given advance.
 #[derive(Debug)]
-pub(super) struct TestFont(pub(super) &'static [(u32, i32)]);
+pub(crate) struct TestFont(pub(crate) &'static [(u32, i32)]);
 
 impl TestFont {
     fn index(&self, c: u32) -> Option<usize> {
@@ -43,12 +43,12 @@ impl Metrics for TestFont {
     }
 }
 
-pub(super) fn scaled(font: &TestFont) -> Scaled<'_> {
+pub(crate) fn scaled(font: &TestFont) -> Scaled<'_> {
     Scaled::new(font, 1000)
 }
 
 /// A buffer holding `text` as one item.
-pub(super) fn text_buffer(budget: &Budget, text: &[u32]) -> Buffer {
+pub(crate) fn text_buffer(budget: &Budget, text: &[u32]) -> Buffer {
     let chars: Vec<char> = text.iter().filter_map(|&c| char::from_u32(c)).collect();
     let mut buffer = Buffer::new(budget);
     buffer
