@@ -111,6 +111,35 @@ impl CurPic {
         }
         Ok(sh)
     }
+
+    /// Admits the slice segment of `sh` to this picture: its reference picture lists
+    /// over `dpb` and its index in `slices`, which has room for it. A slice counts once
+    /// its state is recorded, so a refused one leaves nothing, neither an index nor a
+    /// header, that later slices of the picture could reach.
+    fn admit(
+        &mut self,
+        sh: &SliceHeader,
+        dpb: &[View<'_, DpbPic>],
+        slices: &mut BudgetVec<SliceInfo>,
+    ) -> Result<([[Option<usize>; 16]; 2], u16)> {
+        let mut info = SliceInfo {
+            beta_offset_div2: sh.beta_offset_div2,
+            tc_offset_div2: sh.tc_offset_div2,
+            lf_across_slices: sh.loop_filter_across_slices,
+            // Only indices in an active reference list are read.
+            ref_poc: [[i32::MIN; 16]; 2],
+            ref_lt: [[false; 16]; 2],
+        };
+        let lists = ref_pic_lists(self, sh, dpb, &mut info)?;
+        let slice_idx = u16::try_from(slices.len())
+            .map_err(|_| DecodeError::Invalid("too many slice segments in a picture"))?;
+        slices.try_push(info).map_err(|e| e.error)?;
+        if !sh.dependent_slice_segment {
+            self.prev_sh = Some(sh.clone());
+        }
+        self.last_segment_ts = self.active.layout().ctb_addr_rs_to_ts[sh.segment_address as usize];
+        Ok((lists, slice_idx))
+    }
 }
 
 /// Coded video sequence entry and the associated IRAP's NoRaslOutputFlag (8.1.3).
@@ -400,27 +429,9 @@ impl Context {
         let Some(cur) = self.cur.as_mut() else {
             return Ok(());
         };
-        let mut info = SliceInfo {
-            beta_offset_div2: sh.beta_offset_div2,
-            tc_offset_div2: sh.tc_offset_div2,
-            lf_across_slices: sh.loop_filter_across_slices,
-            // Only indices in an active reference list are read.
-            ref_poc: [[i32::MIN; 16]; 2],
-            ref_lt: [[false; 16]; 2],
-        };
         let dpb: Vec<View<'_, DpbPic>> = self.dpb.entries().collect();
-        let lists = ref_pic_lists(cur, &sh, &dpb, &mut info)?;
-        // A slice counts once its state is recorded, so a refused slice leaves nothing,
-        // neither an index nor a header, that later slices of the picture could reach.
-        let slice_idx = u16::try_from(self.st.slices.len())
-            .map_err(|_| DecodeError::Invalid("too many slice segments in a picture"))?;
-        // Cannot fail: `reserve_slice` made room before the picture state changed.
-        self.st.slices.try_push(info).map_err(|e| e.error)?;
-        if !sh.dependent_slice_segment {
-            cur.prev_sh = Some(sh.clone());
-        }
+        let (lists, slice_idx) = cur.admit(&sh, &dpb, &mut self.st.slices)?;
         let active = &cur.active;
-        cur.last_segment_ts = active.layout().ctb_addr_rs_to_ts[sh.segment_address as usize];
         let poc = cur.poc;
         match &mut cur.frame {
             AnyFrame::U8(f) => decode_slice_generic::<u8>(
