@@ -45,7 +45,7 @@ mod tables;
 
 pub use adts_header::AdtsHeader;
 pub use error::{DecodeError, Feature};
-pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, Error, Speaker};
+pub use triergon_codec::{AudioFrame, Budget, ChannelLayout, Concealment, Error, Speaker};
 
 use triergon_bitstream::CachedBitReader;
 use triergon_codec::{AudioDecoder, Decoded};
@@ -70,9 +70,6 @@ impl Default for Limits {
         }
     }
 }
-
-/// Conditions encountered while decoding an ADTS access unit.
-pub use triergon_codec::Concealment as DecodeInfo;
 
 /// ADTS AAC decoder.
 #[derive(Debug)]
@@ -156,7 +153,7 @@ impl Decoder {
 
     /// Conditions from the last successful ADTS access unit. A refusal or reset
     /// clears the report. It combines the conditions across all raw data blocks.
-    pub fn decode_info(&self) -> DecodeInfo {
+    pub fn decode_info(&self) -> Concealment {
         self.core.decode_info()
     }
 

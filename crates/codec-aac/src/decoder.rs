@@ -13,7 +13,7 @@ use crate::ics::{
 };
 use crate::pce::{Pce, parse_pce};
 use crate::tables::SAMPLE_RATES;
-use crate::{DecodeInfo, ltp, pred, sbr};
+use crate::{Concealment, ltp, pred, sbr};
 use triergon_bitstream::CachedBitReader;
 use triergon_codec::{AudioFrame, Budget, ChannelLayout, Charged, Reservation, Speaker};
 
@@ -471,7 +471,7 @@ pub(crate) struct Core {
     extension_policy: ExtensionPolicy,
     priming_policy: crate::compat::ffmpeg::priming::Policy,
     policy: Policy,
-    decode_info: DecodeInfo,
+    decode_info: Concealment,
     /// Whether no frame has been output since the last (re)configuration.
     first_frame: bool,
 }
@@ -520,13 +520,13 @@ impl Core {
             extension_policy: ExtensionPolicy::default(),
             priming_policy: crate::compat::ffmpeg::priming::Policy::default(),
             policy: Policy::Specification,
-            decode_info: DecodeInfo::default(),
+            decode_info: Concealment::default(),
             first_frame: true,
         }
     }
 
     pub(crate) fn reset_history(&mut self) {
-        self.decode_info = DecodeInfo::default();
+        self.decode_info = Concealment::default();
         self.random = PNS_INITIAL_STATE;
         for e in &mut self.elements {
             for c in &mut e.ch {
@@ -850,7 +850,7 @@ impl Core {
         }
     }
 
-    pub(crate) fn decode_info(&self) -> DecodeInfo {
+    pub(crate) fn decode_info(&self) -> Concealment {
         self.decode_info
     }
 
@@ -886,7 +886,7 @@ impl Core {
         let (random, skip_samples) = (self.random, self.skip_samples);
         let result = decode(self, out);
         if result.is_err() {
-            self.decode_info = DecodeInfo::default();
+            self.decode_info = Concealment::default();
             self.random = random;
             self.skip_samples = skip_samples;
             out.clear();
@@ -895,7 +895,7 @@ impl Core {
     }
 
     fn adts_frame(&mut self, au: &[u8], out: &mut AudioFrame) -> Result<()> {
-        self.decode_info = DecodeInfo::default();
+        self.decode_info = Concealment::default();
         let h = crate::AdtsHeader::parse(au)?;
         if au.len() < h.frame_length {
             return Err(DecodeError::Truncated);
@@ -907,7 +907,7 @@ impl Core {
             FixedLayout::Adts(self.policy),
         )?;
         if !h.protection_absent {
-            self.decode_info.insert(DecodeInfo::CHECKSUM_UNVERIFIED);
+            self.decode_info.insert(Concealment::CHECKSUM_UNVERIFIED);
         }
         self.decode_blocks::<AdtsBlock>(
             &au[h.header_len()..h.frame_length],
@@ -1213,7 +1213,7 @@ impl Core {
         let channels = if to_stereo { 2 } else { self.layout.channels() };
         if !self.sbr_active() {
             if SAMPLE_RATES[frequency_index] > 48000 {
-                self.decode_info.insert(DecodeInfo::EXTENSION_SKIPPED);
+                self.decode_info.insert(Concealment::EXTENSION_SKIPPED);
                 return Ok(());
             }
             // Every element runs SBR from now on; its state and the longer output are
@@ -1252,14 +1252,14 @@ impl Core {
             )?),
         };
         if crc {
-            self.decode_info.insert(DecodeInfo::CHECKSUM_UNVERIFIED);
+            self.decode_info.insert(Concealment::CHECKSUM_UNVERIFIED);
         }
         let start = br.position();
         match sbr.parse(br, crc, bits) {
             Ok(info) => self.decode_info.insert(info),
             // The fill element bounds the damaged extension, so the core still decodes.
             Err(DecodeError::Invalid(_)) => {
-                self.decode_info.insert(DecodeInfo::EXTENSION_SKIPPED);
+                self.decode_info.insert(Concealment::EXTENSION_SKIPPED);
                 br.seek(start + bits);
             }
             Err(error) => return Err(error),
@@ -1333,7 +1333,7 @@ impl Core {
         for entry in &mut self.elements {
             let e: &mut ElementState = entry;
             if e.decoded == DecodedChannels::None {
-                self.decode_info.insert(DecodeInfo::DATA_MISSING);
+                self.decode_info.insert(Concealment::DATA_MISSING);
                 for out in &mut e.out {
                     out.fill(0.0);
                 }

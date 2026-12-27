@@ -18,7 +18,7 @@ pub(crate) mod tables;
 
 pub(crate) use qmf::Modulation;
 
-use crate::DecodeInfo;
+use crate::Concealment;
 use crate::compat::ffmpeg::extensions::Policy;
 use crate::error::{DecodeError, Result};
 use crate::fft::Cpx;
@@ -538,7 +538,7 @@ impl Sbr {
         br: &mut CachedBitReader<'_>,
         crc: bool,
         bits: usize,
-    ) -> Result<DecodeInfo> {
+    ) -> Result<Concealment> {
         let end = br.position() + bits;
         self.payload = Payload::Skipped;
         if crc {
@@ -546,17 +546,17 @@ impl Sbr {
         }
         if br.bit() {
             self.parse_with_header(br, end)?;
-            return Ok(DecodeInfo::default());
+            return Ok(Concealment::default());
         }
         if self.running.is_none() {
             if br.position() > end {
                 return Err(DecodeError::Invalid("SBR data overrun"));
             }
             br.seek(end);
-            return Ok(DecodeInfo::EXTENSION_SKIPPED);
+            return Ok(Concealment::EXTENSION_SKIPPED);
         }
         self.parse_body(br, end)?;
-        Ok(DecodeInfo::default())
+        Ok(Concealment::default())
     }
 
     // Keeps the frequency table update's stack frame out of headerless payloads.
@@ -770,10 +770,10 @@ impl Sbr {
         r: &mut [f32],
         ps: bool,
         qmf: &mut Modulation,
-    ) -> DecodeInfo {
-        let mut info = DecodeInfo::default();
+    ) -> Concealment {
+        let mut info = Concealment::default();
         if self.payload == Payload::Absent {
-            info.insert(DecodeInfo::EXTENSION_MISSING);
+            info.insert(Concealment::EXTENSION_MISSING);
         }
         let accepted = self.accepted_payload();
         let running = self.running.as_mut().filter(|_| accepted);
@@ -834,7 +834,7 @@ impl Sbr {
                 // Parametric Stereo: the mono QMF matrix becomes the left and right matrices (ps.rs)
                 if self.ps.has_seen_extension() {
                     if self.ps.is_concealing() {
-                        info.insert(DecodeInfo::STEREO_FALLBACK);
+                        info.insert(Concealment::STEREO_FALLBACK);
                     }
                     self.ps.apply(stereo, &mut self.x);
                     if !ready {

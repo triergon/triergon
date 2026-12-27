@@ -458,14 +458,16 @@ fn silent_mono_frame() {
 
 #[test]
 fn crc_protected_and_multiple_raw_data_blocks() {
-    use triergon_codec_aac::DecodeInfo;
-
     let mut d = Decoder::new();
     let mut f = AudioFrame::default();
     let report =
         AudioDecoder::decode(&mut d, &adts(1, 3, 2, &[block(true)], true), &mut f).unwrap();
     assert_eq!(f.samples_per_channel, 1024);
-    assert!(report.concealment.contains(DecodeInfo::CHECKSUM_UNVERIFIED));
+    assert!(
+        report
+            .concealment
+            .contains(Concealment::CHECKSUM_UNVERIFIED)
+    );
     assert_eq!(
         f.layout.speakers(),
         &[Speaker::FrontLeft, Speaker::FrontRight]
@@ -495,7 +497,7 @@ fn crc_protected_and_multiple_raw_data_blocks() {
     assert!(d.decode_info().is_clean());
 
     assert!(d.decode(&[], &mut f).is_err());
-    assert_eq!(d.decode_info(), DecodeInfo::default());
+    assert_eq!(d.decode_info(), Concealment::default());
 }
 
 #[test]
@@ -917,8 +919,6 @@ fn a_refused_ps_start_leaves_the_decoder_as_it_was() {
 
 #[test]
 fn an_sbr_payload_that_does_not_parse_leaves_the_frame_without_sbr_data() {
-    use triergon_codec_aac::DecodeInfo;
-
     // harness/codecs/aac/ps/open/ps-open-sbr-truncated.adts: one frame's SBR payload is
     // cut to its first 30 bits; the frame still decodes, as one without SBR data
     let stream = std::fs::read(concat!(
@@ -938,7 +938,7 @@ fn an_sbr_payload_that_does_not_parse_leaves_the_frame_without_sbr_data() {
         at = end;
     }
     assert_eq!(samples, 4 * 2048);
-    assert!(report.contains(DecodeInfo::EXTENSION_SKIPPED));
+    assert!(report.contains(Concealment::EXTENSION_SKIPPED));
 }
 
 #[test]
