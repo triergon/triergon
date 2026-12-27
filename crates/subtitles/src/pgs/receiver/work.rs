@@ -1,5 +1,6 @@
+use crate::cancelled;
 use crate::work_credit::WorkCredit;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{Error, Result, WorkBudget};
 
 /// Work charged to the caller's budget and to the decoder's cumulative limit.
@@ -12,9 +13,7 @@ pub(super) struct Work<'a> {
 
 impl Work<'_> {
     pub(super) fn pay(&mut self, credit: &mut WorkCredit<usize>, cost: usize) -> Result<bool> {
-        if self.cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        cancelled(self.cancel)?;
         if credit.0 == cost {
             return Ok(true);
         }

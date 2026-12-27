@@ -13,9 +13,10 @@ mod work;
 use super::CompositionObject;
 use super::segment::{COMPOSITION, END, OBJECT, PALETTE};
 use crate::work_credit::WorkCredit;
+use crate::{bound_bytes, cancelled};
 use state::{PaletteWords, Receiver, Reference};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, BudgetVec, Bytes, BytesWriter, Error, Refused, Result, Rounding, Time, TimeBase,
     WorkBudget,
@@ -467,27 +468,15 @@ impl Decoder {
         clock: &Clock,
         cancel: &AtomicBool,
     ) -> std::result::Result<(), Refused<Bytes>> {
-        if let State::Failed(error) = self.state {
-            return Err(Refused {
-                error,
-                value: packet,
-            });
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Refused {
-                error: self.poison(Error::Cancelled),
-                value: packet,
-            });
-        }
-        if !matches!(self.state, State::Idle) {
-            return Err(Refused {
-                error: Error::Invalid(
+        let admitted = self.check(cancel).and_then(|()| {
+            if !matches!(self.state, State::Idle) {
+                return Err(Error::Invalid(
                     "PGS packet pushed while one is active or after the end of input",
-                ),
-                value: packet,
-            });
-        }
-        if let Err(error) = self.core.admit(&packet) {
+                ));
+            }
+            self.core.admit(&packet)
+        });
+        if let Err(error) = admitted {
             return Err(Refused {
                 error,
                 value: packet,
@@ -511,6 +500,14 @@ impl Decoder {
         self.core.spent
     }
 
+    /// Refuses a call on a failed decoder, and fails one that is cancelled.
+    fn check(&mut self, cancel: &AtomicBool) -> Result<()> {
+        if let State::Failed(error) = self.state {
+            return Err(error);
+        }
+        cancelled(cancel).map_err(|error| self.poison(error))
+    }
+
     fn poison(&mut self, error: Error) -> Error {
         self.core.receiver = Receiver::new(&self.core.budget);
         self.core.planes = Planes::None;
@@ -529,12 +526,7 @@ impl Decoder {
     /// included, fails the decoder: every call returns it until
     /// [`reset`](Self::reset).
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
-        if let State::Failed(error) = self.state {
-            return Err(error);
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(self.poison(Error::Cancelled));
-        }
+        self.check(cancel)?;
         match &self.state {
             State::Packet(Packet {
                 step: Step::Ready, ..
@@ -556,9 +548,7 @@ impl Decoder {
     fn run(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
         let Self { core, state } = self;
         loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            cancelled(cancel)?;
             if work.remaining() == 0 {
                 return Ok(Status::Yield);
             }
@@ -603,12 +593,7 @@ impl Decoder {
     /// `cancel` is set, which fails the decoder; a failed decoder returns its
     /// failure.
     pub fn take_output(&mut self, cancel: &AtomicBool) -> Result<DecodedPacket> {
-        if let State::Failed(error) = self.state {
-            return Err(error);
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(self.poison(Error::Cancelled));
-        }
+        self.check(cancel)?;
         let Some(packet) = self.state.take_ready() else {
             return Err(Error::Invalid("PGS output not ready"));
         };
@@ -633,12 +618,7 @@ impl Decoder {
     /// once input has ended; `Error::Cancelled` when `cancel` is set, which
     /// fails the decoder; a failed decoder returns its failure.
     pub fn finish_input(&mut self, cancel: &AtomicBool) -> Result<()> {
-        if let State::Failed(error) = self.state {
-            return Err(error);
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(self.poison(Error::Cancelled));
-        }
+        self.check(cancel)?;
         if !matches!(self.state, State::Idle) {
             return Err(Error::Invalid("PGS input ended while a packet is active"));
         }
@@ -657,9 +637,7 @@ impl Decoder {
     /// ended; `Error::Cancelled` when `cancel` is set, which fails the
     /// decoder.
     pub fn reset(&mut self, cancel: &AtomicBool) -> Result<()> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(self.poison(Error::Cancelled));
-        }
+        cancelled(cancel).map_err(|error| self.poison(error))?;
         if !matches!(
             self.state,
             State::Failed(_) | State::Idle | State::End { polled: true }
@@ -685,13 +663,7 @@ impl Core {
         if packet.is_empty() {
             return Err(Error::Invalid("empty PGS packet"));
         }
-        if packet.len() > self.limits.max_packet_bytes {
-            return Err(Error::Limit {
-                requested: packet.len(),
-                maximum: self.limits.max_packet_bytes,
-            });
-        }
-        Ok(())
+        bound_bytes(packet.len(), self.limits.max_packet_bytes)
     }
 
     fn pay(&mut self, work: &mut WorkBudget, cancel: &AtomicBool, cost: usize) -> Result<bool> {
@@ -851,28 +823,16 @@ impl Core {
         if !self.pay(work, cancel, self.receiver.objects.len() + 1)? {
             return Ok(false);
         }
-        let Some((object, found)) = self.receiver.object(reference.object.id) else {
-            let empty = raw.slice(0..0)?;
-            self.push_rect(
-                subtitle,
-                draw,
-                reference,
-                Placement::Missing,
-                Bitmap::empty(0, empty),
-            )?;
+        let object = self.receiver.object(reference.object.id);
+        let Some((object, found)) = object.filter(|(_, object)| object.has_data()) else {
+            let placement = match object {
+                Some(_) => Placement::Object,
+                None => Placement::Missing,
+            };
+            let empty = Bitmap::empty(0, raw.slice(0..0)?);
+            self.push_rect(subtitle, draw, reference, placement, empty)?;
             return Ok(true);
         };
-        if !found.has_data() {
-            let empty = raw.slice(0..0)?;
-            self.push_rect(
-                subtitle,
-                draw,
-                reference,
-                Placement::Object,
-                Bitmap::empty(0, empty),
-            )?;
-            return Ok(true);
-        }
         let area = usize::from(found.width) * usize::from(found.height);
         let total = draw.pixels.checked_add(area).ok_or(Error::Overflow)?;
         if area > self.limits.max_object_pixels {

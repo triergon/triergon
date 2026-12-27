@@ -6,8 +6,8 @@
 //! tolerances at every step (see [`Decoder`]).
 use super::wire::{Command, Commands, DvdArea};
 use crate::c_text::{scan_int, strtoul16};
-use crate::is_space;
 use crate::work_credit::WorkCredit;
+use crate::{bound_bytes, is_space};
 use triergon_core::{Budget, BudgetVec, Error, Result, WorkBudget};
 use triergon_pixel::{ChannelRounding, YcbcrMatrix};
 
@@ -407,14 +407,19 @@ impl Decoder {
     /// failed, so that the same packet can be decoded again: for a consumer
     /// that could not store its subtitle. Refused while a unit is suspended.
     pub fn rewind(&mut self) -> Result<()> {
+        self.refuse_while_suspended()?;
+        if let Some(undo) = self.last.take() {
+            self.colours = undo.colours;
+            self.pending.truncate(undo.pending);
+        }
+        Ok(())
+    }
+
+    fn refuse_while_suspended(&self) -> Result<()> {
         if self.suspended.is_some() {
             return Err(Error::Invalid(
                 "DVD receiver: resume or abandon the yielded unit",
             ));
-        }
-        if let Some(undo) = self.last.take() {
-            self.colours = undo.colours;
-            self.pending.truncate(undo.pending);
         }
         Ok(())
     }
@@ -426,11 +431,7 @@ impl Decoder {
 
     /// Decode one packet. An empty packet presents nothing.
     pub fn decode(&mut self, packet: &[u8], work: &mut WorkBudget) -> Result<Status<'_>> {
-        if self.suspended.is_some() {
-            return Err(Error::Invalid(
-                "DVD receiver: resume or abandon the yielded unit",
-            ));
-        }
+        self.refuse_while_suspended()?;
         // A unit the last decode completed is discarded by this one.
         let resumed = match self.last {
             Some(Undo {
@@ -441,12 +442,7 @@ impl Decoder {
         // The packet continues the buffered unit rather than starting one.
         let continues = resumed != 0;
         let length = resumed.saturating_add(packet.len());
-        if length > self.limits.max_unit {
-            return Err(Error::Limit {
-                requested: length,
-                maximum: self.limits.max_unit,
-            });
-        }
+        bound_bytes(length, self.limits.max_unit)?;
         let undo = Undo {
             colours: self.colours,
             pending: resumed,
