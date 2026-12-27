@@ -51,7 +51,8 @@ pub(crate) fn write_gop_header(w: &mut BitWriter, index: u64, frame_rate: FrameR
     w.put(1, 1); // marker
     w.put((seconds % 60) as u32, 6);
     w.put((index % rate) as u32, 6);
-    // Mark the stream entry GOP explicitly. Every GOP decodes independently without B pictures.
+    // closed_gop on the first GOP only. No GOP has B pictures, so the flag changes
+    // nothing a decoder does with the others.
     w.put((index == 0) as u32, 1);
     w.put(0, 1); // broken_link
 }

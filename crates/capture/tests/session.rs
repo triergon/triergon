@@ -189,7 +189,7 @@ fn a_vbv_buffer_too_small_for_the_average_rate_is_refused_at_open() {
 }
 
 #[test]
-fn the_rate_rule_saturates_a_rate_beyond_the_encoder() {
+fn a_bit_rate_beyond_the_encoder_is_refused_at_open() {
     let cfg = SessionConfig::new(64, 48, u32::MAX, FrameRate::Fps30);
     assert_eq!(cfg.max_rate, u32::MAX);
     assert_eq!(

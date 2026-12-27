@@ -81,8 +81,13 @@ identical output.
   stream decodes. PPS extension bits are ignored for Main profiles. SEI is ignored
   (decoded picture hashes are not checked).
 - RASL pictures associated with an IRAP whose NoRaslOutputFlag is 1 are skipped
-  (8.1.3). IDR and BLA set the flag, as do CRA pictures at bitstream start or
-  immediately after EOS.
+  (8.1.3). IDR and BLA set the flag, as do CRA pictures at bitstream start, immediately
+  after EOS, or that bring another SPS than the sequence before them (such a CRA is
+  handled as a BLA). Another SPS at a picture that is not an IRAP is refused.
+- Every slice segment is decoded with the SPS and PPS its picture started with. A PPS
+  outside the ranges its SPS gives it, a segment that names another PPS than its
+  picture's, and a segment whose address does not increase within the picture are
+  refused.
 - Limits: picture size capped at level 6.2 (35,651,584 luma samples, 16,888 per side)
   before allocation; DPB size from `sps_max_dec_pic_buffering` (at most 16).
 - Storage: pictures (also while a caller holds one), the decoded picture buffer, the
