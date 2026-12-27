@@ -8,7 +8,7 @@ use crate::metrics::{Metrics, Scaled};
 use crate::normalize::{self, normalize};
 use crate::ot::apply::{Apply, Stage};
 use crate::ot::digest::Digest;
-use crate::ot::layout::{LayoutTable, Lookup};
+use crate::ot::layout::Lookup;
 use crate::plan::{FractionMasks, Kerning, MarkZeroing, Plan, StageMap};
 use crate::shapers::{Shaper, ZeroMarks};
 use crate::tag::Direction;
@@ -57,7 +57,17 @@ struct Run<'a, 'b> {
     direction: Direction,
 }
 
-impl Run<'_, '_> {
+impl<'b> Run<'_, 'b> {
+    /// What applies the lookups of `stage` to `buffer`.
+    fn context<'c>(&'c self, stage: Stage, buffer: &'c mut Buffer) -> Apply<'b, 'c> {
+        let table = match stage {
+            Stage::Substitute => self.face.gsub,
+            Stage::Position => self.face.gpos,
+        };
+        let gdef = &self.face.gdef;
+        Apply::new(stage, table, gdef, buffer, self.font, self.direction)
+    }
+
     fn shape(&mut self, buffer: &mut Buffer) -> Result<()> {
         let mut scratch = buffer.scratch;
         crate::props::set_all(buffer.infos_mut(), &mut scratch, self.plan.global_mask);
@@ -72,9 +82,7 @@ impl Run<'_, '_> {
         self.substitute(buffer)?;
         self.position(buffer)?;
         self.hide_default_ignorables(buffer)?;
-        self.plan
-            .shaper
-            .postprocess_glyphs(self.plan, buffer, self.font)
+        self.plan.shaper.postprocess_glyphs(buffer)
     }
 
     /// Shapes in the script's own direction: left-to-right text in a
@@ -204,11 +212,6 @@ impl Run<'_, '_> {
 
     fn apply_stages(&self, stage: Stage, buffer: &mut Buffer) -> Result<()> {
         let t = stage as usize;
-        let table: LayoutTable<'_> = if stage == Stage::Substitute {
-            self.face.gsub
-        } else {
-            self.face.gpos
-        };
         let lookups = self.plan.lookups[t].as_slice();
         let mut i = 0;
         buffer.update_digest();
@@ -218,15 +221,7 @@ impl Run<'_, '_> {
                 if !lookup.digest.intersects(&buffer.digest) {
                     continue;
                 }
-                let mut ctx = Apply::new(
-                    stage,
-                    table,
-                    &self.face.gdef,
-                    buffer,
-                    self.font,
-                    self.direction,
-                );
-                apply_lookup(&mut ctx, lookup)?;
+                apply_lookup(&mut self.context(stage, buffer), lookup)?;
             }
             i = last_lookup;
             if let Some(pause) = pause {
@@ -247,26 +242,13 @@ impl Run<'_, '_> {
         }
         let plan = self.plan;
         crate::ot::gpos::start(buffer);
-        if let MarkZeroing::At {
-            phase: ZeroMarks::Early,
-            adjust_offsets,
-        } = plan.mark_zeroing
-        {
-            zero_mark_widths(buffer, adjust_offsets && !self.direction.is_backward());
-        }
+        self.zero_mark_widths(ZeroMarks::Early, buffer);
         if plan.apply_gpos {
             self.apply_stages(Stage::Position, buffer)?;
         }
         match plan.kerning {
             Kerning::Table => {
-                let mut ctx = Apply::new(
-                    Stage::Position,
-                    self.face.gpos,
-                    &self.face.gdef,
-                    buffer,
-                    self.font,
-                    self.direction,
-                );
+                let mut ctx = self.context(Stage::Position, buffer);
                 self.face.kern.apply(&mut ctx, plan.kern_mask)?;
             }
             Kerning::FontFunctions if self.font.has_h_kerning() => {
@@ -275,14 +257,7 @@ impl Run<'_, '_> {
                 if backward {
                     buffer.reverse();
                 }
-                let mut ctx = Apply::new(
-                    Stage::Position,
-                    self.face.gpos,
-                    &self.face.gdef,
-                    buffer,
-                    self.font,
-                    self.direction,
-                );
+                let mut ctx = self.context(Stage::Position, buffer);
                 crate::ot::kern::kern_machine(&mut ctx, plan.kern_mask, false, |a, b| {
                     self.font.h_kerning(a, b)
                 })?;
@@ -292,13 +267,7 @@ impl Run<'_, '_> {
             }
             Kerning::FontFunctions | Kerning::None => {}
         }
-        if let MarkZeroing::At {
-            phase: ZeroMarks::Late,
-            adjust_offsets,
-        } = plan.mark_zeroing
-        {
-            zero_mark_widths(buffer, adjust_offsets && !self.direction.is_backward());
-        }
+        self.zero_mark_widths(ZeroMarks::Late, buffer);
         if buffer.scratch.default_ignorables {
             for (info, pos) in buffer.info.as_slice().iter().zip(buffer.pos.as_mut_slice()) {
                 if info.is_default_ignorable() {
@@ -310,18 +279,32 @@ impl Run<'_, '_> {
         }
         crate::ot::gpos::finish_offsets(buffer, self.direction)?;
         if plan.fallback_mark_positioning {
-            crate::fallback::position_marks(
-                buffer,
-                self.font,
-                self.direction,
-                plan.direction,
-                !self.direction.is_backward(),
-            );
+            crate::fallback::position_marks(buffer, self.font, self.direction, plan.direction);
         }
         if self.direction.is_backward() {
             buffer.reverse();
         }
         Ok(())
+    }
+
+    /// Takes the advances of marks away when the plan does so in `phase`.
+    fn zero_mark_widths(&self, phase: ZeroMarks, buffer: &mut Buffer) {
+        let MarkZeroing::At {
+            phase: planned,
+            adjust_offsets,
+        } = self.plan.mark_zeroing
+        else {
+            return;
+        };
+        if planned != phase {
+            return;
+        }
+        let adjust_offsets = adjust_offsets && !self.direction.is_backward();
+        for (info, pos) in buffer.info.as_slice().iter().zip(buffer.pos.as_mut_slice()) {
+            if info.is_mark() {
+                pos.position.drop_advance(adjust_offsets);
+            }
+        }
     }
 
     /// Space characters drawn with the font's space glyph get the width their
@@ -391,35 +374,17 @@ fn form_clusters(buffer: &mut Buffer) -> Result<()> {
     Ok(())
 }
 
-fn zero_mark_widths(buffer: &mut Buffer, adjust_offsets: bool) {
-    for (info, pos) in buffer.info.as_slice().iter().zip(buffer.pos.as_mut_slice()) {
-        if info.is_mark() {
-            let p = &mut pos.position;
-            if adjust_offsets {
-                p.x_offset = p.x_offset.saturating_sub(p.x_advance);
-                p.y_offset = p.y_offset.saturating_sub(p.y_advance);
-            }
-            p.x_advance = 0;
-            p.y_advance = 0;
-        }
-    }
-}
-
 /// Applies one lookup of the plan over the buffer: forwards with an output pass,
 /// or backwards in place for reverse chaining substitutions.
 fn apply_lookup(ctx: &mut Apply<'_, '_>, map: &crate::plan::LookupMap) -> Result<()> {
     let Some(lookup) = ctx.table.lookup(map.index) else {
         return Ok(());
     };
-    ctx.auto_zwj = map.auto_zwj;
-    ctx.auto_zwnj = map.auto_zwnj;
-    ctx.random = map.random;
-    ctx.per_syllable = map.per_syllable;
+    ctx.settings = map.settings;
     apply_lookup_masked(ctx, &lookup, map.mask, map.digest)
 }
 
-/// Applies `lookup` to the glyphs `mask` selects, with the context's joiner,
-/// random and syllable settings.
+/// Applies `lookup` to the glyphs `mask` selects, with the context's settings.
 pub(crate) fn apply_lookup_masked<'a>(
     ctx: &mut Apply<'a, '_>,
     lookup: &Lookup<'a>,

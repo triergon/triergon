@@ -218,6 +218,7 @@ pub(crate) fn normalize(plan: &Plan, buffer: &mut Buffer, font: &Scaled<'_>) -> 
     let mut all_simple = true;
     buffer.clear_output();
     let count = buffer.len();
+    buffer.charge(count)?;
     loop {
         // Characters up to the last base before a mark map directly when the font
         // has them.
@@ -228,7 +229,6 @@ pub(crate) fn normalize(plan: &Plan, buffer: &mut Buffer, font: &Scaled<'_>) -> 
         if end < count {
             end -= 1;
         }
-        buffer.charge(end - buffer.idx)?;
         while short_circuit && buffer.idx < end {
             let Some(glyph) = n.glyph(buffer.cur().glyph) else {
                 break;

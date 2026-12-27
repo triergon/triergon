@@ -273,8 +273,7 @@ impl Level {
     }
 
     /// Whether the level is odd.
-    #[must_use]
-    pub const fn is_rtl(self) -> bool {
+    pub(crate) const fn is_rtl(self) -> bool {
         self.0 & 1 == 1
     }
 

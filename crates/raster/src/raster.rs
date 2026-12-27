@@ -13,9 +13,9 @@ use crate::transform::BitmapTransform;
 
 /// The stroker, the rasteriser and the blur with the scratch they reuse: the
 /// rasteriser's segment buffers, transformed and stroked shapes and the
-/// blur's planes, all charged to one [`Budget`]. Every operation takes the [`WorkBudget`] of the
-/// frame it belongs to; running out of it, or a size beyond [`Limits`], is
-/// `Error::Policy`.
+/// blur's planes, all charged to one [`Budget`]. Every operation takes the
+/// [`WorkBudget`] of the frame it belongs to; running out of it, or a size
+/// beyond [`Limits`], is `Error::Policy`.
 #[derive(Debug)]
 pub struct Raster {
     pub(crate) budget: Budget,
@@ -24,7 +24,6 @@ pub struct Raster {
     pub(crate) transformed: Shape,
     pub(crate) stroked: Shape,
     pub(crate) blur: Blur,
-    pub(crate) unit_box: Option<Shape>,
 }
 
 impl Raster {
@@ -37,7 +36,6 @@ impl Raster {
             transformed: Shape::new(budget),
             stroked: Shape::new(budget),
             blur: Blur::new(budget),
-            unit_box: None,
         }
     }
 

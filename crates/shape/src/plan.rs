@@ -5,6 +5,7 @@
 
 use crate::Language;
 use crate::face::Face;
+use crate::ot::apply::LookupSettings;
 use crate::ot::digest::Digest;
 use crate::ot::layout::{FeatureSubstitutions, LayoutTable};
 use crate::shapers::{Pause, Shaper, ZeroMarks};
@@ -230,10 +231,7 @@ pub(crate) struct FeatureMap {
     pub(crate) shift: u32,
     pub(crate) mask: u32,
     one_mask: u32,
-    auto_zwnj: bool,
-    auto_zwj: bool,
-    random: bool,
-    per_syllable: bool,
+    settings: LookupSettings,
     /// Not found in the font: a fallback implements it.
     needs_fallback: bool,
 }
@@ -243,10 +241,7 @@ pub(crate) struct FeatureMap {
 pub(crate) struct LookupMap {
     pub(crate) index: u16,
     pub(crate) mask: u32,
-    pub(crate) auto_zwnj: bool,
-    pub(crate) auto_zwj: bool,
-    pub(crate) random: bool,
-    pub(crate) per_syllable: bool,
+    pub(crate) settings: LookupSettings,
     /// The glyphs the lookup can apply at.
     pub(crate) digest: Digest,
 }
@@ -256,10 +251,7 @@ impl LookupMap {
     const DEFAULT: Self = Self {
         index: 0,
         mask: 0,
-        auto_zwnj: true,
-        auto_zwj: true,
-        random: false,
-        per_syllable: false,
+        settings: LookupSettings::DEFAULT,
         digest: Digest::EMPTY,
     };
 }
@@ -629,10 +621,12 @@ impl Builder<'_> {
                 shift,
                 mask,
                 one_mask: (1 << shift) & mask,
-                auto_zwnj: !info.flags.manual_zwnj,
-                auto_zwj: !info.flags.manual_zwj,
-                random: info.flags.random,
-                per_syllable: info.flags.per_syllable,
+                settings: LookupSettings {
+                    auto_zwnj: !info.flags.manual_zwnj,
+                    auto_zwj: !info.flags.manual_zwj,
+                    per_syllable: info.flags.per_syllable,
+                    random: info.flags.random,
+                },
                 needs_fallback: !found,
             };
             maps.try_push(map).map_err(|e| e.error)?;
@@ -678,10 +672,7 @@ impl Builder<'_> {
                 };
                 let map = LookupMap {
                     mask: f.mask,
-                    auto_zwnj: f.auto_zwnj,
-                    auto_zwj: f.auto_zwj,
-                    random: f.random,
-                    per_syllable: f.per_syllable,
+                    settings: f.settings,
                     ..LookupMap::DEFAULT
                 };
                 self.add_lookups(t, index, map, lookups)?;
@@ -762,8 +753,8 @@ fn merge_stage_lookups(list: &mut BudgetVec<LookupMap>, start: usize) {
     for i in 1..stage.len() {
         if stage[i].index == stage[j].index {
             stage[j].mask |= stage[i].mask;
-            stage[j].auto_zwnj &= stage[i].auto_zwnj;
-            stage[j].auto_zwj &= stage[i].auto_zwj;
+            stage[j].settings.auto_zwnj &= stage[i].settings.auto_zwnj;
+            stage[j].settings.auto_zwj &= stage[i].settings.auto_zwj;
         } else {
             j += 1;
             stage[j] = stage[i];

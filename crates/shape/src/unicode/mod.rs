@@ -148,8 +148,7 @@ impl GeneralCategory {
     }
 
     /// Mn, Mc or Me, as HarfBuzz's `HB_UNICODE_GENERAL_CATEGORY_IS_MARK`.
-    #[must_use]
-    pub const fn is_mark(self) -> bool {
+    pub(crate) const fn is_mark(self) -> bool {
         matches!(
             self,
             Self::SpacingMark | Self::EnclosingMark | Self::NonSpacingMark
@@ -157,8 +156,7 @@ impl GeneralCategory {
     }
 
     /// Lu, Ll, Lt, Lm or Lo, as HarfBuzz's `HB_UNICODE_GENERAL_CATEGORY_IS_LETTER`.
-    #[must_use]
-    pub const fn is_letter(self) -> bool {
+    pub(crate) const fn is_letter(self) -> bool {
         matches!(
             self,
             Self::LowercaseLetter
@@ -167,6 +165,17 @@ impl GeneralCategory {
                 | Self::TitlecaseLetter
                 | Self::UppercaseLetter
         )
+    }
+
+    /// Cf to Mn, in the order of the variants: whether an Indic left matra
+    /// after such a character is not at the start of a word.
+    pub(crate) const fn continues_word(self) -> bool {
+        self.is_letter()
+            || self.is_mark()
+            || matches!(
+                self,
+                Self::Format | Self::Unassigned | Self::PrivateUse | Self::Surrogate
+            )
     }
 }
 
