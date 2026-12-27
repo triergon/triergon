@@ -165,7 +165,8 @@ impl Stereo<'_> {
         }
     }
 
-    /// Applies intensity above the last nonzero band of one window.
+    /// Applies intensity above the last nonzero band of one window. The right channel's
+    /// lines alone bound the zero part, whatever position that band codes.
     /// Returns true when there is no such nonzero band.
     fn apply_bands(
         &mut self,
@@ -173,10 +174,7 @@ impl Stereo<'_> {
     ) -> bool {
         let first = bands
             .clone()
-            .rposition(|band| {
-                band.position != band.reserved
-                    && self.right[band.lines].iter().any(|&line| line != 0.0)
-            })
+            .rposition(|band| self.right[band.lines].iter().any(|&line| line != 0.0))
             .map_or(0, |last| last + 1);
         for (number, band) in bands.enumerate() {
             if number < first {
@@ -234,6 +232,37 @@ struct IntensityBand {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The right channel's zero part starts above its last nonzero line, even when that
+    /// line's band carries the reserved position.
+    #[test]
+    fn a_nonzero_band_at_the_reserved_position_still_bounds_the_zero_part() {
+        let info = GranuleChannel {
+            scalefac_compress: 72,
+            ..GranuleChannel::default()
+        };
+        let mut scalefactors = Scalefactors::default();
+        scalefactors.long[2] = 1; // the largest value of a one-bit position
+        let bands = Bands::for_rate(22_050).unwrap();
+        let stereo = JointStereo {
+            mid_side: false,
+            intensity: Some(Intensity::Lsf { scale: false }),
+        };
+        let mut left = [1.0; 576];
+        let mut right = [0.0; 576];
+        right[bands.long_band(0)].fill(0.5);
+        right[bands.long_band(2)].fill(0.5);
+        stereo.apply(
+            &mut left,
+            &mut right,
+            &info,
+            &scalefactors,
+            bands,
+            Policy::Specification,
+        );
+        assert!(right[bands.long_band(1)].iter().all(|&line| line == 0.0));
+        assert!(right[bands.long_band(3)].iter().all(|&line| line == 1.0));
+    }
 
     #[test]
     fn the_largest_coded_lsf_position_uses_plain_stereo() {
