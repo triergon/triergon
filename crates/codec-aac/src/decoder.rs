@@ -22,11 +22,14 @@ pub(crate) trait Framing {
     const COUPLING_TARGETS: usize;
     /// Charges room in `out` for the `blocks` of an access unit.
     fn reserve(core: &mut Core, out: &mut AudioFrame, blocks: usize) -> Result<()>;
-    /// Acts on a program configuration element coded in a block.
-    fn program(core: &mut Core, program: Pce, out: &mut AudioFrame, blocks: usize) -> Result<()>;
+    /// Acts on a program configuration element coded in a block: by default it is ignored.
+    fn program(_: &mut Core, _: Pce, _: &mut AudioFrame, _: usize) -> Result<()> {
+        Ok(())
+    }
     /// Acts on the `extension` type of a fill element with `bits` of payload after it.
     fn fill(core: &mut Core, br: &CachedBitReader<'_>, extension: u32, bits: usize) -> Result<()>;
-    /// The element a coded SCE, CPE or LFE with `tag` decodes into.
+    /// The element a coded SCE, CPE or LFE with `tag` decodes into, and for a single
+    /// channel element that fills half of a pair in its place, which half.
     fn locate(
         core: &mut Core,
         id: ElementId,
@@ -34,9 +37,11 @@ pub(crate) trait Framing {
         walk: &mut Walk,
         out: &mut AudioFrame,
         blocks: usize,
-    ) -> Result<Located>;
+    ) -> Result<(usize, Option<usize>)>;
     /// Checks a block that has reached its END element and byte alignment.
-    fn close(core: &Core, br: &CachedBitReader<'_>, walk: &Walk) -> Result<()>;
+    fn close(_: &Core, _: &CachedBitReader<'_>, _: &Walk) -> Result<()> {
+        Ok(())
+    }
     /// Transforms the block's channels and delivers them to `frame`.
     fn finish(core: &mut Core, frame: &mut AudioFrame) -> Result<()>;
 }
@@ -48,12 +53,8 @@ pub(crate) struct Walk {
     audible: usize,
 }
 
-/// Where a coded SCE, CPE or LFE decodes to.
-pub(crate) struct Located {
-    element: usize,
-    /// The channel of a pair that a single channel element fills in its place.
-    half: Option<usize>,
-}
+/// An audible element the configuration has no place for.
+const UNPLACED: DecodeError = DecodeError::Invalid("element not in channel configuration");
 
 enum AdtsBlock {}
 enum RawBlock {}
@@ -103,7 +104,7 @@ impl Framing for AdtsBlock {
         walk: &mut Walk,
         out: &mut AudioFrame,
         blocks: usize,
-    ) -> Result<Located> {
+    ) -> Result<(usize, Option<usize>)> {
         let occurrence = walk.occurrences[id as usize];
         walk.occurrences[id as usize] += 1;
         let mut found = core.element_index(id, tag, occurrence);
@@ -112,10 +113,7 @@ impl Framing for AdtsBlock {
                 // Two SCEs fill the front-left and front-right outputs of the CPE slot.
                 (2, ElementId::Sce) if occurrence < 2 => {
                     if let Some(element) = core.element_index(ElementId::Cpe, 0, 0) {
-                        return Ok(Located {
-                            element,
-                            half: Some(occurrence),
-                        });
+                        return Ok((element, Some(occurrence)));
                     }
                 }
                 // A CPE switches configuration 1 to stereo.
@@ -135,16 +133,7 @@ impl Framing for AdtsBlock {
                 _ => {}
             }
         }
-        found
-            .map(|element| Located {
-                element,
-                half: None,
-            })
-            .ok_or(DecodeError::Invalid("element not in channel configuration"))
-    }
-
-    fn close(_core: &Core, _br: &CachedBitReader<'_>, _walk: &Walk) -> Result<()> {
-        Ok(())
+        Ok((found.ok_or(UNPLACED)?, None))
     }
 
     fn finish(core: &mut Core, frame: &mut AudioFrame) -> Result<()> {
@@ -160,11 +149,6 @@ impl Framing for RawBlock {
     fn reserve(core: &mut Core, out: &mut AudioFrame, blocks: usize) -> Result<()> {
         let (channels, len) = (core.layout.channels(), blocks * core.frame_len());
         Ok(out.try_resize(channels, len, &mut core.output_charge)?)
-    }
-
-    /// The out-of-band program stays in effect.
-    fn program(_: &mut Core, _: Pce, _: &mut AudioFrame, _: usize) -> Result<()> {
-        Ok(())
     }
 
     fn fill(_: &mut Core, _: &CachedBitReader<'_>, extension: u32, _: usize) -> Result<()> {
@@ -183,7 +167,7 @@ impl Framing for RawBlock {
         walk: &mut Walk,
         _out: &mut AudioFrame,
         _blocks: usize,
-    ) -> Result<Located> {
+    ) -> Result<(usize, Option<usize>)> {
         let index = walk.audible;
         walk.audible += 1;
         let found = if core.configuration().channel_config != 0 {
@@ -196,12 +180,7 @@ impl Framing for RawBlock {
                 element.kind == id && element.tag == tag && element.decoded == DecodedChannels::None
             })
         };
-        found
-            .map(|element| Located {
-                element,
-                half: None,
-            })
-            .ok_or(DecodeError::Invalid("element not in channel configuration"))
+        Ok((found.ok_or(UNPLACED)?, None))
     }
 
     /// A raw access unit is one block that codes every element of its layout.
@@ -1035,8 +1014,7 @@ impl Core {
             match id {
                 ElementId::Sce | ElementId::Lfe | ElementId::Cpe => {
                     let tag = br.read(4) as u8;
-                    let Located { element, half } =
-                        F::locate(self, id, tag, &mut walk, out, blocks)?;
+                    let (element, half) = F::locate(self, id, tag, &mut walk, out, blocks)?;
                     self.elements[element].bs_tag = tag;
                     last_elem = Some(element);
                     if let Some(half) = half {
