@@ -121,6 +121,7 @@ pub struct TrackMetadata {
     pub(crate) enabled: bool,
     /// The media header box.
     pub raw_mdhd: BoxView,
+    #[cfg(feature = "reference-trace")]
     raw_edits: Option<BoxView>,
     /// The track as the demux view reads it, or why the demux view leaves it out.
     pub demux_stream: std::result::Result<StreamView, Error>,
@@ -1007,6 +1008,7 @@ impl<'a> Mp4IndexJob<'a> {
                             handler: h.handler,
                             enabled: h.enabled,
                             raw_mdhd: h.raw_mdhd.clone(),
+                            #[cfg(feature = "reference-trace")]
                             raw_edits: t.edits().map(|e| e.raw().clone()),
                             demux_stream,
                             _charge: TrackSnapshot::reserve(&p.pool)?,
@@ -1337,7 +1339,9 @@ pub struct MovieSeekJob<'a> {
     locator: iso::seek::MovieEditLocator<'a>,
     track: u32,
     demux_base: TimeBase,
+    #[cfg(feature = "reference-trace")]
     raw_media_clock: BoxView,
+    #[cfg(feature = "reference-trace")]
     raw_edits: Option<BoxView>,
 }
 /// Where a movie time falls on a track: the point its edit list maps it to, and the
@@ -1347,15 +1351,9 @@ pub struct MovieSeekCommand {
     point: iso::seek::MoviePoint,
     track: u32,
     demux_base: TimeBase,
-    #[cfg_attr(
-        not(feature = "reference-trace"),
-        expect(dead_code, reason = "read only by the comparison accessor")
-    )]
+    #[cfg(feature = "reference-trace")]
     raw_media_clock: BoxView,
-    #[cfg_attr(
-        not(feature = "reference-trace"),
-        expect(dead_code, reason = "read only by the comparison accessor")
-    )]
+    #[cfg(feature = "reference-trace")]
     raw_edits: Option<BoxView>,
 }
 impl MovieSeekCommand {
@@ -1444,7 +1442,9 @@ impl PreparedMp4 {
             locator,
             track,
             demux_base: MediaClock::from_source(media_base)?.demux_base,
+            #[cfg(feature = "reference-trace")]
             raw_media_clock: t.snapshot.raw_mdhd.clone(),
+            #[cfg(feature = "reference-trace")]
             raw_edits: t.snapshot.raw_edits.clone(),
         })
     }
@@ -1460,7 +1460,9 @@ impl MovieSeekJob<'_> {
             point: self.locator.finish()?,
             track: self.track,
             demux_base: self.demux_base,
+            #[cfg(feature = "reference-trace")]
             raw_media_clock: self.raw_media_clock,
+            #[cfg(feature = "reference-trace")]
             raw_edits: self.raw_edits,
         })
     }

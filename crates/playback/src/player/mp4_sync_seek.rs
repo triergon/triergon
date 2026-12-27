@@ -68,10 +68,7 @@ pub struct Mp4SyncSeekCommand {
     request: Mp4SyncSeekRequest,
     landing: Mp4SyncLanding,
     offset: u64,
-    #[cfg_attr(
-        not(feature = "reference-trace"),
-        expect(dead_code, reason = "read only by the comparison accessor")
-    )]
+    #[cfg(feature = "reference-trace")]
     sync_ordinal: u64,
 }
 
@@ -371,6 +368,7 @@ impl Mp4SyncSeekJob<'_> {
             request: self.request,
             landing,
             offset: rows[landing.first_row].sample.range.start,
+            #[cfg(feature = "reference-trace")]
             sync_ordinal: rows[landing.sync_row].sample.ordinal,
         })
     }
