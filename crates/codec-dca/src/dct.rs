@@ -2,8 +2,7 @@
 //!
 //! Computed through an N/2-point complex FFT: `z[m] = (x[2m] + i x[N-1-2m]) e^{-i pi (m + 1/4)/N}`,
 //! `Z = FFT(z)`, `Z'[m] = Z[m] e^{-i pi m / N}`, `y[2m] = Re Z'[m]`, `y[N-1-2m] = -Im Z'[m]`.
-
-//! The output pairs write directly to the synthesis bank's two half-history vectors.
+//! Each output pair goes straight to the synthesis bank's two half-history vectors.
 
 const MAX_M: usize = 32;
 
