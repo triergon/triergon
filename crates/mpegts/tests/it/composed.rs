@@ -517,3 +517,45 @@ fn a_new_map_version_keeps_the_continuity_of_an_unchanged_pcr_pid() {
         )]
     );
 }
+
+#[test]
+fn a_pat_that_moves_the_pmt_pid_drops_the_section_open_on_the_old_pid() {
+    let pat = |version: u8, pmt_pid: u16| {
+        vec![
+            0,
+            0xb0,
+            13,
+            0,
+            1,
+            0xc1 | (version << 1),
+            0,
+            0,
+            0,
+            1,
+            0xe0 | (pmt_pid >> 8) as u8,
+            pmt_pid as u8,
+        ]
+    };
+    let map = vec![
+        2, 0xb0, 18, 0, 1, 0xc1, 0, 0, 0xe1, 1, 0xf0, 0, 0x1b, 0xe1, 1, 0xf0, 0,
+    ];
+    // A PMT section on the old PID that declares 300 bytes and never finishes.
+    let mut open = [0xff; 188];
+    open[..8].copy_from_slice(&[0x47, 0x41, 0x00, 0x10, 0, 2, 0xb1, 0x2c]);
+    let mut source = Vec::new();
+    source.extend(psi_carrier(0, 0, pat(0, 0x100)));
+    source.extend(open);
+    source.extend(psi_carrier(0, 1, pat(1, 0x102)));
+    source.extend(psi_carrier(0x102, 0, map));
+    let events = collect(&[&source], PacketFormat::Ts188);
+    let maps = events
+        .iter()
+        .filter(|event| matches!(event, TraceEvent::ProgramMap { .. }))
+        .count();
+    assert_eq!(maps, 1);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TraceEvent::Diagnostic(_)))
+    );
+}

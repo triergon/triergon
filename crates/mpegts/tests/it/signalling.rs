@@ -414,6 +414,87 @@ fn a_newer_unfinished_pat_version_replaces_the_unfinished_one_before_any_table()
 }
 
 #[test]
+fn pat_collection_survives_pool_refusals_cancellation_and_single_unit_work() {
+    let budget = Budget::new(1 << 16).unwrap();
+    let mut collector = PatCollector::new(budget.clone(), ParseLimits::default()).unwrap();
+    let mut refusals = 0;
+    let mut table = None;
+    for (number, program) in [(0, 1), (1, 2)] {
+        collector
+            .submit(pat_section(3, number, 1, program, &budget))
+            .unwrap();
+        loop {
+            // Every step is first cancelled, then starved of pool, then allowed.
+            assert_eq!(
+                collector
+                    .poll(&mut WorkBudget::new(1), &AtomicBool::new(true))
+                    .unwrap_err(),
+                Error::Cancelled
+            );
+            let held = budget
+                .reserve(budget.available().saturating_sub(1))
+                .unwrap();
+            let starved = collector.poll(&mut WorkBudget::new(1), &AtomicBool::new(false));
+            drop(held);
+            let step = match starved {
+                Err(Error::Backpressure { .. }) => {
+                    refusals += 1;
+                    collector
+                        .poll(&mut WorkBudget::new(1), &AtomicBool::new(false))
+                        .unwrap()
+                }
+                other => other.unwrap(),
+            };
+            match step {
+                TableStep::Yield => {}
+                TableStep::Done => break,
+                TableStep::Output(complete) => {
+                    assert!(table.replace(complete).is_none());
+                    break;
+                }
+            }
+        }
+    }
+    assert!(refusals > 0);
+    let table = table.expect("the second section completes the table");
+    let programs: Vec<_> = table
+        .programs
+        .as_slice()
+        .iter()
+        .map(|entry| entry.program_number)
+        .collect();
+    assert_eq!(programs, [1, 2]);
+    assert_eq!(table.source_sections.len(), 2);
+}
+
+#[test]
+fn the_active_pat_answers_repeats_and_drops_a_section_number_it_does_not_have() {
+    let budget = Budget::new(1 << 20).unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut collector = PatCollector::new(budget.clone(), ParseLimits::default()).unwrap();
+    let mut submit = |section: PatSection| {
+        collector.submit(section).unwrap();
+        collector.poll(&mut WorkBudget::new(1024), &cancel)
+    };
+    assert!(matches!(
+        submit(pat_section(0, 0, 0, 1, &budget)),
+        Ok(TableStep::Output(_))
+    ));
+    assert!(matches!(
+        submit(pat_section(0, 0, 0, 1, &budget)),
+        Ok(TableStep::Done)
+    ));
+    assert!(matches!(
+        submit(pat_section(0, 1, 0, 2, &budget)),
+        Ok(TableStep::Done)
+    ));
+    assert_eq!(
+        submit(pat_section(0, 0, 0, 9, &budget)).unwrap_err(),
+        Error::Invalid("PAT conflicting repeat")
+    );
+}
+
+#[test]
 fn large_pat_checks_unique_programs_with_charged_resumable_work() {
     let count = 65u16;
     let limits = ParseLimits {

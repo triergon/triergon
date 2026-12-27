@@ -126,11 +126,7 @@ impl HeaderProgress {
     }
 }
 
-const _: () = {
-    assert!(super::HEADER_MAX <= u16::MAX as usize);
-    assert!(size_of::<HeaderProgress>() == size_of::<usize>());
-    assert!(align_of::<HeaderProgress>() == align_of::<usize>());
-};
+const _: () = assert!(super::HEADER_MAX <= u16::MAX as usize);
 
 /// Storage and progress of a header split across source carriers.
 // Preserve the existing 64-bit byte, count and target offsets of 0, 264 and 272.

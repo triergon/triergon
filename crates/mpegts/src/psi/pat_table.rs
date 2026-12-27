@@ -60,21 +60,16 @@ impl Version {
         }
     }
 
-    /// The position and new program count of a section that is not yet retained, with
-    /// room reserved for it.
-    fn reserve(&mut self, section: &PatSection, limit: usize) -> Result<Option<(usize, usize)>> {
+    /// The position of a section that is not yet retained, with room reserved for it.
+    fn reserve(&mut self, section: &PatSection, limit: usize) -> Result<Option<usize>> {
         let Some(index) = self.place(section)? else {
             return Ok(None);
         };
-        let total = self
-            .program_count
-            .checked_add(section.programs.len())
-            .ok_or(Error::Overflow)?;
-        if total > limit {
+        if self.program_count.saturating_add(section.programs.len()) > limit {
             return Err(Error::Policy("MPEG-TS program count"));
         }
         self.sections.try_reserve_exact(1)?;
-        Ok(Some((index, total)))
+        Ok(Some(index))
     }
 
     /// Retains `section` in section number order; a repeat is dropped.
@@ -93,10 +88,11 @@ impl Version {
                 value: section,
             }),
             Ok(None) => Ok(()),
-            Ok(Some((index, total))) => {
+            Ok(Some(index)) => {
+                let programs = section.programs.len();
                 self.sections.try_push(section)?;
                 self.sections.as_mut_slice()[index..].rotate_right(1);
-                self.program_count = total;
+                self.program_count += programs;
                 Ok(())
             }
         }

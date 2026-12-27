@@ -89,19 +89,11 @@ impl TransportStream {
         if issuer != 0 {
             return Ok(issuer);
         }
-        let mut next = NEXT_TRACE_ISSUER.load(Ordering::Relaxed);
-        loop {
-            let following = next.checked_add(1).ok_or(Error::Overflow)?;
-            match NEXT_TRACE_ISSUER.compare_exchange_weak(
-                next,
-                following,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(current) => next = current,
-            }
-        }
+        let next = NEXT_TRACE_ISSUER
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                next.checked_add(1)
+            })
+            .map_err(|_| Error::Overflow)?;
         Ok(self
             .trace_issuer
             .compare_exchange(0, next, Ordering::Relaxed, Ordering::Relaxed)
