@@ -4,20 +4,20 @@
 //! description, followed by a row that starts at chunk 2 with index 1. The source tables
 //! stay as stated; where FFmpeg lays chunks out differently, each packet reports its own
 //! byte range beside the declared sample.
-use super::*;
+use super::{
+    walk::{ChunkWalk, KeyDistance, Latched, native_index_entry, require_one_track},
+    *,
+};
 use crate::{
     CursorStatus,
     compat::mov::{
         cursor::PacketLimits,
         field_recovery::RecoveryTrackHeader,
-        index::{IndexLimits, MAXIMUM_INDEX_SIZE},
+        index::IndexLimits,
         view::{PacketProjector, PacketView},
     },
 };
-use std::{
-    ops::Range,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::{ops::Range, sync::atomic::AtomicBool};
 
 /// How far past the position its input has reached FFmpeg reads forward instead of
 /// seeking. Observed on the pinned release with reads of one byte to the whole file; it
@@ -92,6 +92,11 @@ impl RunRecoveryTable {
     pub fn initial_description_diagnostic(&self) -> Option<InitialDescriptionDiagnostic> {
         self.initial_description
     }
+    /// Whether the first chunk starts at or past `physical_length`.
+    pub(super) fn starts_past(&self, physical_length: u64) -> Result<bool> {
+        Ok(self.storage.sample_count() != 0
+            && self.storage.chunk_offsets().get(0)? >= physical_length)
+    }
     /// Walks the packets FFmpeg reports for this track. A table without an initial
     /// description diagnostic whose first chunk starts before `context`'s physical end reads
     /// as [`packet_cursor`](Self::packet_cursor) does, every packet available. Otherwise the
@@ -111,10 +116,7 @@ impl RunRecoveryTable {
         if !self.raw().bytes().belongs_to(pool) {
             return Err(Error::ForeignPool);
         }
-        let direct = self.initial_description.is_some()
-            || (self.storage.sample_count() != 0
-                && self.storage.chunk_offsets().get(0)? >= context.physical_length);
-        if !direct {
+        if self.initial_description.is_none() && !self.starts_past(context.physical_length)? {
             return Ok(self.packet_cursor(pool, header, media, limits)?.into());
         }
         if media.len() != 1
@@ -142,7 +144,7 @@ impl RunRecoveryTable {
             engine: PacketEngine::Direct(DirectCursor {
                 table: self,
                 source: self.storage.cursor(),
-                state: DirectState::default(),
+                walk: ChunkWalk::default(),
                 view: PacketProjector::new(base, self.storage.sync_entry_count()),
                 source_timescale: header.source().timescale,
                 media: &media[0],
@@ -162,10 +164,7 @@ impl RunRecoveryTable {
         limits: IndexLimits,
         context: DirectContext,
     ) -> Result<DirectIndexCursor<'a>> {
-        let direct = self.initial_description.is_some()
-            || (self.storage.sample_count() != 0
-                && self.storage.chunk_offsets().get(0)? >= context.physical_length);
-        if !direct {
+        if self.initial_description.is_none() && !self.starts_past(context.physical_length)? {
             return Ok(self.index_cursor(pool, header, media, limits)?.into());
         }
         Ok(DirectIndexCursor {
@@ -177,110 +176,17 @@ impl RunRecoveryTable {
                 context,
             )?),
             next: 0,
-            distance: 0,
+            distance: KeyDistance::default(),
             limit: limits.max_entries,
             latch: Latched::default(),
         })
     }
 }
-/// Checks one track of `samples` samples in one media extent against `limits`.
-pub(super) fn require_one_track(samples: u64, limits: PacketLimits) -> Result<()> {
-    crate::require_count(1, limits.max_tracks as u64, "packet track count")?;
-    crate::require_count(
-        1,
-        limits.max_media_extents as u64,
-        "packet media extent count",
-    )?;
-    crate::require_count(
-        samples,
-        limits.max_source_samples,
-        "packet source sample count",
-    )
-}
-/// A cursor's ready item and latched failure.
-#[derive(Debug)]
-pub(super) struct Latched<T> {
-    pub(super) ready: Option<T>,
-    failed: Option<Error>,
-}
-impl<T> Default for Latched<T> {
-    fn default() -> Self {
-        Self {
-            ready: None,
-            failed: None,
-        }
-    }
-}
-impl<T> Latched<T> {
-    /// What a poll returns without advancing the cursor: the latched failure,
-    /// a cancellation, or the item still waiting to be taken.
-    pub(super) fn early(&self, cancel: &AtomicBool) -> Option<Result<CursorStatus>> {
-        if let Some(e) = self.failed {
-            return Some(Err(e));
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Some(Err(Error::Cancelled));
-        }
-        self.ready.is_some().then_some(Ok(CursorStatus::Ready))
-    }
-    /// Any error, cancellation included, latches and drops the ready item.
-    pub(super) fn settle(&mut self, result: Result<CursorStatus>) -> Result<CursorStatus> {
-        if let Err(e) = result {
-            self.failed = Some(e);
-            self.ready = None;
-        }
-        result
-    }
-    /// The ready item unless a failure is latched.
-    pub(super) fn take(&mut self, missing: &'static str) -> Result<T> {
-        if let Some(e) = self.failed {
-            return Err(e);
-        }
-        self.ready.take().ok_or(Error::Invalid(missing))
-    }
-}
-/// Native index fields of a demux packet; the error texts name the profile.
-pub(super) fn native_index_entry(
-    packet: &PacketView,
-    ordinal: u64,
-    distance: u64,
-    flags_error: &'static str,
-    position_error: &'static str,
-) -> Result<DescriptionIndexEntry> {
-    let size = packet
-        .source_range
-        .end
-        .checked_sub(packet.source_range.start)
-        .ok_or(Error::Overflow)?;
-    if size > MAXIMUM_INDEX_SIZE {
-        return Err(Error::Unsupported("index signed size"));
-    }
-    if packet.flags & !1 != 0 {
-        return Err(Error::Unsupported(flags_error));
-    }
-    Ok(DescriptionIndexEntry {
-        ordinal,
-        position: i64::try_from(packet.source_range.start)
-            .map_err(|_| Error::Unsupported(position_error))?,
-        timestamp: packet.dts_field.signed_ticks(),
-        flags: i32::from(packet.flags & 1 != 0),
-        size: u32::try_from(size).map_err(|_| Error::Overflow)?,
-        min_distance: i32::try_from(distance).map_err(|_| Error::Overflow)?,
-    })
-}
-#[derive(Debug, Clone, Copy, Default)]
-struct DirectState {
-    ordinal: u64,
-    chunk: u32,
-    left: u32,
-    row: u32,
-    byte: u64,
-}
 #[derive(Debug)]
 struct DirectCursor<'a> {
     table: &'a RunRecoveryTable,
     source: SampleCursor<'a>,
-    state: DirectState,
+    walk: ChunkWalk,
     view: PacketProjector,
     source_timescale: u32,
     media: &'a Range<u64>,
@@ -289,51 +195,29 @@ struct DirectCursor<'a> {
 }
 impl DirectCursor<'_> {
     fn poll(&mut self, work: &mut WorkBudget) -> Result<Next<DirectOccurrence>> {
-        let t = &self.table.storage;
-        if self.state.ordinal == t.sample_count()
-            || (self.state.left == 0 && self.state.chunk == t.chunk_offsets().table.count)
-        {
+        let table = &self.table.storage;
+        let walk = &mut self.walk;
+        if walk.ended(table) {
             return Ok(Next::End);
         }
-        let mut source = self.source;
-        let declaration = match source.poll(work)? {
+        let declaration = match self.source.poll(work)? {
             Next::Yield => return Ok(Next::Yield),
             Next::End => return Ok(Next::End),
             Next::Item(s) => s,
         };
-        let mut next = self.state;
-        if next.left == 0 {
-            let number = next.chunk.checked_add(1).ok_or(Error::Overflow)?;
-            if next.row + 1 < t.chunk_runs().count
-                && t.chunk_runs().word(next.row + 1, 0)? == number
-            {
-                next.row += 1;
-            }
-            next.left = if next.row == 0 {
-                self.table
-                    .initial_description
-                    .map_or(t.chunk_runs().word(next.row, 4)?, |d| {
-                        d.observed_first_chunk_samples
-                    })
-            } else {
-                t.chunk_runs().word(next.row, 4)?
+        if walk.left == 0 {
+            walk.enter_chunk(table)?;
+            walk.left = match self.table.initial_description {
+                Some(initial) if walk.row == 0 => initial.observed_first_chunk_samples,
+                _ => table.chunk_runs().word(walk.row, 4)?,
             };
-            next.byte = t.chunk_offsets().get(next.chunk)?;
-            next.chunk = number;
         }
         crate::require_count(
-            next.ordinal.checked_add(1).ok_or(Error::Overflow)?,
+            walk.ordinal.checked_add(1).ok_or(Error::Overflow)?,
             self.limits.max_occurrences,
             "packet occurrence count",
         )?;
-        let raw_description = t.chunk_runs().word(next.row, 8)?;
-        let mut projected = declaration.clone();
-        projected.range = next.byte
-            ..next
-                .byte
-                .checked_add(u64::from(t.sample_sizes().get(next.ordinal)?))
-                .ok_or(Error::Overflow)?;
-        projected.description_index = raw_description;
+        let projected = walk.place(table, &declaration)?;
         let demux = self.view.project_regular(&projected, 0)?;
         let range_error = projected.require_within(self.media.clone()).err();
         let read = if !projected.range.is_empty()
@@ -362,18 +246,11 @@ impl DirectCursor<'_> {
             demux,
             source_timescale: self.source_timescale,
             association,
-            raw_chunk_description: raw_description,
+            raw_chunk_description: projected.description_index,
             range_error,
             read,
         };
-        next.byte = projected.range.end;
-        next.left = next
-            .left
-            .checked_sub(1)
-            .ok_or(Error::Invalid("direct recovery zero projected chunk count"))?;
-        next.ordinal += 1;
-        self.source = source;
-        self.state = next;
+        walk.advance(&projected, "direct recovery zero projected chunk count")?;
         Ok(Next::Item(row))
     }
 }
@@ -385,6 +262,33 @@ impl DirectCursor<'_> {
 enum PacketEngine<'a> {
     Runs(RecoveryPacketCursor<'a>),
     Direct(DirectCursor<'a>),
+}
+impl PacketEngine<'_> {
+    fn poll(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Next<DirectOccurrence>> {
+        let cursor = match self {
+            Self::Direct(cursor) => return cursor.poll(work),
+            Self::Runs(cursor) => cursor,
+        };
+        match cursor.poll(work, cancel)? {
+            CursorStatus::Yield => return Ok(Next::Yield),
+            CursorStatus::End => return Ok(Next::End),
+            CursorStatus::Ready => {}
+        }
+        let packet = cursor.take_occurrence()?;
+        Ok(Next::Item(DirectOccurrence {
+            raw_chunk_description: packet.demux.source_description,
+            declaration: packet.source,
+            demux: packet.demux,
+            source_timescale: packet.source_timescale,
+            association: DirectAssociation::DeclarationCoordinate,
+            range_error: None,
+            read: DirectRead::Available,
+        }))
+    }
 }
 
 /// FFmpeg's packets for a [`RunRecoveryTable`] under direct recovery, from
@@ -406,42 +310,7 @@ impl DirectPacketCursor<'_> {
     /// Advances to the next packet; take it with [`take_occurrence`](Self::take_occurrence).
     /// A failure, cancellation included, is sticky.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CursorStatus> {
-        let result = match self.latch.early(cancel) {
-            Some(early) => early,
-            None => self.poll_inner(work, cancel),
-        };
-        self.latch.settle(result)
-    }
-    fn poll_inner(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CursorStatus> {
-        let c = match &mut self.engine {
-            PacketEngine::Direct(cursor) => cursor,
-            PacketEngine::Runs(cursor) => {
-                return match cursor.poll(work, cancel)? {
-                    CursorStatus::Ready => {
-                        let r = cursor.take_occurrence()?;
-                        self.latch.ready = Some(DirectOccurrence {
-                            raw_chunk_description: r.demux.source_description,
-                            declaration: r.source,
-                            demux: r.demux,
-                            source_timescale: r.source_timescale,
-                            association: DirectAssociation::DeclarationCoordinate,
-                            range_error: None,
-                            read: DirectRead::Available,
-                        });
-                        Ok(CursorStatus::Ready)
-                    }
-                    other => Ok(other),
-                };
-            }
-        };
-        Ok(match c.poll(work)? {
-            Next::Item(occurrence) => {
-                self.latch.ready = Some(occurrence);
-                CursorStatus::Ready
-            }
-            Next::Yield => CursorStatus::Yield,
-            Next::End => CursorStatus::End,
-        })
+        self.latch.poll(cancel, || self.engine.poll(work, cancel))
     }
     /// Takes the ready packet; fails with the sticky failure, or with `Error::Invalid` when
     /// no packet is ready.
@@ -474,7 +343,7 @@ enum IndexEngine<'a> {
 pub struct DirectIndexCursor<'a> {
     engine: IndexEngine<'a>,
     next: u64,
-    distance: u64,
+    distance: KeyDistance,
     limit: u64,
     latch: Latched<DirectIndexEntry>,
 }
@@ -483,7 +352,7 @@ impl<'a> From<RecoveryIndexCursor<'a>> for DirectIndexCursor<'a> {
         Self {
             engine: IndexEngine::Runs(c),
             next: 0,
-            distance: 0,
+            distance: KeyDistance::default(),
             limit: u64::MAX,
             latch: Latched::default(),
         }
@@ -493,71 +362,62 @@ impl DirectIndexCursor<'_> {
     /// Advances to the next entry; take it with [`take_entry`](Self::take_entry). A failure,
     /// cancellation included, is sticky.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CursorStatus> {
-        let result = match self.latch.early(cancel) {
-            Some(early) => early,
-            None => self.poll_inner(work, cancel),
-        };
-        self.latch.settle(result)
+        self.latch.poll(cancel, || {
+            let cursor = match &mut self.engine {
+                IndexEngine::Runs(cursor) => return Self::next_run(cursor, work, cancel),
+                IndexEngine::Direct(cursor) => cursor,
+            };
+            match cursor.poll(work, cancel)? {
+                CursorStatus::Yield => return Ok(Next::Yield),
+                CursorStatus::End => return Ok(Next::End),
+                CursorStatus::Ready => {}
+            }
+            if !work.try_charge(1) {
+                return Ok(Next::Yield);
+            }
+            let next = self.next.checked_add(1).ok_or(Error::Overflow)?;
+            crate::require_count(next, self.limit, "MOV index entry count")?;
+            let packet = cursor.take_occurrence()?;
+            let entry = native_index_entry(
+                &packet.demux,
+                self.next,
+                self.distance.advance(packet.demux.flags & 1 != 0)?,
+                "direct recovery index flags",
+                "index signed position",
+            )?;
+            self.next = next;
+            Ok(Next::Item(DirectIndexEntry {
+                entry,
+                declaration: packet.declaration,
+                association: packet.association,
+                range_error: packet.range_error,
+            }))
+        })
     }
-    fn poll_inner(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CursorStatus> {
-        match &mut self.engine {
-            IndexEngine::Runs(c) => match c.poll(work, cancel)? {
-                CursorStatus::Ready => {
-                    let e = c.take_entry()?;
-                    self.latch.ready = Some(DirectIndexEntry {
-                        entry: DescriptionIndexEntry {
-                            ordinal: e.ordinal,
-                            position: e.position,
-                            timestamp: e.timestamp,
-                            flags: e.flags,
-                            size: e.size,
-                            min_distance: e.min_distance,
-                        },
-                        declaration: e.source,
-                        association: DirectAssociation::DeclarationCoordinate,
-                        range_error: None,
-                    });
-                    Ok(CursorStatus::Ready)
-                }
-                other => Ok(other),
-            },
-            IndexEngine::Direct(c) => match c.poll(work, cancel)? {
-                CursorStatus::Ready => {
-                    if !work.try_charge(1) {
-                        return Ok(CursorStatus::Yield);
-                    }
-                    crate::require_count(
-                        self.next.checked_add(1).ok_or(Error::Overflow)?,
-                        self.limit,
-                        "MOV index entry count",
-                    )?;
-                    let r = c.take_occurrence()?;
-                    // Cannot overflow: the distance never exceeds the bounded ordinal.
-                    let distance = if r.demux.flags & 1 != 0 || self.next == 0 {
-                        0
-                    } else {
-                        self.distance.checked_add(1).ok_or(Error::Overflow)?
-                    };
-                    let entry = native_index_entry(
-                        &r.demux,
-                        self.next,
-                        distance,
-                        "direct recovery index flags",
-                        "index signed position",
-                    )?;
-                    self.latch.ready = Some(DirectIndexEntry {
-                        entry,
-                        declaration: r.declaration,
-                        association: r.association,
-                        range_error: r.range_error,
-                    });
-                    self.distance = distance;
-                    self.next += 1;
-                    Ok(CursorStatus::Ready)
-                }
-                other => Ok(other),
-            },
+    fn next_run(
+        cursor: &mut RecoveryIndexCursor<'_>,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Next<DirectIndexEntry>> {
+        match cursor.poll(work, cancel)? {
+            CursorStatus::Yield => return Ok(Next::Yield),
+            CursorStatus::End => return Ok(Next::End),
+            CursorStatus::Ready => {}
         }
+        let entry = cursor.take_entry()?;
+        Ok(Next::Item(DirectIndexEntry {
+            entry: DescriptionIndexEntry {
+                ordinal: entry.ordinal,
+                position: entry.position,
+                timestamp: entry.timestamp,
+                flags: entry.flags,
+                size: entry.size,
+                min_distance: entry.min_distance,
+            },
+            declaration: entry.source,
+            association: DirectAssociation::DeclarationCoordinate,
+            range_error: None,
+        }))
     }
     /// Takes the ready entry; fails with the sticky failure, or with `Error::Invalid` when no
     /// entry is ready.

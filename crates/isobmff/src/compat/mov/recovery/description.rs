@@ -4,10 +4,22 @@
 //! for, and the physical cursors pair with
 //! [`PhysicalReader`](crate::compat::mov::recovery::PhysicalReader) to read a packet the
 //! file ends inside.
-use super::*;
+use super::{
+    walk::{ChunkWalk, KeyDistance, Latched, native_index_entry, require_one_track},
+    *,
+};
+#[cfg(feature = "reference-trace")]
+use crate::reference_trace::mov::{
+    modeled_open::ModeledOpen,
+    transport::{ModeledInitialRead, RawVideoTransportModel, RootWalkTransportModel},
+};
 use crate::{
     CursorStatus,
-    compat::mov::{cursor::PacketLimits, index::IndexLimits, view::PacketView},
+    compat::mov::{
+        cursor::PacketLimits,
+        index::IndexLimits,
+        view::{PacketProjector, PacketView},
+    },
 };
 use std::{
     ops::Range,
@@ -113,7 +125,7 @@ pub struct DescriptionEvent {
     /// How FFmpeg's buffered reader reaches end of file for the first packet when it starts
     /// past the physical end and the cursor was given a transport model; `None` otherwise.
     #[cfg(feature = "reference-trace")]
-    pub modeled_transport_read: Option<crate::reference_trace::mov::transport::ModeledInitialRead>,
+    pub modeled_transport_read: Option<ModeledInitialRead>,
 }
 
 /// Builds a [`DescriptionRecoveryTable`] from an `stbl` box whose `stsc` rows state invalid
@@ -308,7 +320,7 @@ impl DescriptionRecoveryTable {
     /// does. Otherwise the cursor follows FFmpeg's chunk layout and needs one media extent
     /// ending at the physical end and at most two `ctts` rows (`Error::Unsupported`
     /// otherwise), and `limits` that admit a track, an extent and every sample
-    /// (`Error::Limit`). Fails with `Error::ForeignPool` when the table is not charged to
+    /// (`Error::Policy`). Fails with `Error::ForeignPool` when the table is not charged to
     /// `pool`.
     pub fn description_packet_cursor<'a>(
         &'a self,
@@ -321,11 +333,7 @@ impl DescriptionRecoveryTable {
         if !self.raw().bytes().belongs_to(pool) {
             return Err(Error::ForeignPool);
         }
-        let table = &self.base.storage;
-        let direct = self.invalid != 0
-            || (table.sample_count() != 0
-                && table.chunk_offsets().get(0)? >= context.physical_length);
-        if !direct {
+        if self.invalid == 0 && !self.base.starts_past(context.physical_length)? {
             let cursor = self.base.direct_packet_cursor(
                 pool,
                 header,
@@ -339,8 +347,7 @@ impl DescriptionRecoveryTable {
             return Ok(DescriptionPacketCursor {
                 engine: DescriptionEngine::Runs {
                     cursor,
-                    visited: 0,
-                    distance: 0,
+                    distance: KeyDistance::default(),
                 },
                 latch: Latched::default(),
             });
@@ -359,7 +366,6 @@ impl DescriptionRecoveryTable {
             limits,
             context,
             "description recovery direct composition domain has more than two rows",
-            false,
         )
     }
     /// The direct engine after the caller's media-extent check.
@@ -370,7 +376,6 @@ impl DescriptionRecoveryTable {
         limits: PacketLimits,
         context: DescriptionContext,
         composition_error: &'static str,
-        physical_reads: bool,
     ) -> Result<DescriptionPacketCursor<'a>> {
         let table = &self.base.storage;
         require_one_track(table.sample_count(), limits)?;
@@ -381,8 +386,12 @@ impl DescriptionRecoveryTable {
             engine: DescriptionEngine::Direct(Direct {
                 table: self,
                 source: table.cursor(),
-                state: State::default(),
-                view: crate::compat::mov::view::PacketProjector::new(
+                walk: ChunkWalk::default(),
+                lookup: None,
+                count_row: 0,
+                distance: KeyDistance::default(),
+                demux_started: false,
+                view: PacketProjector::new(
                     header.demux_projection_base()?,
                     table.sync_entry_count(),
                 ),
@@ -392,7 +401,6 @@ impl DescriptionRecoveryTable {
                 limits,
                 #[cfg(feature = "reference-trace")]
                 transport: None,
-                physical_reads,
             }),
             latch: Latched::default(),
         })
@@ -442,7 +450,6 @@ impl DescriptionRecoveryTable {
             limits,
             context,
             "physical recovery direct composition domain has more than two rows",
-            true,
         )
     }
     /// FFmpeg's index over the events of
@@ -470,7 +477,7 @@ impl DescriptionRecoveryTable {
         header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: PacketLimits,
-        model: &'a crate::reference_trace::mov::transport::RootWalkTransportModel,
+        model: &'a RootWalkTransportModel,
     ) -> Result<DescriptionPacketCursor<'a>> {
         let open = model.open();
         open.require_binding(self.raw(), pool, media)?;
@@ -486,7 +493,7 @@ impl DescriptionRecoveryTable {
         header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: IndexLimits,
-        model: &'a crate::reference_trace::mov::transport::RootWalkTransportModel,
+        model: &'a RootWalkTransportModel,
     ) -> Result<DescriptionIndexCursor<'a>> {
         let inner = self.root_walk_packet_cursor(pool, header, media, limits.packets, model)?;
         Ok(DescriptionIndexCursor::new(inner, limits.max_entries))
@@ -503,7 +510,7 @@ impl DescriptionRecoveryTable {
         header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: PacketLimits,
-        model: &'a crate::reference_trace::mov::transport::RawVideoTransportModel,
+        model: &'a RawVideoTransportModel,
     ) -> Result<DescriptionPacketCursor<'a>> {
         let open = model.open();
         open.require_binding(self.raw(), pool, media)?;
@@ -519,7 +526,7 @@ impl DescriptionRecoveryTable {
         header: &RecoveryTrackHeader,
         media: &'a [Range<u64>],
         limits: IndexLimits,
-        model: &'a crate::reference_trace::mov::transport::RawVideoTransportModel,
+        model: &'a RawVideoTransportModel,
     ) -> Result<DescriptionIndexCursor<'a>> {
         let inner = self.description_packet_cursor_with_transport(
             pool,
@@ -546,69 +553,52 @@ impl DescriptionRecoveryTable {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct State {
-    ordinal: u64,
-    chunk: u32,
-    row: u32,
-    left: u32,
-    byte: u64,
-    lookup: Option<u32>,
-    count_row: u32,
-    distance: u64,
-    demux_started: bool,
-}
 #[derive(Debug)]
 struct Direct<'a> {
     table: &'a DescriptionRecoveryTable,
     source: SampleCursor<'a>,
-    state: State,
-    view: crate::compat::mov::view::PacketProjector,
+    walk: ChunkWalk,
+    /// The `stsc` row to read the entered chunk's sample count from next.
+    lookup: Option<u32>,
+    /// The row the current chunk's sample count was read from.
+    count_row: u32,
+    distance: KeyDistance,
+    demux_started: bool,
+    view: PacketProjector,
     source_timescale: u32,
     media: &'a Range<u64>,
     context: DescriptionContext,
     limits: PacketLimits,
     #[cfg(feature = "reference-trace")]
-    transport: Option<&'a crate::reference_trace::mov::modeled_open::ModeledOpen>,
-    physical_reads: bool,
+    transport: Option<&'a ModeledOpen>,
 }
 impl Direct<'_> {
-    fn ended(&self) -> bool {
-        self.state.ordinal == self.table.base.storage.sample_count()
-            || (self.state.left == 0
-                && self.state.lookup.is_none()
-                && self.state.chunk == self.table.base.storage.chunk_offsets().table.count)
-    }
     fn poll(&mut self, work: &mut WorkBudget) -> Result<Next<DescriptionEvent>> {
         let raw = &self.table.base.storage;
-        if self.ended() {
-            return Ok(Next::End);
-        }
-        if self.state.left == 0 && self.state.lookup.is_none() {
-            if !work.try_charge(1) {
-                return Ok(Next::Yield);
+        let walk = &mut self.walk;
+        if self.lookup.is_none() {
+            if walk.ended(raw) {
+                return Ok(Next::End);
             }
-            let number = self.state.chunk.checked_add(1).ok_or(Error::Overflow)?;
-            if self.state.row + 1 < raw.chunk_runs().count
-                && raw.chunk_runs().word(self.state.row + 1, 0)? == number
-            {
-                self.state.row += 1;
+            if walk.left == 0 {
+                if !work.try_charge(1) {
+                    return Ok(Next::Yield);
+                }
+                walk.enter_chunk(raw)?;
+                self.lookup = Some(walk.row);
             }
-            self.state.byte = raw.chunk_offsets().get(self.state.chunk)?;
-            self.state.chunk = number;
-            self.state.lookup = Some(self.state.row);
         }
-        while let Some(row) = self.state.lookup {
+        while let Some(row) = self.lookup {
             if !work.try_charge(1) {
                 return Ok(Next::Yield);
             }
             let description = raw.chunk_runs().word(row, 8)?;
             if matches!(description, 0 | u32::MAX) && row + 1 < raw.chunk_runs().count {
-                self.state.lookup = Some(row + 1);
+                self.lookup = Some(row + 1);
             } else {
-                self.state.left = raw.chunk_runs().word(row, 4)?;
-                self.state.count_row = row;
-                self.state.lookup = None;
+                walk.left = raw.chunk_runs().word(row, 4)?;
+                self.count_row = row;
+                self.lookup = None;
             }
         }
         // The outer cursor latches failures, so a failed projection cannot be retried.
@@ -618,55 +608,32 @@ impl Direct<'_> {
             Next::Item(s) => s,
         };
         crate::require_count(
-            self.state.ordinal.checked_add(1).ok_or(Error::Overflow)?,
+            walk.ordinal.checked_add(1).ok_or(Error::Overflow)?,
             self.limits.max_occurrences,
             "packet occurrence count",
         )?;
-        let raw_description = raw.chunk_runs().word(self.state.row, 8)?;
-        let mut read_sample = declaration.clone();
-        read_sample.range = self.state.byte
-            ..self
-                .state
-                .byte
-                .checked_add(u64::from(raw.sample_sizes().get(self.state.ordinal)?))
-                .ok_or(Error::Overflow)?;
-        read_sample.description_index = raw_description;
+        let read_sample = walk.place(raw, &declaration)?;
+        let raw_description = read_sample.description_index;
         let projected = self.view.project_regular(&read_sample, 0)?;
-        let distance = if projected.flags & 1 != 0 || self.state.ordinal == 0 {
-            0
-        } else {
-            self.state.distance.checked_add(1).ok_or(Error::Overflow)?
-        };
+        let distance = self.distance.advance(projected.flags & 1 != 0)?;
         let suppressed = raw_description == 2;
-        #[cfg(feature = "reference-trace")]
-        let modeled_transport_read = if !suppressed && !self.state.demux_started {
-            self.transport
-                .and_then(|open| open.initial_read_plan(projected.source_range.clone()))
-        } else {
-            None
-        };
-        #[cfg(not(feature = "reference-trace"))]
-        let modeled_transport_read = None::<()>;
         let read = if suppressed {
             DescriptionRead::NoPacketForAbsentCatalogue
-        } else if modeled_transport_read.is_some() {
-            #[cfg(feature = "reference-trace")]
-            {
-                DescriptionRead::ModeledInitialEof
-            }
-            #[cfg(not(feature = "reference-trace"))]
-            {
-                DescriptionRead::UnavailablePhysicalStart
-            }
-        } else if self.physical_reads {
-            if projected.source_range.start < self.context.physical_length {
-                DescriptionRead::Available
-            } else {
-                DescriptionRead::UnavailablePhysicalStart
-            }
+        } else if projected.source_range.start < self.context.physical_length {
+            DescriptionRead::Available
         } else {
-            self.context
-                .read_disposition(projected.source_range.start, self.media.clone())?
+            DescriptionRead::UnavailablePhysicalStart
+        };
+        #[cfg(feature = "reference-trace")]
+        let modeled_transport_read = self
+            .transport
+            .filter(|_| !suppressed && !self.demux_started)
+            .and_then(|open| open.initial_read_plan(projected.source_range.clone()));
+        #[cfg(feature = "reference-trace")]
+        let read = if modeled_transport_read.is_some() {
+            DescriptionRead::ModeledInitialEof
+        } else {
+            read
         };
         let range_error = read_sample.require_within(self.media.clone()).err();
         let zero_or_sentinel = self.table.invalid != 0 && self.table.special != Some(2);
@@ -680,8 +647,8 @@ impl Direct<'_> {
                 DescriptionAssociation::DeclarationCoordinate
             },
             raw_chunk_description: raw_description,
-            physical_chunk: Some(self.state.chunk),
-            observed_count_row: Some(self.state.count_row),
+            physical_chunk: Some(walk.chunk),
+            observed_count_row: Some(self.count_row),
             source_timescale: self.source_timescale,
             source_error: (raw_description != 1 || event_source_description != 1)
                 .then_some(Error::Invalid("stsc order/count/description")),
@@ -691,13 +658,11 @@ impl Direct<'_> {
             #[cfg(feature = "reference-trace")]
             modeled_transport_read,
         };
-        self.state.byte = read_sample.range.end;
-        self.state.left = self.state.left.checked_sub(1).ok_or(Error::Invalid(
+        walk.advance(
+            &read_sample,
             "description recovery zero observed chunk count",
-        ))?;
-        self.state.ordinal += 1;
-        self.state.distance = distance;
-        self.state.demux_started |= !suppressed;
+        )?;
+        self.demux_started |= !suppressed;
         Ok(Next::Item(event))
     }
 }
@@ -710,10 +675,47 @@ impl Direct<'_> {
 enum DescriptionEngine<'a> {
     Runs {
         cursor: DirectPacketCursor<'a>,
-        visited: u64,
-        distance: u64,
+        distance: KeyDistance,
     },
     Direct(Direct<'a>),
+}
+impl DescriptionEngine<'_> {
+    fn poll(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Next<DescriptionEvent>> {
+        let (cursor, distance) = match self {
+            Self::Direct(cursor) => return cursor.poll(work),
+            Self::Runs { cursor, distance } => (cursor, distance),
+        };
+        match cursor.poll(work, cancel)? {
+            CursorStatus::Yield => return Ok(Next::Yield),
+            CursorStatus::End => return Ok(Next::End),
+            CursorStatus::Ready => {}
+        }
+        let packet = cursor.take_occurrence()?;
+        Ok(Next::Item(DescriptionEvent {
+            declaration: packet.declaration,
+            raw_chunk_description: packet.raw_chunk_description,
+            demux_index_distance: distance.advance(packet.demux.flags & 1 != 0)?,
+            packet: Some(packet.demux),
+            association: packet.association,
+            physical_chunk: None,
+            observed_count_row: None,
+            source_timescale: packet.source_timescale,
+            source_error: None,
+            range_error: packet.range_error,
+            read: match packet.read {
+                DirectRead::Available => DescriptionRead::Available,
+                DirectRead::ObservedForwardEof | DirectRead::ObservedSeekFailure => {
+                    DescriptionRead::UnreviewedContext
+                }
+            },
+            #[cfg(feature = "reference-trace")]
+            modeled_transport_read: None,
+        }))
+    }
 }
 
 /// The events of a [`DescriptionRecoveryTable`], one per declared sample in decode order.
@@ -725,10 +727,7 @@ pub struct DescriptionPacketCursor<'a> {
 #[cfg(feature = "reference-trace")]
 impl<'a> DescriptionPacketCursor<'a> {
     /// The cursor with its first packet read in the buffer states of `open`.
-    fn with_transport(
-        mut self,
-        open: &'a crate::reference_trace::mov::modeled_open::ModeledOpen,
-    ) -> Self {
+    fn with_transport(mut self, open: &'a ModeledOpen) -> Self {
         if let DescriptionEngine::Direct(direct) = &mut self.engine {
             direct.transport = Some(open);
         }
@@ -739,72 +738,12 @@ impl DescriptionPacketCursor<'_> {
     /// Advances to the next event; take it with [`take_event`](Self::take_event). A
     /// failure, cancellation included, is sticky.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CursorStatus> {
-        let result = match self.latch.early(cancel) {
-            Some(early) => early,
-            None => self.poll_inner(work, cancel),
-        };
-        self.latch.settle(result)
+        self.latch.poll(cancel, || self.engine.poll(work, cancel))
     }
     /// Takes the ready event; fails with the sticky failure, or with `Error::Invalid` when
     /// no event is ready.
     pub fn take_event(&mut self) -> Result<DescriptionEvent> {
         self.latch.take("description recovery no ready event")
-    }
-    fn poll_inner(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CursorStatus> {
-        let direct = match &mut self.engine {
-            DescriptionEngine::Direct(cursor) => cursor,
-            DescriptionEngine::Runs {
-                cursor,
-                visited,
-                distance,
-            } => {
-                return match cursor.poll(work, cancel)? {
-                    CursorStatus::Ready => {
-                        let old = cursor.take_occurrence()?;
-                        let index_distance = if old.demux.flags & 1 != 0 || *visited == 0 {
-                            0
-                        } else {
-                            distance.checked_add(1).ok_or(Error::Overflow)?
-                        };
-                        self.latch.ready = Some(DescriptionEvent {
-                            declaration: old.declaration,
-                            raw_chunk_description: old.raw_chunk_description,
-                            packet: Some(old.demux),
-                            association: old.association,
-                            physical_chunk: None,
-                            observed_count_row: None,
-                            source_timescale: old.source_timescale,
-                            source_error: None,
-                            range_error: old.range_error,
-                            read: match old.read {
-                                DirectRead::Available => DescriptionRead::Available,
-                                DirectRead::ObservedForwardEof => {
-                                    DescriptionRead::UnreviewedContext
-                                }
-                                DirectRead::ObservedSeekFailure => {
-                                    DescriptionRead::UnreviewedContext
-                                }
-                            },
-                            demux_index_distance: index_distance,
-                            #[cfg(feature = "reference-trace")]
-                            modeled_transport_read: None,
-                        });
-                        *visited = visited.checked_add(1).ok_or(Error::Overflow)?;
-                        *distance = index_distance;
-                        Ok(CursorStatus::Ready)
-                    }
-                    other => Ok(other),
-                };
-            }
-        };
-        Ok(match direct.poll(work)? {
-            Next::Item(event) => {
-                self.latch.ready = Some(event);
-                CursorStatus::Ready
-            }
-            Next::Yield => CursorStatus::Yield,
-            Next::End => CursorStatus::End,
-        })
     }
 }
 
@@ -854,49 +793,40 @@ impl<'a> DescriptionIndexCursor<'a> {
     /// Advances to the next event; take it with [`take_event`](Self::take_event). A
     /// failure, cancellation included, is sticky.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CursorStatus> {
-        let result = match self.latch.early(cancel) {
-            Some(early) => early,
-            None => self.poll_inner(work, cancel),
-        };
-        self.latch.settle(result)
+        self.latch.poll(cancel, || {
+            match self.inner.poll(work, cancel)? {
+                CursorStatus::Yield => return Ok(Next::Yield),
+                CursorStatus::End => return Ok(Next::End),
+                CursorStatus::Ready => {}
+            }
+            if !work.try_charge(1) {
+                return Ok(Next::Yield);
+            }
+            let event = self.inner.take_event()?;
+            let demux_entry = if let Some(packet) = &event.packet {
+                let next = self.next.checked_add(1).ok_or(Error::Overflow)?;
+                crate::require_count(next, self.limit, "MOV index entry count")?;
+                let entry = native_index_entry(
+                    packet,
+                    self.next,
+                    event.demux_index_distance,
+                    "description recovery index flags",
+                    "description recovery signed index position",
+                )?;
+                self.next = next;
+                Some(entry)
+            } else {
+                None
+            };
+            Ok(Next::Item(DescriptionIndexEvent {
+                source_event: event,
+                demux_entry,
+            }))
+        })
     }
     /// Takes the ready event; fails with the sticky failure, or with `Error::Invalid` when
     /// no event is ready.
     pub fn take_event(&mut self) -> Result<DescriptionIndexEvent> {
         self.latch.take("description recovery no ready index event")
-    }
-    fn poll_inner(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<CursorStatus> {
-        match self.inner.poll(work, cancel)? {
-            CursorStatus::Ready => {
-                if !work.try_charge(1) {
-                    return Ok(CursorStatus::Yield);
-                }
-                let event = self.inner.take_event()?;
-                let demux_entry = if let Some(packet) = &event.packet {
-                    crate::require_count(
-                        self.next.checked_add(1).ok_or(Error::Overflow)?,
-                        self.limit,
-                        "MOV index entry count",
-                    )?;
-                    let entry = native_index_entry(
-                        packet,
-                        self.next,
-                        event.demux_index_distance,
-                        "description recovery index flags",
-                        "description recovery signed index position",
-                    )?;
-                    self.next += 1;
-                    Some(entry)
-                } else {
-                    None
-                };
-                self.latch.ready = Some(DescriptionIndexEvent {
-                    source_event: event,
-                    demux_entry,
-                });
-                Ok(CursorStatus::Ready)
-            }
-            other => Ok(other),
-        }
     }
 }

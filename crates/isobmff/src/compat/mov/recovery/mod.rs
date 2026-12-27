@@ -23,6 +23,7 @@ pub use crate::table::diagnostics::{
 
 mod description;
 mod direct;
+mod walk;
 pub use description::*;
 pub use direct::*;
 
