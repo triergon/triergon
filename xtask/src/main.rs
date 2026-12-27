@@ -1866,7 +1866,17 @@ fn evidence_index_tests(root: &Path) -> Task {
     let mut args = vec!["test", "-p", "xtask", "--bin", "xtask", "--locked"];
     args.extend(["--", "--exact"]);
     args.extend(gate::INDEX_TESTS);
-    cargo_for_workers(root, None, &args)
+    let target = harness::gate_build::target_args()?;
+    let mut command = Command::new("cargo");
+    command
+        .args(with_target(&args, &target))
+        .env("CARGO_INCREMENTAL", "0")
+        .current_dir(root);
+    let shown = shown_on_reference_path(&mut command)?;
+    match test_skips::run_exact(&mut command, &gate::INDEX_TESTS)? {
+        0 => Ok(()),
+        code => Err(format!("{shown}: exit status {code}")),
+    }
 }
 
 /// Every step of `check`, or those of one part.

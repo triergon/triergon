@@ -265,6 +265,43 @@ fn run_with_stderr(
     Ok((status.code().unwrap_or(1), skips))
 }
 
+/// Runs `command`, a `cargo test -- --exact NAMES`, with its standard output passed
+/// through, and returns its exit code. A name that matches no test leaves cargo
+/// passing with fewer tests run, so a run that reports success without a passing
+/// line for every name is an error.
+pub fn run_exact(command: &mut Command, names: &[&str]) -> Result<i32, String> {
+    let output = command
+        .stdout(Stdio::piped())
+        .spawn()
+        .and_then(std::process::Child::wait_with_output)
+        .map_err(|e| format!("{command:?}: {e}"))?;
+    let _ = std::io::stdout().write_all(&output.stdout);
+    let code = output.status.code().unwrap_or(1);
+    let absent = not_passed(&String::from_utf8_lossy(&output.stdout), names);
+    if code == 0 && !absent.is_empty() {
+        return Err(format!(
+            "{command:?}: no test passed under the name {}",
+            absent.join(", ")
+        ));
+    }
+    Ok(code)
+}
+
+/// The `names` without a `test NAME ... ok` line in a test binary's `output`.
+fn not_passed<'a>(output: &str, names: &[&'a str]) -> Vec<&'a str> {
+    names
+        .iter()
+        .copied()
+        .filter(|name| {
+            !output.lines().any(|line| {
+                line.strip_prefix("test ")
+                    .and_then(|rest| rest.strip_suffix(" ... ok"))
+                    == Some(name)
+            })
+        })
+        .collect()
+}
+
 /// The executable of cargo's `Running SOURCE (EXECUTABLE)` line.
 fn running(line: &str) -> Option<&str> {
     let rest = line.trim_start().strip_prefix("Running ")?;
@@ -403,6 +440,17 @@ pub(crate) mod tests {
             executable: executable.into(),
             what: what.into(),
         }
+    }
+
+    #[test]
+    fn a_name_that_matches_no_test_is_not_passed() {
+        let output = "running 2 tests\ntest a::one ... ok\ntest a::two ... FAILED\n";
+        assert_eq!(not_passed(output, &["a::one"]), [""; 0]);
+        assert_eq!(
+            not_passed(output, &["a::one", "a::two", "a::on"]),
+            ["a::two", "a::on"]
+        );
+        assert_eq!(not_passed("running 0 tests\n", &["a::one"]), ["a::one"]);
     }
 
     #[test]
