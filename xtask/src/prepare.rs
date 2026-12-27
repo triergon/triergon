@@ -618,6 +618,17 @@ impl<'a> PinnedRelease<'a> {
     }
 }
 
+/// The `[--jobs N]` tail of a reference's `prepare` command; four jobs by default.
+pub fn jobs_option(rest: &[String], usage: &str) -> Result<u32, String> {
+    match rest {
+        [] => Ok(4),
+        [flag, value] if flag == "--jobs" => {
+            value.parse().map_err(|_| "jobs must be 1..8".to_owned())
+        }
+        _ => Err(usage.to_owned()),
+    }
+}
+
 /// Downloads `release` into `cache` once, checks its hash, unpacks it and verifies
 /// the unpacked tree. Returns the source directory.
 pub fn unpack_release(

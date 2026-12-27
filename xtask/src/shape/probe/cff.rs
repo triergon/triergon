@@ -42,6 +42,8 @@
 //! - `TOKEN*N`: the token N times; `[` tokens `]*N`: the tokens between the
 //!   brackets N times (`]` alone once). Groups nest.
 
+use crate::fonts::probe::asm::number;
+
 /// The one-byte Type 2 and CFF2 operators by name.
 const OPERATORS: [(&str, u8); 25] = [
     ("hstem", 1),
@@ -177,7 +179,7 @@ impl Description {
                 "variation-data" => {
                     d.variation_data = args
                         .iter()
-                        .map(|a| integer(a).and_then(|n| narrow(n, a)))
+                        .map(|a| number(a).and_then(|n| narrow(n, a)))
                         .collect::<Result<_, _>>()
                         .map_err(fail)?;
                 }
@@ -199,7 +201,7 @@ impl Description {
                     let rest = args.strip_suffix(&["end"]).unwrap_or(&args);
                     let vsindex = match rest {
                         [] => None,
-                        ["vsindex", n] => Some(integer(n).map_err(fail)?),
+                        ["vsindex", n] => Some(number(n).map_err(fail)?),
                         _ => return Err(fail("font-dict [vsindex N]".into())),
                     };
                     if rest.len() == args.len() {
@@ -224,13 +226,13 @@ impl Description {
                     for option in args.chunks(2) {
                         match option {
                             ["fd", n] => {
-                                fd = integer(n).and_then(|v| narrow(v, n)).map_err(fail)?;
+                                fd = number(n).and_then(|v| narrow(v, n)).map_err(fail)?;
                             }
                             ["advance", n] => {
-                                advance = integer(n).and_then(|v| narrow(v, n)).map_err(fail)?;
+                                advance = number(n).and_then(|v| narrow(v, n)).map_err(fail)?;
                             }
                             ["sid", n] => {
-                                sid = Some(integer(n).and_then(|v| narrow(v, n)).map_err(fail)?);
+                                sid = Some(number(n).and_then(|v| narrow(v, n)).map_err(fail)?);
                             }
                             _ => return Err(fail("glyph [fd N] [advance N] [sid N]".into())),
                         }
@@ -679,7 +681,7 @@ fn sequence<'t>(tokens: &'t [String], out: &mut Vec<u8>) -> Result<&'t [String],
             let next = rest.first().ok_or("a group without `]`")?;
             if let Some(count) = next.strip_prefix(']') {
                 let count = match count.strip_prefix('*') {
-                    Some(n) => usize::try_from(integer(n)?).map_err(|_| format!("`{next}`"))?,
+                    Some(n) => usize::try_from(number(n)?).map_err(|_| format!("`{next}`"))?,
                     None if count.is_empty() => 1,
                     None => return Err(format!("`{next}` is not `]` or `]*N`")),
                 };
@@ -692,7 +694,7 @@ fn sequence<'t>(tokens: &'t [String], out: &mut Vec<u8>) -> Result<&'t [String],
     let (token, count) = match first.rsplit_once('*') {
         Some((token, n)) => (
             token,
-            usize::try_from(integer(n)?).map_err(|_| format!("`{first}`"))?,
+            usize::try_from(number(n)?).map_err(|_| format!("`{first}`"))?,
         ),
         None => (first.as_str(), 1),
     };
@@ -708,7 +710,7 @@ fn assemble(token: &str) -> Result<Vec<u8>, String> {
     if let Some(&(_, op)) = ESCAPED.iter().find(|(name, _)| *name == token) {
         return Ok(vec![12, op]);
     }
-    let byte = |text: &str| integer(text).and_then(|v| narrow::<u8>(v, text));
+    let byte = |text: &str| number(text).and_then(|v| narrow::<u8>(v, text));
     if let Some((kind, value)) = token.split_once(':') {
         return match kind {
             "op" => Ok(vec![byte(value)?]),
@@ -716,7 +718,7 @@ fn assemble(token: &str) -> Result<Vec<u8>, String> {
             "byte" => Ok(vec![byte(value)?]),
             "bytes" => hex_bytes(value),
             "short" => {
-                let v: i16 = narrow(integer(value)?, value)?;
+                let v: i16 = narrow(number(value)?, value)?;
                 let mut out = vec![28];
                 out.extend(v.to_be_bytes());
                 Ok(out)
@@ -734,7 +736,7 @@ fn assemble(token: &str) -> Result<Vec<u8>, String> {
             _ => Err(format!("unknown token `{token}`")),
         };
     }
-    let value = integer(token)?;
+    let value = number(token)?;
     Ok(match value {
         -107..=107 => vec![(value + 139) as u8],
         108..=1131 => {
@@ -785,27 +787,13 @@ fn decimal_text(text: &str) -> Result<&str, String> {
         .ok_or_else(|| format!("`{text}` is not a decimal"))
 }
 
-fn integer(token: &str) -> Result<i32, String> {
-    let (negative, digits) = match token.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, token),
-    };
-    let magnitude = match digits.strip_prefix("0x") {
-        Some(hex) => i64::from_str_radix(hex, 16),
-        None => digits.parse::<i64>(),
-    }
-    .map_err(|_| format!("`{token}` is not a number"))?;
-    i32::try_from(if negative { -magnitude } else { magnitude })
-        .map_err(|_| format!("`{token}` does not fit 32 bits"))
-}
-
 fn narrow<T: TryFrom<i32>>(value: i32, text: &str) -> Result<T, String> {
     T::try_from(value).map_err(|_| format!("{text} is out of range"))
 }
 
 fn single<T: TryFrom<i32>>(args: &[&str]) -> Result<T, String> {
     match args {
-        [one] => narrow(integer(one)?, one),
+        [one] => narrow(number(one)?, one),
         _ => Err("expected one value".into()),
     }
 }
