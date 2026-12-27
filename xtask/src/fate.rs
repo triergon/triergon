@@ -230,9 +230,7 @@ pub fn annotate(report: &mut Value, configured_list: &[u8]) -> Result<(), String
     for (key, value) in members.iter_mut() {
         if let (true, Value::Array(rows)) = (key == "cases", value) {
             for row in rows {
-                let id = row
-                    .get("id")
-                    .and_then(Value::as_str)
+                let id = crate::json::string_field(row, "id")
                     .unwrap_or_default()
                     .to_owned();
                 if let Value::Object(fields) = row {
@@ -292,9 +290,9 @@ mod tests {
         );
         let case = only_case(&report);
         assert_eq!(strings(case, "sample_references"), ["transport/change.ts"]);
-        assert_eq!(case.get("status").and_then(Value::as_str), Some("unmapped"));
+        assert_eq!(crate::json::string_field(case, "status"), Some("unmapped"));
         assert_eq!(
-            case.get("rights").and_then(Value::as_str),
+            crate::json::string_field(case, "rights"),
             Some("unreviewed")
         );
         assert_eq!(

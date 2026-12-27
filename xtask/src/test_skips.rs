@@ -100,18 +100,14 @@ impl ParityInputs {
     pub(crate) fn load(root: &Path) -> Result<Self, String> {
         let mut pins = BTreeMap::new();
         for set in crate::evidence::sets(root)? {
-            let text = |key| set.get(key).and_then(Value::as_str);
+            let text = |key| json::string_field(&set, key);
             if !text("name").is_some_and(|name| IMAGE_INPUTS.contains(&name))
                 || text("retention") != Some("retained")
                 || text("unpacked_at") != Some("repository")
             {
                 continue;
             }
-            for file in set
-                .get("files")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
-            {
+            for file in json::items(&set, "files") {
                 let path = crate::harness::validation::text(file, "path")?;
                 if !PARITY_PRIVATE
                     .iter()
@@ -144,11 +140,7 @@ impl ParityInputs {
 
         let mut rows = vec![case];
         for field in ["entities", "companions"] {
-            rows.extend(
-                case.get(field)
-                    .and_then(Value::as_array)
-                    .unwrap_or_default(),
-            );
+            rows.extend(json::items(case, field));
         }
         let mut present = Vec::new();
         let mut missing = Vec::new();
@@ -381,13 +373,11 @@ pub fn design_errors(data: &[(String, Value)]) -> Vec<String> {
     for name in IMAGE_INPUTS {
         let path = format!("{}/{name}.json", crate::evidence::SETS);
         match data.iter().find(|(file, _)| *file == path) {
-            Some((_, set)) if set.get("retention").and_then(Value::as_str) == Some("retained") => {
+            Some((_, set)) if json::string_field(set, "retention") == Some("retained") => {
                 listed.extend(
-                    set.get("files")
-                        .and_then(Value::as_array)
-                        .unwrap_or_default()
+                    json::items(set, "files")
                         .iter()
-                        .filter_map(|file| file.get("path").and_then(Value::as_str)),
+                        .filter_map(|file| json::string_field(file, "path")),
                 );
             }
             _ => errors.push(format!("{path}: a gate image's inputs are a kept set")),

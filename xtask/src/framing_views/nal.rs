@@ -268,7 +268,7 @@ fn scripts(paths: &Paths, corpora: &mut Corpora) -> Result<()> {
         let id = case.text("id")?;
         let file = case.text("file")?;
         let input = crate::files::read(&original.join(file))?;
-        if Some(sha256::hex(&input).as_str()) != case.get("sha256").and_then(Value::as_str) {
+        if Some(sha256::hex(&input).as_str()) != json::string_field(case, "sha256") {
             return Err(format!("packet framing script changed: {id}"));
         }
         let codec = match input[8] {

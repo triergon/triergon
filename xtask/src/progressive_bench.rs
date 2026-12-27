@@ -91,9 +91,9 @@ fn validate(root: &Path, options: &Options) -> Result<(), String> {
     }
     for (case, id) in controls.iter().zip(CONTROLS) {
         let file = format!("{id}.ts");
-        if case.get("id").and_then(Value::as_str) != Some(id)
-            || case.get("profile").and_then(Value::as_str) != Some(id)
-            || case.get("file").and_then(Value::as_str) != Some(file.as_str())
+        if json::string_field(case, "id") != Some(id)
+            || json::string_field(case, "profile") != Some(id)
+            || json::string_field(case, "file") != Some(file.as_str())
             || case.get("required") != Some(&Value::Bool(true))
         {
             return Err(format!("progressive membership changed at {id}"));
@@ -419,7 +419,7 @@ pub(crate) fn validate_report_controls(
     manifest: &Value,
 ) -> Result<(), String> {
     if contract.get("functional_controls").is_none()
-        && contract.get("id").and_then(Value::as_str) != Some("progressive-ts188")
+        && json::string_field(contract, "id") != Some("progressive-ts188")
     {
         return Ok(());
     }

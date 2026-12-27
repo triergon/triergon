@@ -774,10 +774,7 @@ pub fn linked_hashes(linked: &Value) -> Value {
         roles
             .iter()
             .map(|(name, data)| {
-                let rows = data
-                    .get("libraries")
-                    .and_then(Value::as_array)
-                    .unwrap_or_default();
+                let rows = json::items(data, "libraries");
                 let map = rows.iter().map(|r| {
                     (
                         s(r, "realpath").unwrap_or_default().to_owned(),
@@ -1005,7 +1002,7 @@ pub fn closure_facts(linked: &Value) -> R<Value> {
         }
         for row in data.list("libraries")? {
             let path = s(row, "realpath").ok_or("'realpath'")?;
-            let content = row.get("sha256").and_then(Value::as_str);
+            let content = json::string_field(row, "sha256");
             let sealed = content.is_some_and(|c| {
                 c.len() == 64
                     && c.bytes()
@@ -1565,10 +1562,7 @@ impl Admission {
 ///   could resolve against a library loaded with `dlopen` before it, which the
 ///   guard only refuses inside the window.
 pub fn conditional_coverage(parsed: &Value, owner: &Value, admission: Option<&Admission>) -> Value {
-    let uncovered: BTreeSet<String> = parsed
-        .get("uncovered")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    let uncovered: BTreeSet<String> = json::items(parsed, "uncovered")
         .iter()
         .filter_map(|v| v.as_str().map(str::to_owned))
         .collect();
@@ -1592,10 +1586,7 @@ pub fn conditional_coverage(parsed: &Value, owner: &Value, admission: Option<&Ad
         }
         let (libc, libc_sha) = &admission.libc;
         if s(owner, "realpath") == libc.as_deref() && owner.get("sha256") == libc_sha.as_ref() {
-            let raw: BTreeSet<&str> = parsed
-                .get("raw_undefined_symbols")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
+            let raw: BTreeSet<&str> = json::items(parsed, "raw_undefined_symbols")
                 .iter()
                 .filter_map(Value::as_str)
                 .collect();
@@ -2033,15 +2024,11 @@ pub fn certificate_current(root: &Path, certificate: &Value) -> bool {
         .get("linked_library_hashes")
         .is_some_and(|h| equal(h, &linked_hashes(&linked)));
     let files_same = roles.iter().all(|(_, data)| {
-        data.get("libraries")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-            .iter()
-            .all(|row| {
-                let real = s(row, "realpath").unwrap_or_default();
-                canonical(s(row, "path").unwrap_or_default()) == real
-                    && crate::files::sha256(Path::new(real)).ok().as_deref() == s(row, "sha256")
-            })
+        json::items(data, "libraries").iter().all(|row| {
+            let real = s(row, "realpath").unwrap_or_default();
+            canonical(s(row, "path").unwrap_or_default()) == real
+                && crate::files::sha256(Path::new(real)).ok().as_deref() == s(row, "sha256")
+        })
     });
     environment_same && hashes_same && files_same
 }

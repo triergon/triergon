@@ -377,18 +377,12 @@ fn range_plan_matches(case: &Case, candidate: &Finished, reference: &Finished) -
     };
     let track = case.arguments[0].parse::<i128>().ok();
     let count = case.arguments[2].parse::<usize>().ok();
-    let packets = |trace: &Value| {
-        trace
-            .get("packets")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-            .to_vec()
-    };
+    let packets = |trace: &Value| json::items(trace, "packets").to_vec();
     let (planned, delivered) = (packets(&plan), packets(&seek));
-    plan.get("operation").and_then(Value::as_str) == Some("range-plan")
-        && plan.get("status").and_then(Value::as_str) == Some("Planned")
+    json::string_field(&plan, "operation") == Some("range-plan")
+        && json::string_field(&plan, "status") == Some("Planned")
         && plan.get("plan_complete") == Some(&Value::Bool(true))
-        && seek.get("operation").and_then(Value::as_str) == Some("mov-seek")
+        && json::string_field(&seek, "operation") == Some("mov-seek")
         && seek.get("seek_result").and_then(integer) == Some(0)
         && seek.get("delivery_limit_reached") == Some(&Value::Bool(true))
         && work(&plan, true)
@@ -396,12 +390,12 @@ fn range_plan_matches(case: &Case, candidate: &Finished, reference: &Finished) -
         && Some(planned.len()) == count
         && planned.len() == delivered.len()
         && planned.iter().zip(&delivered).all(|(p, d)| {
-            let payload = p.get("payload").and_then(Value::as_str);
+            let payload = json::string_field(p, "payload");
             d.get("pid").and_then(integer) == track
                 && p.get("position").and_then(integer).is_some()
                 && p.get("position").and_then(integer) == d.get("position").and_then(integer)
                 && payload.is_some()
-                && payload == d.get("payload").and_then(Value::as_str)
+                && payload == json::string_field(d, "payload")
                 && p.get("size").and_then(integer) == payload.map(|hex| hex.len() as i128 / 2)
         })
 }
@@ -423,7 +417,7 @@ fn build(root: &Path) -> R<Build> {
         .ok_or("missing ISO BMFF harness bindings")?;
     for path in source_inputs(root)? {
         let (name, digest) = provenance::file_identity(root, Path::new(&path))?;
-        if bindings.get(&name).and_then(Value::as_str) != Some(digest.as_str()) {
+        if json::string_field(bindings, &name) != Some(digest.as_str()) {
             return Err(format!(
                 "ISO BMFF seek input is not bound to the build: {name}; rebuild workers"
             ));

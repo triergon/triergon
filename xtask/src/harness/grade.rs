@@ -200,7 +200,7 @@ fn document(path: &Path) -> R<(Value, String)> {
 }
 
 fn expanded_case(report: &Value, path: &Path, row: &Value) -> R<Value> {
-    match report.get("case_storage").and_then(Value::as_str) {
+    match json::string_field(report, "case_storage") {
         None | Some("inline") => Ok(row.clone()),
         Some("sha256-files") => validation::expand_measurements(
             path.parent().ok_or("report has no parent directory")?,
@@ -396,7 +396,7 @@ impl Binding<'_> {
         let matching: Vec<_> = self
             .external_specs()?
             .iter()
-            .filter(|spec| spec.get("file").and_then(Value::as_str) == Some(id))
+            .filter(|spec| json::string_field(spec, "file") == Some(id))
             .collect();
         if matching.len() != 1 {
             return Err("external case is not a unique required contract vector".into());
@@ -476,7 +476,7 @@ fn aliases(expected: &[Value], actual: &BTreeMap<&str, &Value>, partial: bool) -
             return Err(format!("{id}: alias operation is missing"));
         };
         if prior.integer("index")? >= index
-            || prior.get("outcome").and_then(Value::as_str) != Some("output")
+            || json::string_field(prior, "outcome") != Some("output")
         {
             return Err(format!("{id}: invalid measurement alias"));
         }
@@ -579,7 +579,7 @@ fn part_selection(
 fn selected(row: &Value, expected: &Value, contract: &Value, identity: &Value) -> R<Value> {
     let id = text(contract, "id")?;
     let resolved = selected_operation(expected, contract, identity)?;
-    if row.get("reference_worker").and_then(Value::as_str) != resolved.reference_worker {
+    if json::string_field(row, "reference_worker") != resolved.reference_worker {
         return Err("reference worker differs from the contract".into());
     }
     require_same(
@@ -587,10 +587,10 @@ fn selected(row: &Value, expected: &Value, contract: &Value, identity: &Value) -
         &reference_summary(&resolved.reference),
         "reference",
     )?;
-    if row.get("measurement_worker").and_then(Value::as_str) != resolved.measurement_worker {
+    if json::string_field(row, "measurement_worker") != resolved.measurement_worker {
         return Err("measurement reference differs from the contract".into());
     }
-    if row.get("candidate_worker").and_then(Value::as_str) != resolved.candidate_worker {
+    if json::string_field(row, "candidate_worker") != resolved.candidate_worker {
         return Err("candidate worker differs from the contract".into());
     }
     require_same(
@@ -728,7 +728,7 @@ fn join_case(
     } else if timed.get("not_measured").is_some() {
         return Err("undeclared not measured bounds".into());
     }
-    if expected.get("outcome").and_then(Value::as_str) == Some("refusal") {
+    if json::string_field(expected, "outcome") == Some("refusal") {
         if has_measurement(timed) || has_measurement(measured) {
             return Err("a registered refusal cannot contain successful measurements".into());
         }
@@ -879,11 +879,7 @@ fn current_workers(root: &Path, identity: &Value, contract: &Value) -> R<()> {
         "current memory build identity",
     )?;
     validation::current_workers(root, identity)?;
-    if let Some(name) = contract
-        .get("candidate")
-        .and_then(Value::as_str)
-        .filter(|n| *n != "media-worker")
-    {
+    if let Some(name) = json::string_field(contract, "candidate").filter(|n| *n != "media-worker") {
         validation::candidate_worker(root, identity, name)?;
     }
     Ok(())

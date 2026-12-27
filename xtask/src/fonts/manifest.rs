@@ -191,7 +191,7 @@ mod tests {
         let none = GENERATOR.manifest(root, "font-hinting-none").unwrap();
         let first = &none.get("cases").and_then(Value::as_array).unwrap()[1];
         assert_eq!(
-            first.get("id").and_then(Value::as_str),
+            crate::json::string_field(first, "id"),
             Some("arimo-bold-ttf-advances-16384")
         );
         assert_eq!(

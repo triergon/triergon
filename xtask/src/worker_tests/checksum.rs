@@ -140,11 +140,7 @@ pub fn work(trace: &Value) -> Result<(usize, usize), String> {
     let packets = items(trace, "packets")?;
     let bytes = packets
         .iter()
-        .map(|p| {
-            p.get("payload")
-                .and_then(Value::as_str)
-                .map(|s| s.len() / 2)
-        })
+        .map(|p| crate::json::string_field(p, "payload").map(|s| s.len() / 2))
         .sum::<Option<usize>>()
         .ok_or("packet without payload")?;
     Ok((packets.len(), bytes))

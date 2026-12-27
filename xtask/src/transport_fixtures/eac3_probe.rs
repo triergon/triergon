@@ -133,7 +133,7 @@ pub fn generate(paths: &Paths, reference: Option<&Path>) -> R<String> {
             let record =
                 json::parse(std::str::from_utf8(&result.stdout).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
-            if record.get("operation").and_then(Value::as_str) != Some(FEATURE)
+            if json::string_field(&record, "operation") != Some(FEATURE)
                 || record.get("iterations") != Some(&Value::int(1))
                 || record.get("eof") != Some(&Value::Bool(true))
                 || record.get("packets") != Some(&Value::int(3))
@@ -154,7 +154,7 @@ pub fn generate(paths: &Paths, reference: Option<&Path>) -> R<String> {
         } else {
             super::cases(previous.as_ref().ok_or("missing pins")?)?
                 .iter()
-                .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+                .find(|row| json::string_field(row, "id") == Some(id))
                 .and_then(|row| row.get("expected"))
                 .cloned()
                 .ok_or("missing case pin")?

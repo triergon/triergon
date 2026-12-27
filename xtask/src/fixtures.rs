@@ -266,7 +266,7 @@ impl crate::fonts::CorpusFile {
 
 /// The rights fields of a case whose file comes from corpus `source`.
 pub(crate) fn font_rights(source: &Value) -> Result<Vec<(&'static str, Value)>, String> {
-    if source.get("generator").and_then(Value::as_str) == Some("authored-fonts") {
+    if json::string_field(source, "generator") == Some("authored-fonts") {
         return Ok(vec![("rights", Value::str("authored-synthetic"))]);
     }
     let licence = source.text("licence")?;

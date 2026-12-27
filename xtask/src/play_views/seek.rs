@@ -532,11 +532,7 @@ fn declared(previous: &Value, cases: &[Case]) -> Result<BTreeMap<String, Vec<Str
         }
         Ok(kinds)
     };
-    for entry in previous
-        .get("open_cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for entry in json::items(previous, "open_cases") {
         let id = entry.text("id")?;
         listed.insert(id.to_owned(), differences(entry, id)?);
     }
@@ -547,10 +543,7 @@ fn declared(previous: &Value, cases: &[Case]) -> Result<BTreeMap<String, Vec<Str
         Value::Array(crate::gate::TARGETS.into_iter().map(Value::str).collect()),
     )];
     for form in Form::GROUPS {
-        let entries = previous
-            .get(form.list())
-            .and_then(Value::as_array)
-            .unwrap_or_default();
+        let entries = json::items(previous, form.list());
         let entries = entries.iter().map(|entry| match entry {
             Value::Object(fields) => Value::Object(
                 fields
@@ -578,11 +571,7 @@ fn declared(previous: &Value, cases: &[Case]) -> Result<BTreeMap<String, Vec<Str
         &report::gate_target()?,
     )?;
     for form in Form::GROUPS {
-        for entry in previous
-            .get(form.list())
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
+        for entry in json::items(previous, form.list()) {
             let kinds = differences(entry, form.list())?;
             for id in entry.list("cases")? {
                 let id = id.as_str().ok_or("a listed case is not an id")?;
@@ -606,10 +595,7 @@ fn verdict(
     declared: Option<&Vec<String>>,
     pinned: Option<&Value>,
 ) -> Option<String> {
-    let kinds: Vec<&str> = report
-        .get("differences")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    let kinds: Vec<&str> = json::items(report, "differences")
         .iter()
         .filter_map(Value::as_str)
         .collect();

@@ -704,7 +704,7 @@ fn retry_contaminated(
         if let Value::Object(fields) = &mut result {
             fields.push(("seed".into(), Value::int(seed)));
         }
-        if result.get("status").and_then(Value::as_str) != Some("contaminated") {
+        if crate::json::string_field(&result, "status") != Some("contaminated") {
             if let Value::Object(fields) = &mut result {
                 fields.push((
                     "rejected_contaminated_attempts".into(),
@@ -828,7 +828,7 @@ fn benchmark_once(
     macro_rules! module_check {
         ($stage:expr) => {{
             let state = timing_module_state();
-            let failure = match state.get("status").and_then(Value::as_str) {
+            let failure = match crate::json::string_field(&state, "status") {
                 Some("module-absent" | "not-applicable") => None,
                 Some("module-loaded") => Some("timing-module-loaded"),
                 _ => Some("timing-environment-invalid"),
@@ -1085,10 +1085,7 @@ pub struct Expected<'a> {
 /// pair, the same work in both warmups and every pair, and a ratio interval
 /// that the samples reproduce. Returns that interval.
 pub fn validate(timing: &Value, expected: &Expected<'_>) -> Result<stats::Interval, String> {
-    let raw = timing
-        .get("samples")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let raw = crate::json::items(timing, "samples");
     let (Some(pairs), Some(iterations)) = (
         py_int(timing.get("pairs")),
         py_int(timing.get("iterations")),
@@ -1097,7 +1094,7 @@ pub fn validate(timing: &Value, expected: &Expected<'_>) -> Result<stats::Interv
     };
     if timing
         .get("early_stop")
-        .is_some_and(|stop| stop.get("rule").and_then(Value::as_str) != Some(EARLY_STOP_RULE))
+        .is_some_and(|stop| crate::json::string_field(stop, "rule") != Some(EARLY_STOP_RULE))
     {
         return Err("timing names an unknown early stop rule".into());
     }
@@ -1224,7 +1221,7 @@ impl Graded {
     /// refuses, or the status the session ended with.
     pub fn status(&self) -> &str {
         match (
-            self.record.get("status").and_then(Value::as_str),
+            crate::json::string_field(&self.record, "status"),
             &self.interval,
         ) {
             (_, Ok(_)) => "measured",
@@ -1239,7 +1236,7 @@ impl Graded {
     pub fn into_fields(self) -> Vec<(String, Value)> {
         let mut fields = vec![("status".to_owned(), Value::str(self.status()))];
         match (
-            self.record.get("status").and_then(Value::as_str),
+            crate::json::string_field(&self.record, "status"),
             &self.interval,
         ) {
             (_, Ok(interval)) => fields.push(("ratio".to_owned(), interval_value(interval))),
@@ -1318,7 +1315,7 @@ impl Lock {
             ]),
             Err(error) => return Err(error),
         };
-        let interval = match record.get("status").and_then(Value::as_str) {
+        let interval = match crate::json::string_field(&record, "status") {
             Some("measured") => {
                 let hashes = Value::object([
                     ("candidate", Value::str(crate::files::sha256(candidate)?)),

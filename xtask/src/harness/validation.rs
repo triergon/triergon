@@ -116,10 +116,10 @@ pub(super) fn selected_operation<'a>(
     contract: &'a Value,
     identity: &'a Value,
 ) -> Result<SelectedOperation<'a>, String> {
-    let id = contract.get("id").and_then(Value::as_str);
+    let id = crate::json::string_field(contract, "id");
     let rule = rule_for(case, identity, id)?;
     let reference_worker = if rule.is_none() {
-        contract.get("reference").and_then(Value::as_str)
+        crate::json::string_field(contract, "reference")
     } else {
         None
     };
@@ -127,21 +127,15 @@ pub(super) fn selected_operation<'a>(
         Some(name) => reference_named(identity, name)?,
         None => reference_record(identity, rule)?,
     };
-    let measurement_worker = contract
-        .get("measurement_reference")
-        .and_then(Value::as_str);
+    let measurement_worker = crate::json::string_field(contract, "measurement_reference");
     let measured = match measurement_worker {
         Some(name) => reference_named(identity, name)?,
         None => reference.clone(),
     };
-    let prefix = contract.get("worker_operation").and_then(Value::as_str);
+    let prefix = crate::json::string_field(contract, "worker_operation");
     let case_operations = contract.get("case_operations") == Some(&Value::Bool(true));
-    let candidate_worker = (prefix.is_some() || case_operations).then(|| {
-        contract
-            .get("candidate")
-            .and_then(Value::as_str)
-            .unwrap_or("media-worker")
-    });
+    let candidate_worker = (prefix.is_some() || case_operations)
+        .then(|| crate::json::string_field(contract, "candidate").unwrap_or("media-worker"));
     let operation = if case_operations {
         let operation = case.field("operation")?;
         for key in ["name", "view", "prefix"] {

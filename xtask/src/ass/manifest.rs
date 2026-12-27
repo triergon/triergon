@@ -430,7 +430,6 @@ fn check_inputs(root: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{Operation, rows};
-    use crate::json::Value;
     use std::path::Path;
 
     #[test]
@@ -440,7 +439,7 @@ mod tests {
             rows(root, id)
                 .unwrap()
                 .iter()
-                .filter_map(|r| r.get("file").and_then(Value::as_str).map(str::to_owned))
+                .filter_map(|r| crate::json::string_field(r, "file").map(str::to_owned))
                 .collect()
         };
         let fixtures = std::fs::read_dir(root.join(super::FIXTURES))
@@ -457,7 +456,7 @@ mod tests {
         let profiles: Vec<String> = rows(root, "ass-parse-events")
             .unwrap()
             .iter()
-            .filter_map(|r| r.get("profile").and_then(Value::as_str).map(str::to_owned))
+            .filter_map(|r| crate::json::string_field(r, "profile").map(str::to_owned))
             .collect();
         assert!(profiles.iter().any(|p| p == "script") && profiles.iter().any(|p| p == "stream"));
         // Each per-target operation is ass-parse-host's alone.

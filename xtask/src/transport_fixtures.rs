@@ -95,9 +95,7 @@ fn cases(v: &Value) -> R<&[Value]> {
 }
 
 fn entities(row: &Value) -> &[Value] {
-    row.get("entities")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    json::items(row, "entities")
 }
 
 fn checked_input(root: &Path, record: &Value) -> R<String> {
@@ -459,7 +457,7 @@ fn audio(root: &Path, ac3: bool) -> R<Codec> {
         let tracks = trace.list("tracks")?;
         if !tracks
             .iter()
-            .any(|t| t.get("private").and_then(Value::as_str) == Some("118856e500"))
+            .any(|t| json::string_field(t, "private") == Some("118856e500"))
         {
             return Err("AAC source is no longer LC/48kHz/mono".into());
         }
@@ -473,7 +471,7 @@ fn audio(root: &Path, ac3: bool) -> R<Codec> {
             })
             .ok_or("missing source AAC packet")?;
         let payload: String = body.iter().map(|byte| format!("{byte:02x}")).collect();
-        if packet.get("payload").and_then(Value::as_str) != Some(payload.as_str()) {
+        if json::string_field(packet, "payload") != Some(payload.as_str()) {
             return Err("AAC raw bytes differ from the recorded LC source".into());
         }
         let length = body.len() + 7;
@@ -597,7 +595,7 @@ fn interleaved_audio_case(ac3: &Codec, aac: &Codec, second_ac3: bool) -> R<Case>
 fn coded_input<'a>(cases: &'a [Case], id: &str) -> R<&'a [u8]> {
     cases
         .iter()
-        .find(|case| case.row.get("id").and_then(Value::as_str) == Some(id))
+        .find(|case| json::string_field(&case.row, "id") == Some(id))
         .and_then(|case| case.bytes.as_deref())
         .ok_or_else(|| format!("missing coded input {id}"))
 }
@@ -1166,7 +1164,7 @@ fn expected(observation: &Value) -> Value {
     let Some(data) = observation.get("data") else {
         return Value::Null;
     };
-    if data.get("operation").and_then(Value::as_str) != Some(OPERATION)
+    if json::string_field(data, "operation") != Some(OPERATION)
         || data.get("iterations") != Some(&Value::int(1))
         || data.get("eof") != Some(&Value::Bool(true))
     {

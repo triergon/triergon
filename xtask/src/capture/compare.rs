@@ -327,7 +327,7 @@ fn verify_reference_pin(
     let Some(pin) = pins.get(target) else {
         return Ok(());
     };
-    let expected = |field| pin.get(field).and_then(Value::as_str);
+    let expected = |field| json::string_field(pin, field);
     if expected("conversion_sha256") != Some(&crate::sha256::hex(conversion)) {
         return Err(format!(
             "reference conversion SHA-256 differs from its {target} pin"
@@ -349,7 +349,7 @@ fn verify_reference_pin(
 /// A registered refusal must finish with the expected exit and no stream or
 /// stdout. The role-specific stderr is kept in the report.
 fn refusal_result(run: Text, stream_bytes: u64, expected: &Value) -> (Value, bool) {
-    let diagnostic = expected.get("diagnostic").and_then(Value::as_str);
+    let diagnostic = json::string_field(expected, "diagnostic");
     let matched = expected
         .get("exit_code")
         .is_some_and(|value| python::equals_int(value, run.code.into()))
@@ -491,9 +491,7 @@ pub fn run(root: &Path, a: &Options) -> Result<(), String> {
         let out = check_output(&argv)?;
         let result = json::parse(&out).map_err(|e| format!("{role} pipeline output: {e}"))?;
         let bytes = result.get("bytes").and_then(python::int).filter(|&n| n > 0);
-        let digest = result
-            .get("fnv1a64")
-            .and_then(Value::as_str)
+        let digest = json::string_field(&result, "fnv1a64")
             .filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()));
         let (Some(bytes), Some(digest)) = (bytes, digest) else {
             return Err(format!(
@@ -1001,7 +999,7 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .find(|case| case.get("id").and_then(Value::as_str) == Some("c21-vbv-min-16"))
+            .find(|case| json::string_field(case, "id") == Some("c21-vbv-min-16"))
             .unwrap();
         let spec = registered_refusal(root, case).unwrap().unwrap();
         let candidate = spec.get("candidate").unwrap();

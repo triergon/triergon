@@ -1054,9 +1054,7 @@ pub fn campaign(root: &Path, args: &Campaign) -> R<i32> {
                         match a.as_str().unwrap_or_default() {
                             "{input}" => command.push(path.as_os_str().to_owned()),
                             "{arguments}" => command.extend(
-                                row.get("arguments")
-                                    .and_then(Value::as_array)
-                                    .unwrap_or_default()
+                                json::items(row, "arguments")
                                     .iter()
                                     .filter_map(Value::as_str)
                                     .map(OsString::from),
@@ -1149,11 +1147,7 @@ pub fn campaign(root: &Path, args: &Campaign) -> R<i32> {
                 if let Value::Object(fields) = &comparison {
                     entry.extend(fields.iter().cloned());
                 }
-                for finding in comparison
-                    .get("findings")
-                    .and_then(Value::as_array)
-                    .unwrap_or_default()
-                {
+                for finding in json::items(&comparison, "findings") {
                     count(&mut finding_counts, s(finding, "kind").unwrap_or_default());
                     finding_total += 1;
                     let mut line = vec![

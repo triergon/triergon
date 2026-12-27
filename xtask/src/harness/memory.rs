@@ -808,11 +808,7 @@ fn linux_qualification(host: &dyn Host, root: &Path, candidate: &Path, reference
             add(canonical(path), path.clone());
         }
         for (_, data) in &linked {
-            for row in data
-                .get("libraries")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
-            {
+            for row in json::items(data, "libraries") {
                 let real = s(row, "realpath").unwrap_or_default().to_owned();
                 add(real.clone(), PathBuf::from(real));
             }
@@ -856,11 +852,7 @@ fn linux_qualification(host: &dyn Host, root: &Path, candidate: &Path, reference
                 .find(|(k, _)| k == role)
                 .map_or(Value::Null, |(_, v)| v.clone());
             let mut targets = vec![path.clone()];
-            for row in data
-                .get("libraries")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
-            {
+            for row in json::items(&data, "libraries") {
                 let real = s(row, "realpath").unwrap_or_default().to_owned();
                 if !targets.contains(&real) {
                     targets.push(real);

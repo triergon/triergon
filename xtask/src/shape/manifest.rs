@@ -609,7 +609,7 @@ mod tests {
         let rows = text_rows(root, false, None).unwrap();
         let scripts: Vec<&str> = rows
             .iter()
-            .filter_map(|r| r.get("profile").and_then(Value::as_str))
+            .filter_map(|r| crate::json::string_field(r, "profile"))
             .collect();
         for script in [
             "latn", "grek", "cyrl", "hebr", "arab", "deva", "beng", "taml", "gujr", "guru", "knda",

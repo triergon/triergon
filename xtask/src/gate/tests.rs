@@ -140,7 +140,7 @@ fn aarch64_plan_binds_each_isobmff_grade_to_its_shard_and_collections() {
             .collect();
         assert!(isobmff_step_problems(shard, Some("/run"), &assigned).is_empty());
         for (index, record) in assigned.iter().enumerate() {
-            let name = record.get("step").and_then(Value::as_str).unwrap();
+            let name = json::string_field(record, "step").unwrap();
             if !name.starts_with("grade-") {
                 continue;
             }
@@ -280,8 +280,8 @@ done
     for (case, status) in [("passes", 0.0), ("fails", 3.0), ("silent", 1.0)] {
         let record = record(case);
         assert_eq!(record.get("status").and_then(Value::as_f64), Some(status));
-        assert_eq!(record.get("batch").and_then(Value::as_str), Some("batch"));
-        assert_eq!(record.get("item").and_then(Value::as_str), Some(case));
+        assert_eq!(json::string_field(&record, "batch"), Some("batch"));
+        assert_eq!(json::string_field(&record, "item"), Some(case));
         assert_eq!(record.get("seconds"), None);
         // Of the shared log, only its own case's verdict.
         assert_eq!(

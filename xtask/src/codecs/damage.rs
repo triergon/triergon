@@ -118,7 +118,7 @@ fn generated(
         let mut result = bytes;
         result.extend(crate::files::read(&tail)?);
         result
-    } else if let Some(packing) = vector.get("packing").and_then(Value::as_str) {
+    } else if let Some(packing) = json::string_field(vector, "packing") {
         crate::framing_views::dts::pack_frames(&bytes, packing)
     } else if let Some(seed) = vector
         .get("seed")

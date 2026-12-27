@@ -110,14 +110,9 @@ fn stream_rows(id: &str, corpus: &StreamCorpus) -> Rows {
             // three window sizes. The packet filter has no such input
             // boundary, so one representative suffices for each.
             id != obu::IDS[0]
-                || !case
-                    .get("profile")
-                    .and_then(Value::as_str)
+                || !crate::json::string_field(case, "profile")
                     .is_some_and(|profile| profile.starts_with("authored-"))
-                || case
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| id.ends_with("-w1"))
+                || crate::json::string_field(case, "id").is_some_and(|id| id.ends_with("-w1"))
         })
         .cloned()
         .collect();

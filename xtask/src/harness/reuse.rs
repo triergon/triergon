@@ -173,15 +173,12 @@ impl Key {
 pub fn cited(root: &Path, key: &Key) -> R<Option<Value>> {
     let sets = crate::evidence::sets(root)?;
     Ok(sets.iter().find_map(|set| {
-        if set.get("retention").and_then(Value::as_str) != Some("retained") {
+        if json::string_field(set, "retention") != Some("retained") {
             return None;
         }
-        let result = set
-            .get("results")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        let result = json::items(set, "results")
             .iter()
-            .find(|result| result.get("key").and_then(Value::as_str) == Some(&key.sha256))?;
+            .find(|result| json::string_field(result, "key") == Some(&key.sha256))?;
         Some(Value::object([
             ("set", set.get("name").cloned().unwrap_or(Value::Null)),
             (
@@ -266,7 +263,7 @@ fn take_cited(root: &Path, output: &Path, key: &Key, full: bool, restore: bool) 
             .get("status")
             .and_then(Value::as_f64)
             .ok_or("cited result without a status")? as i32;
-        let field = |name| cited.get(name).and_then(Value::as_str).unwrap_or_default();
+        let field = |name| json::string_field(&cited, name).unwrap_or_default();
         let (path, set) = (field("path"), field("set"));
         let restored = if restore {
             restore_outputs(root, set, path, output)
@@ -293,10 +290,8 @@ fn take_cited(root: &Path, output: &Path, key: &Key, full: bool, restore: bool) 
 /// reuses it ([`restoring_step`]): a capture timing stage, in the directory the
 /// gate names `capture-ID-timing`, whose records its memory stage reads.
 pub fn restored(result: &Value) -> bool {
-    result.get("command").and_then(Value::as_str) == Some("capture qualify")
-        && result
-            .get("path")
-            .and_then(Value::as_str)
+    json::string_field(result, "command") == Some("capture qualify")
+        && json::string_field(result, "path")
             .and_then(|path| Path::new(path).parent()?.file_name()?.to_str())
             .is_some_and(|directory| directory.ends_with("-timing"))
 }
@@ -395,7 +390,7 @@ pub fn listed(entries: &[(String, Vec<u8>)]) -> R<Vec<Value>> {
         }
         let text = std::str::from_utf8(data).map_err(|_| format!("{path}: not UTF-8"))?;
         let result = json::parse_strict(text).map_err(|e| format!("{path}: {e}"))?;
-        if result.get("schema").and_then(Value::as_str) != Some(RESULT_SCHEMA) {
+        if json::string_field(&result, "schema") != Some(RESULT_SCHEMA) {
             return Err(format!("{path}: not a gate result"));
         }
         if result.get("reused").is_some_and(|r| *r != Value::Null) {
@@ -478,16 +473,11 @@ fn worker(path: &Path) -> R<Value> {
     #[cfg(unix)]
     if cfg!(target_os = "linux") {
         let linked = super::linux::linked_libraries(path, None)?;
-        let libraries = linked
-            .get("libraries")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        let libraries = json::items(&linked, "libraries")
             .iter()
             .map(|library| {
                 (
-                    library
-                        .get("realpath")
-                        .and_then(Value::as_str)
+                    json::string_field(library, "realpath")
                         .unwrap_or_default()
                         .to_owned(),
                     library.get("sha256").cloned().unwrap_or(Value::Null),

@@ -102,7 +102,7 @@ fn record_additional(root: &Path, replace: bool) -> Result<(), String> {
     if previous.iter().any(|row| {
         !inputs
             .iter()
-            .any(|input| row.get("id").and_then(Value::as_str) == Some(input.id.as_str()))
+            .any(|input| json::string_field(row, "id") == Some(input.id.as_str()))
     }) {
         return Err("packet framing manifest has an unexpected additional case".into());
     }
@@ -146,7 +146,7 @@ fn record_additional(root: &Path, replace: bool) -> Result<(), String> {
         if !replace
             && let Some(previous) = previous
                 .iter()
-                .find(|entry| entry.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                .find(|entry| json::string_field(entry, "id") == Some(id.as_str()))
             && (previous.get("sha256") != row.get("sha256")
                 || previous.get("expected") != row.get("expected"))
         {

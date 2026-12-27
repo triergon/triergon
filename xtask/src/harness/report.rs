@@ -318,10 +318,7 @@ pub fn fate_coverage(
     mapping: &Value,
     cache: Option<&Path>,
 ) -> Result<Vec<Value>, String> {
-    let rules = mapping
-        .get("rules")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let rules = json::items(mapping, "rules");
     let reference = root.join(".research/reference");
     let build = json::read(&reference.join("build.json")).ok();
     let enabled: Vec<String> = fs::read_to_string(reference.join("fate-list.txt"))
@@ -343,11 +340,7 @@ pub fn fate_coverage(
         }
     }
     let mut rows = Vec::new();
-    for case in index
-        .get("cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for case in json::items(index, "cases") {
         let id = s(case, "id").unwrap_or_default();
         let mut row = vec![
             ("id".to_owned(), Value::str(id)),
@@ -419,7 +412,7 @@ pub(super) fn reviewed_inputs(root: &Path) -> Result<Vec<Value>, String> {
 /// manifest of fetched samples records. Any other rights value is unreviewed.
 pub(super) fn rights_reviewed(reviewed: &[Value], case: &Value) -> bool {
     fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
-        value.get(key).and_then(Value::as_array).unwrap_or_default()
+        json::items(value, key)
     }
     match s(case, "rights") {
         Some("authored-synthetic") => true,
@@ -473,9 +466,7 @@ fn unpinned(mut ran: Value, contract: &Value, id: &str, target: &str) -> Value {
 
 /// The arguments a prefix worker takes after a case's input.
 pub fn case_arguments(case: &Value) -> Vec<std::ffi::OsString> {
-    case.get("arguments")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    json::items(case, "arguments")
         .iter()
         .filter_map(Value::as_str)
         .map(Into::into)
@@ -518,10 +509,7 @@ pub(crate) fn resolved_case_arguments(
             return Err("IFO palette input escapes corpus".into());
         }
         let path = corpus.join(relative);
-        let pinned = case
-            .get("companions")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        let pinned = json::items(case, "companions")
             .iter()
             .any(|pin| s(pin, "file").map(Path::new) == Some(relative));
         if !pinned && path.try_exists().map_err(|error| error.to_string())? {
@@ -618,11 +606,7 @@ impl PrefixFeature {
             } else {
                 Some(text("reference")?)
             },
-            cases: listing
-                .get("cases")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
-                .to_vec(),
+            cases: json::items(&listing, "cases").to_vec(),
             contract: contract.to_path_buf(),
             manifest: manifest.to_path_buf(),
             corpus,
@@ -774,7 +758,7 @@ pub(crate) fn input_problem(
 pub(crate) fn case_files(corpus: &Path, case: &Value) -> Result<Vec<PathBuf>, String> {
     let mut files = vec![corpus.join(s(case, "file").ok_or("case without input path")?)];
     for key in ["entities", "companions"] {
-        for input in case.get(key).and_then(Value::as_array).unwrap_or_default() {
+        for input in json::items(case, key) {
             files.push(corpus.join(s(input, "file").ok_or("input without a path")?));
         }
     }
@@ -1002,11 +986,7 @@ pub(crate) fn gate_key(
         ("media-worker".to_owned(), media),
         ("ffmpeg-worker".to_owned(), native),
     ];
-    for case in manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for case in json::items(&manifest, "cases") {
         let selected = selected_operation(case, &contract, &identity)?;
         for record in [&selected.reference, &selected.measured] {
             let path = root.join(s(record, "path").unwrap_or_default());
@@ -1242,10 +1222,7 @@ fn collect_with_inputs(
         .canonicalize()
         .map_err(|e| format!("{}: {e}", options.corpus.display()))?;
     let reviewed = reviewed_inputs(root)?;
-    let cases = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let cases = json::items(&manifest, "cases");
     reserve_case_outputs(&options.output, cases)?;
     let mut rows: Vec<Value> = Vec::new();
     let mut memory_jobs = Vec::new();
@@ -1625,10 +1602,7 @@ fn collect_with_inputs(
         )?;
     }
     let reasons = |key: &str| {
-        verdict
-            .get(key)
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        json::items(&verdict, key)
             .iter()
             .filter_map(Value::as_str)
             .collect::<Vec<_>>()

@@ -360,16 +360,13 @@ fn framing_script(source: &Path, count: usize) -> R<Vec<u8>> {
     let Some([stream]) = probe.get("streams").and_then(Value::as_array) else {
         return Err(format!("{}: no video stream", source.display()));
     };
-    let codec = match stream.get("codec_name").and_then(Value::as_str) {
+    let codec = match crate::json::string_field(stream, "codec_name") {
         Some("h264") => 1u8,
         Some("hevc") => 2,
         other => return Err(format!("{}: video codec {other:?}", source.display())),
     };
     let configuration = crate::ffprobe::data_bytes(stream.text("extradata")?)?;
-    let packets = probe
-        .get("packets")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let packets = crate::json::items(&probe, "packets");
     let packets = &packets[..packets.len().min(count)];
     let mut script = b"SMBSF001".to_vec();
     script.push(codec);
@@ -389,10 +386,8 @@ fn framing_script(source: &Path, count: usize) -> R<Vec<u8>> {
             script.extend_from_slice(&integer(packet, key)?.to_be_bytes());
         }
         script.extend_from_slice(&position.to_be_bytes());
-        let key = packet
-            .get("flags")
-            .and_then(Value::as_str)
-            .is_some_and(|flags| flags.starts_with('K'));
+        let key =
+            crate::json::string_field(packet, "flags").is_some_and(|flags| flags.starts_with('K'));
         script.extend_from_slice(&u32::from(key).to_be_bytes());
         script.extend_from_slice(&0i32.to_be_bytes());
         script.extend_from_slice(&be32(bytes.len())?);

@@ -51,7 +51,7 @@ pub(crate) struct Contract {
 
 impl Contract {
     pub fn candidate(&self) -> Option<&str> {
-        self.document.get("candidate").and_then(Value::as_str)
+        json::string_field(&self.document, "candidate")
     }
 
     pub fn manifest(&self) -> PathBuf {
@@ -85,7 +85,7 @@ pub(crate) fn discover(root: &Path) -> Result<Vec<Contract>, String> {
             .map_err(|_| format!("{}: invalid feature directory name", entry.path().display()))?;
         let path = entry.path().join("contract.json");
         let document = json::read(&path)?;
-        if document.get("id").and_then(Value::as_str) != Some(id.as_str()) {
+        if json::string_field(&document, "id") != Some(id.as_str()) {
             return Err(format!("{}: expected feature id {id}", path.display()));
         }
         let compare_order = document
@@ -126,16 +126,11 @@ pub(crate) fn required_inputs(root: &Path) -> Result<Vec<super::preflight::Input
     let mut args = Vec::new();
     for contract in required(root)? {
         if super::manifest::configured_aac_runner(&contract.document)
-            || contract.document.get("runner").and_then(Value::as_str)
-                == Some("cargo xtask codecs dsp")
+            || json::string_field(&contract.document, "runner") == Some("cargo xtask codecs dsp")
         {
             continue;
         }
-        if let Some(directory) = contract
-            .document
-            .get("corpus_directory")
-            .and_then(Value::as_str)
-        {
+        if let Some(directory) = json::string_field(&contract.document, "corpus_directory") {
             args.extend(["--corpus".into(), format!("{}={directory}", contract.id)]);
         }
         args.extend(["--feature".into(), contract.id]);

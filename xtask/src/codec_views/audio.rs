@@ -396,7 +396,7 @@ pub(super) fn audblk_cases(root: &Path, write: bool) -> Result<Cases<'_>, String
         let file = format!(".research/codec-derived/ac3/{id}");
         let vector = vectors
             .iter()
-            .find(|row| row.get("path").and_then(Value::as_str) == Some(&file))
+            .find(|row| json::string_field(row, "path") == Some(&file))
             .ok_or_else(|| format!("missing correctness vector {file}"))?;
         cases.pinned(
             id,

@@ -120,12 +120,9 @@ struct Recorder<'a> {
 impl Recorder<'_> {
     fn row(&self, input: &Value, previous: Option<&Value>) -> R<Value> {
         let file = input.text("file")?;
-        let path = self.corpus.join(
-            input
-                .get("input_file")
-                .and_then(Value::as_str)
-                .unwrap_or(file),
-        );
+        let path = self
+            .corpus
+            .join(json::string_field(input, "input_file").unwrap_or(file));
         // The worker opens a pathname. Give it the same snapshot that we hash,
         // keeping the filename for reference demuxers that use its extension.
         let scratch = TempDir::new(None)?;

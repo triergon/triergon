@@ -760,7 +760,7 @@ mod tests {
         let rows = glyph_rows(root, false, 8).unwrap();
         let mut profiles: Vec<&str> = rows
             .iter()
-            .filter_map(|r| r.get("profile").and_then(Value::as_str))
+            .filter_map(|r| crate::json::string_field(r, "profile"))
             .collect();
         profiles.sort_unstable();
         profiles.dedup();

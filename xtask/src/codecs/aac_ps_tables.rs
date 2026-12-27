@@ -144,9 +144,7 @@ fn rustfmt(work: &Path, text: &str) -> Result<String, String> {
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("tables.json: missing string {key}"))
+    json::string_field(v, key).ok_or_else(|| format!("tables.json: missing string {key}"))
 }
 
 fn array_of<'a>(v: &'a Value, key: &str) -> Result<&'a [Value], String> {

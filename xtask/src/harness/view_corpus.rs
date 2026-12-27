@@ -241,7 +241,7 @@ pub(crate) fn verify(root: &Path, id: &str, manifest: Value) -> R<()> {
 
 fn apply_pins(id: &str, path: &Path, mut manifest: Value) -> R<Value> {
     let document = json::read(path)?;
-    if document.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
+    if json::string_field(&document, "schema") != Some(SCHEMA) {
         return Err(format!("{}: unknown corpus pin format", path.display()));
     }
     let Some(Value::Object(pins)) = document.get("pins") else {
@@ -327,11 +327,7 @@ pub(super) fn canonical(id: &str, manifest: &Value) -> String {
     let mut text = json::to_python(&header, Some(2));
     text.truncate(text.len() - 2);
     text.push_str(",\n  \"cases\": [\n");
-    let mut rows = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-        .iter();
+    let mut rows = json::items(manifest, "cases").iter();
     if let Some(first) = rows.next() {
         text.push_str("    ");
         text.push_str(&json::to_python(first, None));

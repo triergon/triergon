@@ -122,19 +122,13 @@ impl Training {
         let path = root.join(MANIFEST);
         let document = json::read(&path)?;
         let fail = |problem: String| format!("{}: {problem}", path.display());
-        let directory = document
-            .get("directory")
-            .and_then(Value::as_str)
+        let directory = json::string_field(&document, "directory")
             .ok_or_else(|| fail("no directory".into()))?;
         let mut files = BTreeMap::new();
-        for file in document
-            .get("files")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
+        for file in json::items(&document, "files") {
             let (Some(name), Some(hash)) = (
-                file.get("file").and_then(Value::as_str),
-                file.get("sha256").and_then(Value::as_str),
+                json::string_field(file, "file"),
+                json::string_field(file, "sha256"),
             ) else {
                 return Err(fail("a file without its name or SHA-256".into()));
             };
@@ -147,15 +141,9 @@ impl Training {
         }
         let known: BTreeSet<&str> = workers().map(|worker| worker.name).collect();
         let mut operations = Vec::new();
-        for operation in document
-            .get("operations")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
+        for operation in json::items(&document, "operations") {
             let operation = Operation {
-                worker: operation
-                    .get("worker")
-                    .and_then(Value::as_str)
+                worker: json::string_field(operation, "worker")
                     .unwrap_or_default()
                     .to_owned(),
                 arguments: strings(operation.get("arguments")),
@@ -349,9 +337,7 @@ pub fn link_order_refusals(root: &Path, identity: &Value) -> Vec<String> {
                 "{worker} links in a trained order {MANIFEST} does not give for {target}"
             )),
             (Some(record), Some(trained)) => {
-                if record.get("trained_sha256").and_then(Value::as_str)
-                    != Some(trained.sha256.as_str())
-                {
+                if json::string_field(record, "trained_sha256") != Some(trained.sha256.as_str()) {
                     reasons.push(format!("{worker} links in another trained order"));
                 }
                 let count = |key: &str| {

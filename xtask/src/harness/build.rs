@@ -636,7 +636,7 @@ pub(crate) fn candidate_worker(root: &Path, identity: &Value, name: &str) -> R<P
         .and_then(|workers| workers.get(name))
         .ok_or_else(|| format!("{name} is not in the build identity; rebuild"))?;
     let path = root.join(gate_build::release_dir()?).join(name);
-    if record.get("sha256").and_then(Value::as_str) != Some(crate::files::sha256(&path)?.as_str()) {
+    if json::string_field(record, "sha256") != Some(crate::files::sha256(&path)?.as_str()) {
         return Err(format!("{name} changed since build identity; rebuild"));
     }
     let current = candidate_graph(root, name)?;
@@ -1649,11 +1649,7 @@ fn build_selected(
     let files_of = |key: &str| -> Value {
         let mut map = Vec::new();
         if key == "source_hashes" {
-            for package in graph
-                .get("packages")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
-            {
+            for package in json::items(&graph, "packages") {
                 if let Some(Value::Object(files)) = package.get("files") {
                     map.extend(files.iter().cloned());
                 }

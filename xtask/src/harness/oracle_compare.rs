@@ -29,7 +29,7 @@ fn split_trace<'a>(raw: &'a [u8], operation: &str, fields: &[String]) -> R<&'a [
         json::parse_observations(std::str::from_utf8(&body[split..]).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
     comparison::work_summary(&summary, fields)?;
-    if summary.get("operation").and_then(Value::as_str) != Some(operation)
+    if json::string_field(&summary, "operation") != Some(operation)
         || summary.get("schema") != Some(&Value::int(1))
         || summary.get("iterations") != Some(&Value::int(1))
         || summary.get("eof") != Some(&Value::Bool(true))
@@ -50,7 +50,7 @@ fn case_input(root: &Path, contract: &Value, corpus: &Path, case: &Value) -> R<P
     if let Some(problem) = report::input_problem(
         corpus,
         case,
-        contract.get("worker_operation").and_then(Value::as_str),
+        json::string_field(contract, "worker_operation"),
     )? {
         return Err(problem.into());
     }
@@ -58,9 +58,7 @@ fn case_input(root: &Path, contract: &Value, corpus: &Path, case: &Value) -> R<P
 }
 
 pub(crate) fn corpus_directory(root: &Path, contract: &Value, listing: &Value) -> Option<PathBuf> {
-    contract
-        .get("corpus_directory")
-        .and_then(Value::as_str)
+    json::string_field(contract, "corpus_directory")
         .map(|p| root.join(p))
         .or_else(|| report::recorded_corpus(root, listing))
 }

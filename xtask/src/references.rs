@@ -229,7 +229,7 @@ impl Build {
         let dir = self.path(root);
         dir.join("build.json").is_file()
             && json::read(&dir.join(RECORD))
-                .is_ok_and(|record| record.get("key").and_then(Value::as_str) == Some(&key.sha256))
+                .is_ok_and(|record| json::string_field(&record, "key") == Some(&key.sha256))
     }
 
     fn pack_path(&self, root: &Path, key: &Key) -> PathBuf {
@@ -304,12 +304,9 @@ impl Build {
 
     /// The SHA-256 of the installed tree its record names, read again from disk.
     fn recorded_install(dir: &Path) -> Option<String> {
-        json::read(&dir.join(RECORD)).ok().and_then(|record| {
-            record
-                .get("installed_sha256")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
+        json::read(&dir.join(RECORD))
+            .ok()
+            .and_then(|record| json::string_field(&record, "installed_sha256").map(str::to_owned))
     }
 
     /// Replaces the build's directory with the contents of `pack`, which must
@@ -342,7 +339,7 @@ impl Build {
         }
         let recorded = json::read(&staged.join(RECORD))
             .ok()
-            .and_then(|record| record.get("key").and_then(Value::as_str).map(str::to_owned));
+            .and_then(|record| json::string_field(&record, "key").map(str::to_owned));
         if recorded.as_deref() != Some(&key.sha256) {
             let _ = fs::remove_dir_all(&staged);
             return Err(format!("{}: packs another build", pack.display()));

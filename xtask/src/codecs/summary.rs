@@ -329,10 +329,7 @@ impl VideoException<'_> {
             && text(output.get("status")) == Some(self.output)
             && planar
             && counts(output, ["pictures_ours", "pictures_ref", "pictures_equal"])
-            && decoder
-                .get("ours_errors")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
+            && json::items(decoder, "ours_errors")
                 .iter()
                 .filter_map(|row| text(row.get("error")))
                 .any(|error| error.contains(self.error))
@@ -413,10 +410,7 @@ fn classify(row: &Value, lane: &str) -> String {
     let os_none = matches!(os, None | Some(Value::Null));
     if is(ds, "ffmpeg-refused") && (is(os, "reference-produced-nothing") || os_none) {
         // ours_frames counts every non-error JSON line, the example's summary included.
-        let typed = decoder
-            .get("ours_errors")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        let typed = json::items(decoder, "ours_errors")
             .iter()
             .any(|e| json::to_python(e, None).contains("nsupported"));
         let frames = decoder
@@ -488,10 +482,7 @@ fn manifest_of(lane: &str) -> &'static str {
 
 fn deviation_cases(document: &Value) -> impl Iterator<Item = (&Value, &str)> {
     super::correctness::deviations(document).flat_map(|(_, deviation)| {
-        deviation
-            .get("cases")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        json::items(deviation, "cases")
             .iter()
             .filter_map(move |case| Some((deviation, case.as_str()?)))
     })
@@ -511,7 +502,7 @@ fn listing_of<'a>(
         // A deviation's reading, or what a policy difference leaves undecided.
         return ["reading", "policy"]
             .iter()
-            .find_map(|key| deviation.get(key).and_then(Value::as_str))
+            .find_map(|key| json::string_field(deviation, key))
             .map(|reading| Some(Listed { reading }))
             .ok_or_else(|| format!("{path}: {name} needs a deviation reading"));
     }

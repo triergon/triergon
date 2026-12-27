@@ -455,7 +455,7 @@ pub(crate) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Res
     let mut pinned = 0;
     for case in cases
         .iter_mut()
-        .filter(|case| case.get("profile").and_then(Value::as_str) == Some("decode"))
+        .filter(|case| json::string_field(case, "profile") == Some("decode"))
     {
         let id = case.text("id")?;
         let file = case.text("file")?;

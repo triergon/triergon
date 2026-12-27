@@ -27,8 +27,8 @@ pub(crate) fn prepared_inputs(root: &Path) -> R<Vec<(String, String)>> {
     let seed = contract
         .get("prepare_from")
         .ok_or("missing DTS preparation seed")?;
-    if seed.get("file").and_then(Value::as_str) != Some(FATE_FILE)
-        || seed.get("sha256").and_then(Value::as_str) != Some(FATE_SHA)
+    if json::string_field(seed, "file") != Some(FATE_FILE)
+        || json::string_field(seed, "sha256") != Some(FATE_SHA)
     {
         return Err("DTS preparation seed differs from the registered fixture source".into());
     }
@@ -42,8 +42,8 @@ pub(crate) fn prepared_inputs(root: &Path) -> R<Vec<(String, String)>> {
         .zip(cases)
         .map(|(name, case)| {
             let file = format!("{DIRECTORY}/{name}.ts");
-            if case.get("id").and_then(Value::as_str) != Some(name)
-                || case.get("file").and_then(Value::as_str) != Some(&file)
+            if json::string_field(case, "id") != Some(name)
+                || json::string_field(case, "file") != Some(&file)
             {
                 return Err(format!("unexpected DTS discovery input for {name}"));
             }
@@ -191,7 +191,7 @@ fn generate(root: &Path, fate: &Path, reference: Option<&Path>) -> R<()> {
                 .and_then(Value::as_array)
                 .and_then(|rows| {
                     rows.iter()
-                        .find(|row| row.get("id").and_then(Value::as_str) == Some(name))
+                        .find(|row| json::string_field(row, "id") == Some(name))
                 })
                 .and_then(|row| row.get("expected"))
                 .cloned()

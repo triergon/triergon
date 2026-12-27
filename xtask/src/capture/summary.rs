@@ -49,7 +49,7 @@ fn row(r: &Value) -> Result<String, String> {
     let rt = get(r, "runtime")?;
     let m = get(r, "memory")?;
     let id = python::str(get(get(r, "case")?, "id")?);
-    if c.get("outcome").and_then(Value::as_str) == Some("refusal") {
+    if crate::json::string_field(c, "outcome") == Some("refusal") {
         let conversion = if c.get("conversion") == Some(&Value::Bool(true)) {
             "pass"
         } else {
@@ -124,14 +124,12 @@ fn row(r: &Value) -> Result<String, String> {
                 ""
             },
         ),
-        None if rt.get("status").and_then(Value::as_str) == Some("not-measured") => {
+        None if crate::json::string_field(rt, "status") == Some("not-measured") => {
             "not measured".into()
         }
         None => format!(
             "FAIL ({})",
-            rt.get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("unmeasured"),
+            crate::json::string_field(rt, "status").unwrap_or("unmeasured"),
         ),
     };
     let memory = if truthy(verdict, "heap_gate") && truthy(verdict, "rss_gate") {

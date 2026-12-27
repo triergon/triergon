@@ -321,23 +321,17 @@ pub fn specs(root: &Path, record: bool, net: &dyn Transport) -> Result<String, S
         json::read(&manifest)?
     };
     let pinned = |id: &str| {
-        expected
-            .get("sources")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        json::items(&expected, "sources")
             .iter()
-            .find(|s| s.get("id").and_then(Value::as_str) == Some(id))
+            .find(|s| json::string_field(s, "id") == Some(id))
             .and_then(|s| s.get("sha256"))
             .and_then(Value::as_str)
             .map(str::to_owned)
     };
     if !record {
-        let ids: Vec<&str> = expected
-            .get("sources")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        let ids: Vec<&str> = json::items(&expected, "sources")
             .iter()
-            .filter_map(|s| s.get("id").and_then(Value::as_str))
+            .filter_map(|s| json::string_field(s, "id"))
             .collect();
         let mut listed: Vec<&str> = ids.clone();
         listed.sort_unstable();
@@ -480,11 +474,7 @@ fn fetch_pins(
 fn required_pins(root: &Path) -> Result<Vec<Pin>, String> {
     let contract = json::read(&root.join(VECTOR_CONTRACT))?;
     let mut pins = Vec::new();
-    for vector in contract
-        .get("required_additional_vectors")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for vector in json::items(&contract, "required_additional_vectors") {
         let file = vector.text("file")?;
         let sha256 = vector.text("sha256")?;
         pins.push(Pin {
@@ -504,25 +494,17 @@ fn fate_corpus_pins(root: &Path) -> Result<Vec<Pin>, String> {
             continue;
         }
         let (manifest, _) = crate::harness::manifest::read(root, &contract.manifest())?;
-        let directory = manifest
-            .get("directory")
-            .and_then(Value::as_str)
+        let directory = json::string_field(&manifest, "directory")
             .filter(|path| path.starts_with(".research/") && relative_path(path))
             .ok_or_else(|| format!("{}: invalid fetched corpus directory", contract.id))?;
         let mut pins = BTreeMap::new();
-        for case in manifest
-            .get("cases")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
-            let Some(relative) = case
-                .get("source")
-                .and_then(Value::as_str)
+        for case in json::items(&manifest, "cases") {
+            let Some(relative) = json::string_field(case, "source")
                 .and_then(|source| source.strip_prefix("fate-suite/"))
             else {
                 continue;
             };
-            if case.get("file").and_then(Value::as_str) != Some(relative) {
+            if json::string_field(case, "file") != Some(relative) {
                 return Err(format!(
                     "{}: FATE source and input paths differ",
                     contract.id

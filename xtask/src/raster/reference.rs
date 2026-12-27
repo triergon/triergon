@@ -73,10 +73,7 @@ pub fn configure_argv(prefix: &Path) -> Vec<String> {
 /// configures libass now. `prepare` rebuilds a tree configured otherwise; this keeps
 /// a worker from linking one that was never rebuilt.
 pub fn check_prepared(build: &Value) -> Result<(), String> {
-    let recorded = build
-        .get("configure_argv")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let recorded = json::items(build, "configure_argv");
     let wanted = configure_argv(Path::new(""));
     let same = recorded.len() == wanted.len()
         && recorded

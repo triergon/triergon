@@ -31,14 +31,14 @@ pub fn read(root: &Path, path: &Path) -> Result<(Value, String), String> {
 
 /// Whether the required comparison prepares and checks configured AAC workloads.
 pub(crate) fn configured_aac_runner(contract: &Value) -> bool {
-    contract.get("runner").and_then(Value::as_str) == Some("cargo xtask codecs aac-access-units")
+    json::string_field(contract, "runner") == Some("cargo xtask codecs aac-access-units")
 }
 
 /// Check the declared membership and pin coverage before a required report.
 pub fn validate_required(contract: &Value, manifest: &Value) -> Result<(), String> {
     let configured_aac = configured_aac_runner(contract);
     if configured_aac
-        && manifest.get("schema").and_then(Value::as_str) != Some("triergon.codecs.workloads.v1")
+        && json::string_field(manifest, "schema") != Some("triergon.codecs.workloads.v1")
     {
         return Err("configured AAC corpus is not a codec workload list".into());
     }
@@ -50,16 +50,11 @@ pub fn validate_required(contract: &Value, manifest: &Value) -> Result<(), Strin
         .ok_or("required manifest has no cases")?;
     let mut ids = BTreeSet::new();
     let mut profiles = BTreeSet::new();
-    let work_fields = contract
-        .get("worker_operation")
-        .and_then(Value::as_str)
+    let work_fields = json::string_field(contract, "worker_operation")
         .map(|_| super::comparison::work_fields(contract))
         .transpose()?;
     let per_target = crate::generators::pinned_per_target(contract);
-    let targets = contract
-        .get("required_targets")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let targets = json::items(contract, "required_targets");
     if work_fields.is_some() && per_target && targets.is_empty() {
         return Err("per-target pins need required targets".into());
     }
@@ -82,9 +77,7 @@ pub fn validate_required(contract: &Value, manifest: &Value) -> Result<(), Strin
         );
     }
     for case in cases {
-        let id = case
-            .get("id")
-            .and_then(Value::as_str)
+        let id = json::string_field(case, "id")
             .filter(|id| !id.is_empty())
             .ok_or("required manifest has a case without an ID")?;
         if !ids.insert(id) {
@@ -99,7 +92,7 @@ pub fn validate_required(contract: &Value, manifest: &Value) -> Result<(), Strin
                      reference fold"
                 ));
             }
-            if let Some(profile) = case.get("profile").and_then(Value::as_str) {
+            if let Some(profile) = json::string_field(case, "profile") {
                 profiles.insert(profile.to_owned());
             }
             continue;
@@ -109,7 +102,7 @@ pub fn validate_required(contract: &Value, manifest: &Value) -> Result<(), Strin
                 super::validation::hash(case, key).map_err(|error| format!("{id}: {error}"))?;
             }
             if !matches!(
-                case.get("operation").and_then(Value::as_str),
+                json::string_field(case, "operation"),
                 Some("audio-aac-access-units" | "audio-aac-access-units-compat")
             ) || case.get("iterations") != contract.get("iterations")
             {
@@ -118,7 +111,7 @@ pub fn validate_required(contract: &Value, manifest: &Value) -> Result<(), Strin
                 ));
             }
         }
-        if let Some(profile) = case.get("profile").and_then(Value::as_str) {
+        if let Some(profile) = json::string_field(case, "profile") {
             profiles.insert(profile.to_owned());
         }
         if contract.get("oracle").is_some() {

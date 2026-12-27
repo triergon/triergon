@@ -609,9 +609,7 @@ pub(super) fn unmeasured_in(
         .unwrap_or_default();
     let mut missing = Vec::new();
     for (index, row) in rows.iter().enumerate() {
-        let id = row
-            .get("id")
-            .and_then(Value::as_str)
+        let id = json::string_field(row, "id")
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("missing case id at index {index}"))?;
         let parity = row
@@ -635,7 +633,7 @@ pub(super) fn unmeasured_in(
                 Some(value) => {
                     !skipped
                         && parity == Some("pass")
-                        && value.get("status").and_then(Value::as_str) == Some(measured)
+                        && json::string_field(value, "status") == Some(measured)
                 }
             };
         if !collected {

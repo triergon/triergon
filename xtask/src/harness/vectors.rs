@@ -542,10 +542,7 @@ pub fn trace_identities(
     );
     if let Some(compare) = compare {
         let before = json::read(compare)?;
-        let earlier = before
-            .get("calls")
-            .and_then(Value::as_array)
-            .unwrap_or_default();
+        let earlier = json::items(&before, "calls");
         let changed: Vec<&Value> = earlier
             .iter()
             .zip(&calls)

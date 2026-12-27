@@ -242,15 +242,9 @@ pub fn run(
         }
     }
     let workloads = json::read(&root.join("harness/codecs/workloads.json"))?;
-    for workload in workloads
-        .get("workloads")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for workload in json::items(&workloads, "workloads") {
         let field = |key: &str| {
-            workload
-                .get(key)
-                .and_then(Value::as_str)
+            json::string_field(workload, key)
                 .map(str::to_owned)
                 .ok_or_else(|| format!("workload without {key}"))
         };

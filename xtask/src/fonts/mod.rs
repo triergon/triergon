@@ -227,7 +227,7 @@ pub(crate) fn corpus(root: &Path) -> Result<Vec<(Value, Vec<CorpusFile>)>, Strin
             .ok_or("source without files")?;
         let mut list = Vec::new();
         for file in files {
-            let field = |key| file.get(key).and_then(Value::as_str).map(str::to_owned);
+            let field = |key| json::string_field(file, key).map(str::to_owned);
             let (Some(path), Some(sha256), Some(format)) =
                 (field("path"), field("sha256"), field("format"))
             else {
@@ -258,7 +258,7 @@ fn fetch_corpus(root: &Path, net: &dyn Transport) -> Result<usize, String> {
     crate::files::make_directory(&files)?;
     let mut verified = 0;
     for (source, list) in corpus(root)? {
-        if source.get("generator").and_then(Value::as_str) == Some("authored-fonts") {
+        if json::string_field(&source, "generator") == Some("authored-fonts") {
             // Written by the font crate's own builder, then checked like any file.
             run(Command::new("cargo")
                 .args([
@@ -286,12 +286,7 @@ fn fetch_corpus(root: &Path, net: &dyn Transport) -> Result<usize, String> {
             }
             continue;
         }
-        let text = |key| {
-            source
-                .get(key)
-                .and_then(Value::as_str)
-                .ok_or(format!("source without {key}"))
-        };
+        let text = |key| json::string_field(&source, key).ok_or(format!("source without {key}"));
         let (name, url, expected) = (text("name")?, text("url")?, text("sha256")?);
         if name.contains('/') || name.starts_with('.') {
             return Err(format!("invalid source name {name}"));
@@ -301,7 +296,7 @@ fn fetch_corpus(root: &Path, net: &dyn Transport) -> Result<usize, String> {
             // A GitHub release asset may also be fetched through the API, which
             // stays up when release downloads fail.
             let asset = source.get("github_asset").map(|asset| {
-                let repo = asset.get("repo").and_then(Value::as_str);
+                let repo = json::string_field(asset, "repo");
                 let id = match asset.get("id") {
                     Some(Value::Number(id)) if id.is_integer() => {
                         id.as_i128().and_then(|id| u64::try_from(id).ok())

@@ -968,7 +968,7 @@ impl Build {
             .ok_or("missing ISO BMFF harness bindings")?;
         for path in source_inputs(root)? {
             let (name, digest) = provenance::file_identity(root, Path::new(&path))?;
-            if bindings.get(&name).and_then(Value::as_str) != Some(digest.as_str()) {
+            if json::string_field(bindings, &name) != Some(digest.as_str()) {
                 return Err(format!(
                     "ISO BMFF harness input is not bound to the build: {name}; rebuild workers"
                 ));
@@ -978,10 +978,8 @@ impl Build {
             ("candidate", Value::str(crate::files::sha256(&candidate)?)),
             ("reference", Value::str(crate::files::sha256(&reference)?)),
         ]);
-        if workers.get("candidate").and_then(Value::as_str)
-            != Some(candidate_record.text("sha256")?)
-            || workers.get("reference").and_then(Value::as_str)
-                != Some(reference_record.text("sha256")?)
+        if json::string_field(&workers, "candidate") != Some(candidate_record.text("sha256")?)
+            || json::string_field(&workers, "reference") != Some(reference_record.text("sha256")?)
         {
             return Err("selected worker changed since build identity".into());
         }
@@ -1197,7 +1195,7 @@ pub(crate) fn suite_summary(
     let parity_matches = rows.iter().filter(matched).count();
     let refusal_matches = rows
         .iter()
-        .filter(|r| matched(r) && r.get("outcome").and_then(Value::as_str) == Some("refusal"))
+        .filter(|r| matched(r) && json::string_field(r, "outcome") == Some("refusal"))
         .count();
     let passes = |mode: &str| {
         selection
@@ -1582,9 +1580,7 @@ pub(crate) fn collect_suite(
                 "{}: {} {}",
                 case.index,
                 case.id(),
-                row.get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
+                json::string_field(&row, "status").unwrap_or_default()
             );
             rows.push(row);
         }

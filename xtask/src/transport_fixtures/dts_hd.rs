@@ -332,7 +332,7 @@ fn generate_feature(
             let record =
                 json::parse(std::str::from_utf8(&result.stdout).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
-            if record.get("operation").and_then(Value::as_str) != Some(operation)
+            if json::string_field(&record, "operation") != Some(operation)
                 || record.get("eof") != Some(&Value::Bool(true))
                 || record.get("iterations") != Some(&Value::int(1))
                 || record.get("packets") != Some(&Value::int(packets as u64))
@@ -358,7 +358,7 @@ fn generate_feature(
         } else {
             let row = cases(previous.as_ref().ok_or("missing DTS-HD pins")?)?
                 .iter()
-                .find(|row| row.get("id").and_then(Value::as_str) == Some(control.name))
+                .find(|row| json::string_field(row, "id") == Some(control.name))
                 .ok_or("missing DTS-HD case pin")?;
             row.get("expected")
                 .cloned()

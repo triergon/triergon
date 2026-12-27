@@ -874,8 +874,8 @@ fn mp4_range_fate_cases(root: &Path) -> Result<Vec<Value>, String> {
         let path = format!("fate/{file}");
         let sha256 = samples
             .iter()
-            .find(|sample| sample.get("path").and_then(Value::as_str) == Some(&path))
-            .and_then(|sample| sample.get("sha256").and_then(Value::as_str))
+            .find(|sample| json::string_field(sample, "path") == Some(&path))
+            .and_then(|sample| json::string_field(sample, "sha256"))
             .ok_or_else(|| format!("missing FATE sample hash for {file}"))?;
         for (id, target, expected) in operations {
             cases.push(Value::object([
@@ -999,10 +999,7 @@ impl Source {
     }
 
     fn list(&self, key: &str) -> &[Value] {
-        self.data
-            .get(key)
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        json::items(&self.data, key)
     }
 
     fn packet(&self, keep: impl Fn(&Value) -> bool) -> Result<Vec<u8>, String> {
@@ -1125,15 +1122,9 @@ fn base(paths: &Paths) -> Result<String, String> {
     let seeds = paths.root.join("harness/fixtures/encoded");
     let canonical = json::read(&seeds.join("manifest.json"))?;
     let mut cases = Vec::new();
-    for case in canonical
-        .get("cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for case in json::items(&canonical, "cases") {
         let field = |key: &str| {
-            case.get(key)
-                .and_then(Value::as_str)
-                .ok_or(format!("canonical case without {key}"))
+            json::string_field(case, key).ok_or(format!("canonical case without {key}"))
         };
         let (id, name, sha) = (field("id")?, field("file")?, field("sha256")?);
         if name.contains('/') || name.contains('\\') || name == ".." || name.is_empty() {
@@ -2865,9 +2856,7 @@ fn playback_capsules(paths: &Paths) -> Result<String, String> {
     let rows = manifest.list("cases")?;
     for row in rows {
         let field = |key: &str| {
-            row.get(key)
-                .and_then(Value::as_str)
-                .ok_or_else(|| format!("playback case without {key}"))
+            json::string_field(row, key).ok_or_else(|| format!("playback case without {key}"))
         };
         let id = field("id")?;
         let source_path = field("source")?;

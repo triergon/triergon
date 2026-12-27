@@ -522,8 +522,8 @@ fn gate_results(
     let sources: Vec<Option<(String, Source)>> = listed
         .iter()
         .map(|result| {
-            let path = result.get("path").and_then(Value::as_str)?;
-            let command = result.get("command").and_then(Value::as_str)?;
+            let path = json::string_field(result, "path")?;
+            let command = json::string_field(result, "command")?;
             let directory = path.rsplit_once('/').map_or("", |(directory, _)| directory);
             Some((directory.to_owned(), Source::of(command)?))
         })
@@ -666,9 +666,7 @@ pub fn measure(root: &Path, names: &[String]) -> Result<String, String> {
             .iter()
             .filter(|set| s(set, "retention") == Some(Retention::Kept.label()))
             .filter(|set| {
-                set.get("results")
-                    .and_then(Value::as_array)
-                    .unwrap_or_default()
+                json::items(set, "results")
                     .iter()
                     .any(|result| result.get("target").is_none())
             })
@@ -900,13 +898,7 @@ pub fn restorable(root: &Path) -> Result<Vec<(String, String)>, String> {
     Ok(sets(root)?
         .iter()
         .filter(|set| s(set, "retention") == Some(Retention::Kept.label()))
-        .filter(|set| {
-            set.get("results")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
-                .iter()
-                .any(reuse::restored)
-        })
+        .filter(|set| json::items(set, "results").iter().any(reuse::restored))
         .filter_map(|set| Some((s(set, "name")?.to_owned(), s(set, "key")?.to_owned())))
         .collect())
 }
