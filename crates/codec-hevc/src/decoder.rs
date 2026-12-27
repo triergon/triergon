@@ -105,7 +105,7 @@ impl CurPic {
             return Err(DecodeError::Invalid("PPS changed within a picture"));
         }
         let prev = self.prev_sh.as_ref();
-        let sh = slice::parse_slice_header(rbsp, h.nal_unit_type, h.temporal_id, active, prev)?;
+        let sh = slice::parse_slice_header(rbsp, h.nal_unit_type, active, prev)?;
         if active.layout().ctb_addr_rs_to_ts[sh.segment_address as usize] <= self.last_segment_ts {
             return Err(DecodeError::Invalid("slice_segment_address"));
         }
@@ -311,13 +311,22 @@ impl Decoder {
     /// next random access point.
     /// A picture that cannot be stored is discarded and the decoded picture buffer still drains.
     pub fn flush(&mut self) {
-        self.ctx.flush();
+        // Drain stored pictures even if storing the partial picture failed.
+        let _finish = self.ctx.finish_picture();
+        self.ctx.dpb.flush(output(&mut self.ctx.out));
+        // Nothing is left to refer to: the stream is joined again at its next IRAP.
+        self.ctx.sequence_sps = None;
+        self.ctx.entry = SequenceEntry::AwaitingIrap;
     }
 
     /// Discontinuity: drop the decoded picture buffer, the pictures not yet received and
     /// any partially decoded picture. Parameter sets are kept.
     pub fn reset(&mut self) {
-        self.ctx.reset();
+        self.ctx.cur = None;
+        self.ctx.dpb.discard(|_| {});
+        self.ctx.out.clear();
+        self.ctx.sequence_sps = None;
+        self.ctx.entry = SequenceEntry::AwaitingIrap;
     }
 
     fn decode_nal(&mut self, nalu: &[u8]) -> Result<()> {
@@ -366,23 +375,6 @@ impl Context {
         }
     }
 
-    fn flush(&mut self) {
-        // Drain stored pictures even if storing the partial picture failed.
-        let _finish = self.finish_picture();
-        self.dpb.flush(output(&mut self.out));
-        // Nothing is left to refer to: the stream is joined again at its next IRAP.
-        self.sequence_sps = None;
-        self.entry = SequenceEntry::AwaitingIrap;
-    }
-
-    fn reset(&mut self) {
-        self.cur = None;
-        self.dpb.discard(|_| {});
-        self.out.clear();
-        self.sequence_sps = None;
-        self.entry = SequenceEntry::AwaitingIrap;
-    }
-
     fn decode_rbsp(&mut self, rbsp: &[u8], h: NalHeader) -> Result<()> {
         match h.nal_unit_type {
             // Nothing of the VPS is used; it is still refused when cut short.
@@ -426,7 +418,7 @@ impl Context {
             Some(cur) if !first => cur.next_segment(rbsp, h, pps_id)?,
             _ => {
                 let active = self.activate(pps_id)?;
-                let sh = slice::parse_slice_header(rbsp, t, h.temporal_id, &active, None)?;
+                let sh = slice::parse_slice_header(rbsp, t, &active, None)?;
                 self.start_picture(&sh, h, active)?;
                 sh
             }
@@ -926,11 +918,10 @@ fn ref_pic_lists(
 
 /// The output limits of the highest temporal sub-layer of `sps` (C.5.2.2).
 fn limits(sps: &Sps) -> HevcLimits {
-    let highest = sps.max_sub_layers_minus1 as usize;
     HevcLimits::from_sps(
-        sps.max_dec_pic_buffering[highest] - 1,
-        sps.max_num_reorder[highest],
-        sps.max_latency_increase_plus1[highest],
+        sps.max_dec_pic_buffering - 1,
+        sps.max_num_reorder,
+        sps.max_latency_increase_plus1,
     )
 }
 

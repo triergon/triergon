@@ -446,9 +446,11 @@ pub(crate) struct Sps {
     pub(crate) bit_depth_luma: u32,
     pub(crate) bit_depth_chroma: u32,
     pub(crate) log2_max_poc_lsb: u32,
-    pub(crate) max_dec_pic_buffering: [u32; 8],
-    pub(crate) max_num_reorder: [u32; 8],
-    pub(crate) max_latency_increase_plus1: [u32; 8],
+    /// sps_max_dec_pic_buffering_minus1 + 1, sps_max_num_reorder_pics and
+    /// sps_max_latency_increase_plus1 of the highest sub-layer.
+    pub(crate) max_dec_pic_buffering: u32,
+    pub(crate) max_num_reorder: u32,
+    pub(crate) max_latency_increase_plus1: u32,
     pub(crate) log2_min_cb: u32,
     pub(crate) log2_ctb: u32,
     pub(crate) log2_min_tb: u32,
@@ -545,27 +547,18 @@ pub(crate) fn parse_sps(rbsp: &[u8]) -> Result<Sps> {
     }
     let log2_max_poc_lsb = r.ue_max(12, "log2_max_pic_order_cnt_lsb_minus4")? + 4;
     let sub_layer_ordering_info = r.flag()?;
-    let mut max_dec_pic_buffering = [0u32; 8];
-    let mut max_num_reorder = [0u32; 8];
-    let mut max_latency_increase_plus1 = [0u32; 8];
+    let (mut max_dec_pic_buffering, mut max_num_reorder, mut max_latency_increase_plus1) =
+        (0, 0, 0);
+    // One entry per sub-layer, or the highest sub-layer's alone, which is the last read.
     let start = if sub_layer_ordering_info {
         0
     } else {
         max_sub_layers_minus1
     };
-    for i in start..=max_sub_layers_minus1 {
-        let i = i as usize;
-        max_dec_pic_buffering[i] = r.ue_max(15, "sps_max_dec_pic_buffering_minus1")? + 1;
-        max_num_reorder[i] = r.ue_max(max_dec_pic_buffering[i] - 1, "sps_max_num_reorder_pics")?;
-        max_latency_increase_plus1[i] = r.ue()?;
-    }
-    if !sub_layer_ordering_info {
-        for i in 0..max_sub_layers_minus1 as usize {
-            let s = max_sub_layers_minus1 as usize;
-            max_dec_pic_buffering[i] = max_dec_pic_buffering[s];
-            max_num_reorder[i] = max_num_reorder[s];
-            max_latency_increase_plus1[i] = max_latency_increase_plus1[s];
-        }
+    for _ in start..=max_sub_layers_minus1 {
+        max_dec_pic_buffering = r.ue_max(15, "sps_max_dec_pic_buffering_minus1")? + 1;
+        max_num_reorder = r.ue_max(max_dec_pic_buffering - 1, "sps_max_num_reorder_pics")?;
+        max_latency_increase_plus1 = r.ue()?;
     }
     let log2_min_cb = r.ue_max(3, "log2_min_luma_coding_block_size_minus3")? + 3;
     let log2_ctb = log2_min_cb + r.ue_max(3, "log2_diff_max_min_luma_coding_block_size")?;
@@ -631,7 +624,7 @@ pub(crate) fn parse_sps(rbsp: &[u8]) -> Result<Sps> {
     }
     let num_st = r.ue_max(64, "num_short_term_ref_pic_sets")? as usize;
     let mut st_rps = [ShortTermRps::default(); 64];
-    let mdpb = max_dec_pic_buffering[max_sub_layers_minus1 as usize] - 1;
+    let mdpb = max_dec_pic_buffering - 1;
     for i in 0..num_st {
         st_rps[i] = parse_st_rps(&mut r, i, num_st, &st_rps[..i], mdpb)?;
     }
