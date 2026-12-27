@@ -618,14 +618,22 @@ pub fn author(root: &Path, args: &[String]) -> R<()> {
     manifest(root, feature, cases)
 }
 
-/// Rewrap the checked DTS core frames with and without a DVB descriptor.
-pub fn author_dts(root: &Path, args: &[String]) -> R<()> {
+/// The reference worker of `fixture COMMAND --record REFERENCE`.
+fn recorded_reference<'a>(args: &'a [String], command: &str) -> R<&'a str> {
     let [record, reference] = args else {
-        return Err("usage: cargo xtask fixture transport-dts --record REFERENCE".into());
+        return Err(format!(
+            "usage: cargo xtask fixture {command} --record REFERENCE"
+        ));
     };
     if record != "--record" {
         return Err("expected --record".into());
     }
+    Ok(reference)
+}
+
+/// Rewrap the checked DTS core frames with and without a DVB descriptor.
+pub fn author_dts(root: &Path, args: &[String]) -> R<()> {
+    let reference = recorded_reference(args, "transport-dts")?;
     let reference = Path::new(reference);
     const FEATURE: &str = "mpegts-dts-core";
     const SOURCE: &str = "harness/fixtures/mpegts/dts-core-mono.dts";
@@ -946,12 +954,7 @@ fn physical_audio_seek_cases(
 
 /// Rewrap pinned audio frames with independently authored PES timing.
 pub fn author_audio_seek(root: &Path, args: &[String]) -> R<()> {
-    let [record, reference] = args else {
-        return Err("usage: cargo xtask fixture transport-audio-seek --record REFERENCE".into());
-    };
-    if record != "--record" {
-        return Err("expected --record".into());
-    }
+    let reference = recorded_reference(args, "transport-audio-seek")?;
 
     const FEATURE: &str = "mpegts-previous-audio";
     let pid = PID.to_string();
@@ -1115,12 +1118,7 @@ pub fn author_audio_seek(root: &Path, args: &[String]) -> R<()> {
 
 /// Exercise DTS core history and self-contained XLL seek entries.
 pub fn author_dts_seek(root: &Path, args: &[String]) -> R<()> {
-    let [record, reference] = args else {
-        return Err("usage: cargo xtask fixture transport-dts-seek --record REFERENCE".into());
-    };
-    if record != "--record" {
-        return Err("expected --record".into());
-    }
+    let reference = recorded_reference(args, "transport-dts-seek")?;
     const FEATURE: &str = "mpegts-dts-seek";
     const SOURCE: &str = "harness/fixtures/mpegts/dts-core-mono.dts";
     const SHA256: &str = "a1db20abc4bce08a504108de2998337f4d906eda3373acdc3abab39fcaaf1330";
@@ -1201,12 +1199,7 @@ fn extension_substream(index: u32, long: bool, asset_bytes: usize) -> Vec<u8> {
 
 /// Author aligned PES carrying a pinned core and opaque DTS-HD extension bodies.
 pub fn author_dts_hd(root: &Path, args: &[String]) -> R<()> {
-    let [record, reference] = args else {
-        return Err("usage: cargo xtask fixture transport-dts-hd --record REFERENCE".into());
-    };
-    if record != "--record" {
-        return Err("expected --record".into());
-    }
+    let reference = recorded_reference(args, "transport-dts-hd")?;
     const FEATURE: &str = "mpegts-dts-hd";
     const SEED: &str = "harness/fixtures/mpegts/dts-core-mono.dts";
     const SHA256: &str = "a1db20abc4bce08a504108de2998337f4d906eda3373acdc3abab39fcaaf1330";
