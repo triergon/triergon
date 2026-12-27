@@ -35,6 +35,7 @@ fn class(error: Error) -> &'static str {
         Error::Io(_) => "io",
         Error::Closed => "closed",
         Error::Internal(_) => "internal",
+        Error::Misuse(_) => "misuse",
     }
 }
 

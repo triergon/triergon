@@ -297,8 +297,8 @@ fn mp4_playback_feeds_decoder_sessions_across_clock_changes_and_seek() {
                 codec => panic!("unexpected fixture codec {codec:?}"),
             }
         }
-        video.end_of_stream();
-        audio.end_of_stream();
+        video.finish();
+        audio.finish();
         let mut pcm = PcmBlock::default();
         assert!(!video.step(Some(-1)));
         assert_eq!(audio.pull(Some(-1), 0, &mut pcm), 0);
@@ -338,8 +338,8 @@ fn mp4_playback_feeds_decoder_sessions_across_clock_changes_and_seek() {
                     .unwrap()
             );
             assert!(outputs.iter().all(|out| !player.current(out)));
-            video.flush();
-            audio.flush();
+            video.reset();
+            audio.reset();
             assert_eq!(video.latest().unwrap().sequence, second.sequence);
             reference = Some((first, second, pcm));
         } else {
