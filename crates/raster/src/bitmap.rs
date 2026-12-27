@@ -10,9 +10,10 @@ use crate::limits::{Limits, MAX_BITMAP_BYTES};
 /// its NEON and SSE2 engines) lay bitmaps out.
 pub(crate) const ALIGNMENT: usize = 16;
 
-/// An 8-bit coverage bitmap placed at `position`. Rows are [`Bitmap::stride`]
-/// bytes apart. The bytes past the width are zero, and every operation keeps
-/// them so, as libass's C engine does.
+/// An 8-bit coverage bitmap placed at `position`, which may be changed freely;
+/// the size is fixed. Rows are [`Bitmap::stride`] bytes apart. The bytes past
+/// the width are zero, and every operation keeps them so, as libass's C engine
+/// does.
 #[derive(Debug)]
 pub struct Bitmap {
     /// The first pixel's column and row, whole pixels, y down, relative to
@@ -104,9 +105,10 @@ impl Bitmap {
         self.data.as_slice()
     }
 
-    /// Row `y`, `width` bytes. Call this only with `y < self.height()`.
-    pub fn row(&self, y: usize) -> &[u8] {
-        &self.data.as_slice()[y * self.stride..][..self.width]
+    /// Row `y`, `width` bytes; `None` from the height on.
+    pub fn row(&self, y: usize) -> Option<&[u8]> {
+        // Within the height, `y * stride` is an offset into the data.
+        (y < self.height).then(|| &self.data.as_slice()[y * self.stride..][..self.width])
     }
 
     /// Stored rows in top-to-bottom order, each `width` bytes. A zero-width
@@ -125,7 +127,7 @@ impl Bitmap {
     }
 
     /// Mutable stored rows, each `width` bytes. Empty when the width is zero.
-    pub fn rows_mut(&mut self) -> impl Iterator<Item = &mut [u8]> + '_ {
+    pub fn rows_mut(&mut self) -> impl ExactSizeIterator<Item = &mut [u8]> + '_ {
         let width = self.width;
         self.data
             .as_mut_slice()
@@ -170,7 +172,9 @@ impl Bitmap {
         });
     }
 
-    /// Border subtraction includes the row padding.
+    /// Runs `op` on each pair of rows where `src`, its top-left corner at
+    /// (`x`, `y`), overlaps this bitmap: over their widths, or with `PADDED`
+    /// over their whole strides.
     fn blend<const PADDED: bool>(
         &mut self,
         src: &Self,
@@ -284,14 +288,22 @@ mod tests {
         let src = row(&budget, &[100, 128, 128]);
         let mut sum = row(&budget, &[200, 200, 200]);
         sum.add(&src, 1, 0);
-        assert_eq!(sum.row(0), [200, 255, 255]);
+        assert_eq!(sum.row(0).unwrap(), [200, 255, 255]);
         let mut product = row(&budget, &[255, 255, 255]);
         product.multiply(&src, 1, 0);
-        assert_eq!(product.row(0), [255, 100, 128]);
+        assert_eq!(product.row(0).unwrap(), [255, 100, 128]);
         let mut inverse = row(&budget, &[255, 255, 255]);
         inverse.multiply_inverse(&src, -1, 0);
-        assert_eq!(inverse.row(0), [127, 127, 255]);
+        assert_eq!(inverse.row(0).unwrap(), [127, 127, 255]);
         assert_eq!(inverse.data()[3..], [0; 13]);
+    }
+
+    #[test]
+    fn a_row_past_the_height_is_none() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let bitmap = row(&budget, &[1, 2, 3]);
+        assert_eq!(bitmap.row(0), Some(&[1, 2, 3][..]));
+        assert_eq!([bitmap.row(1), bitmap.row(usize::MAX)], [None, None]);
     }
 
     #[test]
@@ -299,7 +311,7 @@ mod tests {
         let budget = Budget::new(1 << 16).unwrap();
         let mut border = row(&budget, &[200, 100, 50]);
         border.subtract_fill(&row(&budget, &[100, 150, 0]));
-        assert_eq!(border.row(0), [150, 0, 50]);
+        assert_eq!(border.row(0).unwrap(), [150, 0, 50]);
     }
 
     #[test]
@@ -308,6 +320,6 @@ mod tests {
         let mut bitmap = row(&budget, &[200, 0, 0]);
         bitmap.shift_by(Vector::new(3 * 64 + 32, -64));
         assert_eq!(bitmap.position, Vector::new(3, -1));
-        assert_eq!(bitmap.row(0), [100, 100, 0]);
+        assert_eq!(bitmap.row(0).unwrap(), [100, 100, 0]);
     }
 }

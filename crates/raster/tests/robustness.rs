@@ -25,10 +25,11 @@ fn a_zero_width_bitmap_keeps_its_metadata_without_stored_rows() {
     assert_eq!(bitmap.position, Vector::new(1, -1));
     assert_eq!(bitmap.height(), usize::MAX);
     assert!(bitmap.data().is_empty());
-    assert!(bitmap.row(0).is_empty());
+    assert_eq!(bitmap.row(0), Some(&[][..]));
+    assert_eq!(bitmap.row(usize::MAX), None);
     assert_eq!(bitmap.rows().len(), 0);
     assert_eq!(bitmap.rows().count(), 0);
-    assert_eq!(bitmap.rows_mut().count(), 0);
+    assert_eq!(bitmap.rows_mut().len(), 0);
 }
 
 /// The work units each exercise may spend.
@@ -135,7 +136,7 @@ fn a_blur_beyond_the_bitmap_limit_is_refused_before_it_allocates() {
     assert!(budget.peak() < 1 << 20, "peak {}", budget.peak());
     assert_eq!(
         (bitmap.width(), bitmap.height(), bitmap.row(0)),
-        (1, 1, &[255][..])
+        (1, 1, Some(&[255][..]))
     );
 }
 

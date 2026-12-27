@@ -86,8 +86,7 @@ with no pixels is omitted from the run. A bitmap is
 then keyed by its shape and its `BitmapTransform`, a stroked border by its
 glyph and its `BorderStroke`, and a composite by `Effects::key` and its glyphs'
 bitmaps and places in the run, whose origin `Composite::origin_of` gives before
-the composite exists, as libass keys them. Use `triergon_core::ordered_max`
-when applying the same style policy to a pair of floating-point values.
+the composite exists, as libass keys them.
 
 `Raster::blur` returns `Error::Overflow` when its scratch size cannot be
 represented on the target.
