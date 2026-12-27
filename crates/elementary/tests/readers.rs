@@ -570,6 +570,39 @@ fn a_flac_seek_lands_on_the_frame_holding_the_target() {
 }
 
 #[test]
+fn a_flac_seek_reads_from_earlier_when_a_point_misstates_its_sample() {
+    let frames: Vec<Vec<u8>> = (0..400).map(|i| flac_frame(i, 1000)).collect();
+    let offset = |frame: usize| frames[..frame].iter().map(Vec::len).sum::<usize>() as u64;
+    let audio = offset(400);
+    // Sample 441000 lies in frame 107. The last point at or before it names a frame
+    // after it, or bytes that hold no whole frame.
+    for (lying, method) in [
+        (vec![(100 * 4096, offset(200))], SeekMethod::BoundedScan),
+        (
+            vec![
+                (50 * 4096, offset(50)),
+                (90 * 4096, offset(250)),
+                (100 * 4096, offset(200)),
+            ],
+            SeekMethod::Index,
+        ),
+        (vec![(100 * 4096, audio - 20)], SeekMethod::BoundedScan),
+    ] {
+        let mut file = flac_head(400 * 4096, &lying);
+        file.extend(frames.concat());
+        let (reading, detail) = seek::<Flac>(&file, (10, 1), SeekPolicy::PreviousRandomAccess);
+        assert_eq!(reading.packets[0].pts, 107 * 4096, "{lying:?}");
+        assert_eq!(reading.packets.len(), 400 - 107);
+        assert_eq!(detail.basis, SeekBasis::Exact);
+        assert_eq!(detail.receipt.method, method, "{lying:?}");
+        assert_eq!(
+            detail.receipt.landing,
+            Time::new(107 * 4096, 44100).unwrap()
+        );
+    }
+}
+
+#[test]
 fn an_mpeg_audio_seek_says_what_its_landing_rests_on() {
     let audio = mp3_stream(200);
     let (reading, detail) = seek::<MpegAudio>(&audio, (2, 1), SeekPolicy::PlaybackPreroll);

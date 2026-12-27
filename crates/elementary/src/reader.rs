@@ -775,7 +775,10 @@ impl<F: Format> Reader<F> {
                     seeking.basis = SeekBasis::Exact;
                     Plan::Scan(start)
                 }
-                Progress::Forward | Progress::VerifyEstimate { .. } => {
+                Progress::Low if seeking.probe > self.audio_start.unwrap_or(0) => {
+                    self.plan_below(&mut seeking)
+                }
+                Progress::Low | Progress::Forward | Progress::VerifyEstimate { .. } => {
                     self.seeking = None;
                     return Ok(Flow::Wait(Wait::End));
                 }

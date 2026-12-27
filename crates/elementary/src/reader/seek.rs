@@ -36,11 +36,30 @@ pub(super) enum Progress<P> {
     Estimate {
         start: u64,
     },
+    /// The low end of a bisection, from which reading goes forward if its frame starts
+    /// by the target: a seek point may misstate its sample.
+    Low,
     Forward,
     VerifyEstimate {
         offset: u64,
         sample: u64,
     },
+}
+
+/// How a seek following `plan` gets to its landing, and what the landing time rests on.
+fn foundation<P>(plan: &Plan<P>) -> (SeekMethod, SeekBasis) {
+    match *plan {
+        Plan::Bisect { method, .. } => (method, SeekBasis::Exact),
+        Plan::Estimate { basis, .. } => (
+            if basis == SeekBasis::Toc {
+                SeekMethod::Index
+            } else {
+                SeekMethod::BoundedScan
+            },
+            basis,
+        ),
+        Plan::Scan(_) => (SeekMethod::Restart, SeekBasis::Exact),
+    }
 }
 
 impl<F: Format> Reader<F> {
@@ -63,7 +82,7 @@ impl<F: Format> Reader<F> {
             }
             Plan::Bisect { low, .. } => {
                 self.next_pts = i64::try_from(low.1).map_err(|_| Error::Overflow)?;
-                (low.0, Progress::Forward)
+                (low.0, Progress::Low)
             }
             Plan::Estimate { offset, start, .. } => (offset, Progress::Estimate { start }),
             Plan::Scan(start) => (
@@ -101,6 +120,24 @@ impl<F: Format> Reader<F> {
     ) -> Result<Next> {
         let offset = self.input.position();
         match seeking.progress {
+            Progress::Low => {
+                let late = self
+                    .format
+                    .first_sample(&header)
+                    .is_some_and(|sample| sample > seeking.target);
+                if late && self.audio_start.is_some_and(|start| seeking.probe > start) {
+                    let mut seeking = seeking;
+                    let plan = self.plan_below(&mut seeking);
+                    let request = self.jump(seeking, plan)?;
+                    return Ok(Flow::Wait(Wait::Input(request)));
+                }
+                self.seeking = Some(Seeking {
+                    progress: Progress::Forward,
+                    ..seeking
+                });
+                self.phase = Phase::Frame(Cut::found(header));
+                Ok(Flow::Ready(None))
+            }
             Progress::Forward | Progress::VerifyEstimate { .. } => {
                 self.phase = Phase::Frame(Cut::found(header));
                 Ok(Flow::Ready(None))
@@ -154,6 +191,24 @@ impl<F: Format> Reader<F> {
                 ))))
             }
         }
+    }
+
+    /// Plan again below the last jump, whose seek point has no frame starting by the
+    /// target. Every jump counts against [`Limits::seek_probes`](crate::Limits), after
+    /// which the seek reads from the start.
+    #[cold]
+    pub(super) fn plan_below(&self, seeking: &mut Seeking<F::FrameClock>) -> Plan<F::FrameClock> {
+        let context = SeekContext {
+            audio_start: self.audio_start.unwrap_or(0),
+            audio_end: Some(seeking.probe),
+        };
+        let plan = if seeking.probes < self.limits.seek_probes {
+            self.format.plan_seek(seeking.target, context)
+        } else {
+            Plan::Scan(context.audio_start)
+        };
+        (seeking.method, seeking.basis) = foundation(&plan);
+        plan
     }
 
     fn seek_context(&self, audio_start: u64) -> SeekContext {
@@ -226,18 +281,7 @@ impl<F: Format> Reader<F> {
         } else {
             Plan::Scan(audio_start)
         };
-        let (method, basis) = match plan {
-            Plan::Bisect { method, .. } => (method, SeekBasis::Exact),
-            Plan::Estimate { basis, .. } => (
-                if basis == SeekBasis::Toc {
-                    SeekMethod::Index
-                } else {
-                    SeekMethod::BoundedScan
-                },
-                basis,
-            ),
-            Plan::Scan(_) => (SeekMethod::Restart, SeekBasis::Exact),
-        };
+        let (method, basis) = foundation(&plan);
         self.jump(
             Seeking {
                 requested: request.target,
