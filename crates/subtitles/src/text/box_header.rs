@@ -1,5 +1,7 @@
 //! The size and type fields of a tx3g box.
 
+use triergon_core::{Error, Result};
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Header {
     pub(super) short_size: u32,
@@ -16,12 +18,30 @@ impl Header {
         (header, [e, f, g, h, i, j, k, l])
     }
 
-    /// The declared size, before the reader decides how to treat zero.
-    pub(super) fn size(self, extension: [u8; 8]) -> u64 {
-        if self.short_size == 1 {
-            u64::from_be_bytes(extension)
-        } else {
-            u64::from(self.short_size)
+    /// The end of the box that starts at `start`, whose header takes `length`
+    /// bytes, in an input of `total` bytes that holds the header. A size of 0
+    /// ends the box with the input. `Error::Invalid` for a size below
+    /// `length`; `Error::Truncated` for one the input does not hold.
+    pub(super) fn end(
+        self,
+        extension: [u8; 8],
+        start: usize,
+        length: usize,
+        total: usize,
+    ) -> Result<usize> {
+        let left = (total - start) as u64;
+        let size = match self.short_size {
+            0 => left,
+            1 => u64::from_be_bytes(extension),
+            size => u64::from(size),
+        };
+        if size < length as u64 {
+            return Err(Error::Invalid("tx3g box smaller than its header"));
         }
+        // Compared before it is narrowed: a 64-bit size may exceed `usize`.
+        if size > left {
+            return Err(Error::Truncated);
+        }
+        Ok(start + size as usize)
     }
 }

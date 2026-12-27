@@ -108,24 +108,18 @@ impl Boxes {
                 return Ok(false);
             }
             let (wire, extension) = super::box_header::Header::buffered(self.header);
-            let size = match wire.short_size {
-                0 if self.iso_boxes => bytes.len() - self.at,
-                1 if self.iso_boxes => {
-                    usize::try_from(wire.size(extension)).map_err(|_| Error::Overflow)?
+            match wire.short_size {
+                0 if !self.iso_boxes => {
+                    return Err(Error::Unsupported("tx3g box-to-end size"));
                 }
-                0 => return Err(Error::Unsupported("tx3g box-to-end size")),
-                1 => return Err(Error::Unsupported("tx3g extended box size")),
-                value => usize::try_from(value).map_err(|_| Error::Overflow)?,
-            };
+                1 if !self.iso_boxes => {
+                    return Err(Error::Unsupported("tx3g extended box size"));
+                }
+                _ => {}
+            }
             let uuid = self.iso_boxes && wire.kind == *b"uuid";
-            let minimum = self.header_length + if uuid { 16 } else { 0 };
-            if size < minimum {
-                return Err(Error::Invalid("tx3g modifier box smaller than header"));
-            }
-            let end = self.at.checked_add(size).ok_or(Error::Overflow)?;
-            if end > bytes.len() {
-                return Err(Error::Truncated);
-            }
+            let header = self.header_length + if uuid { 16 } else { 0 };
+            let end = wire.end(extension, self.at, header, bytes.len())?;
             if self.modifiers.len() >= limits.max_modifiers {
                 return Err(Error::Policy("tx3g sample modifier box count"));
             }

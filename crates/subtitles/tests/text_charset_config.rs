@@ -569,6 +569,45 @@ fn tx3g_original_profile_keeps_original_size_zero_refusal() {
         Error::Unsupported("tx3g box-to-end size")
     );
 }
+/// The same on every target: a 64-bit size is compared before it is narrowed.
+#[test]
+fn a_tx3g_box_beyond_its_input_is_truncated_whatever_its_size() {
+    for size in [1 << 32, (1 << 32) + 33, 1 << 40, u64::MAX] {
+        let mut sample = vec![0, 1, b'X', 0, 0, 0, 1];
+        sample.extend_from_slice(b"free");
+        sample.extend_from_slice(&size.to_be_bytes());
+        let pool = Budget::new(1 << 20).unwrap();
+        let mut parser = Extractor::tx3g_iso_boxes(&pool, Limits::default(), 0);
+        parser.provide(input(&pool, &sample)).unwrap();
+        assert_eq!(
+            parser
+                .step(&mut WorkBudget::new(4096), &AtomicBool::new(false))
+                .unwrap_err(),
+            Error::Truncated,
+            "sample box of {size}"
+        );
+
+        let base = config_bytes(ConfigLayout::DefaultsRecord);
+        let mut description = base[..30].to_vec();
+        description.extend_from_slice(&1u32.to_be_bytes());
+        description.extend_from_slice(b"ftab");
+        description.extend_from_slice(&size.to_be_bytes());
+        description.extend_from_slice(&base[38..]);
+        let bytes = Bytes::copy_from_slice(&pool, &description).unwrap();
+        let mut job = ConfigJob::new(
+            &pool,
+            &bytes,
+            ConfigLayout::DefaultsRecord,
+            ConfigLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            job.poll(&mut WorkBudget::new(4096), &AtomicBool::new(false)),
+            Err(Error::Truncated),
+            "description box of {size}"
+        );
+    }
+}
 #[test]
 fn tx3g_extended_header_negative_geometry_and_prefixes() {
     for size in [0u64, 8, 15, 18, u64::MAX] {

@@ -521,19 +521,8 @@ fn read_byte(
 /// Reads the size and type of a complete box header within a sample description.
 fn box_header(bytes: [u8; 16], start: usize, header: usize, length: usize) -> Result<Modifier> {
     let (wire, extension) = super::box_header::Header::buffered(bytes);
-    let size = match wire.short_size {
-        0 => length - start,
-        1 => usize::try_from(wire.size(extension)).map_err(|_| Error::Overflow)?,
-        n => n as usize,
-    };
-    let minimum = header + if wire.kind == *b"uuid" { 16 } else { 0 };
-    if size < minimum {
-        return Err(Error::Invalid("tx3g config box size"));
-    }
-    let end = start.checked_add(size).ok_or(Error::Overflow)?;
-    if end > length {
-        return Err(Error::Truncated);
-    }
+    let header = header + if wire.kind == *b"uuid" { 16 } else { 0 };
+    let end = wire.end(extension, start, header, length)?;
     Ok(Modifier {
         kind: wire.kind,
         range: start..end,
