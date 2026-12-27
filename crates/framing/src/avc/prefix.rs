@@ -5,7 +5,9 @@
 //! Every reader takes the payload after the one-byte NAL header, reads `00 00 00`
 //! to `00 00 02` inside it as data, and leaves the rest of the RBSP unread.
 
-use super::picture::{AvcReading, Rbsp, sps_fields, vui_restriction, vui_timing};
+use super::picture::{
+    AvcReading, Rbsp, pps_ids, slice_start, sps_fields, vui_restriction, vui_timing,
+};
 use triergon_core::{Error, Result};
 
 /// The display raster of an SPS: the coded frame after its frame cropping, in
@@ -127,18 +129,16 @@ fn sps_prefix(r: &mut Rbsp<'_, true>) -> Result<(u8, AvcRaster, bool)> {
 /// The `pic_parameter_set_id` and `seq_parameter_set_id` of a PPS payload. Fails when
 /// the PPS is cut short or an identifier is out of range.
 pub fn read_pps_ids(raw: &[u8]) -> Result<(u8, u8)> {
-    let mut r = Rbsp::<true>::new(raw, AvcReading::Lenient);
-    Ok((r.unsigned(255)? as u8, r.unsigned(31)? as u8))
+    pps_ids(&mut Rbsp::<true>::new(raw, AvcReading::Lenient))
 }
 
 /// The `first_mb_in_slice`, `slice_type % 5` (0 P, 1 B, 2 I, 3 SP, 4 SI) and
 /// `pic_parameter_set_id` of a slice payload. Fails when the header is cut short or a
 /// field is out of range.
 pub fn read_slice_prefix(raw: &[u8]) -> Result<(u32, u32, u8)> {
-    let mut r = Rbsp::<true>::new(raw, AvcReading::Lenient);
-    let first_mb = r.unsigned(u32::MAX)?;
-    let slice_type = r.unsigned(9)?;
-    Ok((first_mb, slice_type % 5, r.unsigned(255)? as u8))
+    let (first_mb, slice_type, pps_id) =
+        slice_start(&mut Rbsp::<true>::new(raw, AvcReading::Lenient))?;
+    Ok((first_mb, u32::from(slice_type), pps_id))
 }
 
 #[cfg(test)]

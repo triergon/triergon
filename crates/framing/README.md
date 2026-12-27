@@ -104,7 +104,7 @@ that parse configurations or assemble decoder input. Comparison projections requ
 | Module | Entry points | Output |
 |---|---|---|
 | `nal` | `NalReader`, `AnnexBUnits`, `RawAnnexBReader`, `AnnexBConfigParser`, `DeclaredConfigParser` | AVC/HEVC NAL units, raw access units and declared configurations with original bytes and offsets |
-| `avc` | `AvcConfigParser`, `AvcAnnexBJob`, `read_sps`, `read_pps`, `read_slice_header` | avcC records, Annex B samples and validated SPS, PPS and slice syntax |
+| `avc` | `AvcConfigParser`, `AvcAnnexBJob`, `read_sps`, `read_pps`, `read_slice` | avcC records, Annex B samples and validated SPS, PPS and slice syntax |
 | `hevc` | `HvcConfigParser`, `HevcAnnexBJob`, `HvcAnnexBWriter`, `HvcDecoderConfigWriter`, `read_sps_prefix` | hvcC records, Annex B samples and parameter-set prefixes |
 | `compat::hevc` | `read_hevc_picture_sps`, `read_hevc_slice_reference_set` | Picture-order widths of 4–16 bits, two bits for code `0xfffffffe`, bounded reference sets and recovery for incomplete optional VUI fields |
 | `compat::nal` | `NalPacketSession`, `NalPacketConfigWriter`, `AvcRecordParser`, `HevcRecordParser` | Annex B packets and configuration as FFmpeg's `mp4toannexb` filters frame them, with in-band parameter sets |
@@ -126,8 +126,8 @@ that parse configurations or assemble decoder input. Comparison projections requ
 ## Behaviour and limits
 
 Parameter sets are checked against each other where they are used together.
-`avc::read_slice_header` refuses a slice that does not name the given PPS, a PPS that
-does not name the given SPS, and frame number or order count widths outside 4 to 16
+`avc::read_slice` asks its caller for the PPS a slice names and the SPS that PPS names,
+and refuses any other pair and frame number or order count widths outside 4 to 16
 bits. `AvcAnnexBConfig::new` and `HevcAnnexBConfig::new` refuse a record whose
 parameter-set arrays hold NAL units of another type. `hevc::check_parameter_sets`
 refuses a PPS, SPS and VPS that do not name each other. The profile and level fields
