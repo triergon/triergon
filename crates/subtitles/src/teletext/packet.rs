@@ -58,9 +58,14 @@ impl PageNumber {
 }
 
 /// A page subcode: S1 in bits 0-3, S2 in 4-6, S3 in 8-11 and S4 in 12-13.
-/// Pages without subpages carry 0000 or 3F7F.
+/// Pages without subpages carry 0000 or [`ANY`](Self::ANY).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Subcode(pub u16);
+
+impl Subcode {
+    /// The subcode of a page without subpages that matches any subcode.
+    pub(crate) const ANY: Self = Self(0x3F7F);
+}
 
 /// The control bits of a page header (EN 300 706 table 2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,28 +136,28 @@ impl<'a> Packet<'a> {
     /// cannot be corrected.
     #[must_use]
     pub(crate) fn parse(packet: &'a [u8; 42]) -> Option<(Address, Self)> {
-        let (address, data) = packet.split_first_chunk::<2>()?;
-        let low = hamming_8_4(address[0])?;
-        let high = hamming_8_4(address[1])?;
+        let [low, high, data @ ..] = packet;
+        let low = hamming_8_4(*low)?;
+        let high = hamming_8_4(*high)?;
         let address = Address {
             magazine: Magazine::from_transmitted(low & 7),
             row: low >> 3 | high << 1,
         };
-        let data: &'a [u8; 40] = data.try_into().ok()?;
         let content = match address.row {
             0 => parse_header(address.magazine, data).map_or(Self::DamagedHeader, Self::Header),
             row @ 1..=25 => Self::Row { row, data },
-            row @ 26..=29 => match (hamming_8_4(data[0]), data[1..].try_into()) {
-                (Some(designation), Ok(data)) if row == 29 => {
-                    Self::MagazineData { designation, data }
+            row @ 26..=29 => {
+                let [designation, data @ ..] = data;
+                match hamming_8_4(*designation) {
+                    Some(designation) if row == 29 => Self::MagazineData { designation, data },
+                    Some(designation) => Self::PageData {
+                        row,
+                        designation,
+                        data,
+                    },
+                    None => Self::Other { row },
                 }
-                (Some(designation), Ok(data)) => Self::PageData {
-                    row,
-                    designation,
-                    data,
-                },
-                _ => Self::Other { row },
-            },
+            }
             row => Self::Other { row },
         };
         Some((address, content))

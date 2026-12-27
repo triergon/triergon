@@ -7,9 +7,6 @@ use crate::teletext::page::Page;
 use crate::teletext::presentation::Presentations;
 use triergon_core::{Budget, BudgetVec, Result};
 
-/// The subcode of a page without subpages that matches any subcode.
-const ANY_SUBCODE: Subcode = Subcode(0x3F7F);
-
 /// Copies are kept per page and subcode, replacing the oldest when full; a
 /// copy is as new as its last use, stored or built on. A page replaces the
 /// copy it built on; else a page without subpages (subcode 0000 or 3F7F)
@@ -203,7 +200,7 @@ impl PageMemory {
         // The copy it built on, else for a page without subpages the newest
         // copy of its number, else the copy of its subcode.
         let replaced = previous.or_else(|| {
-            if subcode == Subcode(0) || subcode == ANY_SUBCODE {
+            if subcode == Subcode(0) || subcode == Subcode::ANY {
                 self.newest(number, |_| true)
             } else {
                 self.newest(number, |stored| stored == subcode)
@@ -249,9 +246,9 @@ impl PageMemory {
     /// The copy a page sent without C4 builds on.
     fn find(&self, (number, subcode): (PageNumber, Subcode)) -> Option<usize> {
         self.newest(number, |stored| {
-            subcode == ANY_SUBCODE
+            subcode == Subcode::ANY
                 || stored == subcode
-                || (subcode == Subcode(0) && stored == ANY_SUBCODE)
+                || (subcode == Subcode(0) && stored == Subcode::ANY)
         })
     }
 }

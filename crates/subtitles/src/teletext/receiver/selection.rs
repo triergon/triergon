@@ -57,11 +57,10 @@ impl PageNumbers {
     }
 
     fn contains(&self, page: PageNumber) -> bool {
-        debug_assert!(page.is_decimal());
         let index = page.magazine.index() * 100
             + usize::from(page.page >> 4) * 10
             + usize::from(page.page & 0xF);
-        self.0[index / 64] & (1 << (index % 64)) != 0
+        page.is_decimal() && self.0[index / 64] & (1 << (index % 64)) != 0
     }
 }
 

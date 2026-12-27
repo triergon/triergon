@@ -52,7 +52,7 @@ impl Writer {
         let primary = character_set(default, national);
         // Without X/28 or M/29 the escape code switches to designation 0.
         let secondary = character_set(designations.map_or(0, |d| d.second), national);
-        let start = grid::header_start(page.header.page.hex(), page.header.subcode.0);
+        let start = grid::header_start(page.header.page, page.header.subcode);
         let style = Style {
             charsets: Charsets { primary, secondary },
             remapping: settings.remapping,
