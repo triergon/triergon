@@ -154,10 +154,7 @@ impl ParityInputs {
         let mut missing = Vec::new();
         for input in rows {
             let relative = Path::new(text(input, "file")?);
-            if !relative
-                .components()
-                .all(|p| matches!(p, Component::Normal(_)))
-            {
+            if !crate::files::plain(relative) {
                 return Err("input escapes corpus".into());
             }
             let path = corpus.join(relative);

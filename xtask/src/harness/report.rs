@@ -218,11 +218,7 @@ fn auxiliary_input_failure(
 ) -> Result<Option<&'static str>, String> {
     for input in inputs {
         let file = Path::new(s(input, "file").ok_or_else(|| format!("{kind} without input path"))?);
-        if file.as_os_str().is_empty()
-            || file
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
+        if file.as_os_str().is_empty() || !crate::files::plain(file) {
             return Err(format!("{kind} input escapes corpus"));
         }
         let path = corpus.join(file);
@@ -378,10 +374,7 @@ pub fn fate_coverage(
             if let Some(cache) = cache {
                 let sample = s(rule, "sample").unwrap_or_default();
                 let path = cache.join(sample);
-                if Path::new(sample)
-                    .components()
-                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
-                {
+                if !crate::files::plain(sample) {
                     return Err("sample escapes cache".into());
                 }
                 let asset = if path.is_file() {
@@ -521,11 +514,7 @@ pub(crate) fn resolved_case_arguments(
         let relative = Path::new(declared)
             .strip_prefix(".research/subtitle-corpus")
             .map_err(|_| "IFO palette input is outside the subtitle corpus")?;
-        if relative.as_os_str().is_empty()
-            || relative
-                .components()
-                .any(|part| !matches!(part, std::path::Component::Normal(_)))
-        {
+        if relative.as_os_str().is_empty() || !crate::files::plain(relative) {
             return Err("IFO palette input escapes corpus".into());
         }
         let path = corpus.join(relative);
@@ -701,11 +690,7 @@ impl PrefixFeature {
     /// A case's input file, which may not escape the corpus directory.
     pub fn input(&self, case: &Value) -> Result<PathBuf, String> {
         let file = s(case, "file").unwrap_or_default();
-        if file.is_empty()
-            || Path::new(file)
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
+        if file.is_empty() || !crate::files::plain(file) {
             return Err(format!("{}: input escapes corpus", self.id));
         }
         Ok(self.corpus.join(file))
@@ -769,10 +754,7 @@ pub(crate) fn input_problem(
     prefix: Option<&str>,
 ) -> Result<Option<&'static str>, String> {
     let file = s(case, "file").ok_or("case without input path")?;
-    if Path::new(file)
-        .components()
-        .any(|c| !matches!(c, std::path::Component::Normal(_)))
-    {
+    if !crate::files::plain(file) {
         return Err("input escapes corpus".into());
     }
     let path = corpus.join(file);
@@ -956,11 +938,7 @@ fn reserve_case_outputs(output: &Path, cases: &[Value]) -> Result<(), String> {
     for case in cases {
         let id = s(case, "id").unwrap_or_default();
         let relative = Path::new(id);
-        if relative.as_os_str().is_empty()
-            || relative
-                .components()
-                .any(|part| !matches!(part, std::path::Component::Normal(_)))
-        {
+        if relative.as_os_str().is_empty() || !crate::files::plain(relative) {
             return Err(format!(
                 "case id {id:?} does not name a relative output directory"
             ));
@@ -1299,10 +1277,7 @@ fn collect_with_inputs(
         }
         let file = s(case, "file").unwrap_or_default();
         let path = corpus.join(file);
-        if Path::new(file)
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
+        if !crate::files::plain(file) {
             return Err("input escapes corpus".into());
         }
         let sha = s(case, "sha256").unwrap_or_default();

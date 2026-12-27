@@ -123,10 +123,7 @@ fn qualify(root: &Path, options: &ExternalOptions) -> R<i32> {
         gate_build::describe(&identity, &gate_build::pinned_release(root)?)
     );
     let file = s(&spec, "file").unwrap_or_default().to_owned();
-    if Path::new(&file)
-        .components()
-        .any(|c| !matches!(c, std::path::Component::Normal(_)))
-    {
+    if !crate::files::plain(&file) {
         return Err("external vector path escapes the sample cache".into());
     }
     let path = root.join(".research/fate-samples").join(&file);

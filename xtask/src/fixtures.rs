@@ -5,7 +5,7 @@ pub(crate) mod font_store;
 pub(crate) mod ts;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::json::{self, Value};
 
@@ -364,10 +364,7 @@ pub fn required_pins(
             continue;
         };
         let Some(path) = select(path) else { continue };
-        if !path
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-        {
+        if !crate::files::plain(path) {
             return Err(format!("{} escapes its corpus", input.path.display()));
         }
         if pins

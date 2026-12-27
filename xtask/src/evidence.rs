@@ -1022,11 +1022,7 @@ impl TarFiles for Unpack<'_> {
         let Some(relative) = path.strip_prefix(&self.prefix) else {
             return Ok(());
         };
-        if relative.is_empty()
-            || Path::new(relative)
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
+        if relative.is_empty() || !crate::files::plain(relative) {
             return Err(format!("{name}: {path} escapes the set"));
         }
         let out = self.target.join(relative);

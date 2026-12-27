@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::json::{self, Value};
@@ -573,11 +573,7 @@ pub(crate) fn fate_sample_bounded(
 }
 
 fn relative_path(path: &str) -> bool {
-    !path.is_empty()
-        && !path.contains('\\')
-        && Path::new(path)
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
+    !path.is_empty() && !path.contains('\\') && crate::files::plain(path)
 }
 
 fn fetch_vector(

@@ -2891,10 +2891,7 @@ fn playback_capsules(paths: &Paths) -> Result<String, String> {
             return Err(format!("{id}: capsule differs from the manifest"));
         }
         let file = field("file")?;
-        if Path::new(file)
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
+        if !crate::files::plain(file) {
             return Err(format!("{id}: file escapes the corpus"));
         }
         write(&output.join(file), &capsule)?;

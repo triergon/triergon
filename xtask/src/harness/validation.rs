@@ -60,10 +60,7 @@ pub(crate) fn expand_measurements(directory: &Path, row: &Value) -> Result<Value
             continue;
         };
         let name = text(record, "raw")?;
-        if Path::new(name)
-            .components()
-            .any(|part| !matches!(part, Component::Normal(_)))
-        {
+        if !crate::files::plain(name) {
             return Err("measurement path escapes report".into());
         }
         let path = directory.join(name);
