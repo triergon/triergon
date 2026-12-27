@@ -7,26 +7,17 @@ samples; it returns source-preserving views, decoder-ready Annex-B/ADTS/temporal
 output and typed refusals. It depends on `triergon-core` and `triergon-bitstream`, does
 no I/O and does not decode audio or video.
 
-`compat::nal::access::AccessUnits` frames a container track's packets using
-`TrackInfo` and `PacketInfo`. It applies the compatibility parameter-set insertion
-rules to AVC and HEVC and wraps configured raw AAC in ADTS. Other packets retain their
-original payload. `AccessUnitLimits` bounds configuration bytes, NAL units and AAC
-program config elements, including the element's comment.
-Call `AccessUnits::reset` after a seek or discontinuity to retain the parsed
-configuration and restart parameter-set and AAC program-element insertion. An
-AAC program element stays charged to the track's pool until the framer is dropped.
-If allocating that element during setup hits backpressure, release storage and
-resume the setup job with its parsed configuration.
-`AacAdtsOutput::payload_bytes` borrows the payload view. Clone the view to
-retain the shared frame allocation beyond the lifetime of the output.
-`AacAdtsParameters::from_lc_channels` constructs an MPEG-4 AAC LC header from an
-indexed sampling rate and a known layout of one to six channels. Supply an
-explicit channel configuration when the layout requires code seven.
+The format modules (`nal`, `avc`, `hevc`, `av1`, `vp9`, `aac`, `ac3`, `dts`, `flac`,
+`opus`, `vorbis`, `mpeg_audio`) follow the specifications. `picture_output` orders,
+marks and bounds decoded pictures for H.264 and H.265. `compat` holds what follows
+FFmpeg where a consumer needs its result instead: the `mp4toannexb` packet receiver,
+the AAC parser's packet boundaries, lenient HEVC readers, and
+`compat::nal::access::AccessUnits`, which turns a container track's packets into decoder
+access units (parameter sets before random access points, raw AAC wrapped in ADTS).
 
-For copy-pressure accounting, `RawAccessUnit::nal_table_bytes` reports the
-charged NAL table capacity, and `RawAnnexBReader::live_storage` exposes the reader's
-mutable capacity and borrowed backing views, including lookahead and buffered input.
-`SourceReply::provide_to` feeds the reader through core's source interface.
+The AVC and HEVC parameter-set and slice-header readers read what framing, seeking and
+picture output need, and leave the rest of each RBSP opaque. They are not a decoder's
+parameter sets: `triergon-codec-h264` and `triergon-codec-hevc` parse their own.
 
 ## Usage
 
@@ -134,8 +125,13 @@ that parse configurations or assemble decoder input. Comparison projections requ
 
 ## Behaviour and limits
 
-H.264 slice headers require a frame number width and any order count width in the
-range 4 to 16 bits, including when the caller supplies an edited sequence parameter set.
+Parameter sets are checked against each other where they are used together.
+`avc::read_slice_header` refuses a slice that does not name the given PPS, a PPS that
+does not name the given SPS, and frame number or order count widths outside 4 to 16
+bits. `AvcAnnexBConfig::new` and `HevcAnnexBConfig::new` refuse a record whose
+parameter-set arrays hold NAL units of another type. `hevc::check_parameter_sets`
+refuses a PPS, SPS and VPS that do not name each other. The profile and level fields
+of an avcC or hvcC record are not compared with its SPS.
 
 Each stored picture has a unique identifier within its buffer. A refused HEVC picture
 store returns the picture and leaves the waiting pictures' latency counts intact for
