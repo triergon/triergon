@@ -23,6 +23,7 @@ use triergon_core::{Budget, BudgetVec, Bytes, Charged, Error, Result, WorkBudget
 
 use crate::number::header_int;
 use crate::scan::{next_token, starts_with_ignore_case, trim_start, until_nul};
+use crate::strings::Strings;
 use crate::{Limits, charge};
 use fonts::PendingFont;
 use info::{Header, Headers};
@@ -162,7 +163,8 @@ impl Script {
     }
 
     /// More script text (`ass_process_data`): header, style and event lines
-    /// in the current section.
+    /// in the current section. An embedded font the budget has no room to
+    /// decode stays pending, and the next text read, even if empty, decodes it.
     ///
     /// # Errors
     ///
@@ -403,10 +405,7 @@ impl Script {
                 }
             }
         }
-        if self.pending_font.is_some() {
-            self.decode_font()?;
-        }
-        Ok(())
+        self.decode_font()
     }
 
     fn process_line(&mut self, line: &[u8], work: &mut WorkBudget) -> Result<()> {
@@ -527,7 +526,10 @@ impl Script {
             Some(name) if !name.is_empty() => name,
             _ => b"Default",
         };
-        style.set_names(&self.budget, name, font_name.unwrap_or(b"Arial"))?;
+        style.set_names(Strings::new(
+            &self.budget,
+            [Some(name), Some(font_name.unwrap_or(b"Arial"))],
+        )?);
         let is_default = style.name() == b"Default";
         self.styles.try_push(style).map_err(|e| e.error)?;
         if is_default {

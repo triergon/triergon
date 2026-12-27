@@ -37,13 +37,6 @@ impl<const N: usize> Strings<N> {
             &self.data[start as usize..self.ends[index] as usize]
         })
     }
-
-    /// The same strings with `index` replaced.
-    pub(crate) fn with(&self, budget: &Budget, index: usize, value: &[u8]) -> Result<Self> {
-        let mut parts: [Option<&[u8]>; N] = std::array::from_fn(|i| self.get(i));
-        parts[index] = Some(value);
-        Self::new(budget, parts)
-    }
 }
 
 #[cfg(test)]
@@ -58,10 +51,5 @@ mod tests {
         assert_eq!(s.get(0), Some(&b"text"[..]));
         assert_eq!(s.get(1), None);
         assert_eq!(s.get(2), Some(&b""[..]));
-        let t = s.with(&budget, 1, b"name").unwrap();
-        assert_eq!(
-            (t.get(0), t.get(1)),
-            (Some(&b"text"[..]), Some(&b"name"[..]))
-        );
     }
 }

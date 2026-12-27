@@ -491,14 +491,13 @@ impl Style {
         self.strings.get(1).unwrap_or_default()
     }
 
-    pub(crate) fn set_names(&mut self, budget: &Budget, name: &[u8], font: &[u8]) -> Result<()> {
-        self.strings = Strings::new(budget, [Some(name), Some(font)])?;
-        Ok(())
+    /// The style's name with another font family, for [`Style::set_names`].
+    pub(super) fn names_with_font(&self, budget: &Budget, font: &[u8]) -> Result<Strings<2>> {
+        Strings::new(budget, [Some(self.name()), Some(font)])
     }
 
-    pub(crate) fn set_font_name(&mut self, budget: &Budget, value: &[u8]) -> Result<()> {
-        self.strings = self.strings.with(budget, 1, value)?;
-        Ok(())
+    pub(super) fn set_names(&mut self, names: Strings<2>) {
+        self.strings = names;
     }
 
     /// Sets clamped alphas for the primary, secondary and outline colours and
