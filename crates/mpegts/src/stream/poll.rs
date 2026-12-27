@@ -168,6 +168,8 @@ impl TransportStream {
     /// Source faults are [`TraceEvent::Diagnostic`] events, not errors. Fails with
     /// `Cancelled` when `cancel` is set, with `Invalid` after
     /// [`TraceEvent::Finished`], and with the budget's and the input cursor's errors.
+    /// A single-program segment stream also fails here when a complete PAT names no
+    /// media program (`Invalid`), several, or another one than before (`Unsupported`).
     pub fn poll(
         &mut self,
         input: &mut InputCursor,

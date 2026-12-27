@@ -361,9 +361,6 @@ impl SectionAssembler {
                 offset: physical,
                 bytes: count,
             };
-            if length == self.limits.section_bytes {
-                return Err(limit(length.saturating_add(1), self.limits.section_bytes));
-            }
             builder.try_reserve_exact(target - length)?;
             let write = prepare_range(&mut self.ranges, extent, self.limits.source_spans)?;
             builder.try_extend_from_slice(run)?;

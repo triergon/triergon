@@ -175,7 +175,8 @@ impl TransportStream {
 
     /// Read a TS188 segment with an in-band PAT and PMT. The complete PAT
     /// must identify exactly one media program, excluding the network PID entry.
-    /// Invalid limits fail construction, and a multi-program PAT fails during polling.
+    /// Invalid limits fail construction; a PAT with no, several or a changed media
+    /// program fails [`poll`](Self::poll).
     pub fn new_single_program_segment(
         budget: Budget,
         limits: ParseLimits,
