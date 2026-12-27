@@ -443,11 +443,14 @@ impl Context {
     }
 }
 
-#[repr(u8)]
+/// Where an output pass writes.
 #[derive(Debug, PartialEq, Eq)]
 enum Output {
+    /// No pass is running.
     None,
+    /// Over the input already read.
     InPlace,
+    /// Into `Buffer::out`, the output having overtaken the input.
     Separate,
 }
 
@@ -466,7 +469,8 @@ pub struct Buffer {
     /// `[before, after]` the item.
     pub(crate) context: [Context; 2],
     pub(crate) scratch: Scratch,
-    serial: u32,
+    /// The last ligature id given out, zero before the first.
+    last_lig_id: u8,
     random_state: u32,
     limits: Limits,
     /// The work left before the current call stops with a policy error.
@@ -494,7 +498,7 @@ impl Buffer {
             output: Output::None,
             context: [Context::default(); 2],
             scratch: Scratch::default(),
-            serial: 0,
+            last_lig_id: 0,
             random_state: 1,
             limits,
             work: WorkBudget::new(0),
@@ -547,7 +551,7 @@ impl Buffer {
         self.out_len = 0;
         self.output = Output::None;
         self.scratch = Scratch::default();
-        self.serial = 0;
+        self.last_lig_id = 0;
         self.random_state = 1;
         self.work = self.limits.budget(chars.len());
         self.context = [Context::default(); 2];
@@ -1065,21 +1069,11 @@ impl Buffer {
         end
     }
 
-    /// A new ligature id, never zero (three bits, as HarfBuzz allocates them).
+    /// The next ligature id: one to seven and around, the nonzero values of the
+    /// three bits a glyph has for it.
     pub(crate) fn allocate_lig_id(&mut self) -> u8 {
-        loop {
-            let serial = if self.serial == u32::MAX {
-                self.serial = 1;
-                1
-            } else {
-                self.serial += 1;
-                self.serial - 1
-            };
-            let id = (serial & 7) as u8;
-            if id != 0 {
-                return id;
-            }
-        }
+        self.last_lig_id = self.last_lig_id % 7 + 1;
+        self.last_lig_id
     }
 
     /// The next number of the minimal standard generator `rand` features use.
@@ -1136,6 +1130,13 @@ mod tests {
         buffer.skip_glyph();
         buffer.sync().unwrap();
         assert_eq!(buffer.len(), 2);
+    }
+
+    #[test]
+    fn ligature_ids_run_from_one_to_seven_and_around() {
+        let mut buffer = limited(1, 0);
+        let ids: Vec<u8> = (0..9).map(|_| buffer.allocate_lig_id()).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 1, 2]);
     }
 
     #[test]
