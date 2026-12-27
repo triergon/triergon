@@ -116,7 +116,7 @@ pub struct Style {
 /// Face-wide vertical metrics in font units: typographic metrics when `OS/2`
 /// sets USE_TYPO_METRICS, else `hhea`, else when both `hhea` values are zero
 /// the typographic and then the Windows metrics. Values are kept to 16 bits,
-/// and the height is positive.
+/// and a negative height is negated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VerticalMetrics {
     /// From the baseline up to the top of a line.

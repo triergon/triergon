@@ -101,20 +101,13 @@ impl Font {
     /// A size of zero pixels per em, such as height 0, keeps its scales and
     /// metrics, but glyphs then load unscaled, in font units, and unhinted,
     /// by the default load as by the unhinted one, with the linear vertical
-    /// advance scaled by the size's scale. Observed: FreeType's request of
-    /// such a size fails for a TrueType face and succeeds for a CFF one, and
-    /// glyphs load so either way (probes `zero-ppem`,
-    /// `zero-ppem-control-program`, `zero-ppem-uninstructed`).
+    /// advance scaled by the size's scale.
     ///
-    /// Each call is a new request of the size: the face's next hinted load
-    /// runs its TrueType control value program again from freshly scaled
-    /// control values, cleared storage and a fresh twilight zone, at the size
-    /// the face is already at too (probe `sizes-same-size-request`). That
-    /// load so does the work of scaling the `cvt ` table, clearing `maxp`'s
-    /// storage area and twilight points and running the control value
-    /// program, in the storage the face kept from its previous size, and pays
-    /// for it from its own `WorkBudget`; a call itself does no work, so
-    /// request a size once for the glyphs loaded at it.
+    /// Each call is a new request of the size, even of the one the face is
+    /// at: the face's next hinted load runs its TrueType control value program
+    /// again from its start state, and pays for that from its own
+    /// `WorkBudget`. The call itself does no work, so request a size once for
+    /// the glyphs loaded at it.
     ///
     /// # Errors
     ///
@@ -149,6 +142,9 @@ impl Font {
         if let Outlines::Glyf(_, TrueTypeHinting::Instructed(bytecode)) = &self.outlines {
             bytecode.request();
         }
+        // Observed: FreeType's request fails for a TrueType face and succeeds
+        // for a CFF one, and glyphs load so either way (`zero-ppem`,
+        // `zero-ppem-control-program`, `zero-ppem-uninstructed`).
         if ppem == 0 {
             return Ok(SizedFont {
                 font: self,
