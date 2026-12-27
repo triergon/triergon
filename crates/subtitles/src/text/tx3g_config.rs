@@ -123,8 +123,8 @@ enum Phase {
         read: usize,
     },
     Children(Children),
-    Ready(Children),
-    Taken,
+    /// It failed or was taken: what every later call returns.
+    Ended(Error),
 }
 
 #[derive(Debug)]
@@ -147,12 +147,6 @@ enum FontTable {
 enum Child {
     /// The current box's header read so far, up to 8 or 16 bytes.
     Header { bytes: [u8; 16], read: usize },
-    /// Storing a box whose header is `header` bytes long.
-    BoxCommit {
-        modifier: Modifier,
-        header: usize,
-        paid: bool,
-    },
     /// The entry count of the `ftab` that ends at `end`.
     FontCount {
         end: usize,
@@ -172,13 +166,8 @@ enum Child {
         font: FontRecord,
         name: Name,
     },
-    /// Storing `font`; whether the store's unit is paid.
-    FontCommit {
-        end: usize,
-        left: usize,
-        font: FontRecord,
-        paid: bool,
-    },
+    /// Every byte is read.
+    Done,
 }
 
 impl Child {
@@ -197,7 +186,6 @@ pub struct ConfigJob {
     limits: ConfigLimits,
     unicode_font_names: bool,
     phase: Phase,
-    failed: Option<Error>,
 }
 impl ConfigJob {
     /// Like [`Self::new`], but a font name may also be UTF-16BE after a FEFF
@@ -235,7 +223,6 @@ impl ConfigJob {
                 bytes: [0; 38],
                 read: 0,
             },
-            failed: None,
         })
     }
     fn u16(bytes: &[u8], at: usize) -> u16 {
@@ -291,20 +278,14 @@ impl ConfigJob {
     /// smaller than its header, a font name does not decode, or the `ftab` is
     /// missing, repeated or has bytes after its entries, and `Error::Policy` when
     /// a font or child-box count exceeds its limit. Every later call returns
-    /// such an error. Cancellation and
-    /// backpressure are not kept.
+    /// such an error; after cancellation and backpressure the job resumes.
     /// After [`Self::take_output`] the call fails with `Error::Invalid`.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<ConfigStatus> {
-        cancelled(cancel)?;
-        if let Some(error) = self.failed {
-            return Err(error);
-        }
         let result = self.inner(work, cancel);
         if let Err(error) = result
             && !matches!(error, Error::Cancelled | Error::Backpressure { .. })
         {
-            self.phase = Phase::Taken;
-            self.failed = Some(error);
+            self.phase = Phase::Ended(error);
         }
         result
     }
@@ -312,9 +293,17 @@ impl ConfigJob {
         loop {
             cancelled(cancel)?;
             match &mut self.phase {
-                Phase::Ready(_) => return Ok(ConfigStatus::Ready),
-                Phase::Taken => return Err(Error::Invalid("tx3g config already taken")),
-                _ if work.remaining() == 0 => return Ok(ConfigStatus::Yield),
+                Phase::Children(children) => {
+                    return children.read(
+                        self.raw.as_ref(),
+                        self.limits,
+                        self.unicode_font_names,
+                        work,
+                        cancel,
+                    );
+                }
+                Phase::Ended(error) => return Err(*error),
+                Phase::Fixed { .. } if work.remaining() == 0 => return Ok(ConfigStatus::Yield),
                 Phase::Fixed { bytes, read } => {
                     let count = if self.layout == ConfigLayout::SampleEntryBody {
                         38
@@ -334,25 +323,6 @@ impl ConfigJob {
                         });
                     }
                 }
-                Phase::Children(children) => {
-                    match children.read(
-                        self.raw.as_ref(),
-                        self.limits,
-                        self.unicode_font_names,
-                        work,
-                        cancel,
-                    )? {
-                        ConfigStatus::Yield => return Ok(ConfigStatus::Yield),
-                        ConfigStatus::Ready => {
-                            if let Phase::Children(children) =
-                                std::mem::replace(&mut self.phase, Phase::Taken)
-                            {
-                                self.phase = Phase::Ready(children);
-                            }
-                            return Ok(ConfigStatus::Ready);
-                        }
-                    }
-                }
             }
         }
     }
@@ -361,13 +331,17 @@ impl ConfigJob {
     /// call, and the job's error after a failure.
     pub fn take_output(&mut self, cancel: &AtomicBool) -> Result<Configuration> {
         cancelled(cancel)?;
-        if let Some(error) = self.failed {
-            return Err(error);
-        }
-        let phase = std::mem::replace(&mut self.phase, Phase::Taken);
-        let Phase::Ready(children) = phase else {
-            self.phase = phase;
-            return Err(Error::Invalid("tx3g config not ready"));
+        let taken = Phase::Ended(Error::Invalid("tx3g config already taken"));
+        let children = match std::mem::replace(&mut self.phase, taken) {
+            Phase::Children(children) if matches!(children.step, Child::Done) => children,
+            phase => {
+                let error = match phase {
+                    Phase::Ended(error) => error,
+                    _ => Error::Invalid("tx3g config not ready"),
+                };
+                self.phase = phase;
+                return Err(error);
+            }
         };
         Ok(Configuration {
             raw: self.raw.clone(),
@@ -380,6 +354,7 @@ impl ConfigJob {
 }
 
 impl Children {
+    /// Reads the boxes, each step while any work is left.
     fn read(
         &mut self,
         raw: &[u8],
@@ -390,17 +365,17 @@ impl Children {
     ) -> Result<ConfigStatus> {
         loop {
             cancelled(cancel)?;
-            if work.remaining() == 0 {
-                return Ok(ConfigStatus::Yield);
-            }
             match &mut self.step {
+                Child::Done => return Ok(ConfigStatus::Ready),
+                _ if work.remaining() == 0 => return Ok(ConfigStatus::Yield),
                 Child::Header { bytes, read } => {
                     if self.at == raw.len() && *read == 0 {
                         // TS 126 245 §5.16 requires a font table in the sample description.
                         if self.font_table == FontTable::Missing {
                             return Err(Error::Invalid("tx3g font table absent"));
                         }
-                        return Ok(ConfigStatus::Ready);
+                        self.step = Child::Done;
+                        continue;
                     }
                     // A size field of 1 is followed by a 64-bit size.
                     let header = if *read >= 8 && bytes[..4] == [0, 0, 0, 1] {
@@ -417,29 +392,15 @@ impl Children {
                     if self.boxes.len() >= limits.max_boxes {
                         return Err(Error::Policy("tx3g configuration box count"));
                     }
-                    self.step = Child::BoxCommit {
-                        modifier,
-                        header,
-                        paid: false,
-                    };
-                }
-                Child::BoxCommit {
-                    modifier,
-                    header,
-                    paid,
-                } => {
-                    if !*paid {
-                        work.take(1);
-                        *paid = true;
-                    }
-                    self.boxes.try_push(modifier.clone()).map_err(|e| e.error)?;
-                    let range = &modifier.range;
-                    if modifier.kind == *b"ftab" {
+                    let Modifier { kind, range } = modifier.clone();
+                    self.boxes.try_push(modifier)?;
+                    work.take(1);
+                    if kind == *b"ftab" {
                         if self.font_table == FontTable::Present {
                             return Err(Error::Invalid("duplicate tx3g font table"));
                         }
                         self.font_table = FontTable::Present;
-                        self.at = range.start + *header;
+                        self.at = range.start + header;
                         self.step = Child::FontCount {
                             end: range.end,
                             bytes: [0; 2],
@@ -526,33 +487,17 @@ impl Children {
                         Poll::Yield => return Ok(ConfigStatus::Yield),
                         Poll::Ready(_) => {}
                         Poll::End => {
-                            self.step = Child::FontCommit {
+                            self.fonts.try_push(font.clone())?;
+                            work.take(1);
+                            self.step = Child::FontHeader {
                                 end: *end,
-                                left: *left,
-                                font: font.clone(),
-                                paid: false,
+                                left: *left - 1,
+                                bytes: [0; 3],
+                                read: 0,
                             };
                         }
                     },
                 },
-                Child::FontCommit {
-                    end,
-                    left,
-                    font,
-                    paid,
-                } => {
-                    if !*paid {
-                        work.take(1);
-                        *paid = true;
-                    }
-                    self.fonts.try_push(font.clone()).map_err(|e| e.error)?;
-                    self.step = Child::FontHeader {
-                        end: *end,
-                        left: *left - 1,
-                        bytes: [0; 3],
-                        read: 0,
-                    };
-                }
             }
         }
     }

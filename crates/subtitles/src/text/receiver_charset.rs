@@ -8,7 +8,7 @@ use super::charset::{
     Charset, CharsetJob, CharsetStatus, ConvertedText, MAX_LABEL_BYTES,
     multibyte::MultibyteCharset as M,
 };
-use super::{Cue, Encoding, Extractor, Format, Input, Limits, Status};
+use super::{Cue, Encoding, Format, Input, Limits, session::Session, validate_input};
 use crate::cancelled;
 use std::{ops::Range, sync::atomic::AtomicBool};
 use triergon_core::{Backpressure, Budget, Error, Result, WorkBudget};
@@ -138,7 +138,7 @@ impl PacketView {
 }
 /// Converts one complete ASS packet with its charset label, as FFmpeg's
 /// `sub_charenc` conversion does, into a [`PacketView`]. The input is
-/// checked as [`Extractor::provide`] checks it. Backpressure and
+/// checked as [`super::Extractor::provide`] checks it. Backpressure and
 /// cancellation are resumable.
 #[derive(Debug)]
 pub struct AssPacketJob {
@@ -148,15 +148,18 @@ pub struct AssPacketJob {
 }
 
 #[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "The state is stepped in place; the conversion stays inline rather than in an allocation the pool does not charge."
+)]
 enum State {
     /// Reading the packet into its cue.
-    Extract(Extractor),
-    /// The cue, and how far its conversion has got.
-    Packet(Cue, Step),
-    /// The view, ready to take.
-    Ready(PacketView),
-    /// The view was taken.
-    Taken,
+    Extract(Input, Session),
+    /// The cue, how far its conversion has got and, once it is over, how it
+    /// ended.
+    Packet(Cue, Step, Option<Outcome>),
+    /// It failed or was taken: what every later call returns.
+    Ended(Error),
 }
 
 #[derive(Debug)]
@@ -182,76 +185,74 @@ impl AssPacketJob {
     /// A job converting `input`, whose label resolves with
     /// [`receiver_charset`]. `Error::Unsupported` unless the input is
     /// [`Format::OpaqueAss`] with [`Encoding::Opaque`]; an input that
-    /// [`Extractor::provide`] refuses for `generation` and `limits` fails
+    /// [`super::Extractor::provide`] refuses for `generation` and `limits` fails
     /// with its error.
     pub fn new(pool: &Budget, input: Input, limits: Limits, generation: u64) -> Result<Self> {
         if input.format != Format::OpaqueAss || input.encoding != Encoding::Opaque {
             return Err(Error::Unsupported("receiver requires opaque ASS packet"));
         }
-        let mut extractor = Extractor::new(pool, limits, generation);
-        extractor.provide(input).map_err(|e| e.error)?;
+        validate_input(pool, limits, generation, &input)?;
+        let session = Session::new(&input, false);
         Ok(Self {
             pool: pool.clone(),
             limits,
-            state: State::Extract(extractor),
+            state: State::Extract(input, session),
         })
     }
     /// Reads, converts and scans the packet, spending `work`: the
     /// conversion's units and one per converted byte scanned for commas and
-    /// NUL. `Error::Invalid` once the view is taken.
+    /// NUL. `Error::Invalid` once the view is taken. An error other than
+    /// cancellation ends the job, and every later call returns it.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<PacketStatus> {
         match self.advance(work, cancel) {
             Err(Error::Backpressure(pressure)) => Ok(PacketStatus::Backpressure(pressure)),
+            Err(error) if error != Error::Cancelled => {
+                self.state = State::Ended(error);
+                Err(error)
+            }
             result => result,
         }
     }
 
     fn advance(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<PacketStatus> {
-        cancelled(cancel)?;
-        match &self.state {
-            State::Taken => return Err(Error::Invalid("receiver output already taken")),
-            State::Ready(_) => return Ok(PacketStatus::Ready),
-            State::Extract(_) | State::Packet(..) => {}
-        }
-        if work.remaining() == 0 {
-            return Ok(PacketStatus::Yield);
-        }
-        let outcome = loop {
+        loop {
+            cancelled(cancel)?;
             match &mut self.state {
-                State::Extract(extractor) => match extractor.step(work, cancel)? {
-                    Status::Ready(cue) => self.state = State::Packet(cue, Step::Label),
-                    Status::Yield => return Ok(PacketStatus::Yield),
-                    Status::Backpressure(pressure) => {
-                        return Ok(PacketStatus::Backpressure(pressure));
-                    }
-                    Status::NeedInput | Status::End => {
-                        return Err(Error::Internal("opaque ASS input missing"));
-                    }
-                },
-                State::Packet(source, step) => {
-                    match step.advance(source, &self.pool, self.limits, work, cancel)? {
-                        Some(outcome) => break outcome,
-                        None => return Ok(PacketStatus::Yield),
+                State::Ended(error) => return Err(*error),
+                State::Packet(_, _, Some(_)) => return Ok(PacketStatus::Ready),
+                _ if work.remaining() == 0 => return Ok(PacketStatus::Yield),
+                State::Extract(input, session) => {
+                    let Some(cue) = session.step(input, &self.pool, self.limits, work, cancel)?
+                    else {
+                        return Ok(PacketStatus::Yield);
+                    };
+                    self.state = State::Packet(cue, Step::Label, None);
+                }
+                State::Packet(source, step, outcome) => {
+                    *outcome = step.advance(source, &self.pool, self.limits, work, cancel)?;
+                    if outcome.is_none() {
+                        return Ok(PacketStatus::Yield);
                     }
                 }
-                State::Ready(_) => return Ok(PacketStatus::Ready),
-                State::Taken => return Err(Error::Invalid("receiver output already taken")),
             }
-        };
-        if let State::Packet(source, step) = std::mem::replace(&mut self.state, State::Taken) {
-            self.state = State::Ready(PacketView::new(source, outcome, step));
         }
-        Ok(PacketStatus::Ready)
     }
     /// The view, once [`poll`](Self::poll) reported
     /// [`PacketStatus::Ready`]; `Error::Invalid` before then and once taken.
     pub fn take_output(&mut self, cancel: &AtomicBool) -> Result<PacketView> {
         cancelled(cancel)?;
-        match std::mem::replace(&mut self.state, State::Taken) {
-            State::Ready(view) => Ok(view),
+        let taken = State::Ended(Error::Invalid("receiver output already taken"));
+        match std::mem::replace(&mut self.state, taken) {
+            State::Packet(source, step, Some(outcome)) => {
+                Ok(PacketView::new(source, outcome, step))
+            }
             state => {
+                let error = match state {
+                    State::Ended(error) => error,
+                    _ => Error::Invalid("receiver output not ready"),
+                };
                 self.state = state;
-                Err(Error::Invalid("receiver output not ready"))
+                Err(error)
             }
         }
     }

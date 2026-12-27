@@ -40,9 +40,9 @@ enum State {
         context: ValidationContext,
     },
     Resolving(Resolution),
-    Taken,
-    /// The error that ended the job; its storage is released.
-    Failed(Error),
+    /// It failed or was taken: what every later call returns. Its storage is
+    /// released.
+    Ended(Error),
 }
 
 #[derive(Debug)]
@@ -179,14 +179,10 @@ impl SemanticJob {
     /// resumes. After [`Self::take_output`] the call fails with
     /// `Error::Invalid`.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<SemanticStatus> {
-        cancelled(cancel)?;
-        if let State::Failed(error) = self.state {
-            return Err(error);
-        }
         match self.inner(work, cancel) {
             Err(Error::Backpressure(pressure)) => Ok(SemanticStatus::Backpressure(pressure)),
             Err(error) if error != Error::Cancelled => {
-                self.state = State::Failed(error);
+                self.state = State::Ended(error);
                 Err(error)
             }
             result => result,
@@ -201,8 +197,7 @@ impl SemanticJob {
                     phase: Phase::Ready,
                     ..
                 }) => return Ok(SemanticStatus::Ready),
-                State::Taken => return Err(Error::Invalid("tx3g semantics already taken")),
-                State::Failed(error) => return Err(*error),
+                State::Ended(error) => return Err(*error),
                 _ if work.remaining() == 0 => return Ok(SemanticStatus::Yield),
                 State::Source {
                     input,
@@ -238,14 +233,15 @@ impl SemanticJob {
     /// call, and the job's error after a failure.
     pub fn take_output(&mut self, cancel: &AtomicBool) -> Result<Semantics> {
         cancelled(cancel)?;
-        match std::mem::replace(&mut self.state, State::Taken) {
+        let taken = State::Ended(Error::Invalid("tx3g semantics already taken"));
+        match std::mem::replace(&mut self.state, taken) {
             State::Resolving(Resolution {
                 found,
                 phase: Phase::Ready,
             }) => Ok(found.semantics),
             state => {
                 let error = match state {
-                    State::Failed(error) => error,
+                    State::Ended(error) => error,
                     _ => Error::Invalid("tx3g semantics not ready"),
                 };
                 self.state = state;

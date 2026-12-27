@@ -1341,6 +1341,49 @@ fn pool_pressure_and_repeated_zero_work_retry_do_not_duplicate_modifiers() {
     assert_eq!(out.runs().len(), 2);
 }
 #[test]
+fn a_refused_allocation_is_paid_for_once() {
+    let raw = sample(
+        b"abcdef",
+        &[
+            styles(&[style(0, 2, 1, 1, 12, [1; 4])]),
+            spanbox(b"hlit", 2, 3),
+            link(3, 4, b"u", b""),
+            karaoke(0, &[(10, 4, 5)]),
+        ],
+    );
+    let cancel = AtomicBool::new(false);
+    let spent = |refusals: usize| {
+        let pool = Budget::new(64 * 1024).unwrap();
+        let input = source(&pool, &raw, Some(&defaults()));
+        let layout = Some(ConfigLayout::DefaultsRecord);
+        let limits = SemanticLimits::default();
+        let mut job = SemanticJob::new(&pool, &input, layout, Some(90000), limits, 7).unwrap();
+        let mut work = WorkBudget::new(1 << 20);
+        let mut held = (refusals > 0).then(|| pool.reserve(pool.available()).unwrap());
+        let mut refused = 0;
+        loop {
+            match job.poll(&mut work, &cancel).unwrap() {
+                SemanticStatus::Ready => return (work.spent(), refused),
+                SemanticStatus::Yield => panic!("work ran out"),
+                SemanticStatus::Backpressure(pressure) => {
+                    for _ in 1..refusals {
+                        let again = job.poll(&mut work, &cancel).unwrap();
+                        assert!(matches!(again, SemanticStatus::Backpressure(_)));
+                    }
+                    refused += 1;
+                    drop(held.take());
+                    held = Some(pool.reserve(pool.available() - pressure.requested).unwrap());
+                }
+            }
+        }
+    };
+    let (expected, _) = spent(0);
+    let (spent, refused) = spent(3);
+    assert_eq!(spent, expected);
+    // At least each kind of record, the font, its page and the runs.
+    assert!(refused >= 7, "{refused} allocations refused");
+}
+#[test]
 fn malformed_late_modifier_never_publishes_partial_semantic_output() {
     let pool = Budget::new(16384).unwrap();
     let raw = sample(

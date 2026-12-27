@@ -323,6 +323,60 @@ fn charset_reserve_and_freeze_pressure_preserve_scalar_state() {
         "€".repeat(16).as_bytes()
     );
 }
+/// The work a job spends in `pool`, and how many allocations the pool refused,
+/// each `refusals` times before it had room.
+fn work_spent(
+    pool: &Budget,
+    refusals: usize,
+    mut ready: impl FnMut(&mut WorkBudget) -> Result<bool, Error>,
+) -> (u64, usize) {
+    let mut work = WorkBudget::new(1 << 20);
+    let mut held = (refusals > 0).then(|| pool.reserve(pool.available()).unwrap());
+    let mut refused = 0;
+    loop {
+        match ready(&mut work) {
+            Ok(ready) => {
+                assert!(ready, "work ran out");
+                return (work.spent(), refused);
+            }
+            Err(Error::Backpressure(pressure)) => {
+                for _ in 1..refusals {
+                    assert!(matches!(ready(&mut work), Err(Error::Backpressure(_))));
+                }
+                refused += 1;
+                drop(held.take());
+                held = Some(pool.reserve(pool.available() - pressure.requested).unwrap());
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+}
+#[test]
+fn a_refused_allocation_is_paid_for_once() {
+    let cancel = AtomicBool::new(false);
+    let charset = |refusals| {
+        let pool = Budget::new(8192).unwrap();
+        let raw = Bytes::copy_from_slice(&pool, &[0x80; 16]).unwrap();
+        let mut job =
+            CharsetJob::new(&pool, &raw, None, Charset::Windows1252, Limits::default()).unwrap();
+        work_spent(&pool, refusals, |work| {
+            Ok(job.poll(work, &cancel)? == CharsetStatus::Ready)
+        })
+    };
+    let config = |refusals| {
+        let pool = Budget::new(8192).unwrap();
+        let layout = ConfigLayout::DefaultsRecord;
+        let raw = Bytes::copy_from_slice(&pool, &config_bytes(layout)).unwrap();
+        let mut job = ConfigJob::new(&pool, &raw, layout, ConfigLimits::default()).unwrap();
+        work_spent(&pool, refusals, |work| {
+            Ok(job.poll(work, &cancel)? == ConfigStatus::Ready)
+        })
+    };
+    for ((expected, _), (spent, refused)) in [(charset(0), charset(3)), (config(0), config(3))] {
+        assert_eq!(spent, expected);
+        assert!(refused >= 2, "{refused} allocations refused");
+    }
+}
 #[test]
 fn charset_utf8_output_aliases_validated_original_storage() {
     let pool = Budget::new(4096).unwrap();
