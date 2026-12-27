@@ -35,7 +35,7 @@ mod tables;
 mod tables_cabac_init;
 mod tables_vlc;
 
-use dpb::{Current, NewMarking, PicNums, PocState, Stored as _};
+use dpb::{Current, NewMarking, PicNums, PocBase, PocState, Stored as _};
 use mbinfo::{MbInfo, MbWidth, SliceDbk};
 use nal::{parse_header, unescape};
 use output::output_picture;
@@ -122,8 +122,7 @@ struct ActivePic {
     sps: Arc<Sps>,
     /// TopFieldOrderCnt and BottomFieldOrderCnt (8.2.1).
     poc: [i32; 2],
-    /// PicOrderCntMsb for pic_order_cnt_type 0, FrameNumOffset for the other types.
-    poc_base: i32,
+    poc_base: PocBase,
     /// The header of the picture's first slice: what later slices are compared with
     /// (7.4.1.2.4) and the reference marking.
     sh: SliceHeader,
@@ -470,11 +469,14 @@ impl Decoder {
         self.out.pop_front()
     }
 
-    /// End of stream: output all remaining pictures.
+    /// End of stream: output all remaining pictures. The next unit starts a new sequence,
+    /// as after [`Decoder::reset`].
     pub fn flush(&mut self) {
         self.finish_picture();
         self.close_pending_field();
         self.dpb.flush(leave(&mut self.out, &mut self.free));
+        self.poc_state = PocState::default();
+        self.max_lt_idx = None;
     }
 
     /// Discontinuity: drop the DPB (parameter sets are kept).
@@ -654,7 +656,7 @@ impl Decoder {
         if first.is_none() {
             self.close_pending_field();
         }
-        let (poc, fno) = dpb::compute_poc(sps, sh, &self.poc_state);
+        let (poc, poc_base) = dpb::compute_poc(sps, sh, &self.poc_state);
         let mut target = match (first, structure.field()) {
             (Some(id), Some(field)) => Target::SecondField(id, field),
             _ => Target::New(self.alloc_store(sps)?),
@@ -673,7 +675,7 @@ impl Decoder {
             target,
             sps: Arc::clone(sps),
             poc,
-            poc_base: fno,
+            poc_base,
             sh: sh.clone(),
         });
         Ok(())
@@ -1160,7 +1162,7 @@ impl Decoder {
         &mut self,
         target: &mut Target,
         sh: &SliceHeader,
-        poc_base: i32,
+        poc_base: PocBase,
         mut poc: [i32; 2],
         mmco5: bool,
         is_ref: bool,
@@ -1183,21 +1185,27 @@ impl Decoder {
             // After mmco 5 the picture is treated as having frame_num 0 (7.4.3).
             fs.frame_num = 0;
         }
-        if is_ref {
-            if mmco5 {
+        match poc_base {
+            PocBase::Msb(_) if !is_ref => {}
+            PocBase::Msb(_) if mmco5 => {
                 self.poc_state.prev_poc_msb = 0;
                 self.poc_state.prev_poc_lsb = if structure != Structure::Bottom {
                     poc[0]
                 } else {
                     0
                 };
-            } else {
-                self.poc_state.prev_poc_msb = poc_base;
+            }
+            PocBase::Msb(msb) => {
+                self.poc_state.prev_poc_msb = msb;
                 self.poc_state.prev_poc_lsb = sh.poc_lsb as i32;
             }
+            PocBase::FrameNumOffset(offset) => {
+                self.poc_state.prev_frame_num_offset = if mmco5 { 0 } else { offset };
+            }
+        }
+        if is_ref {
             self.poc_state.prev_ref_frame_num = if mmco5 { 0 } else { sh.frame_num };
         }
-        self.poc_state.prev_frame_num_offset = if mmco5 { 0 } else { poc_base };
         self.poc_state.prev_frame_num = if mmco5 { 0 } else { sh.frame_num };
         self.poc_state.prev_mmco5 = mmco5;
     }

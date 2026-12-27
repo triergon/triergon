@@ -59,6 +59,16 @@ impl Stored for Entry<'_, FrameStore> {
     }
 }
 
+/// What a picture's order counts were counted from, by pic_order_cnt_type: the state the
+/// next picture of that type continues.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum PocBase {
+    /// PicOrderCntMsb of type 0.
+    Msb(i32),
+    /// FrameNumOffset of types 1 and 2.
+    FrameNumOffset(i32),
+}
+
 /// POC decoding state carried between pictures.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct PocState {
@@ -100,7 +110,7 @@ fn poc_msb(prev_msb: i32, prev_lsb: i32, lsb: i32, max_lsb: i32) -> i32 {
 /// Compute TopFieldOrderCnt / BottomFieldOrderCnt for the current picture (8.2.1).
 /// Returns ([top, bottom], frame_num_offset). The offsets and counts come from
 /// unbounded Exp-Golomb values, so the sums wrap as two's complement.
-pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 2], i32) {
+pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 2], PocBase) {
     let fnum = sh.frame_num as i32;
     // FrameNumOffset (8-6, 8-11) of the types that count from frame_num.
     let frame_num_offset = || {
@@ -130,7 +140,7 @@ pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 
             } else {
                 [poc, poc.wrapping_add(sh.delta_poc_bottom)]
             };
-            (counts, msb)
+            (counts, PocBase::Msb(msb))
         }
         PocType::Cycle {
             offset_for_non_ref_pic,
@@ -166,7 +176,7 @@ pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 
                 Structure::Top => [poc; 2],
                 Structure::Bottom => [poc.wrapping_add(to_bottom); 2],
             };
-            (counts, offset)
+            (counts, PocBase::FrameNumOffset(offset))
         }
         PocType::FrameNum => {
             let offset = frame_num_offset();
@@ -177,7 +187,7 @@ pub(crate) fn compute_poc(sps: &Sps, sh: &SliceHeader, st: &PocState) -> ([i32; 
             } else {
                 offset.wrapping_add(fnum).wrapping_mul(2)
             };
-            ([temp, temp], offset)
+            ([temp, temp], PocBase::FrameNumOffset(offset))
         }
     }
 }
