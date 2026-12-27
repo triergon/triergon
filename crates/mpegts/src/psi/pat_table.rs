@@ -245,9 +245,9 @@ impl PatCollector {
     /// Returns a [`PatTable`] when the section completes the current version, `Yield` when `work`
     /// is spent, and `Done` when the section is consumed without completing a table: a non-current
     /// section, a repeat, or a section that leaves its version incomplete.
+    /// A third version replaces the older unfinished one.
     /// Fails with `Invalid` for conflicting or missing sections of one version, `Policy` beyond the
-    /// program count, `Cancelled` when `cancel`
-    /// is set, or when the budget refuses the table.
+    /// program count, `Cancelled` when `cancel` is set, or when the budget refuses the table.
     pub fn poll(
         &mut self,
         work: &mut WorkBudget,

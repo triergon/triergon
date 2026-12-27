@@ -192,7 +192,7 @@ impl Muxer {
             Self::write_section(pid::PAT, &mut self.cc[CC_PAT], &self.pat, out);
             Self::write_section(self.pmt_pid, &mut self.cc[CC_PMT], &self.pmt, out);
         }
-        self.write_pes(es, pts, dts, pcr, key, out);
+        self.write_pes(es, pts, dts, key, out);
         self.previous_key = key;
         Ok(())
     }
@@ -223,7 +223,7 @@ impl Muxer {
         }
     }
 
-    fn write_pes(&mut self, es: &[u8], pts: i64, dts: i64, pcr: i64, key: bool, out: &mut Vec<u8>) {
+    fn write_pes(&mut self, es: &[u8], pts: i64, dts: i64, key: bool, out: &mut Vec<u8>) {
         let mut header = [0u8; 19];
         header[..9].copy_from_slice(&[
             0x00,
@@ -255,7 +255,7 @@ impl Muxer {
             let mut af_len = 0;
             if first {
                 af[0] = if key { 0x50 } else { 0x10 };
-                pcr_bits(&mut af[1..7], pcr);
+                pcr_bits(&mut af[1..7], dts);
                 af_len = 7;
             }
             let pes_header: &[u8] = if first { &header } else { &[] };
@@ -333,15 +333,15 @@ fn timestamp(out: &mut [u8], prefix: u8, t: i64) {
     out[4] = ((t << 1) as u8 & 0xFE) | 1;
 }
 
-fn pcr_bits(out: &mut [u8], pcr: i64) {
-    let base = (pcr / 300) as u64 & ((1 << 33) - 1);
-    let ext = (pcr % 300) as u64;
+/// A PCR of `base` 90 kHz ticks, wrapped to 33 bits, with extension 0.
+fn pcr_bits(out: &mut [u8], base: i64) {
+    let base = base as u64 & ((1 << 33) - 1);
     out[0] = (base >> 25) as u8;
     out[1] = (base >> 17) as u8;
     out[2] = (base >> 9) as u8;
     out[3] = (base >> 1) as u8;
-    out[4] = ((base << 7) as u8 & 0x80) | 0x7E | (ext >> 8) as u8;
-    out[5] = ext as u8;
+    out[4] = ((base << 7) as u8 & 0x80) | 0x7E;
+    out[5] = 0;
 }
 
 #[cfg(test)]
