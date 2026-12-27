@@ -193,6 +193,34 @@ impl<F: Format> Reader<F> {
         }
     }
 
+    /// The source ended without a sync after a jump.
+    pub(super) fn seek_exhausted(&mut self, mut seeking: Seeking<F::FrameClock>) -> Result<Next> {
+        let plan = match seeking.progress {
+            // No frame starts after the probe: the target lies before it.
+            Progress::Bisect { low, clock, .. } => Plan::Bisect {
+                low,
+                high: seeking.probe,
+                method: seeking.method,
+                clock,
+            },
+            // The estimate fell past the last frame: count from the start instead.
+            Progress::Estimate { start } => {
+                seeking.method = SeekMethod::Restart;
+                seeking.basis = SeekBasis::Exact;
+                Plan::Scan(start)
+            }
+            Progress::Low if seeking.probe > self.audio_start.unwrap_or(0) => {
+                self.plan_below(&mut seeking)
+            }
+            Progress::Low | Progress::Forward | Progress::VerifyEstimate { .. } => {
+                self.seeking = None;
+                return Ok(Flow::Wait(Wait::End));
+            }
+        };
+        self.jump(seeking, plan)
+            .map(|request| Flow::Wait(Wait::Input(request)))
+    }
+
     /// Plan again below the last jump, whose seek point has no frame starting by the
     /// target. Every jump counts against [`Limits::seek_probes`](crate::Limits), after
     /// which the seek reads from the start.
