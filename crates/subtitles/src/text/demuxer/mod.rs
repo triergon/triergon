@@ -113,8 +113,8 @@ pub enum Status {
 struct Entry {
     start_ms: i64,
     duration_ms: i64,
-    /// Position in the document, which orders cues with the same start.
-    order: u32,
+    /// The cue's text; its start also orders cues of one time as the document
+    /// does.
     text: Range<usize>,
     identifier: Option<Range<usize>>,
     settings: Option<Range<usize>>,
@@ -140,12 +140,10 @@ struct Entries {
 }
 
 impl Entries {
-    fn push(&mut self, mut entry: Entry) -> Result<()> {
-        let count = self.entries.len();
-        if count == self.maximum {
+    fn push(&mut self, entry: Entry) -> Result<()> {
+        if self.entries.len() == self.maximum {
             return Err(Error::Policy("document cue count"));
         }
-        entry.order = u32::try_from(count).map_err(|_| Error::Overflow)?;
         self.entries.try_push(entry).map_err(|error| error.error)
     }
 }
@@ -261,7 +259,7 @@ impl Reader {
     }
 
     /// Advances by at most `work` units: one per document byte read or
-    /// converted, one per cue compared while sorting, one per cue published
+    /// converted, which covers parsing its cue, one per cue compared while sorting, one per cue published
     /// or dropped and one per text byte compared with the cue before.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
         loop {
@@ -344,7 +342,7 @@ impl Reader {
                     if *paid < cost {
                         return Ok(Status::Yield);
                     }
-                    entries.sort_unstable_by_key(|entry| (entry.start_ms, entry.order));
+                    entries.sort_unstable_by_key(|entry| (entry.start_ms, entry.text.start));
                     // A cue that ends before it starts lasts until the next.
                     for at in 1..entries.len() {
                         let next = entries[at].start_ms;

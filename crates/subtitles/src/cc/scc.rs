@@ -18,13 +18,13 @@ use crate::c_text::signed_start;
 use crate::text_buffer::TextBuffer as Text;
 use triergon_core::{Budget, BudgetVec, Result, WorkBudget};
 
-/// One packet: times in milliseconds and its `cc_data`.
+/// One packet: its times and its `cc_data`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SccPacket<'a> {
     /// Presentation time in milliseconds.
-    pub pts: i64,
+    pub pts_ms: i64,
     /// Duration in milliseconds.
-    pub duration: i64,
+    pub duration_ms: i64,
     /// The packet's `cc_data` constructs, three bytes each.
     pub data: &'a [u8],
 }
@@ -150,8 +150,8 @@ impl SccPackets {
     /// The packets, in the order the demuxer returns them.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = SccPacket<'_>> {
         self.entries.as_slice().iter().map(|entry| SccPacket {
-            pts: entry.pts,
-            duration: entry.duration,
+            pts_ms: entry.pts,
+            duration_ms: entry.duration,
             data: &self.data.as_bytes()[entry.start..entry.end],
         })
     }

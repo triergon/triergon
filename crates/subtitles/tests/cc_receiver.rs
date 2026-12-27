@@ -80,8 +80,8 @@ fn decode_refusing(scc: &str, options: Options, refuse: bool) -> Vec<Event> {
     };
     for (index, packet) in packets.iter().enumerate() {
         let clock = Clock {
-            pts: Some(packet.pts * 1000),
-            duration_ms: packet.duration as u32,
+            pts: Some(packet.pts_ms * 1000),
+            duration_ms: packet.duration_ms as u32,
         };
         let needed = Decoder::packet_work(packet.data.len());
         if refuse {
@@ -238,7 +238,10 @@ fn scc_packets_of_one_time_stay_in_file_order() {
     let packets = SccPackets::read(&pool, text.as_bytes(), &mut WorkBudget::new(1 << 20))
         .unwrap()
         .unwrap();
-    let order: Vec<(i64, Vec<u8>)> = packets.iter().map(|p| (p.pts, p.data.to_vec())).collect();
+    let order: Vec<(i64, Vec<u8>)> = packets
+        .iter()
+        .map(|p| (p.pts_ms, p.data.to_vec()))
+        .collect();
     let expected: Vec<(i64, Vec<u8>)> = [0, 1]
         .into_iter()
         .flat_map(|second| (0..600usize).filter(move |n| n % 2 == second))

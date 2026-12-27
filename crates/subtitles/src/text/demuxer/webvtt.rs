@@ -138,7 +138,6 @@ pub(super) fn block(
     entries.push(Entry {
         start_ms: cue.start_ms,
         duration_ms: cue.end_ms - cue.start_ms,
-        order: 0,
         text: range(cue.text),
         identifier: cue.identifier.map(range),
         settings: cue.settings.map(range),

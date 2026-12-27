@@ -413,7 +413,7 @@ impl Decode<Avc> {
         &mut self,
         slice: avc::Slice,
         recovery: Option<u32>,
-        mut held: Held,
+        mut held: Held<AvcHeld>,
         out: &mut FrameQueue,
     ) -> Result<bool> {
         let Some(sps) = self.codec.tables.sps(slice.sps_id) else {
@@ -461,7 +461,7 @@ impl Decode<Avc> {
         slice: &avc::Slice,
         order: i32,
         parity: Option<Parity>,
-        held: &mut Held,
+        held: &mut Held<AvcHeld>,
         out: &mut FrameQueue,
     ) -> Result<bool> {
         let Some(first) = self.codec.output.first_field.take() else {
@@ -545,7 +545,7 @@ impl Decode<Avc> {
         fields: &AvcSps,
         gap: bool,
         order: i32,
-        held: &Held,
+        held: &Held<AvcHeld>,
         out: &mut FrameQueue,
     ) -> Result<(u32, bool)> {
         let state = &mut self.codec.output;
@@ -712,7 +712,7 @@ impl Decode<Avc> {
         first_key: bool,
         unrecovered: bool,
         far: bool,
-        mut held: Held,
+        mut held: Held<AvcHeld>,
         out: &mut FrameQueue,
     ) -> Result<()> {
         let state = &self.codec.output;

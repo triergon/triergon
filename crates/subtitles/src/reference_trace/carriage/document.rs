@@ -246,7 +246,8 @@ fn subrip_opens(text: &[u8]) -> bool {
 }
 
 /// The position of a WebVTT cue whose block ends at `end`: after the second
-/// LF of the line breaks there, or where they end.
+/// LF of the line breaks there, or where they end. The reader's offsets are
+/// the document's, as only SubRip is converted from UTF-16.
 fn webvtt_position(document: &[u8], end: usize) -> usize {
     let breaks = document[end..]
         .iter()

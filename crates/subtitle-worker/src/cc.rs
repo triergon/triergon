@@ -72,9 +72,9 @@ fn scc_track(bytes: &[u8]) -> Result<Track> {
     let packets = scc
         .iter()
         .map(|p| Packet {
-            pts: Some(p.pts),
-            dts: Some(p.pts),
-            duration: Some(p.duration),
+            pts: Some(p.pts_ms),
+            dts: Some(p.pts_ms),
+            duration: Some(p.duration_ms),
             data: p.data.to_vec(),
         })
         .collect();
