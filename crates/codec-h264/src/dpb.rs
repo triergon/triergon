@@ -304,7 +304,7 @@ fn append_references(
 /// Initial reference picture lists (8.2.4.2) from the stored pictures `dpb`, in storage
 /// order. The picture being decoded is not stored, but the first field of its frame is
 /// when it is a second field, and is then available to it.
-pub(crate) fn init_ref_lists(
+fn init_ref_lists(
     dpb: &[View<'_, FrameStore>],
     nums: &PicNums,
     st: SliceType,
@@ -389,8 +389,30 @@ pub(crate) fn init_ref_lists(
     [l0, l1]
 }
 
+/// RefPicList0 and RefPicList1 of a slice: initialised (8.2.4.2), then modified and cut to
+/// the active length (8.2.4.3). Both are empty in an intra slice, and the second outside a
+/// B slice.
+pub(crate) fn slice_ref_lists(
+    dpb: &[View<'_, FrameStore>],
+    nums: &PicNums,
+    sh: &SliceHeader,
+    cur_poc: i32,
+) -> Result<[Vec<RefPic>; 2], DecodeError> {
+    if sh.slice_type.is_intra() {
+        return Ok([Vec::new(), Vec::new()]);
+    }
+    let mut lists = init_ref_lists(dpb, nums, sh.slice_type, cur_poc);
+    let used = if sh.slice_type == SliceType::B { 2 } else { 1 };
+    for l in 0..used {
+        let active = sh.num_ref_idx_active[l] as usize;
+        modify_ref_list(dpb, nums, &mut lists[l], &sh.ref_mods[l], active)?;
+    }
+    lists[used..].iter_mut().for_each(Vec::clear);
+    Ok(lists)
+}
+
 /// Apply ref_pic_list_modification (8.2.4.3) and truncate to num_ref_idx_active.
-pub(crate) fn modify_ref_list(
+fn modify_ref_list(
     dpb: &[View<'_, FrameStore>],
     nums: &PicNums,
     list: &mut Vec<RefPic>,

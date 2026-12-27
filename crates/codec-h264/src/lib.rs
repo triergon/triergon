@@ -41,7 +41,7 @@ use nal::{parse_header, unescape};
 use output::output_picture;
 use picture::{
     Coding, DecodedFields, Field, FrameBuf, FrameStore, MacroblockFlags, Motion, OutputInfo,
-    RefPic, Structure,
+    Structure,
 };
 use ps::{PocType, Pps, Sps, Vui};
 use slice::{Mmco, RefPicMarking, SliceHeader, SliceType};
@@ -164,6 +164,23 @@ struct PictureScratch {
 struct ScaleSource {
     sps: u32,
     pps: Option<u32>,
+}
+
+/// How pictures of the sequence `sps` are cropped, shaped and coloured.
+fn output_info(sps: &Sps) -> OutputInfo {
+    let vui = sps.vui.unwrap_or_else(Vui::inferred);
+    OutputInfo {
+        crop: sps.crop,
+        sar: vui.sar,
+        colour: ColourDescription {
+            primaries: vui.colour_primaries,
+            transfer: vui.transfer_characteristics,
+            matrix: vui.matrix_coefficients,
+            full_range: vui.video_full_range,
+            video_signal_type_present: vui.video_signal_type_present,
+            colour_description_present: vui.colour_description_present,
+        },
+    }
 }
 
 /// The inferred frames made at the end of a frame number gap: twice the largest decoded
@@ -747,19 +764,7 @@ impl Decoder {
             fs.pts = self.pending_pts;
             fs.non_existing = false;
             fs.idr = sh.is_idr();
-            let vui = sps.vui.unwrap_or_else(Vui::inferred);
-            fs.info = OutputInfo {
-                crop: sps.crop,
-                sar: vui.sar,
-                colour: ColourDescription {
-                    primaries: vui.colour_primaries,
-                    transfer: vui.transfer_characteristics,
-                    matrix: vui.matrix_coefficients,
-                    full_range: vui.video_full_range,
-                    video_signal_type_present: vui.video_signal_type_present,
-                    colour_description_present: vui.colour_description_present,
-                },
-            };
+            fs.info = output_info(sps);
             if sps.chroma_format_idc == 0 {
                 buf.planes[1].data.fill(128);
                 buf.planes[2].data.fill(128);
@@ -962,19 +967,7 @@ impl Decoder {
             Target::SecondField(id, _) => dpb.iter().position(|d| d.id() == id),
             Target::New(_) => None,
         };
-        // Reference lists.
-        let mut ref_list: [Vec<RefPic>; 2] = [Vec::new(), Vec::new()];
-        if !sh.slice_type.is_intra() {
-            ref_list = dpb::init_ref_lists(&dpb, &nums, sh.slice_type, pic.pic_poc());
-            for l in 0..2 {
-                let n = sh.num_ref_idx_active[l] as usize;
-                if l == 1 && sh.slice_type != SliceType::B {
-                    ref_list[1].clear();
-                    continue;
-                }
-                dpb::modify_ref_list(&dpb, &nums, &mut ref_list[l], &sh.ref_mods[l], n)?;
-            }
-        }
+        let ref_list = dpb::slice_ref_lists(&dpb, &nums, &sh, pic.pic_poc())?;
         let chroma = sps.chroma_format_idc != 0;
         let scale = self
             .level_scale
@@ -986,18 +979,7 @@ impl Decoder {
             SliceType::B if pps.weighted_bipred_idc == 2 => Wp::Implicit,
             _ => Wp::Default,
         };
-        let mut weights = Box::new([[[(0i32, 0i32); 3]; 32]; 2]);
-        let log_wd = sh.weights.as_ref().map_or([0; 2], |table| table.log2_denom);
-        if let Some(table) = sh.weights.as_ref() {
-            for l in 0..2 {
-                for i in 0..32 {
-                    let entry = table.entries[l][i];
-                    weights[l][i][0] = entry.luma.unwrap_or((1 << log_wd[0], 0));
-                    weights[l][i][1] = entry.chroma[0].unwrap_or((1 << log_wd[1], 0));
-                    weights[l][i][2] = entry.chroma[1].unwrap_or((1 << log_wd[1], 0));
-                }
-            }
-        }
+        let (weights, log_wd) = slice::expand_weights(sh.weights.as_ref());
         let col = if sh.slice_type == SliceType::B {
             // A list holds short-term and long-term references (a frame's two fields alike).
             ref_list[1].first().map(|r| ColInfo {

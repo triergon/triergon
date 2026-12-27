@@ -5,6 +5,7 @@ use crate::DecodeError;
 use crate::nal::NalHeader;
 use crate::picture::Structure;
 use crate::ps::{PocType, Pps, R, Sps};
+use crate::slicedec::WeightTable;
 use triergon_bitstream::BitReader;
 use triergon_framing::avc;
 
@@ -81,6 +82,24 @@ pub(crate) struct WeightEntry {
 pub(crate) struct PredictionWeights {
     pub(crate) entries: Box<[[WeightEntry; 32]; 2]>,
     pub(crate) log2_denom: [u32; 2],
+}
+
+/// The explicit weights of a slice with the unit weight for each entry it leaves out, and
+/// the logarithms of the luma and chroma denominators.
+pub(crate) fn expand_weights(table: Option<&PredictionWeights>) -> (Box<WeightTable>, [u32; 2]) {
+    let mut weights: Box<WeightTable> = Box::new([[[(0, 0); 3]; 32]; 2]);
+    let Some(table) = table else {
+        return (weights, [0; 2]);
+    };
+    let log_wd = table.log2_denom;
+    for (expanded, entries) in weights.iter_mut().zip(table.entries.iter()) {
+        for (out, entry) in expanded.iter_mut().zip(entries) {
+            out[0] = entry.luma.unwrap_or((1 << log_wd[0], 0));
+            out[1] = entry.chroma[0].unwrap_or((1 << log_wd[1], 0));
+            out[2] = entry.chroma[1].unwrap_or((1 << log_wd[1], 0));
+        }
+    }
+    (weights, log_wd)
 }
 
 /// Reference picture marking syntax (7.3.3.3).
