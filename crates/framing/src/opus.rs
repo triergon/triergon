@@ -53,7 +53,8 @@ impl OpusHead {
     /// are ignored, as the specification requires of a version 0 header. Fails when the
     /// magic is missing, the packet ends before a field or the mapping table, the
     /// version is above 15, the channel count is 0 or, in family 0, above 2, or the
-    /// stream counts or a mapping index are out of range.
+    /// stream counts or a mapping index are out of range; `Unsupported` for mapping
+    /// family 3, whose header holds a demixing matrix instead of a mapping table.
     pub fn parse(bytes: &[u8]) -> Result<OpusHead> {
         let body = bytes
             .strip_prefix(b"OpusHead")
@@ -129,6 +130,10 @@ impl OpusHead {
         }
         if channels == 0 {
             return Err(Error::Invalid("Opus channel count"));
+        }
+        // RFC 8486 section 3.2: a demixing matrix takes the place of the mapping table.
+        if mapping_family == 3 {
+            return Err(Error::Unsupported("Opus projection mapping table"));
         }
         let mut mapping = [0u8; 255];
         let (streams, coupled_streams) = if mapping_family == 0 {
@@ -287,6 +292,22 @@ mod tests {
         head[9] = 3;
         head[18] = 0;
         assert!(OpusHead::parse(&head).is_err());
+    }
+
+    #[test]
+    fn a_projection_header_is_unsupported_not_invalid() {
+        // RFC 8486 section 3.2: four channels from two coupled streams, then a matrix of
+        // four columns of four signed 16-bit values, here the identity.
+        let mut head = b"OpusHead\x01\x04\x38\x01\x80\xbb\x00\x00\x00\x00\x03\x02\x02".to_vec();
+        let mut dops = vec![0, 4, 0x01, 0x38, 0, 0, 0xbb, 0x80, 0, 0, 3, 2, 2];
+        for entry in 0..16 {
+            let value = if entry % 5 == 0 { i16::MAX } else { 0 };
+            head.extend_from_slice(&value.to_le_bytes());
+            dops.extend_from_slice(&value.to_le_bytes());
+        }
+        let refusal = Err(Error::Unsupported("Opus projection mapping table"));
+        assert_eq!(OpusHead::parse(&head), refusal);
+        assert_eq!(OpusHead::from_dops(&dops), refusal);
     }
 
     #[test]
