@@ -657,6 +657,7 @@ fn ogg_flac_checks_each_metadata_header_packet_extent() {
             &b"\x84\x00\x00\x07\x04\0\0\0abcd"[..],
             "Ogg FLAC metadata block length",
         ),
+        (&valid, &valid[13..], "duplicate FLAC STREAMINFO"),
     ] {
         let mut file = Vec::new();
         let mut muxer = Muxer::new(4);
@@ -1209,11 +1210,11 @@ fn theora_frames_are_timed_from_split_granules_and_seeks_land_on_keyframes() {
 }
 
 /// A Speex header (Speex manual, Ogg file format) for 8 kHz narrowband, two 160-sample
-/// frames a packet.
-fn speex_header() -> Vec<u8> {
+/// frames a packet, stating `extra` headers after the comment header.
+fn speex_header(extra: u32) -> Vec<u8> {
     let mut header = b"Speex   1.2.1".to_vec();
     header.resize(28, 0);
-    for value in [1, 80, 8000, 0, 4, 1, u32::MAX, 160, 0, 2, 0, 0, 0] {
+    for value in [1, 80, 8000, 0, 4, 1, u32::MAX, 160, 0, 2, extra, 0, 0] {
         header.extend_from_slice(&value.to_le_bytes());
     }
     header
@@ -1223,7 +1224,7 @@ fn speex_header() -> Vec<u8> {
 fn speex_packets_are_timed_from_the_header_frames_with_granule_trims() {
     let mut file = Vec::new();
     let mut muxer = Muxer::new(4);
-    muxer.packet(&speex_header(), 0, &mut file);
+    muxer.packet(&speex_header(0), 0, &mut file);
     muxer.flush(false, &mut file);
     muxer.packet(b"comment", 0, &mut file);
     muxer.flush(false, &mut file);
@@ -1248,7 +1249,7 @@ fn speex_packets_are_timed_from_the_header_frames_with_granule_trims() {
         (track.codec(), track.sample_rate(), track.channels()),
         (CodecId::Speex, Some(8000), Some(1))
     );
-    assert_eq!(track.configuration(), speex_header());
+    assert_eq!(track.configuration(), speex_header(0));
     assert_eq!(track.comments(), Some(&b"comment"[..]));
     let packets = packets(&events);
     assert_eq!(packets.len(), 20);
@@ -1258,6 +1259,74 @@ fn speex_packets_are_timed_from_the_header_frames_with_granule_trims() {
     }
     assert_eq!(packets[0].trim().start, Some(100));
     assert_eq!(packets[19].trim().end, Some(70));
+}
+
+#[test]
+fn speex_extra_headers_past_the_opening_limit_make_the_stream_invalid() {
+    let mut file = Vec::new();
+    let mut muxer = Muxer::new(4);
+    muxer.packet(&speex_header(u32::MAX), 0, &mut file);
+    muxer.flush(false, &mut file);
+    muxer.packet(b"comment", 0, &mut file);
+    muxer.flush(false, &mut file);
+    for n in 0..100i64 {
+        muxer.packet(&[n as u8; 9], 320 * (n + 1), &mut file);
+        if n % 5 == 4 {
+            muxer.flush(n == 99, &mut file);
+        }
+    }
+    let limits = Limits {
+        opening_bytes: 500,
+        ..Limits::default()
+    };
+    let (reader, events, error) = read_with(&file, 1 << 16, 1 << 20, true, limits);
+    assert_eq!(error, None);
+    let track = &reader.tracks()[0];
+    // 80 bytes of header, 7 of comment and 46 packets of 9 bytes exceed 500.
+    assert_eq!(
+        track.header_error(),
+        Some(Error::Limit {
+            requested: 501,
+            maximum: 500
+        })
+    );
+    assert!(!track.is_configured());
+    assert!(packets(&events).is_empty());
+}
+
+#[test]
+fn an_invalid_stream_stays_invalid_when_a_seek_reads_its_headers_again() {
+    let mut file = Vec::new();
+    let mut valid = Muxer::new(1);
+    let mut invalid = Muxer::new(2);
+    for (muxer, comment) in [
+        (&mut valid, &b"OpusTags\0\0\0\0\0\0\0\0"[..]),
+        (&mut invalid, b"not-a-tag"),
+    ] {
+        muxer.packet(&opus_head(312), 0, &mut file);
+        muxer.flush(false, &mut file);
+        muxer.packet(comment, 0, &mut file);
+    }
+    valid.flush(false, &mut file);
+    invalid.flush(false, &mut file);
+    for n in 0..10 {
+        for muxer in [&mut valid, &mut invalid] {
+            muxer.packet(&opus_packet(n, 20), 960 * (n as i64 + 1), &mut file);
+            muxer.flush(n == 9, &mut file);
+        }
+    }
+    for random_access in [true, false] {
+        let (_, after) = seek_after(
+            &file,
+            random_access,
+            None,
+            0,
+            Time::new(0, 1).unwrap(),
+            SeekPolicy::PreviousRandomAccess,
+        );
+        assert_eq!(after.len(), 10);
+        assert!(after.iter().all(|packet| packet.0 == 1));
+    }
 }
 
 #[test]
@@ -1380,7 +1449,7 @@ fn open_reads_the_headers_of_every_stream_of_the_first_link() {
     let mut fishead = b"fishead\0".to_vec();
     fishead.resize(64, 0);
     page(BEGIN_OF_STREAM, 0, 1, 0, &fishead, &mut file);
-    page(BEGIN_OF_STREAM, 0, 2, 0, &speex_header(), &mut file);
+    page(BEGIN_OF_STREAM, 0, 2, 0, &speex_header(0), &mut file);
     let mut fisbone = b"fisbone\0".to_vec();
     fisbone.resize(52, 0);
     page(0, 0, 1, 1, &fisbone, &mut file);

@@ -1,10 +1,10 @@
 //! Tracks and packets, and their neutral views.
 use crate::compat::clock::{ReferenceLink, ReferenceTiming};
-use crate::mapping::{Configuration, Headers, Mapping, Timeline};
+use crate::mapping::{Configuration, Headers, Mapping, Rate, Timeline};
 use triergon_core::container::{
     CodecId, MediaKind, PacketInfo, RandomAccess, TrackId, TrackInfo, Trim,
 };
-use triergon_core::{Bytes, Error, TimeBase};
+use triergon_core::{Bytes, Error, Result, TimeBase};
 
 /// One logical stream: a track of one link of the physical stream.
 ///
@@ -94,6 +94,53 @@ impl Track {
         &self.config.timeline
     }
 
+    /// Take the next packet as a header; `false` when it is media and the headers ended
+    /// before it. Fails without change, for want of memory only: any other failure is
+    /// the track's [`Track::header_error`].
+    pub(crate) fn read_header(&mut self, packet: &[u8]) -> Result<bool> {
+        let expected = self.headers.expected();
+        if expected == Headers::Invalid {
+            return Ok(true);
+        }
+        let next = match expected.classify(packet) {
+            Ok(Some(next)) => next,
+            Ok(None) => {
+                self.headers.expect(Headers::Done);
+                return Ok(false);
+            }
+            // Not the header the mapping requires here: the stream is invalid (RFC 7845
+            // section 5, Vorbis I section 4.2.1, Theora I section 6.1). The track keeps
+            // its identification and the error; no packet follows.
+            Err(failed) => {
+                self.invalidate(failed);
+                return Ok(true);
+            }
+        };
+        if matches!(expected, Headers::SpeexExtra(_)) {
+            if let Err(failed) = self.config.pass(packet) {
+                self.invalidate(failed);
+                return Ok(true);
+            }
+        } else if let HeaderState::Opening { error, .. } = &mut self.headers
+            && error.is_none()
+        {
+            match self.config.header(expected, packet) {
+                Ok(()) => {}
+                Err(error @ Error::Backpressure { .. }) => return Err(error),
+                Err(failed) => *error = Some(failed),
+            }
+        }
+        self.headers.expect(next);
+        Ok(true)
+    }
+
+    fn invalidate(&mut self, failed: Error) {
+        if let HeaderState::Opening { error, .. } = &mut self.headers {
+            *error = Some(failed);
+        }
+        self.headers.expect(Headers::Invalid);
+    }
+
     /// The logical stream's serial number.
     pub fn serial(&self) -> u32 {
         self.serial
@@ -111,8 +158,9 @@ impl Track {
 
     /// Why a header packet could not be read. A packet that is not the header its mapping
     /// requires there makes the stream invalid: the track stays unconfigured and delivers
-    /// no packets. A header that does not parse or exceeds [`Limits::opening_bytes`]
-    /// leaves the track configured from the headers before it.
+    /// no packets. So do Speex extra headers that take the headers past
+    /// [`Limits::opening_bytes`]. Any other header that does not parse or exceeds that
+    /// limit leaves the track configured from the headers before it.
     ///
     /// [`Limits::opening_bytes`]: crate::Limits::opening_bytes
     pub fn header_error(&self) -> Option<Error> {
@@ -123,7 +171,10 @@ impl Track {
 
     /// The sample rate the identification header states.
     pub fn sample_rate(&self) -> Option<u32> {
-        self.config.sample_rate
+        match self.config.rate {
+            Rate::Samples(rate) => Some(rate),
+            Rate::Frames(..) | Rate::None => None,
+        }
     }
 
     /// The channel count the identification header states.
@@ -134,16 +185,16 @@ impl Track {
     /// The frame rate a video identification header states, as numerator and
     /// denominator (Theora: FRN and FRD); the track time base is its inverse.
     pub fn frame_rate(&self) -> Option<(u32, u32)> {
-        self.config.frame_rate
+        match self.config.rate {
+            Rate::Frames(numerator, denominator) => Some((numerator, denominator)),
+            Rate::Samples(_) | Rate::None => None,
+        }
     }
 
     /// The comment header: the Vorbis comment packet, the `OpusTags` packet or the
     /// body of FLAC's VORBIS_COMMENT block.
     pub fn comments(&self) -> Option<&[u8]> {
-        self.config
-            .comments
-            .clone()
-            .map(|range| &self.config.bytes[range])
+        self.config.comments()
     }
 
     /// Ticks this link's times are moved by: the end of the previous link, so chained
@@ -154,6 +205,8 @@ impl Track {
 
     /// Where the track ends, from the last granule position near the end of a seekable
     /// source, in the track time base; `None` when that scan did not run or found none.
+    /// When a later link reuses the serial number and starts before the scanned bytes,
+    /// this is that link's end.
     pub fn end(&self) -> Option<i64> {
         self.end
     }
@@ -183,7 +236,7 @@ impl TrackInfo for Track {
     /// The canonical configuration the header packets form (see the crate
     /// documentation's mapping table); for an unknown mapping, its first packet.
     fn configuration(&self) -> &[u8] {
-        &self.config.bytes[self.config.configuration.clone()]
+        self.config.canonical()
     }
 }
 

@@ -17,7 +17,7 @@ use core::ops::Range;
 use triergon_core::container::{CodecId, MediaKind, RandomAccess};
 use triergon_core::{Budget, BudgetVec, Error, Result, TimeBase};
 use triergon_framing::{
-    flac::{FlacFrameHeader, FlacStreamInfo, ogg_stream_header},
+    flac::{self, FlacFrameHeader, FlacStreamInfo, ogg_stream_header},
     opus::{self, OpusHead},
     vorbis::{self, VorbisIdentification, VorbisModes},
 };
@@ -293,14 +293,18 @@ impl Timeline {
 /// Which header packets a mapping still expects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Headers {
-    /// Vorbis comment and setup headers; the count already read, 1 or 2.
-    Vorbis(u8),
+    /// The Vorbis comment header, then the setup header; the identification header's
+    /// block sizes.
+    VorbisComment([u16; 2]),
+    VorbisSetup([u16; 2]),
     OpusTags,
     /// FLAC metadata block packets; `None` when the mapping header does not say how
-    /// many, so they run to the block marked last.
+    /// many or a block marked last contradicts it, so they run to the block marked last
+    /// or to the first packet that is none.
     Flac(Option<u16>),
-    /// Theora comment and setup headers; the count already read, 1 or 2.
-    Theora(u8),
+    /// The Theora comment header, then the setup header.
+    TheoraComment,
+    TheoraSetup,
     /// The Speex comment header, then this many extra headers.
     SpeexComment(u32),
     /// Speex extra headers still to come.
@@ -310,20 +314,32 @@ pub(crate) enum Headers {
     Invalid,
 }
 
+/// The rate an identification header states.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Rate {
+    None,
+    Samples(u32),
+    /// Theora's frames per second, numerator and denominator.
+    Frames(u32, u32),
+}
+
 /// What a track's header packets hold.
 #[derive(Debug)]
 pub(crate) struct Configuration {
     /// The canonical configuration, then any header kept beside it (`OpusTags`).
-    pub bytes: BudgetVec<u8>,
-    pub configuration: Range<usize>,
+    bytes: BudgetVec<u8>,
+    /// Bytes of the canonical configuration; 0 until it is complete.
+    canonical: usize,
     /// The comment header: the Vorbis comment packet, `OpusTags`, or FLAC's
     /// VORBIS_COMMENT block body.
-    pub comments: Option<Range<usize>>,
-    pub timeline: Timeline,
-    pub sample_rate: Option<u32>,
-    pub channels: Option<u8>,
-    /// Theora's frame rate, numerator and denominator.
-    pub frame_rate: Option<(u32, u32)>,
+    comments: Option<Range<usize>>,
+    pub(crate) timeline: Timeline,
+    pub(crate) rate: Rate,
+    pub(crate) channels: Option<u8>,
+    /// The headers that follow the first packet.
+    opening: Headers,
+    /// Bytes of the headers read past without keeping them, which `max_bytes` bounds too.
+    passed: u32,
     max_bytes: usize,
 }
 
@@ -340,46 +356,56 @@ impl Configuration {
         match mapping {
             Mapping::Vorbis => {
                 let id = VorbisIdentification::parse(packet)?;
-                config.sample_rate = Some(id.sample_rate);
+                config.rate = Rate::Samples(id.sample_rate);
                 config.channels = Some(id.channels);
+                config.opening = Headers::VorbisComment(id.blocksize);
             }
             Mapping::Opus => {
                 let head = OpusHead::parse(packet)?;
-                config.sample_rate = Some(opus::SAMPLE_RATE);
+                config.rate = Rate::Samples(opus::SAMPLE_RATE);
                 config.channels = Some(head.channels);
                 config.timeline = Timeline::Opus {
                     pre_skip: head.pre_skip,
                 };
+                config.opening = Headers::OpusTags;
             }
             Mapping::Flac => {
-                let (native, _) = ogg_stream_header(packet)?;
+                let (native, count) = ogg_stream_header(packet)?;
                 let info = FlacStreamInfo::parse(&native[8..])?;
-                config.sample_rate = Some(info.sample_rate);
+                let last = native[4] & LAST_BLOCK != 0;
+                config.opening = match count {
+                    0 if last => Headers::Done,
+                    0 => Headers::Flac(None),
+                    _ => Headers::Flac(Some(count).filter(|_| !last)),
+                };
+                config.rate = Rate::Samples(info.sample_rate);
                 config.channels = Some(info.channels);
                 canonical = native;
                 config.timeline = Timeline::Flac;
             }
             Mapping::Theora => {
                 let id = TheoraIdentification::parse(packet)?;
-                config.frame_rate = Some((id.frame_numerator, id.frame_denominator));
+                config.rate = Rate::Frames(id.frame_numerator, id.frame_denominator);
                 config.timeline = Timeline::Theora {
                     shift: id.keyframe_shift,
                     count: u8::from(id.revision == 0),
                 };
+                config.opening = Headers::TheoraComment;
             }
             Mapping::Speex => {
                 let header = SpeexHeader::parse(packet)?;
-                config.sample_rate = Some(header.rate);
+                config.rate = Rate::Samples(header.rate);
                 config.channels = Some(header.channels);
                 config.timeline = Timeline::Speex {
                     samples: header.samples,
                 };
+                config.opening = Headers::SpeexComment(header.extra_headers);
             }
             Mapping::Other(_) => {}
         }
         config.append(canonical)?;
         if !matches!(mapping, Mapping::Vorbis | Mapping::Theora) {
-            config.configuration = 0..canonical.len();
+            config.canonical = canonical.len();
         }
         Ok(config)
     }
@@ -389,56 +415,82 @@ impl Configuration {
     pub(crate) fn opaque(budget: &Budget, max_bytes: usize) -> Configuration {
         Configuration {
             bytes: BudgetVec::new(budget),
-            configuration: 0..0,
+            canonical: 0,
             comments: None,
             timeline: Timeline::Opaque,
-            sample_rate: None,
+            rate: Rate::None,
             channels: None,
-            frame_rate: None,
+            opening: Headers::Done,
+            passed: 0,
             max_bytes,
         }
     }
 
-    fn append(&mut self, packet: &[u8]) -> Result<()> {
-        let length = self.bytes.len().saturating_add(packet.len());
+    /// The canonical configuration; empty until the headers it needs are read.
+    pub(crate) fn canonical(&self) -> &[u8] {
+        &self.bytes[..self.canonical]
+    }
+
+    /// The comment header, once read.
+    pub(crate) fn comments(&self) -> Option<&[u8]> {
+        self.comments.clone().map(|range| &self.bytes[range])
+    }
+
+    /// Read the headers from the first packet on, for the first time or again: the
+    /// headers that follow it.
+    pub(crate) fn open(&mut self) -> Headers {
+        self.passed = 0;
+        self.opening
+    }
+
+    fn check(&self, length: usize) -> Result<()> {
         if length > self.max_bytes {
             return Err(Error::Limit {
                 requested: length,
                 maximum: self.max_bytes,
             });
         }
+        Ok(())
+    }
+
+    fn append(&mut self, packet: &[u8]) -> Result<()> {
+        self.check(self.bytes.len().saturating_add(packet.len()))?;
         self.bytes.try_extend_from_slice(packet)
+    }
+
+    /// Read past a header without keeping it. An empty one counts as a byte, so a stream
+    /// cannot state headers without end.
+    pub(crate) fn pass(&mut self, packet: &[u8]) -> Result<()> {
+        let bytes = u32::try_from(packet.len().max(1)).unwrap_or(u32::MAX);
+        self.passed = self.passed.saturating_add(bytes);
+        self.check(self.bytes.len().saturating_add(self.passed as usize))
     }
 
     /// Store a header packet `headers` classified, and complete the configuration with
     /// the last one. Fails without change.
     pub(crate) fn header(&mut self, headers: Headers, packet: &[u8]) -> Result<()> {
         match headers {
-            Headers::Vorbis(1)
-            | Headers::Theora(1)
+            Headers::VorbisComment(_)
+            | Headers::TheoraComment
             | Headers::OpusTags
             | Headers::SpeexComment(_) => {
                 let start = self.bytes.len();
                 self.append(packet)?;
                 self.comments = Some(start..self.bytes.len());
             }
-            Headers::Vorbis(_) => {
+            Headers::VorbisSetup(blocksize) => {
                 let modes = VorbisModes::from_setup(packet)?;
-                let id = VorbisIdentification::parse(&self.bytes[..])?;
                 self.lace_xiph(packet)?;
-                self.timeline = Timeline::Vorbis {
-                    blocksize: id.blocksize,
-                    modes,
-                };
+                self.timeline = Timeline::Vorbis { blocksize, modes };
             }
-            Headers::Theora(_) => self.lace_xiph(packet)?,
+            Headers::TheoraSetup => self.lace_xiph(packet)?,
             Headers::Flac(_) => {
                 let start = self.bytes.len();
                 self.append(packet)?;
-                if packet[0] & 0x7f == triergon_framing::flac::VORBIS_COMMENT {
+                if packet[0] & !LAST_BLOCK == flac::VORBIS_COMMENT {
                     self.comments = Some(start + 4..self.bytes.len());
                 }
-                self.configuration = 0..self.bytes.len();
+                self.canonical = self.bytes.len();
             }
             Headers::SpeexExtra(_) | Headers::Done | Headers::Invalid => {}
         }
@@ -448,19 +500,12 @@ impl Configuration {
     /// Replace the raw identification and comment packets with the three headers
     /// Xiph-laced.
     fn lace_xiph(&mut self, setup: &[u8]) -> Result<()> {
-        let comments = self
-            .comments
-            .as_ref()
-            .ok_or(Error::Internal("Xiph headers need a comment packet"))?;
-        let sizes = [comments.start, comments.len()];
+        let stored = self.bytes.len();
+        let identification = self.comments.as_ref().map_or(stored, |range| range.start);
+        let sizes = [identification, stored - identification];
         let prefix = 3 + sizes.iter().map(|size| size / 255).sum::<usize>();
-        let total = prefix + self.bytes.len() + setup.len();
-        if total > self.max_bytes {
-            return Err(Error::Limit {
-                requested: total,
-                maximum: self.max_bytes,
-            });
-        }
+        let total = prefix + stored + setup.len();
+        self.check(total)?;
         let mut laced = BudgetVec::new(self.bytes.budget());
         laced.try_reserve_exact(total)?;
         laced.try_extend_from_slice(&[2])?;
@@ -472,20 +517,19 @@ impl Configuration {
         }
         laced.try_extend_from_slice(&self.bytes)?;
         laced.try_extend_from_slice(setup)?;
-        self.comments = Some(prefix + comments.start..prefix + comments.end);
-        self.configuration = 0..laced.len();
+        self.comments = Some(prefix + identification..prefix + stored);
+        self.canonical = laced.len();
         self.bytes = laced;
         Ok(())
     }
 
     pub(crate) fn time_base(&self) -> TimeBase {
-        let base = match self.frame_rate {
-            Some((numerator, denominator)) => {
+        let base = match self.rate {
+            Rate::Frames(numerator, denominator) => {
                 TimeBase::new(u64::from(denominator), u64::from(numerator))
             }
-            None => self
-                .sample_rate
-                .map_or(Ok(UNTIMED), |rate| TimeBase::new(1, u64::from(rate))),
+            Rate::Samples(rate) => TimeBase::new(1, u64::from(rate)),
+            Rate::None => Ok(UNTIMED),
         };
         base.ok()
             .filter(|_| self.timeline.timed())
@@ -493,44 +537,30 @@ impl Configuration {
     }
 }
 
+/// The flag of a FLAC metadata block's first byte that marks the last block.
+const LAST_BLOCK: u8 = 0x80;
+
 /// The time base of a track whose packets carry no time.
 pub(crate) const UNTIMED: TimeBase = TimeBase::NANOSECONDS;
 
 impl Headers {
-    /// The header packets that follow a mapping's first packet.
-    pub(crate) fn after_first(mapping: Mapping, first: &[u8]) -> Headers {
-        match mapping {
-            Mapping::Vorbis => Headers::Vorbis(1),
-            Mapping::Opus => Headers::OpusTags,
-            Mapping::Flac => match ogg_stream_header(first) {
-                // The STREAMINFO block header's flag says whether it is the last block.
-                Ok((native, 0)) if native[4] & 0x80 != 0 => Headers::Done,
-                Ok((_, count)) => Headers::Flac((count != 0).then_some(count)),
-                Err(_) => Headers::Done,
-            },
-            Mapping::Theora => Headers::Theora(1),
-            Mapping::Speex => match SpeexHeader::parse(first) {
-                Ok(header) => Headers::SpeexComment(header.extra_headers),
-                Err(_) => Headers::Done,
-            },
-            Mapping::Other(_) => Headers::Done,
-        }
-    }
-
     /// Check the header and return what follows it. `None` identifies media.
     pub(crate) fn classify(self, packet: &[u8]) -> Result<Option<Self>> {
-        let next = match self {
-            Headers::Vorbis(read) => {
-                let expected = if read == 1 { 3 } else { 5 };
-                if vorbis::header_type(packet) != Some(expected) {
-                    return Err(Error::Invalid("Vorbis header packet order"));
-                }
-                if read == 1 {
-                    Self::Vorbis(2)
-                } else {
-                    Self::Done
-                }
+        let vorbis = |kind, next| {
+            if vorbis::header_type(packet) != Some(kind) {
+                return Err(Error::Invalid("Vorbis header packet order"));
             }
+            Ok(next)
+        };
+        let theora = |kind, next| match packet.split_first() {
+            Some((&first, rest)) if first == kind && rest.starts_with(&THEORA[1..]) => Ok(next),
+            _ => Err(Error::Invalid("Theora header packet order")),
+        };
+        let next = match self {
+            Headers::VorbisComment(blocksize) => vorbis(3, Self::VorbisSetup(blocksize))?,
+            Headers::VorbisSetup(_) => vorbis(5, Self::Done)?,
+            Headers::TheoraComment => theora(0x81, Self::TheoraSetup)?,
+            Headers::TheoraSetup => theora(0x82, Self::Done)?,
             Headers::OpusTags => {
                 // RFC 7845 section 5.2: a comment header too short for its comment list
                 // makes the stream invalid.
@@ -552,21 +582,14 @@ impl Headers {
                     [_, ..] if remaining.is_none() => return Ok(None),
                     _ => return Err(Error::Invalid("FLAC metadata block")),
                 };
-                match remaining {
-                    Some(count) if count > 1 => Self::Flac(Some(count - 1)),
-                    None if kind & 0x80 == 0 => self,
-                    _ => Self::Done,
+                // The first packet carries the one STREAMINFO (RFC 9639 section 8.2).
+                if kind & !LAST_BLOCK == flac::STREAMINFO {
+                    return Err(Error::Invalid("duplicate FLAC STREAMINFO"));
                 }
-            }
-            Headers::Theora(read) => {
-                let expected = if read == 1 { 0x81 } else { 0x82 };
-                if packet.first() != Some(&expected) || packet.get(1..7) != Some(&THEORA[1..]) {
-                    return Err(Error::Invalid("Theora header packet order"));
-                }
-                if read == 1 {
-                    Self::Theora(2)
-                } else {
-                    Self::Done
+                match (remaining, kind & LAST_BLOCK != 0) {
+                    (Some(0 | 1), _) | (None, true) => Self::Done,
+                    (Some(count), false) => Self::Flac(Some(count - 1)),
+                    (Some(_), true) | (None, false) => Self::Flac(None),
                 }
             }
             // The manual gives Speex headers no magic: they are the packets before media.
@@ -779,7 +802,7 @@ mod tests {
         let budget = Budget::new(1 << 20).unwrap();
         let first = theora_identification(1, 30000, 1001, 6);
         let mut config = Configuration::first(&budget, Mapping::Theora, &first, 1 << 20).unwrap();
-        assert_eq!(config.frame_rate, Some((30000, 1001)));
+        assert!(matches!(config.rate, Rate::Frames(30000, 1001)));
         assert_eq!(config.time_base(), TimeBase::new(1001, 30000).unwrap());
         let timeline = config.timeline;
         // Keyframe count 1234, 35 frames since: frame 1269 ends there.
@@ -808,10 +831,10 @@ mod tests {
         assert_eq!(old.timeline.ticks(0), 1);
         assert_eq!(old.timeline.keyframe(0), Some(0));
         // The comment and setup headers follow, and are laced with the first.
-        let headers = Headers::after_first(Mapping::Theora, &first);
-        assert_eq!(headers, Headers::Theora(1));
+        let headers = config.open();
+        assert_eq!(headers, Headers::TheoraComment);
         let setup = headers.classify(b"\x81theora\0\0").unwrap().unwrap();
-        assert_eq!(setup, Headers::Theora(2));
+        assert_eq!(setup, Headers::TheoraSetup);
         config.header(headers, b"\x81theora\0\0").unwrap();
         assert!(setup.classify(b"\x81theora").is_err());
         assert_eq!(
@@ -819,7 +842,7 @@ mod tests {
             Some(Headers::Done)
         );
         config.header(setup, b"\x82theora\x01").unwrap();
-        let laced = &config.bytes[config.configuration.clone()];
+        let laced = config.canonical();
         assert_eq!(&laced[..3], &[2, 42, 9]);
         assert_eq!(laced.len(), 3 + 42 + 9 + 8);
         let bad = theora_identification(1, 0, 1, 6);
@@ -830,13 +853,12 @@ mod tests {
     fn speex_packets_last_the_header_frames() {
         let budget = Budget::new(1 << 20).unwrap();
         let first = speex_header(16000, 320, 2, 1);
-        let config = Configuration::first(&budget, Mapping::Speex, &first, 1 << 20).unwrap();
-        assert_eq!(
-            (config.sample_rate, config.channels),
-            (Some(16000), Some(1))
-        );
+        let open = |first: &[u8]| Configuration::first(&budget, Mapping::Speex, first, 1 << 20);
+        let mut config = open(&first).unwrap();
+        assert!(matches!(config.rate, Rate::Samples(16000)));
+        assert_eq!(config.channels, Some(1));
         assert_eq!(config.time_base(), TimeBase::new(1, 16000).unwrap());
-        assert_eq!(&config.bytes[config.configuration.clone()], &first[..]);
+        assert_eq!(config.canonical(), &first[..]);
         let mut previous = Previous::Start;
         assert_eq!(
             config
@@ -847,15 +869,14 @@ mod tests {
         );
         assert!(config.timeline.trims());
         // The comment header and one extra header precede media.
-        let headers = Headers::after_first(Mapping::Speex, &first);
+        let headers = config.open();
         assert_eq!(headers, Headers::SpeexComment(1));
         let extra = headers.classify(b"comment").unwrap().unwrap();
         assert_eq!(extra, Headers::SpeexExtra(1));
         assert_eq!(extra.classify(b"extra").unwrap(), Some(Headers::Done));
-        let plain = Headers::after_first(Mapping::Speex, &speex_header(8000, 160, 1, 0));
+        let plain = open(&speex_header(8000, 160, 1, 0)).unwrap().open();
         assert_eq!(plain.classify(b"comment").unwrap(), Some(Headers::Done));
-        let empty = speex_header(8000, 160, 0, 0);
-        assert!(Configuration::first(&budget, Mapping::Speex, &empty, 1 << 20).is_err());
+        assert!(open(&speex_header(8000, 160, 0, 0)).is_err());
     }
 
     #[test]
@@ -877,13 +898,20 @@ mod tests {
             None
         );
         assert!(Headers::Flac(Some(1)).classify(&[0xff, 0xf8]).is_err());
+        // A block marked last before the count is reached leaves the end to the packets.
         assert_eq!(
-            Headers::Vorbis(1).classify(b"\x03vorbis").unwrap(),
-            Some(Headers::Vorbis(2))
+            Headers::Flac(Some(3)).classify(&[0x84, 0, 0, 0]).unwrap(),
+            Some(Headers::Flac(None))
         );
-        assert_eq!(
-            Headers::Vorbis(2).classify(b"\x05vorbis").unwrap(),
-            Some(Headers::Done)
-        );
+    }
+
+    #[test]
+    fn a_vorbis_setup_header_follows_the_comment_header() {
+        let comment = Headers::VorbisComment([256, 2048]);
+        let setup = Headers::VorbisSetup([256, 2048]);
+        assert_eq!(comment.classify(b"\x03vorbis").unwrap(), Some(setup));
+        assert!(comment.classify(b"\x05vorbis").is_err());
+        assert_eq!(setup.classify(b"\x05vorbis").unwrap(), Some(Headers::Done));
+        assert!(setup.classify(b"\x03vorbis").is_err());
     }
 }

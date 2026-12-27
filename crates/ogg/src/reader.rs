@@ -540,43 +540,13 @@ impl Reader {
             return self.attach(stream, &payload);
         };
         let view = &mut self.tracks[track];
-        let headers = view.headers.expected();
-        if headers != Headers::Done {
-            if headers == Headers::Invalid {
-                return Ok(());
+        if view.headers.expected() != Headers::Done {
+            let header = view.read_header(&payload)?;
+            if view.headers.expected() == Headers::Done {
+                self.configured(stream, track)?;
             }
-            match headers.classify(&payload) {
-                // The headers ended before this media packet (FLAC without a count).
-                Ok(None) => {
-                    view.headers.expect(Headers::Done);
-                    self.configured(stream, track)?;
-                }
-                Ok(Some(next)) => {
-                    if let HeaderState::Opening { error, .. } = &mut view.headers
-                        && error.is_none()
-                    {
-                        match view.config.header(headers, &payload) {
-                            Ok(()) => {}
-                            Err(error @ Error::Backpressure { .. }) => return Err(error),
-                            Err(failed) => *error = Some(failed),
-                        }
-                    }
-                    view.headers.expect(next);
-                    if next == Headers::Done {
-                        self.configured(stream, track)?;
-                    }
-                    return Ok(());
-                }
-                // Not the header the mapping requires here: the stream is invalid (RFC
-                // 7845 section 5, Vorbis I section 4.2.1, Theora I section 6.1). The
-                // track keeps its identification and the error; no packet follows.
-                Err(failed) => {
-                    if let HeaderState::Opening { error, .. } = &mut view.headers {
-                        *error = Some(failed);
-                    }
-                    view.headers.expect(Headers::Invalid);
-                    return Ok(());
-                }
+            if header {
+                return Ok(());
             }
         }
         let s = &mut self.streams[stream];
@@ -622,14 +592,11 @@ impl Reader {
                 .and_then(|previous| previous.reference.as_ref()?.end);
             ReferenceClock::new(chain_end)
         });
-        let headers = if track.header_error().is_some() {
-            Headers::Done
-        } else {
-            Headers::after_first(mapping, first)
-        };
+        let track = &mut self.tracks[index];
+        let headers = track.config.open();
+        track.headers.expect(headers);
         let s = &mut self.streams[stream];
         s.track = Some(index);
-        self.tracks[index].headers.expect(headers);
         s.reference = reference;
         if headers == Headers::Done {
             self.configured(stream, index)?;
