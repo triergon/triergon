@@ -240,16 +240,16 @@ pub(crate) fn parse_slice_header(
                 num_ref_idx_active[1] = r.ue().saturating_add(1);
             }
         }
+        // A P slice has no second list, whatever default the picture parameter set gives it.
+        if slice_type != SliceType::B {
+            num_ref_idx_active[1] = 0;
+        }
         let max = if field_pic { 32 } else { 16 };
         if num_ref_idx_active[0] > max || num_ref_idx_active[1] > max {
             return Err(inval("num_ref_idx_active_minus1"));
         }
-    }
-    if slice_type != SliceType::B {
-        num_ref_idx_active[1] = 0;
-    }
-    if slice_type.is_intra() {
-        num_ref_idx_active[0] = 0;
+    } else {
+        num_ref_idx_active = [0; 2];
     }
     let ref_mods = read_ref_list_modifications(r, slice_type)?;
     let weights = if (pps.weighted_pred && matches!(slice_type, SliceType::P | SliceType::SP))
@@ -455,6 +455,43 @@ fn read_prediction_weights(
 mod tests {
     use super::*;
     use crate::ps::{parse_pps, parse_sps};
+
+    #[test]
+    fn a_p_slice_ignores_the_default_size_of_the_second_list() {
+        let sps = [66, 0, 30, 0xda, 0x79, 0, 0, 0, 0, 0, 0, 0, 0];
+        let sps = parse_sps(&mut BitReader::with_end(&sps, 40)).unwrap();
+        // num_ref_idx_l1_default_active_minus1 = 16: legal, and above what a frame slice may use.
+        let pps = [
+            0b1100_1100,
+            0b0010_0010,
+            0b0011_1000,
+            0x80,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        let pps = parse_pps(&mut BitReader::with_end(&pps, 32), &[]).unwrap();
+        assert_eq!(pps.num_ref_idx_default, [1, 17]);
+        let prefix = Prefix {
+            first_mb: 0,
+            slice_type: SliceType::P,
+            pps_id: 0,
+        };
+        let nal = NalHeader {
+            nal_ref_idc: 0,
+            nal_unit_type: 1,
+        };
+        // frame_num, no override, no list modification, slice_qp_delta.
+        let data = [0b0000_0010, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let header =
+            parse_slice_header(&mut BitReader::with_end(&data, 8), prefix, nal, &sps, &pps);
+        assert_eq!(header.map(|h| h.num_ref_idx_active), Ok([1, 0]));
+    }
 
     #[test]
     fn deblocking_offsets_must_fit_before_scaling() {
