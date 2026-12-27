@@ -5,31 +5,29 @@
 #![deny(unsafe_code)]
 #![cfg_attr(not(test), no_main)]
 
+mod bidi;
+mod fonts;
+mod parse;
 mod record;
 mod unicode;
 
-use record::{Record, Records};
+use bidi::{shape_bidi, shape_simple};
+use fonts::{Functions, Settings, shape_extents, shape_text};
+use parse::decimal;
+use record::Records;
 use std::error::Error;
 use std::io::{self, BufWriter, Write};
-use std::ops::Range;
 use std::process::ExitCode;
-use triergon_core::{Budget, Bytes, WorkBudget};
-use triergon_font::compat::libass;
-use triergon_font::{Font, Limits};
+use triergon_core::{Budget, Bytes};
 use triergon_harness_runner::records::Dump;
-use triergon_harness_runner::{Invocation, Mode as RunMode, Totals, byte_lines, measure};
-use triergon_shape::bidi::{self, BaseDirection, BidiClass, Bracket, Level, Resolver};
-use triergon_shape::compat::libass::SizedMetrics;
-use triergon_shape::{
-    Buffer, Direction, Face, Feature, Language, Metrics, OtMetrics, Plan, Scale, Script, Tag,
-};
+use triergon_harness_runner::{Invocation, Mode as RunMode, Totals, measure};
+use triergon_shape::bidi::BaseDirection;
+use triergon_shape::{Direction, Script};
+use unicode::shape_unicode;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const MAX_INPUT: u64 = 64 << 20;
-/// Code points of one text, as the reference bounds them.
-const MAX_TEXT: usize = 65536;
-const MAX_FEATURES: usize = 64;
 const USAGE: &str = "usage: shape-worker OPERATION-fold FILE ARGUMENT...
        | OPERATION-bench FILE ITERATIONS ARGUMENT...
        | OPERATION-memory FILE ARGUMENT... | OPERATION-dump FILE ARGUMENT...
@@ -66,386 +64,6 @@ impl Operation {
     }
 }
 
-/// The font functions a shape operation shapes with.
-#[derive(Clone, Copy)]
-enum Functions {
-    /// HarfBuzz's own, at units per em.
-    OpenType,
-    /// libass's, at a 26.6 pixel height.
-    Libass(i32),
-}
-
-/// The font functions, segment properties and features of a shape operation,
-/// and its texts.
-struct Settings {
-    functions: Functions,
-    direction: Direction,
-    script: Script,
-    language: String,
-    features: Vec<Feature>,
-    texts: Vec<String>,
-}
-
-// ----------------------------------------------------------------- parsing
-
-/// One to six upper-case hex digits naming a Unicode scalar value.
-fn scalar(digits: &[u8]) -> Option<u32> {
-    if digits.is_empty() || digits.len() > 6 {
-        return None;
-    }
-    let mut value = 0_u32;
-    for &d in digits {
-        let digit = match d {
-            b'0'..=b'9' => d - b'0',
-            b'A'..=b'F' => d - b'A' + 10,
-            _ => return None,
-        };
-        value = value * 16 + u32::from(digit);
-    }
-    (value <= 0x10FFFF && !(0xD800..=0xDFFF).contains(&value)).then_some(value)
-}
-
-/// A decimal number of one to seven digits.
-fn decimal(digits: &[u8]) -> Option<usize> {
-    if digits.is_empty() || digits.len() > 7 || !digits.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    Some(
-        digits
-            .iter()
-            .fold(0, |n, &d| n * 10 + usize::from(d - b'0')),
-    )
-}
-
-/// Scalar values separated by single spaces: at least one, at most `MAX_TEXT`.
-fn text(field: &[u8]) -> Option<Vec<char>> {
-    let mut chars = Vec::new();
-    for token in field.split(|&b| b == b' ') {
-        if chars.len() == MAX_TEXT {
-            return None;
-        }
-        chars.push(char::from_u32(scalar(token)?)?);
-    }
-    Some(chars)
-}
-
-/// A text argument, `[START,LENGTH:]CODE POINTS`: the text and its item.
-fn item(arg: &str) -> Option<(Vec<char>, Range<usize>)> {
-    let bytes = arg.as_bytes();
-    let (head, points) = match bytes.iter().position(|&b| b == b':') {
-        Some(colon) => (Some(&bytes[..colon]), &bytes[colon + 1..]),
-        None => (None, bytes),
-    };
-    let text = text(points)?;
-    let Some(head) = head else {
-        let len = text.len();
-        return Some((text, 0..len));
-    };
-    let comma = head.iter().position(|&b| b == b',')?;
-    let (start, length) = (decimal(&head[..comma])?, decimal(&head[comma + 1..])?);
-    (start <= text.len() && length <= text.len() - start).then_some((text, start..start + length))
-}
-
-fn tag(field: &[u8]) -> Option<[u8; 4]> {
-    let tag: [u8; 4] = field.try_into().ok()?;
-    tag.iter().all(|b| (0x20..=0x7E).contains(b)).then_some(tag)
-}
-
-/// `-`, or comma-separated `TAG=VALUE`.
-fn features(field: &str) -> Option<Vec<Feature>> {
-    if field == "-" {
-        return Some(Vec::new());
-    }
-    let mut features = Vec::new();
-    for feature in field.split(',') {
-        if features.len() == MAX_FEATURES {
-            return None;
-        }
-        let (name, value) = feature.split_once('=')?;
-        features.push(Feature {
-            tag: Tag::new(&tag(name.as_bytes())?),
-            value: u32::try_from(decimal(value.as_bytes())?).ok()?,
-        });
-    }
-    Some(features)
-}
-
-fn base(field: &str) -> Option<BaseDirection> {
-    match field {
-        "ltr" => Some(BaseDirection::LeftToRight),
-        "rtl" => Some(BaseDirection::RightToLeft),
-        "on" => Some(BaseDirection::Auto),
-        _ => None,
-    }
-}
-
-/// A text line, with `|` and comma-separated line starts in `1..len` when
-/// `with_starts`.
-fn bidi_line(line: &[u8], with_starts: bool) -> Option<(Vec<char>, Vec<usize>)> {
-    let bar = with_starts
-        .then(|| line.iter().position(|&b| b == b'|'))
-        .flatten();
-    let text = text(&line[..bar.unwrap_or(line.len())])?;
-    let mut starts = Vec::new();
-    if let Some(bar) = bar {
-        for field in line[bar + 1..].split(|&b| b == b',') {
-            let at = decimal(field)?;
-            if at == 0 || at >= text.len() {
-                return None;
-            }
-            starts.push(at);
-        }
-    }
-    starts.sort_unstable();
-    starts.dedup();
-    Some((text, starts))
-}
-
-// -------------------------------------------------------------- operations
-
-/// The budget of a face's font functions: the comparison measures answers, not
-/// work.
-fn unbounded() -> WorkBudget {
-    WorkBudget::new(u64::MAX)
-}
-
-fn shape_text(
-    file: &Bytes,
-    budget: &Budget,
-    settings: &Settings,
-    sink: &mut impl Records,
-) -> Result<()> {
-    let faces = Font::face_count(file.as_ref()).unwrap_or(0);
-    let mut buffer = Buffer::new(budget);
-    for index in 0..faces {
-        let Ok(font) = Font::new(file.clone(), index, budget, Limits::default()) else {
-            sink.record(Record::FaceError(index))?;
-            continue;
-        };
-        let mut work = unbounded();
-        match settings.functions {
-            Functions::OpenType => {
-                sink.record(Record::Face(index))?;
-                let scale = Scale::units(font.units_per_em());
-                let metrics = OtMetrics::new(&font, scale, &mut work);
-                shape_texts(&font, &metrics, budget, settings, &mut buffer, sink)?;
-            }
-            Functions::Libass(height) => {
-                let Ok(metrics) = libass::at_size(&font, height)
-                    .and_then(|sized| SizedMetrics::new(sized, &mut work))
-                else {
-                    sink.record(Record::FaceError(index))?;
-                    continue;
-                };
-                sink.record(Record::Face(index))?;
-                shape_texts(&font, &metrics, budget, settings, &mut buffer, sink)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Every text of the operation shaped as one run with `font` and `metrics`.
-fn shape_texts(
-    font: &Font,
-    metrics: &dyn Metrics,
-    budget: &Budget,
-    settings: &Settings,
-    buffer: &mut Buffer,
-    sink: &mut impl Records,
-) -> Result<()> {
-    let face = Face::new(font);
-    let plan = Plan::new(
-        &face,
-        settings.direction,
-        settings.script,
-        &Language::new(&settings.language),
-        &settings.features,
-        budget,
-    )
-    .ok();
-    for (t, argument) in settings.texts.iter().enumerate() {
-        let Some((text, item)) = item(argument) else {
-            sink.record(Record::TextError(t))?;
-            continue;
-        };
-        let Some(plan) = &plan else {
-            sink.record(Record::ShapeError(t))?;
-            continue;
-        };
-        let length = item.len();
-        if triergon_shape::shape(&face, metrics, plan, &text, item, buffer).is_err() {
-            sink.record(Record::ShapeError(t))?;
-            continue;
-        }
-        sink.record(Record::Text(buffer.len()))?;
-        for (glyph, p) in buffer.glyphs() {
-            sink.record(Record::Glyph {
-                id: glyph.id.0,
-                cluster: glyph.cluster,
-                x_advance: p.x_advance,
-                y_advance: p.y_advance,
-                x_offset: p.x_offset,
-                y_offset: p.y_offset,
-            })?;
-        }
-        sink.count(buffer.len(), length);
-    }
-    Ok(())
-}
-
-/// Every glyph's extents through [`OtMetrics`] at units per em, the font
-/// functions `shape` uses, for every face of the file.
-fn shape_extents(file: &Bytes, budget: &Budget, sink: &mut impl Records) -> Result<()> {
-    let faces = Font::face_count(file.as_ref()).unwrap_or(0);
-    for index in 0..faces {
-        let Ok(font) = Font::new(file.clone(), index, budget, Limits::default()) else {
-            sink.record(Record::FaceError(index))?;
-            continue;
-        };
-        sink.record(Record::Face(index))?;
-        sink.record(Record::Glyphs(font.glyph_count()))?;
-        let mut work = unbounded();
-        let metrics = OtMetrics::new(&font, Scale::units(font.units_per_em()), &mut work);
-        for glyph in font.glyphs() {
-            let record = match metrics.extents(glyph) {
-                Ok(extents) => Record::Extents {
-                    id: glyph.0,
-                    extents: extents.map(|e| [e.x_bearing, e.y_bearing, e.width, e.height]),
-                },
-                Err(_) => Record::ExtentsError(glyph.0),
-            };
-            sink.record(record)?;
-        }
-        sink.count(usize::from(font.glyph_count()), 0);
-    }
-    Ok(())
-}
-
-/// Levels per paragraph, then each line reordered with its paragraph's
-/// direction, as libass resolves a whole event.
-fn resolve(
-    resolver: &mut Resolver,
-    text: &[char],
-    starts: &[usize],
-    base: BaseDirection,
-    brackets: bool,
-) -> triergon_core::Result<(Vec<Direction>, Vec<Level>, Vec<usize>)> {
-    let classes: Vec<BidiClass> = text.iter().map(|&c| BidiClass::of(c)).collect();
-    let pairs: Option<Vec<Option<Bracket>>> =
-        brackets.then(|| text.iter().map(|&c| Bracket::of(c)).collect());
-    let mut levels = vec![Level::default(); text.len()];
-    let mut directions = Vec::new();
-    for paragraph in bidi::paragraphs(&classes) {
-        let pairs = pairs.as_deref().map(|p| &p[paragraph.clone()]);
-        let classes = &classes[paragraph.clone()];
-        directions.push(resolver.resolve(classes, pairs, base, &mut levels[paragraph])?);
-    }
-    let mut map: Vec<usize> = (0..text.len()).collect();
-    let (mut start, mut paragraph) = (0, 0);
-    for end in 1..=text.len() {
-        let separator = classes[end - 1] == BidiClass::B;
-        if end < text.len() && !separator && starts.binary_search(&end).is_err() {
-            continue;
-        }
-        let line = start..end;
-        let direction = directions[paragraph];
-        bidi::reorder_line(
-            &classes[line.clone()],
-            direction,
-            &mut levels[line.clone()],
-            &mut map[line],
-        )?;
-        start = end;
-        if separator && paragraph + 1 < directions.len() {
-            paragraph += 1;
-        }
-    }
-    Ok((directions, levels, map))
-}
-
-fn shape_bidi(
-    data: &[u8],
-    budget: &Budget,
-    base: BaseDirection,
-    brackets: bool,
-    sink: &mut impl Records,
-) -> Result<()> {
-    let mut resolver = Resolver::new(budget);
-    for (index, line) in byte_lines(data).enumerate() {
-        let Some((text, starts)) = bidi_line(line, true) else {
-            sink.record(Record::BidiLineError(index))?;
-            continue;
-        };
-        let Ok((directions, levels, map)) = resolve(&mut resolver, &text, &starts, base, brackets)
-        else {
-            sink.record(Record::BidiLineError(index))?;
-            continue;
-        };
-        sink.record(Record::BidiLine(text.len()))?;
-        for direction in directions {
-            sink.record(Record::Paragraph(direction == Direction::RightToLeft))?;
-        }
-        for level in levels {
-            sink.record(Record::Level(level.get()))?;
-        }
-        for at in map {
-            sink.record(Record::Map(at))?;
-        }
-        sink.count(1, text.len());
-    }
-    Ok(())
-}
-
-fn shape_simple(
-    data: &[u8],
-    budget: &Budget,
-    base: BaseDirection,
-    sink: &mut impl Records,
-) -> Result<()> {
-    let mut resolver = Resolver::new(budget);
-    for (index, line) in byte_lines(data).enumerate() {
-        let Some((mut text, _)) = bidi_line(line, false) else {
-            sink.record(Record::SimpleLineError(index))?;
-            continue;
-        };
-        let classes: Vec<BidiClass> = text.iter().map(|&c| BidiClass::of(c)).collect();
-        let mut levels = vec![Level::default(); text.len()];
-        let shaped = resolver
-            .resolve(&classes, None, base, &mut levels)
-            .and_then(|_| bidi::shape_simple(&mut text, &classes, &levels));
-        if shaped.is_err() {
-            sink.record(Record::SimpleLineError(index))?;
-            continue;
-        }
-        sink.record(Record::SimpleLine(text.len()))?;
-        for c in &text {
-            sink.record(Record::Char(u32::from(*c)))?;
-        }
-        sink.count(1, text.len());
-    }
-    Ok(())
-}
-
-fn shape_unicode(data: &[u8], sink: &mut impl Records) -> Result<()> {
-    for (index, line) in byte_lines(data).enumerate() {
-        let range = line.iter().position(|&b| b == b' ').and_then(|space| {
-            let (first, last) = (scalar(&line[..space])?, scalar(&line[space + 1..])?);
-            (first <= last).then_some((first, last))
-        });
-        let Some((first, last)) = range else {
-            sink.record(Record::RangeError(index))?;
-            continue;
-        };
-        sink.record(Record::Range(first, last))?;
-        for cp in first..=last {
-            sink.record(Record::Point(unicode::point(cp)))?;
-            sink.count(1, 0);
-        }
-    }
-    Ok(())
-}
-
 fn read(
     file: &Bytes,
     budget: &Budget,
@@ -463,8 +81,6 @@ fn read(
     }
 }
 
-// --------------------------------------------------------------------- main
-
 fn parse(args: &[String]) -> Result<(Invocation<'_>, Operation)> {
     let (mode, rest) = args.split_first().ok_or(USAGE)?;
     let (operation, action) = mode.rsplit_once('-').ok_or(USAGE)?;
@@ -480,9 +96,9 @@ fn parse(args: &[String]) -> Result<(Invocation<'_>, Operation)> {
             Operation::Shape(shape_settings(Functions::Libass(height), arguments)?)
         }
         ("bidi", [base, brackets]) if matches!(brackets.as_str(), "0" | "1") => {
-            Operation::Bidi(self::base(base).ok_or(USAGE)?, brackets == "1")
+            Operation::Bidi(parse::base(base).ok_or(USAGE)?, brackets == "1")
         }
-        ("simple", [base]) => Operation::Simple(self::base(base).ok_or(USAGE)?),
+        ("simple", [base]) => Operation::Simple(parse::base(base).ok_or(USAGE)?),
         ("unicode", []) => Operation::Unicode,
         ("extents", []) => Operation::Extents,
         _ => return Err(USAGE.into()),
@@ -500,7 +116,7 @@ fn shape_settings(functions: Functions, arguments: &[String]) -> Result<Settings
         "rtl" => Direction::RightToLeft,
         _ => return Err(USAGE.into()),
     };
-    let script = tag(script.as_bytes()).ok_or(USAGE)?;
+    let script = parse::tag(script.as_bytes()).ok_or(USAGE)?;
     if language.is_empty() {
         return Err(USAGE.into());
     }
@@ -509,7 +125,7 @@ fn shape_settings(functions: Functions, arguments: &[String]) -> Result<Settings
         direction,
         script: Script::from_iso15924(script),
         language: language.clone(),
-        features: self::features(features).ok_or(USAGE)?,
+        features: parse::features(features).ok_or(USAGE)?,
         texts: texts.to_vec(),
     })
 }
@@ -553,40 +169,4 @@ extern "C" fn main(
     _argv: *const *const std::ffi::c_char,
 ) -> std::ffi::c_int {
     triergon_worker_entry::enter(worker_main)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{BaseDirection, Budget, Dump, shape_bidi, shape_simple};
-
-    /// A short line, one that needs more storage than the budget has, and the
-    /// short line again.
-    fn lines() -> Vec<u8> {
-        let long = vec!["0041"; 4096].join(" ");
-        format!("0041\n{long}\n0041\n").into_bytes()
-    }
-
-    #[test]
-    fn a_line_the_resolver_refuses_is_recorded_and_the_next_one_read() {
-        let budget = Budget::new(8192).unwrap();
-        let base = BaseDirection::LeftToRight;
-        let mut dump = Dump(Vec::new());
-        shape_bidi(&lines(), &budget, base, true, &mut dump).unwrap();
-        let resolved = "line 1\nparagraph 0\nlevel 0\nmap 0\n";
-        assert_eq!(
-            String::from_utf8(dump.0).unwrap(),
-            format!("{resolved}line-error 1\n{resolved}")
-        );
-    }
-
-    #[test]
-    fn a_line_simple_shaping_refuses_is_recorded_and_the_next_one_read() {
-        let budget = Budget::new(1024).unwrap();
-        let mut dump = Dump(Vec::new());
-        shape_simple(&lines(), &budget, BaseDirection::LeftToRight, &mut dump).unwrap();
-        assert_eq!(
-            String::from_utf8(dump.0).unwrap(),
-            "line 1\nchar 65\nline-error 1\nline 1\nchar 65\n"
-        );
-    }
 }
