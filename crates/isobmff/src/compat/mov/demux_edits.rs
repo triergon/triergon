@@ -112,12 +112,13 @@ fn edited_media(track: &MovieTrack) -> bool {
         && track.table().descriptions().len() == 1
 }
 
-/// A refusal of the encoded view that leaves the track to the plain edit handling;
-/// backpressure and cancellation stop the job.
+/// Whether `error` says that the track's own metadata is outside the encoded view, which
+/// leaves the track to the plain edit handling. Any other failure, such as a reached
+/// limit, a full pool or a cancellation, says nothing about the track and stops the job.
 fn declined(error: Error) -> Result<()> {
     match error {
-        Error::Backpressure { .. } | Error::Cancelled => Err(error),
-        _ => Ok(()),
+        Error::Unsupported(_) | Error::Invalid(_) | Error::Truncated | Error::Overflow => Ok(()),
+        _ => Err(error),
     }
 }
 
@@ -164,8 +165,9 @@ impl<'a> DemuxEditsJob<'a> {
         })
     }
 
-    /// Reads within `work`: `Ready` once every track is planned. A failure is final for
-    /// the job; the tracks it has not planned are not kept.
+    /// Reads within `work`: `Ready` once every track is planned. A track whose metadata
+    /// the encoded view refuses has no plan; a reached limit, a full pool or a
+    /// cancellation fails the job, and the tracks it has not planned are not kept.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<BuildStatus> {
         let movie = self.movie;
         let tracks = movie.tracks();
