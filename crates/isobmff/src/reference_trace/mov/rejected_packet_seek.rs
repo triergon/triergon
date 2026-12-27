@@ -57,7 +57,7 @@ impl RejectedPacketSeek {
     /// FFmpeg's read return code, `-1094995529` (`AVERROR_INVALIDDATA`). It is neither the
     /// core error nor the read callback's return value.
     pub fn demux_read_result(&self) -> i32 {
-        -1_094_995_529
+        super::INVALID_DATA_RESULT
     }
     /// Packets FFmpeg delivers before the failure: always 0.
     pub fn demux_packets_delivered(&self) -> u64 {

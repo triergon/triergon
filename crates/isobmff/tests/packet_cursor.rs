@@ -8,7 +8,8 @@ use triergon_core::{Budget, Error, TimeBase, WorkBudget};
 use triergon_isobmff::{
     CursorStatus,
     compat::mov::packets::{
-        DemuxTrack, PacketCursor, PacketLimits, PacketSource, ResumePoint, TrackSelection,
+        CompleteSource, DemuxTrack, PacketCursor, PacketLimits, PacketSource, ResumePoint,
+        TrackSelection,
     },
     movie::TrackHeader,
     table::SampleTable,
@@ -479,10 +480,10 @@ fn a_track_selection_yields_only_its_tracks_and_must_fit_them() {
             &sources,
             &media,
             PacketLimits::default(),
-            PacketSource::Complete {
+            PacketSource::Complete(CompleteSource {
                 edits: None,
                 tracks,
-            },
+            }),
         )
     };
     let second = TrackSelection::new(2, |index| index == 1).unwrap();

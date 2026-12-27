@@ -23,14 +23,7 @@ pub enum PacketSource<'a> {
     /// Every sample of the file from its start, merged as the demuxer reads a seekable
     /// input. A fragment-only track whose first sample has no decode time starts at
     /// zero, as the demuxer has it; the source sample's times stay unknown.
-    Complete {
-        /// The encoded edits that edited tracks follow in place of the plain edit
-        /// handling. `Error::Invalid` when a plan does not belong to its track.
-        edits: Option<EditPlans<'a>>,
-        /// The tracks that yield packets. The sample ranges of every track are
-        /// checked, but only these need supported clocks and edits.
-        tracks: TrackSelection,
-    },
+    Complete(CompleteSource<'a>),
     /// A forward-only input read from its start, with the movie metadata before the
     /// media. Packets come in file order, and a fragment-only track whose first sample
     /// has no decode time starts at zero.
@@ -39,19 +32,31 @@ pub enum PacketSource<'a> {
 
 impl<'a> PacketSource<'a> {
     /// A complete source whose tracks all yield packets, with plain edit handling.
-    pub const COMPLETE: Self = Self::Complete {
+    pub const COMPLETE: Self = Self::Complete(CompleteSource {
         edits: None,
         tracks: TrackSelection::ALL,
-    };
+    });
 
     /// A complete source whose tracks all yield packets, with edited tracks following
     /// `plans`.
     pub const fn edited(plans: EditPlans<'a>) -> Self {
-        Self::Complete {
+        Self::Complete(CompleteSource {
             edits: Some(plans),
             tracks: TrackSelection::ALL,
-        }
+        })
     }
+}
+
+/// How the tracks of a complete source are read; every track with plain edit handling
+/// by default.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CompleteSource<'a> {
+    /// The encoded edits that edited tracks follow in place of the plain edit handling.
+    /// `Error::Invalid` when a plan does not belong to its track.
+    pub edits: Option<EditPlans<'a>>,
+    /// The tracks that yield packets. The sample ranges of every track are checked, but
+    /// only these need supported clocks and edits.
+    pub tracks: TrackSelection,
 }
 
 /// The media of a forward-only input, as far as its metadata states it.

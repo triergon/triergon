@@ -27,6 +27,9 @@ pub mod mov {
     pub(crate) mod sample_entry_header;
     pub(crate) mod transport_window;
 
+    /// FFmpeg's `AVERROR_INVALIDDATA`, the return code of an operation it refuses.
+    const INVALID_DATA_RESULT: i32 = -1_094_995_529;
+
     pub mod transport {
         //! Models of FFmpeg's buffered reader during open.
         //!
@@ -75,11 +78,8 @@ pub mod mov {
         //!
         //! [`FragmentClockJob`] folds a fragment's durations onto FFmpeg's signed clock
         //! and reports a fragment whose clock it refuses, with its return code.
-        //! [`check_signed_decode_runs`] refuses the fragments of a file whose decode run
-        //! ends past that clock.
-        pub use super::fragment_open_clock::{
-            FragmentClockJob, FragmentClockResult, check_signed_decode_runs,
-        };
+        pub use super::fragment_open_clock::{FragmentClockJob, FragmentClockResult};
+        pub use crate::compat::mov::clock::check_signed_decode_runs;
     }
 
     pub mod receiver {

@@ -22,6 +22,7 @@ pub mod mov {
     pub(crate) mod field_recovery;
     pub(crate) mod front_movie;
     pub(crate) mod index;
+    mod named_sources;
     pub(crate) mod pcm_packets;
     pub(crate) mod physical_read;
     pub(crate) mod view;
@@ -29,7 +30,9 @@ pub mod mov {
     pub mod clock {
         //! Exact and stored packet times, track time bases and the clocks used
         //! by [`seekable_head_precedes`] to compare packets across tracks.
-        pub use super::clocks::{ClockField, MediaClock, MediaClockCause, SchedulingClock};
+        pub use super::clocks::{
+            ClockField, MediaClock, MediaClockCause, SchedulingClock, check_signed_decode_runs,
+        };
         pub use super::cursor::{ClockOrigin, PredecessorClock, seekable_head_precedes};
         pub use crate::movie::SourceTimeBase;
     }
@@ -39,8 +42,8 @@ pub mod mov {
         //! [`PacketSource`] says what its tracks cover of their file.
         //! Use [`PacketProjector`] for a single sample and [`StreamView`] for stream metadata.
         pub use super::cursor::{
-            DemuxTrack, EditPlans, FrontMedia, PacketCursor, PacketLimits, PacketOccurrence,
-            PacketSource, ResumePoint, TrackSelection,
+            CompleteSource, DemuxTrack, EditPlans, FrontMedia, PacketCursor, PacketLimits,
+            PacketOccurrence, PacketSource, ResumePoint, TrackSelection,
         };
         pub use super::view::{PacketProjector, PacketView, StreamView};
     }

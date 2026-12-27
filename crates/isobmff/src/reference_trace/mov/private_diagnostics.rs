@@ -8,6 +8,7 @@ use crate::{
     BuildStatus, Limits, Next,
     boxes::{BoxChildren, BoxView},
     movie::EntryLayout,
+    reference_trace::mov::sample_entry_header::is_field_envelope,
     table::SampleTable,
 };
 use std::{
@@ -397,14 +398,7 @@ impl PrivateDiagnosticJob {
             }
             match raw.header().kind {
                 k if k == *b"avcC" || k == *b"hvcC" || k == *b"av1C" => {
-                    let field_only = body.len() >= 10
-                        && &body[4..8] == b"fiel"
-                        && usize::try_from(u32::from_be_bytes([
-                            body[0], body[1], body[2], body[3],
-                        ]))
-                        .ok()
-                            == Some(body.len());
-                    if !field_only {
+                    if !is_field_envelope(body) {
                         if self.demux_size > 1 {
                             self.emitting[0] = Some(self.event(
                                 &raw,
@@ -428,7 +422,7 @@ impl PrivateDiagnosticJob {
                             None,
                             false,
                         ));
-                        self.demux_failure = Some(-1_094_995_529);
+                        self.demux_failure = Some(super::INVALID_DATA_RESULT);
                         continue;
                     }
                     if body.len() < 11 {
@@ -444,7 +438,7 @@ impl PrivateDiagnosticJob {
                             None,
                             true,
                         ));
-                        self.demux_failure = Some(-1_094_995_529);
+                        self.demux_failure = Some(super::INVALID_DATA_RESULT);
                     } else if body[0] != 1 {
                         self.emitting[0] = Some(self.event(
                             &raw,
@@ -482,7 +476,7 @@ impl PrivateDiagnosticJob {
                             Some(span),
                             body.len() < 20,
                         ));
-                        self.demux_failure = Some(-1_094_995_529);
+                        self.demux_failure = Some(super::INVALID_DATA_RESULT);
                         continue;
                     }
                     let layout = u16::from_be_bytes([b[17], b[18]]);

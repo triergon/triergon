@@ -124,7 +124,7 @@ fn index(
     track: DemuxTrack<'_>,
     media: &[Range<u64>],
 ) -> Result<Vec<IndexEntry>, Error> {
-    let mut cursor = IndexCursor::new_complete_source(pool, track, media, IndexLimits::default())?;
+    let mut cursor = IndexCursor::new(pool, track, media, IndexLimits::default(), None)?;
     let mut entries = Vec::new();
     loop {
         match cursor.poll(&mut WorkBudget::new(4096), &cancel())? {

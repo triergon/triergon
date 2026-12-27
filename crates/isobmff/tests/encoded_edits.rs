@@ -16,7 +16,7 @@ use triergon_isobmff::{
             EncodedConfigSequence, EncodedEntryKind, EncodedSelection, EncodedStream,
             EncodedStreamJob,
         },
-        packets::{DemuxTrack, PacketCursor, PacketLimits, PacketSource},
+        packets::{CompleteSource, DemuxTrack, PacketCursor, PacketLimits, PacketSource},
         seek::{GlobalSeekJob, IndexCursor, IndexLimits, SeekLimits},
     },
     config::{ConfigurationLimits, check_dts_core_description},
@@ -353,13 +353,16 @@ fn range_playback_keeps_the_leading_video_gap_and_uses_the_edited_seek_clock() {
     // The second sync frame decodes at 1741 and is displayed at 2765.
     for (timestamp, ordinal) in [(2764, 1), (2765, 4)] {
         let request = (tracks[0].track_id, timestamp);
-        let mut indexed = GlobalSeekJob::new_encoded_regular_rescaled(
+        let mut indexed = GlobalSeekJob::with_source(
             &source.pool,
             &tracks,
             &source.media,
             request,
             SeekLimits::default(),
-            &plans,
+            CompleteSource {
+                edits: Some(&plans),
+                ..CompleteSource::default()
+            },
         )
         .unwrap();
         let mut checked = cursor
@@ -408,13 +411,16 @@ fn range_playback_keeps_non_sync_video_but_seeks_to_sync() {
     let tracks = [source.track()];
     let plans = [Some(plan)];
     let seek = |timestamp| {
-        GlobalSeekJob::new_encoded_regular_rescaled(
+        GlobalSeekJob::with_source(
             &source.pool,
             &tracks,
             &source.media,
             (tracks[0].track_id, timestamp),
             SeekLimits::default(),
-            &plans,
+            CompleteSource {
+                edits: Some(&plans),
+                ..CompleteSource::default()
+            },
         )
         .unwrap()
     };
@@ -484,13 +490,16 @@ fn range_playback_keeps_non_sync_video_but_seeks_to_sync() {
         Some(range_plan(&primary, *b"qt  ").unwrap()),
         plans[0].clone(),
     ];
-    let mut seek = GlobalSeekJob::new_encoded_regular_rescaled(
+    let mut seek = GlobalSeekJob::with_source(
         &source.pool,
         &tracks,
         &source.media,
         (tracks[0].track_id, -1024),
         SeekLimits::default(),
-        &plans,
+        CompleteSource {
+            edits: Some(&plans),
+            ..CompleteSource::default()
+        },
     )
     .unwrap();
     assert_eq!(
@@ -892,13 +901,16 @@ fn opus_global_seek_aligns_audio_without_the_range_checkpoints() {
     assert!(recovery.mappings.is_some());
     let tracks = [video.track(), audio.track()];
     let cancel = AtomicBool::new(false);
-    let mut seek = GlobalSeekJob::new_encoded_regular_rescaled(
+    let mut seek = GlobalSeekJob::with_source(
         &video.pool,
         &tracks,
         &video.media,
         (video.header.track_id, 32000),
         SeekLimits::default(),
-        &plans,
+        CompleteSource {
+            edits: Some(&plans),
+            ..CompleteSource::default()
+        },
     )
     .unwrap();
     while seek.poll(&mut WorkBudget::new(1), &cancel).unwrap() == BuildStatus::Yield {}
@@ -961,13 +973,16 @@ fn opus_decoder_recovery_agrees_with_and_without_range_checkpoints() {
         while checked.poll(&mut WorkBudget::new(1), &cancel).unwrap() == BuildStatus::Yield {}
         let (sparse, landing) = checked.finish().unwrap();
 
-        let mut global = GlobalSeekJob::new_encoded_regular_rescaled(
+        let mut global = GlobalSeekJob::with_source(
             &video.pool,
             &tracks,
             &video.media,
             (video_id, timestamp),
             SeekLimits::default(),
-            &plans,
+            CompleteSource {
+                edits: Some(&plans),
+                ..CompleteSource::default()
+            },
         )
         .unwrap()
         .with_opus_recovery(audio_id)
@@ -1013,13 +1028,16 @@ fn opus_recovery_refuses_a_roll_that_does_not_cover_decoder_warmup() {
         Some(range_plan(&video, *b"isom").unwrap()),
         Some(range_plan(&audio, *b"isom").unwrap()),
     ];
-    let mut global = GlobalSeekJob::new_encoded_regular_rescaled(
+    let mut global = GlobalSeekJob::with_source(
         &video.pool,
         &[video.track(), audio.track()],
         &video.media,
         (video.header.track_id, 32000),
         SeekLimits::default(),
-        &plans,
+        CompleteSource {
+            edits: Some(&plans),
+            ..CompleteSource::default()
+        },
     )
     .unwrap()
     .with_opus_recovery(audio.header.track_id)
@@ -1331,13 +1349,16 @@ fn range_dts_edit_and_seek_use_media_ticks_and_sample_entry_trim_units() {
     );
     assert_eq!(landed.take_occurrence().unwrap().demux.dts, Some(1740));
 
-    let mut fallback = GlobalSeekJob::new_encoded_regular_rescaled(
+    let mut fallback = GlobalSeekJob::with_source(
         &source.pool,
         &tracks,
         &source.media,
         request,
         SeekLimits::default(),
-        &plans,
+        CompleteSource {
+            edits: Some(&plans),
+            ..CompleteSource::default()
+        },
     )
     .unwrap();
     while fallback.poll(&mut WorkBudget::new(1), &cancel).unwrap() == BuildStatus::Yield {}
@@ -1722,12 +1743,12 @@ fn old_strict_reordered_edit_cursor_stays_refused_after_new_admission() {
 fn new_index_uses_same_real_source_positions_and_decode_ticks() {
     let p = Source::new(ORIGINAL, b"vide");
     let plans = [Some(p.plan(1).unwrap())];
-    let mut c = IndexCursor::new_encoded_regular(
+    let mut c = IndexCursor::new(
         &p.pool,
         p.track(),
         &p.media,
         IndexLimits::default(),
-        &plans,
+        Some(&plans),
     )
     .unwrap();
     let mut count = 0;

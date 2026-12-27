@@ -270,12 +270,12 @@ fn index_and_packet_receiver_share_the_same_source_derived_flags() {
     let s = Source::new(BASE);
     let plan = s.dependency_plan(1).unwrap();
     let plans = [Some(plan.clone())];
-    let mut c = IndexCursor::new_encoded_regular(
+    let mut c = IndexCursor::new(
         &s.pool,
         s.track(),
         &s.media,
         IndexLimits::default(),
-        &plans,
+        Some(&plans),
     )
     .unwrap();
     let mut flags = Vec::new();

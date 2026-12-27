@@ -520,12 +520,12 @@ fn validated_source_plan_survives_output_pressure_without_extra_group_allocation
 fn packet_hint_does_not_become_public_index_key() {
     let s = Source::new(fixture("reserved-source-retained"));
     let plans = [Some(s.recovery_plan(1).unwrap())];
-    let mut c = IndexCursor::new_encoded_regular(
+    let mut c = IndexCursor::new(
         &s.pool,
         s.track(),
         &s.media,
         IndexLimits::default(),
-        &plans,
+        Some(&plans),
     )
     .unwrap();
     let mut flags = Vec::new();

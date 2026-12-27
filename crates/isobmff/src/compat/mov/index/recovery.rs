@@ -42,9 +42,8 @@ pub struct SeekJob<'a> {
 
 impl<'a> SeekJob<'a> {
     /// A seek of `track`, whose samples lie in `media`, to `timestamp`, reading
-    /// the track as [`IndexCursor::new_complete_source`](super::IndexCursor::new_complete_source)
-    /// does. `Error::Unsupported`
-    /// for `i64::MIN`, the demuxer's null value.
+    /// the track as an [`IndexCursor`](super::IndexCursor) without edit plans does.
+    /// `Error::Unsupported` for `i64::MIN`, the demuxer's null value.
     pub fn new_complete_source(
         pool: &Budget,
         track: DemuxTrack<'a>,

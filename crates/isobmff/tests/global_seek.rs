@@ -12,8 +12,7 @@ use triergon_isobmff::{
 fn entries(pool: &Budget, movie: &support::Movie) -> Vec<IndexEntry> {
     let tracks = movie.demux();
     let mut c =
-        IndexCursor::new_complete_source(pool, tracks[0], &movie.media, IndexLimits::default())
-            .unwrap();
+        IndexCursor::new(pool, tracks[0], &movie.media, IndexLimits::default(), None).unwrap();
     let mut out = Vec::new();
     for _ in 0..4096 {
         match c

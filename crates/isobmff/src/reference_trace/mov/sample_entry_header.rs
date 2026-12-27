@@ -7,6 +7,7 @@
 use crate::{
     BuildStatus, Limits, Next,
     boxes::{BoxChildren, BoxView},
+    fields,
     movie::{EntryLayout, SampleDescription, TrackHeader},
     table::SampleTable,
 };
@@ -68,8 +69,16 @@ impl SampleEntryHeader {
     /// when it rejects a child, `None` otherwise. `None` says nothing about the rest of the
     /// open or about the configuration's validity.
     pub fn demux_open_result(&self) -> Option<i32> {
-        self.rejection.as_ref().map(|_| -1_094_995_529)
+        self.rejection.as_ref().map(|_| super::INVALID_DATA_RESULT)
     }
+}
+
+/// Whether the payload of an `avcC`, `hvcC` or `av1C` box is one whole `fiel` box, as some
+/// legacy files store it. FFmpeg reads the fields and installs no configuration bytes.
+pub(super) fn is_field_envelope(body: &[u8]) -> bool {
+    body.len() >= 10
+        && &body[4..8] == b"fiel"
+        && fields::u32_at(body, 0).is_ok_and(|size| usize::try_from(size) == Ok(body.len()))
 }
 
 /// Walks one sample entry's child boxes and works out FFmpeg's open outcome for them.
@@ -205,15 +214,7 @@ impl SampleEntryHeaderJob {
                 self.installed_source = Some(raw.clone());
             }
             b"avcC" | b"hvcC" | b"av1C" => {
-                // These direct configuration handlers also dispatch a whole
-                // legacy field-only envelope. Such a body installs no codec
-                // bytes and must not overwrite an earlier genuine storage.
-                let field_only = body.len() >= 10
-                    && &body[4..8] == b"fiel"
-                    && usize::try_from(u32::from_be_bytes([body[0], body[1], body[2], body[3]]))
-                        .ok()
-                        == Some(body.len());
-                if !field_only {
+                if !is_field_envelope(body) {
                     self.installed = Some(raw.header().kind);
                     // Independent source-order receiver reduction: preserve an
                     // installed body longer than one byte on later glbl input.

@@ -8,8 +8,9 @@ use crate::{
     compat::mov::{
         clocks::MediaClock,
         cursor::{
-            ClockOrigin, DemuxTrack, EditPlans, PacketCursor, PacketLimits, PacketOccurrence,
-            PacketSource, PlainPrepare, PlainStart, ResumePoint, TrackResume, TrackSelection,
+            ClockOrigin, CompleteSource, DemuxTrack, EditPlans, PacketCursor, PacketLimits,
+            PacketOccurrence, PacketSource, PlainPrepare, PlainStart, ResumePoint, TrackResume,
+            TrackSelection,
         },
         encoded_edits::EncodedEditPlan,
     },
@@ -177,29 +178,21 @@ impl<'a> IndexCursor<'a> {
             && track.table.unused_sync_entries() != 0
     }
 
-    /// The index of `track`, whose samples lie in `media`, built as
-    /// a packet cursor reads a [complete source](PacketSource::COMPLETE). A regular track whose `stss`
-    /// lists samples past its end may start with a non-key entry.
-    pub fn new_complete_source(
-        pool: &Budget,
-        track: DemuxTrack<'a>,
-        media: &'a [Range<u64>],
-        limits: IndexLimits,
-    ) -> Result<Self> {
-        Self::over_track(pool, track, media, limits, None)
-    }
-
-    fn over_track(
+    /// The index of `track`, whose samples lie in `media`, read as a complete source;
+    /// `edits`, when given, holds the one plan entry for this track. An edited track, and
+    /// a regular one whose `stss` lists samples past its end, may start with a non-key
+    /// entry.
+    pub fn new(
         pool: &Budget,
         track: DemuxTrack<'a>,
         media: &'a [Range<u64>],
         limits: IndexLimits,
         edits: Option<EditPlans<'a>>,
     ) -> Result<Self> {
-        let source = PacketSource::Complete {
+        let source = PacketSource::Complete(CompleteSource {
             edits,
             tracks: TrackSelection::ALL,
-        };
+        });
         let cursor = PacketCursor::with_source(pool, &[track], media, limits.packets, source)?;
         let (starts_before_sync, dependency_table) = match edits {
             Some(plans) => (
@@ -237,18 +230,6 @@ impl<'a> IndexCursor<'a> {
             Self::starts_before_sync(track),
             false,
         ))
-    }
-    /// The index of a regular `track` whose edit follows its plan, as
-    /// a [`PacketSource::edited`] cursor reads it; `plans` holds the one entry
-    /// for this track. An edited track may start with a non-key entry.
-    pub fn new_encoded_regular(
-        pool: &Budget,
-        track: DemuxTrack<'a>,
-        media: &'a [Range<u64>],
-        limits: IndexLimits,
-        plans: EditPlans<'a>,
-    ) -> Result<Self> {
-        Self::over_track(pool, track, media, limits, Some(plans))
     }
     pub(crate) fn allow_recovery_initial_nonkey(&mut self) {
         self.allow_initial_nonkey = true;
@@ -591,7 +572,7 @@ impl<'a> SeekJob<'a> {
         if timestamp == i64::MIN {
             return Err(Error::Unsupported("seek timestamp is the null value"));
         }
-        let index = IndexCursor::over_track(
+        let index = IndexCursor::new(
             &context.pool,
             context.track,
             context.media,
@@ -828,10 +809,10 @@ impl<'a> SeekPlan<'a> {
         let (source, next) = if let Some(replay) = self.recovery {
             (SeekReplay::Recovery(replay), self.landing.selected.ordinal)
         } else {
-            let source = PacketSource::Complete {
+            let source = PacketSource::Complete(CompleteSource {
                 edits: c.encoded_edits,
                 tracks: TrackSelection::ALL,
-            };
+            });
             let cursor = PacketCursor::with_source(
                 &c.pool,
                 &[c.track],
@@ -943,8 +924,8 @@ impl SeekCursor<'_> {
 /// A backward seek on every track as FFmpeg's MOV demuxer does it: seeks the
 /// reference track's checked index, then each other track to the selected
 /// entry's timestamp, not the requested one or the entry's file position. The
-/// rescaled constructors convert that timestamp to each track's demux time base,
-/// rounding to nearest with ties away from zero.
+/// timestamp is converted to each track's demux time base, rounding to nearest with
+/// ties away from zero.
 #[derive(Debug)]
 pub struct GlobalSeekJob<'a> {
     setup: GlobalSeekSetup<'a>,
@@ -961,8 +942,7 @@ struct GlobalSeekSetup<'a> {
     tracks: BudgetVec<DemuxTrack<'a>>,
     media: &'a [Range<u64>],
     limits: SeekLimits,
-    encoded_edits: Option<EditPlans<'a>>,
-    selection: TrackSelection,
+    source: CompleteSource<'a>,
     reference_index: usize,
     reference_base: TimeBase,
     opus_track: Option<usize>,
@@ -1007,20 +987,10 @@ pub struct GlobalSeekPlan<'a> {
     /// Every track's packet state at its anchor, when all were kept.
     resumes: Option<BudgetVec<TrackResume<'a>>>,
 }
-/// How a global seek carries the reference track's landing to the other tracks.
-enum GlobalSeekMode<'a> {
-    /// Unchanged: every track has the reference track's demux time base.
-    SameBase,
-    /// Converted to the demux time base of each selected track, and to its edit.
-    Rescaled {
-        edits: Option<EditPlans<'a>>,
-        tracks: TrackSelection,
-    },
-}
 impl<'a> GlobalSeekJob<'a> {
     /// A seek of all `tracks` to `timestamp` on the track with ID `track_id`.
     /// `Error::Unsupported` when the tracks' demux time bases differ (see
-    /// [`new_complete_source_rescaled`](Self::new_complete_source_rescaled)) and
+    /// [`with_source`](Self::with_source)) and
     /// for `i64::MIN`; `Error::Invalid` for an absent or repeated track ID.
     pub fn new_complete_source(
         pool: &Budget,
@@ -1030,103 +1000,40 @@ impl<'a> GlobalSeekJob<'a> {
         timestamp: i64,
         limits: SeekLimits,
     ) -> Result<Self> {
-        Self::build(
-            pool,
-            tracks,
-            media,
-            (track_id, timestamp),
-            limits,
-            GlobalSeekMode::SameBase,
-        )
+        let source = CompleteSource::default();
+        Self::build::<true>(pool, tracks, media, (track_id, timestamp), limits, source)
     }
 
-    /// [`new_complete_source`](Self::new_complete_source) for tracks whose demux
-    /// time bases may differ.
-    pub fn new_complete_source_rescaled(
-        pool: &Budget,
-        tracks: &[DemuxTrack<'a>],
-        media: &'a [Range<u64>],
-        track_id: u32,
-        timestamp: i64,
-        limits: SeekLimits,
-    ) -> Result<Self> {
-        Self::build(
-            pool,
-            tracks,
-            media,
-            (track_id, timestamp),
-            limits,
-            GlobalSeekMode::Rescaled {
-                edits: None,
-                tracks: TrackSelection::ALL,
-            },
-        )
-    }
-
-    /// A rescaled seek to `reference`, a track ID and timestamp, over tracks whose
-    /// edits follow `plans`, one per track, as
-    /// a [`PacketSource::edited`] cursor reads them. Each edited track aligns
-    /// the rescaled timestamp to its plan.
-    pub fn new_encoded_regular_rescaled(
+    /// A seek to `reference`, a track ID and a timestamp, over the tracks that `source`
+    /// selects. The other tracks seek to the landing's timestamp converted to their own
+    /// demux time base, and an edited track aligns it to its plan.
+    pub fn with_source(
         pool: &Budget,
         tracks: &[DemuxTrack<'a>],
         media: &'a [Range<u64>],
         reference: (u32, i64),
         limits: SeekLimits,
-        plans: EditPlans<'a>,
+        source: CompleteSource<'a>,
     ) -> Result<Self> {
-        Self::build(
-            pool,
-            tracks,
-            media,
-            reference,
-            limits,
-            GlobalSeekMode::Rescaled {
-                edits: Some(plans),
-                tracks: TrackSelection::ALL,
-            },
-        )
+        Self::build::<false>(pool, tracks, media, reference, limits, source)
     }
 
-    /// A rescaled seek of the tracks whose catalogue position passes `include`, as
-    /// a cursor with that [`TrackSelection`] plays them. `plans`, when given, has one
-    /// entry per track in `tracks`, selected or not.
-    pub fn new_projected(
+    /// With `SAME_BASE`, refuses tracks whose demux time base differs from the reference
+    /// track's.
+    fn build<const SAME_BASE: bool>(
         pool: &Budget,
         tracks: &[DemuxTrack<'a>],
         media: &'a [Range<u64>],
-        reference: (u32, i64),
+        (track_id, timestamp): (u32, i64),
         limits: SeekLimits,
-        plans: Option<EditPlans<'a>>,
-        include: impl FnMut(usize) -> bool,
+        source: CompleteSource<'a>,
     ) -> Result<Self> {
-        Self::build(
-            pool,
-            tracks,
-            media,
-            reference,
-            limits,
-            GlobalSeekMode::Rescaled {
-                edits: plans,
-                tracks: TrackSelection::new(tracks.len(), include)?,
-            },
-        )
-    }
-
-    fn build(
-        pool: &Budget,
-        tracks: &[DemuxTrack<'a>],
-        media: &'a [Range<u64>],
-        request: (u32, i64),
-        limits: SeekLimits,
-        mode: GlobalSeekMode<'a>,
-    ) -> Result<Self> {
-        let (track_id, timestamp) = request;
-        let (encoded_edits, selection) = match mode {
-            GlobalSeekMode::SameBase => (None, TrackSelection::ALL),
-            GlobalSeekMode::Rescaled { edits, tracks } => (edits, tracks),
-        };
-        if encoded_edits.is_some_and(|plans| plans.len() != tracks.len()) {
+        let selection = source.tracks;
+        selection.require_tracks(tracks.len())?;
+        if source
+            .edits
+            .is_some_and(|plans| plans.len() != tracks.len())
+        {
             return Err(Error::Invalid("encoded edit track coverage"));
         }
         let maximum = limits.index.packets.max_tracks.min(64);
@@ -1151,7 +1058,7 @@ impl<'a> GlobalSeekJob<'a> {
             }
             if selection.includes(i) {
                 let track_base = MediaClock::from_source(track.media_base)?.demux_base;
-                if matches!(mode, GlobalSeekMode::SameBase) && track_base != base {
+                if SAME_BASE && track_base != base {
                     return Err(Error::Unsupported("global seek across unequal time bases"));
                 }
             }
@@ -1169,8 +1076,7 @@ impl<'a> GlobalSeekJob<'a> {
             tracks: owned,
             media,
             limits,
-            encoded_edits,
-            selection,
+            source,
             reference_index,
             reference_base: base,
             opus_track: None,
@@ -1179,7 +1085,7 @@ impl<'a> GlobalSeekJob<'a> {
             setup.track_context(reference_index),
             timestamp,
         )?);
-        child.keep_resume = setup.selection.is_all();
+        child.keep_resume = setup.source.tracks.is_all();
         Ok(Self {
             setup,
             anchors,
@@ -1202,7 +1108,7 @@ impl<'a> GlobalSeekJob<'a> {
             .as_slice()
             .iter()
             .position(|track| track.track_id == track_id)
-            .filter(|&at| at != setup.reference_index && setup.selection.includes(at))
+            .filter(|&at| at != setup.reference_index && setup.source.tracks.includes(at))
             .ok_or(Error::Invalid("missing secondary Opus track"))?;
         setup.opus_edit(at)?.opus_roll_scope()?;
         setup.opus_track = Some(at);
@@ -1300,7 +1206,7 @@ impl<'a> GlobalSeekJob<'a> {
                             *step = TrackStep::Done;
                             return Ok(BuildStatus::Ready);
                         }
-                        if *at == setup.reference_index || !setup.selection.includes(*at) {
+                        if *at == setup.reference_index || !setup.source.tracks.includes(*at) {
                             *at = at.checked_add(1).ok_or(Error::Overflow)?;
                             continue;
                         }
@@ -1325,7 +1231,7 @@ impl<'a> GlobalSeekJob<'a> {
                                 base,
                                 Rounding::NearestAway,
                             )?;
-                            match setup.encoded_edits.and_then(|plans| plans[*at].as_ref()) {
+                            match setup.source.edits.and_then(|plans| plans[*at].as_ref()) {
                                 Some(edit) => edit.align_seek_timestamp(timestamp, base)?,
                                 None => timestamp,
                             }
@@ -1335,7 +1241,7 @@ impl<'a> GlobalSeekJob<'a> {
                         let mut child =
                             Box::new(SeekJob::build(setup.track_context(*at), timestamp)?);
                         child.allow_initial_prefix = true;
-                        child.keep_resume = setup.selection.is_all() && !recovering_opus;
+                        child.keep_resume = setup.source.tracks.is_all() && !recovering_opus;
                         *step = TrackStep::Seek(child);
                     }
                 },
@@ -1357,7 +1263,7 @@ impl<'a> GlobalSeekJob<'a> {
         let setup = self.setup;
         let mut anchors = self.anchors;
         let mut resumes = self.resumes;
-        setup.selection.retain(&mut anchors);
+        setup.source.tracks.retain(&mut anchors);
         let resumes = if resumes.as_slice().iter().all(Option::is_some) {
             let mut kept = BudgetVec::new(&setup.pool);
             kept.try_reserve_exact(resumes.len())?;
@@ -1396,11 +1302,12 @@ impl<'a> GlobalSeekSetup<'a> {
             track: self.tracks.as_slice()[at],
             media: self.media,
             limits: self.limits,
-            encoded_edits: self.encoded_edits.map(|plans| &plans[at..at + 1]),
+            encoded_edits: self.source.edits.map(|plans| &plans[at..at + 1]),
         }
     }
     fn opus_edit(&self, at: usize) -> Result<&'a EncodedEditPlan> {
-        self.encoded_edits
+        self.source
+            .edits
             .and_then(|plans| plans[at].as_ref())
             .ok_or(Error::Unsupported("Opus recovery needs an Opus edit"))
     }
@@ -1432,10 +1339,7 @@ impl<'a> GlobalSeekPlan<'a> {
             self.setup.tracks.as_slice(),
             self.setup.media,
             self.setup.limits.index.packets,
-            PacketSource::Complete {
-                edits: self.setup.encoded_edits,
-                tracks: self.setup.selection,
-            },
+            PacketSource::Complete(self.setup.source),
         )?
         .resume_at(self.anchors.as_slice())
     }

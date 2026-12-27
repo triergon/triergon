@@ -24,7 +24,6 @@ use std::{
 };
 use triergon_core::{Budget, BudgetVec, Error, Result, Rounding, TickScale, TimeBase, WorkBudget};
 
-mod named_sources;
 mod plain;
 mod range_seek;
 mod slot;
@@ -34,7 +33,7 @@ pub use range_seek::RangeSeekJob;
 use range_seek::SeekCheckpoints;
 use slot::{EditSlot, Slot, SlotEdit};
 pub(crate) use slot::{FragmentEdit, PreviousClock, fragment_media_start};
-pub use source::{EditPlans, FrontMedia, PacketSource, TrackSelection};
+pub use source::{CompleteSource, EditPlans, FrontMedia, PacketSource, TrackSelection};
 use source::{FrontBound, Source};
 
 /// One track's parsed tables, as input to a packet cursor or a seek. Give tracks in
@@ -312,7 +311,9 @@ impl<'a> PacketCursor<'a> {
     ) -> Result<Self> {
         let (state, plans, selection, defaults) = match source {
             PacketSource::Partial => (Source::Partial, None, TrackSelection::ALL, &[][..]),
-            PacketSource::Complete { edits, tracks } => (Source::Complete, edits, tracks, &[][..]),
+            PacketSource::Complete(CompleteSource { edits, tracks }) => {
+                (Source::Complete, edits, tracks, &[][..])
+            }
             PacketSource::Front(front) => {
                 let bound = Source::Front(front.bound(tracks, media)?);
                 match front {

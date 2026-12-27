@@ -16,9 +16,14 @@ fn entries(pool: &Budget, movie: &support::Movie, track: usize, quantum: u64) ->
     let tracks = movie.demux();
     let baseline = pool.used();
     let cancel = AtomicBool::new(false);
-    let mut cursor =
-        IndexCursor::new_complete_source(pool, tracks[track], &movie.media, IndexLimits::default())
-            .unwrap();
+    let mut cursor = IndexCursor::new(
+        pool,
+        tracks[track],
+        &movie.media,
+        IndexLimits::default(),
+        None,
+    )
+    .unwrap();
     assert_eq!(
         cursor.poll(&mut WorkBudget::new(0), &cancel).unwrap(),
         CursorStatus::Yield

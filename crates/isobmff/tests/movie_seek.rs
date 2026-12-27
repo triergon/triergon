@@ -275,8 +275,7 @@ fn checked_seek_retains_a_non_sync_fragment_prefix_without_marking_it_sync() {
     let cancel = AtomicBool::new(false);
 
     let mut work = WorkBudget::new(4096);
-    let mut index =
-        IndexCursor::new_complete_source(&pool, track, media, IndexLimits::default()).unwrap();
+    let mut index = IndexCursor::new(&pool, track, media, IndexLimits::default(), None).unwrap();
     assert_eq!(index.poll(&mut work, &cancel).unwrap(), CursorStatus::Ready);
     let first = index.take_entry().unwrap();
     assert_eq!((first.flags, first.min_distance), (0, 0));

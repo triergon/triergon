@@ -227,11 +227,12 @@ impl RunRecoveryTable {
                 "initial-description recovery requires the direct packet cursor",
             ));
         }
-        let mut inner = crate::compat::mov::index::IndexCursor::new_complete_source(
+        let mut inner = crate::compat::mov::index::IndexCursor::new(
             pool,
             self.track(header.source().track_id, header.demux_projection_base()?),
             media,
             limits,
+            None,
         )?;
         inner.allow_recovery_initial_nonkey();
         Ok(RecoveryIndexCursor {
