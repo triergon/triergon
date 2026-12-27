@@ -13,3 +13,4 @@ pub mod aac;
 pub mod av1;
 pub mod matroska;
 pub mod subtitles;
+mod timeline;

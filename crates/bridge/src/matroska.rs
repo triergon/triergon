@@ -9,6 +9,8 @@ mod probe_clock;
 mod superseded_aac;
 mod video_clock;
 mod video_seek;
+pub use crate::timeline::MatroskaPacketTiming;
+pub(crate) use crate::timeline::{Association, same_configuration};
 pub use discovery::{
     MatroskaCompactDiscovered, MatroskaCompactDiscovery, MatroskaDiscovered, MatroskaDiscovery,
     MatroskaDiscoveryCutoff, MatroskaDiscoveryLimits, MatroskaDiscoveryStep, MatroskaReplayPrefix,
@@ -17,12 +19,13 @@ pub use discovery::{
 pub use dolby::MatroskaDolbyLimits;
 use dolby::{DolbyCodec, DolbyJob};
 pub use hevc_clock::MatroskaHevcClock;
-pub use probe_clock::{
-    MatroskaClock, MatroskaClockPrefix, MatroskaClockProbe, MatroskaPacketTiming,
-};
+pub use probe_clock::{MatroskaClock, MatroskaClockPrefix, MatroskaClockProbe};
 use std::sync::atomic::{AtomicBool, Ordering};
+use superseded_aac::superseded_aac_lc_parameters;
+use superseded_aac::superseded_aac_lc_track_parameters;
 use triergon_core::container::{CodecId, TrackInfo};
 use triergon_core::{Budget, Bytes, Error, Result, SourceId, WorkBudget};
+use triergon_framing::compat::nal::access::{AccessUnitLimits, AccessUnits, AccessUnitsSetup};
 use triergon_framing::{
     BuildStep,
     aac::{AacAdtsParameters, AacAscParser, AacConfigLimits, AacSource},
@@ -42,11 +45,6 @@ use triergon_matroska::{
 use triergon_playback::{Delivery, Event, Output};
 pub use video_clock::MatroskaAvcClock;
 pub use video_seek::MatroskaVideoSeekGate;
-// The demux clock and track binding the subtitle half reads Matroska packets with.
-pub(crate) use probe_clock::{PacketClock, ProbeTimeline, Timeline};
-use superseded_aac::superseded_aac_lc_parameters;
-use superseded_aac::superseded_aac_lc_track_parameters;
-use triergon_framing::compat::nal::access::{AccessUnitLimits, AccessUnits, AccessUnitsSetup};
 
 /// Creates a framer from a Matroska track's configuration. For the superseded
 /// AAC-LC codec IDs, uses the Audio element's sample rate and channel count.
@@ -91,25 +89,7 @@ fn check_limit(requested: usize, maximum: usize) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn same_configuration(a: &Configuration, b: &Configuration) -> bool {
-    a.generation() == b.generation()
-        && a.revision() == b.revision()
-        && std::ptr::eq(a.tracks(), b.tracks())
-}
-
-/// A track of one Matroska configuration, which its packets must match.
-#[derive(Clone, Debug)]
-pub(crate) struct Association {
-    pub(crate) configuration: Configuration,
-    pub(crate) track: usize,
-}
-
 impl Association {
-    pub(crate) fn matches(&self, packet: &Packet) -> bool {
-        self.track == packet.packet.track
-            && same_configuration(&self.configuration, &packet.configuration)
-    }
-
     fn selected_packet<'a>(&self, output: &'a Output) -> Result<Option<&'a Packet>> {
         let Event::Matroska(MkvEvent::Packet(packet)) = output.event() else {
             return Ok(None);

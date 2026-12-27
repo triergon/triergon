@@ -2,12 +2,12 @@
 //! receivers, on the Matroska demux clock.
 mod probe;
 
-use crate::matroska::{Association, MatroskaPacketTiming};
 use crate::subtitles::{
     BitmapQueueLimits,
     bitmap::{BitmapInput, BitmapScope},
     ts::dvb::{DvbQueueAction, microseconds},
 };
+use crate::timeline::{Association, MatroskaPacketTiming};
 pub use probe::{MatroskaBitmapClockProbe, MatroskaBitmapLiveClock};
 use std::sync::atomic::AtomicBool;
 use triergon_core::container::{Delivery, PacketScope};

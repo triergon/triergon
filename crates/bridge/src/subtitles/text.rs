@@ -423,7 +423,7 @@ impl TextBridge {
         }
         let revision = packet.configuration.revision();
         if self.configuration.as_ref().is_none_or(|cached| {
-            !crate::matroska::same_configuration(&cached.configuration, &packet.configuration)
+            !crate::timeline::same_configuration(&cached.configuration, &packet.configuration)
         }) {
             self.configuration = None;
             if !work.try_charge(1) {
