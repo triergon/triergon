@@ -126,9 +126,7 @@ fn vobsub_track_without_codec_private_decodes_with_the_receiver_defaults() {
     use bitmap_bridge::{DvdBridgeConfig, DvdReceiver};
     use matroska_feed::MatroskaBitmapTrack;
 
-    let dvd_frame =
-        &include_bytes!("../fixtures/bitmap/original-dvd-two-units-tail.spu")
-            [..30];
+    let dvd_frame = &include_bytes!("../fixtures/bitmap/original-dvd-two-units-tail.spu")[..30];
     let data = matroska_file(&[track(7, 17, b"S_VOBSUB", &[])], &[block(7, 5, dvd_frame)]);
     let pool = pool();
     let (_player, outputs) = matroska_outputs(&pool, &data);
@@ -190,8 +188,7 @@ fn matroska_bitmap_tracks_feed_their_receivers_without_copying_frames() {
         )
     }
 
-    let pgs_frame =
-        include_bytes!("../fixtures/bitmap/original-pgs-two-pixel.packet");
+    let pgs_frame = include_bytes!("../fixtures/bitmap/original-pgs-two-pixel.packet");
     let mut remaining = pgs_frame.as_slice();
     let mut pgs_segments = Vec::new();
     let mut pgs_blocks = Vec::new();
@@ -206,9 +203,7 @@ fn matroska_bitmap_tracks_feed_their_receivers_without_copying_frames() {
         });
         remaining = tail;
     }
-    let dvd_frame =
-        &include_bytes!("../fixtures/bitmap/original-dvd-two-units-tail.spu")
-            [..30];
+    let dvd_frame = &include_bytes!("../fixtures/bitmap/original-dvd-two-units-tail.spu")[..30];
     let pes = include_bytes!("../../../mpegts/tests/data/dvb/dvb2-literals-fields.pes-data");
     let dvb_frame = &pes[2..pes.len() - 1];
     // A new page version without regions: a mode change that clears the page.

@@ -184,7 +184,11 @@ impl<S: Source> TsProgressiveReader<S> {
         }
         Ok(Self {
             phase: Phase::Live {
-                transport: Transport::new(ProgressiveFeed::new(input, limits.transport)?, source),
+                transport: Transport::new(
+                    ProgressiveFeed::new(input, limits.transport)?,
+                    source,
+                    0,
+                ),
                 turn: Turn::Transport,
             },
             limits,
@@ -709,6 +713,7 @@ mod tests {
         let mut transport = Transport::new(
             ProgressiveFeed::new(input, ParseLimits::default()).unwrap(),
             SourceOwner::new(source),
+            0,
         );
         transport.pending = Some(FeedEvent::Refusal {
             track,
@@ -811,6 +816,7 @@ mod tests {
             Transport::new(
                 ProgressiveFeed::new(input, ParseLimits::default()).unwrap(),
                 SourceOwner::new(Waiting(seen.clone())),
+                0,
             )
         };
         let cancel = AtomicBool::new(false);

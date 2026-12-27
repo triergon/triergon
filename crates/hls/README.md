@@ -104,7 +104,8 @@ The segment reader drives the owned PES feed directly and preserves its event
 positions. `HlsMediaVideoUnit::feed_spans`
 borrows the complete AVC or HEVC Annex B feed, including inserted parameter sets,
 for the lifetime of the unit. The reader releases units after EOF and after both
-assemblers drain. Defaults are 64 MiB source, 64 MiB feed and 8,192 access units.
+assemblers drain. Defaults are 64 MiB source, 64 MiB feed, 8,192 access units and
+10,000,000 source events.
 Exceeding the access unit count or the source event count returns
 `Error::Policy`. Source events include the transport carriers and tables the
 feed consumes without publishing. E-AC-3 audio is one independent substream:
