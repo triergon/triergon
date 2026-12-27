@@ -29,6 +29,19 @@ pub struct Position {
     pub y_offset: i32,
 }
 
+impl Position {
+    /// Takes the advance of a mark away. With `adjust_offsets` the mark is
+    /// drawn that much further back, for a pen that has passed its base.
+    pub(crate) fn drop_advance(&mut self, adjust_offsets: bool) {
+        if adjust_offsets {
+            self.x_offset = self.x_offset.saturating_sub(self.x_advance);
+            self.y_offset = self.y_offset.saturating_sub(self.y_advance);
+        }
+        self.x_advance = 0;
+        self.y_advance = 0;
+    }
+}
+
 /// What a glyph is attached to during positioning.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Attachment {
