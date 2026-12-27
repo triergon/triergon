@@ -1,6 +1,7 @@
 //! The confirmation that an input carried only control traffic (H.222.0 (08/2023) §§2.4.3.3
 //! and 2.4.4 tell control PIDs and sections from PES payload). Any other payload needs a
 //! scoped [`DemuxObserver`](super::DemuxObserver) and rules the confirmation out.
+use crate::compat::input::confirm_end;
 use crate::compat::pes::observer::SourceContext;
 use crate::pes::START_CODE_PREFIX;
 use crate::psi::fields::{PAT_TABLE_ID, PMT_TABLE_ID};
@@ -11,8 +12,7 @@ use crate::transport::{TransportInspection, TransportInspector, TransportPacket,
 use crate::{AssemblyStep, PacketFormat, ParseLimits};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
-    Budget, BudgetVec, Bytes, Error, InputCursor, Result, SourceId, SourceLocation, Step,
-    WorkBudget,
+    Budget, BudgetVec, Bytes, Error, InputCursor, Result, SourceId, SourceLocation, WorkBudget,
 };
 
 /// One physical carrier admitted by [`PacketCompletion`]: the PSI sections it carries are
@@ -674,14 +674,12 @@ impl PacketCompletion {
         if !work.try_charge(cost) {
             return Ok(false);
         }
-        match input.read_into(&mut [0_u8; 1], &mut WorkBudget::new(1), cancel)? {
-            Step::End(actual) if actual == end.location => {}
-            _ => {
-                return Err(Error::Invalid(
-                    "packet completion core no longer reports physical End",
-                ));
-            }
-        }
+        confirm_end(
+            input,
+            end.location,
+            cancel,
+            Error::Invalid("packet completion core no longer reports physical End"),
+        )?;
         if self.next_offset != end.location.offset {
             self.block_empty(Error::Unsupported(
                 "packet completion incomplete physical carrier coverage",
@@ -691,12 +689,7 @@ impl PacketCompletion {
         Ok(true)
     }
     // Recheck physical EOF after the parser has issued Finished.
-    fn validate_finished(
-        &self,
-        input: &mut InputCursor,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-    ) -> Result<bool> {
+    fn validate_finished(&self, input: &mut InputCursor, cancel: &AtomicBool) -> Result<()> {
         check_cancel(cancel)?;
         if let Some(e) = self.fault {
             return Err(e);
@@ -710,13 +703,12 @@ impl PacketCompletion {
         }
         // A later core failure can retain its old token/position. Re-read the
         // actual terminal state; identity/advertised size alone are insufficient.
-        match input.read_into(&mut [0_u8; 1], work, cancel)? {
-            Step::End(actual) if actual == end.location => Ok(true),
-            Step::Yield => Ok(false),
-            _ => Err(Error::Invalid(
-                "packet completion core terminal is not confirmed EOF",
-            )),
-        }
+        confirm_end(
+            input,
+            end.location,
+            cancel,
+            Error::Invalid("packet completion core terminal is not confirmed EOF"),
+        )
     }
     /// No metadata count, filename or empty observer selects this path. Every
     /// literal physical carrier must have a non-media classification and EOF.
@@ -739,11 +731,7 @@ impl PacketCompletion {
         if !work.try_charge(cost) {
             return Ok(None);
         }
-        if !self.validate_finished(input, &mut WorkBudget::new(1), cancel)? {
-            return Err(Error::Internal(
-                "packet completion terminal grant exhausted",
-            ));
-        }
+        self.validate_finished(input, cancel)?;
         if let Some(e) = self.no_media_blocker {
             return Err(e);
         }

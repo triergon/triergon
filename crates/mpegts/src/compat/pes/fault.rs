@@ -12,12 +12,14 @@ use crate::pes::{FORBIDDEN_TIME_FLAGS, TIMESTAMP_MARKERS, stream_id};
 use crate::stream::{FaultKind, TraceFault};
 use crate::transport::carrier::TS188_BYTES;
 use crate::transport::{
-    CarrierHeader, OPCR_WITHOUT_PCR, PCR_ENCODING, SCRAMBLED_PAYLOAD, TRANSPORT_ERROR_INDICATOR,
-    TransportPacket,
+    CarrierHeader, OPCR_WITHOUT_PCR, PCR_ENCODING, RejectedTransport, SCRAMBLED_PAYLOAD,
+    TRANSPORT_ERROR_INDICATOR, TransportPacket,
 };
-use crate::{AssemblyStep, SourceEpochs, SourceRange};
+use crate::{AssemblyStep, PacketFormat, SourceEpochs, SourceRange};
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{BudgetVec, Bytes, Error, Refused, Result, SourceLocation, WorkBudget};
+use triergon_core::{
+    Budget, BudgetVec, Bytes, Error, Refused, Result, SourceId, SourceLocation, WorkBudget,
+};
 
 mod boundaries;
 pub use boundaries::TransportTailConfirmation;
@@ -71,6 +73,15 @@ impl PesFaultKind {
             Self::OpcrWithoutPcr => Error::Invalid(OPCR_WITHOUT_PCR),
         }
     }
+    /// The adaptation field's flags byte in a carrier with this fault alone (H.222.0 §2.4.3.4):
+    /// `PCR_flag`, `OPCR_flag`, or none.
+    fn adaptation_flags(self) -> u8 {
+        match self {
+            Self::PcrEncoding => 0x10,
+            Self::OpcrWithoutPcr => 0x08,
+            _ => 0,
+        }
+    }
     /// The layer the source view reports this fault in.
     pub fn source_layer(self) -> FaultKind {
         if matches!(self, Self::TimestampMarkers | Self::ForbiddenTimeFlags) {
@@ -87,7 +98,7 @@ pub enum PesFaultCarrier {
     /// An accepted transport packet.
     Transport(TransportPacket),
     /// A carrier the transport inspector rejected.
-    Rejected(crate::transport::RejectedTransport),
+    Rejected(RejectedTransport),
 }
 impl PesFaultCarrier {
     /// The carrier's original bytes, prefix included.
@@ -103,11 +114,14 @@ impl PesFaultCarrier {
             Self::Rejected(packet) => packet.source_offset(),
         }
     }
-    fn source_id(&self) -> Option<triergon_core::SourceId> {
+    fn source_id(&self) -> Option<SourceId> {
         match self {
             Self::Transport(packet) => packet.source_id,
             Self::Rejected(packet) => packet.source_id(),
         }
+    }
+    fn header(&self) -> Result<CarrierHeader> {
+        CarrierHeader::parse(self.backing_bytes().as_ref())
     }
     fn retained_storage(&self) -> [Option<&Bytes>; 6] {
         match self {
@@ -385,6 +399,17 @@ impl TransportFaultRecovery {
             .as_ref()
             .is_some_and(|job| job.diagnostic.is_none())
     }
+    /// Why no carrier can be admitted now: a stopping error, an unconfirmed source boundary
+    /// or a carrier that is not drained.
+    fn admission_error(&self) -> Option<Error> {
+        self.fault
+            .or_else(|| self.boundaries.input_error())
+            .or_else(|| {
+                self.pending
+                    .is_some()
+                    .then_some(Error::Invalid("transport recovery input not drained"))
+            })
+    }
     /// Pushes the next carrier of the selected PID. A carrier with a fault this policy admits is
     /// held
     /// until its source diagnostic arrives; any other carrier goes to the wrapped observer.
@@ -400,25 +425,17 @@ impl TransportFaultRecovery {
         packet: TransportPacket,
         context: SourceContext,
     ) -> std::result::Result<(), Refused<TransportPacket>> {
-        let error = self
-            .fault
-            .or_else(|| self.boundaries.input_error())
-            .or_else(|| {
-                self.pending
-                    .as_ref()
-                    .map(|_| Error::Invalid("transport recovery input not drained"))
-            });
-        if let Some(error) = error {
+        if let Some(error) = self.admission_error() {
             return Err(Refused {
                 error,
                 value: packet,
             });
         }
-        if packet.transport_error || packet.scrambling != 0 {
+        if packet.transport_error
+            || packet.scrambling != 0
+            || (self.policy.timing_headers && video_timing_hint(&packet))
+        {
             self.pending = Some(TransportFaultJob::new(packet, context, &self.inner, None)?);
-            Ok(())
-        } else if self.policy.timing_headers && video_timing_hint(&packet) {
-            self.pending = Some(TransportFaultJob::new_header(packet, context, &self.inner)?);
             Ok(())
         } else {
             self.push_ordinary(packet, context)
@@ -466,18 +483,10 @@ impl TransportFaultRecovery {
         fault: TraceFault,
         context: SourceContext,
     ) -> std::result::Result<(), Refused<TraceFault>> {
-        let error = self
-            .fault
-            .or_else(|| self.boundaries.input_error())
-            .or_else(|| {
-                self.pending
-                    .as_ref()
-                    .map(|_| Error::Invalid("transport recovery input not drained"))
-            })
-            .or_else(|| {
-                (!self.policy.rejected_clock_fields)
-                    .then_some(Error::Unsupported("rejected clock recovery disabled"))
-            });
+        let error = self.admission_error().or_else(|| {
+            (!self.policy.rejected_clock_fields)
+                .then_some(Error::Unsupported("rejected clock recovery disabled"))
+        });
         if let Some(error) = error {
             return Err(Refused {
                 error,
@@ -562,6 +571,39 @@ pub(crate) fn video_timing_hint(packet: &TransportPacket) -> bool {
                     || body[13] & 1 == 0)))
 }
 
+/// Whether the transport `fault` is the only fault of its fully checked TS188 carrier.
+pub(crate) fn is_sole_clock_fault(
+    fault: &TraceFault,
+    rejected: &RejectedTransport,
+    entity: SourceId,
+) -> bool {
+    fault.kind == FaultKind::Transport
+        && fault.pid.is_none()
+        && fault.error == rejected.error()
+        && fault.location.source == entity
+        && fault.location.offset == rejected.source_offset()
+        && rejected.fully_checked()
+        && rejected.secondary_error().is_none()
+        && rejected.format() == PacketFormat::Ts188
+}
+
+/// Whether `rejected` starts a payload unit on `pid` with an adaptation field that carries
+/// only the clock field of `kind`, clear and without an error indicator.
+pub(crate) fn has_clock_envelope(
+    rejected: &RejectedTransport,
+    pid: u16,
+    kind: PesFaultKind,
+) -> bool {
+    let envelope = rejected.envelope();
+    let header = &envelope.header;
+    header.pid == pid
+        && header.pusi
+        && !header.tei
+        && header.scrambling == 0
+        && header.afc == 3
+        && envelope.flags == kind.adaptation_flags()
+}
+
 /// The header of a selected diagnostic's carrier `raw`: one that starts a payload unit on
 /// `pid` with an adaptation field and a payload, the payload at `start`, after an
 /// adaptation field of at least one byte.
@@ -638,31 +680,6 @@ impl TransportFaultJob {
         inner: &DemuxObserver,
         cursor: Option<&triergon_core::InputCursor>,
     ) -> std::result::Result<Self, Refused<TransportPacket>> {
-        Self::from_transport(packet, input, inner, cursor, false)
-    }
-    /// The job for an accepted carrier whose PES header has a timing fault.
-    #[expect(
-        clippy::result_large_err,
-        reason = "return the original charged transport inline"
-    )]
-    fn new_header(
-        packet: TransportPacket,
-        input: SourceContext,
-        inner: &DemuxObserver,
-    ) -> std::result::Result<Self, Refused<TransportPacket>> {
-        Self::from_transport(packet, input, inner, None, true)
-    }
-    #[expect(
-        clippy::result_large_err,
-        reason = "return the original charged transport inline"
-    )]
-    fn from_transport(
-        packet: TransportPacket,
-        input: SourceContext,
-        inner: &DemuxObserver,
-        cursor: Option<&triergon_core::InputCursor>,
-        header_fault: bool,
-    ) -> std::result::Result<Self, Refused<TransportPacket>> {
         let admission = (|| {
             let budget = inner.transport_fault_input(&packet, input, cursor)?;
             if packet.source.len() != TS188_BYTES
@@ -687,59 +704,48 @@ impl TransportFaultJob {
             if start.checked_add(body.len()) != Some(TS188_BYTES) {
                 return Err(Error::Invalid("selected diagnostic payload extent"));
             }
-            let kind = match (packet.transport_error, packet.scrambling, header_fault) {
-                (false, 0, true) => {
+            let kind = match (packet.transport_error, packet.scrambling) {
+                (false, 0) => {
                     if body.as_ref().get(7).is_some_and(|flags| flags >> 6 == 1) {
                         PesFaultKind::ForbiddenTimeFlags
                     } else {
                         PesFaultKind::TimestampMarkers
                     }
                 }
-                (true, 0, false) => PesFaultKind::TransportError,
-                (false, 1..=3, false) => PesFaultKind::Scrambling,
+                (true, 0) => PesFaultKind::TransportError,
+                (false, 1..=3) => PesFaultKind::Scrambling,
                 _ => {
                     return Err(Error::Unsupported(
                         "selected diagnostic additional transport fault/context",
                     ));
                 }
             };
-            Ok((
-                kind,
-                start,
-                inner.media_position(packet.source_offset)?,
-                BudgetVec::new(budget),
-                BudgetVec::new(budget),
-            ))
+            let position = inner.media_position(packet.source_offset)?;
+            Ok((kind, start, position, budget))
         })();
-        let (kind, start, position, header_ranges, spans) = match admission {
-            Ok(value) => value,
-            Err(error) => {
-                return Err(Refused {
-                    error,
-                    value: packet,
-                });
-            }
-        };
-        Ok(Self {
-            carrier: PesFaultCarrier::Transport(packet),
-            kind,
-            input,
-            diagnostic: None,
-            start,
-            phase: FaultPhase::CheckEnvelope,
-            pts: None,
-            header_len: 0,
-            position,
-            header_ranges,
-            spans,
-        })
+        match admission {
+            Ok((kind, start, position, budget)) => Ok(Self {
+                position,
+                ..Self::staged(
+                    PesFaultCarrier::Transport(packet),
+                    kind,
+                    input,
+                    start,
+                    budget,
+                )
+            }),
+            Err(error) => Err(Refused {
+                error,
+                value: packet,
+            }),
+        }
     }
     /// The job for a carrier the source view rejected only for its PCR or OPCR field.
     #[expect(
         clippy::result_large_err,
         reason = "return the original charged diagnostic inline"
     )]
-    fn new_rejected(
+    pub(crate) fn new_rejected(
         fault: TraceFault,
         input: SourceContext,
         inner: &DemuxObserver,
@@ -755,74 +761,64 @@ impl TransportFaultJob {
                 Error::Invalid(OPCR_WITHOUT_PCR) => PesFaultKind::OpcrWithoutPcr,
                 _ => return Err(Error::Unsupported("rejected clock source fault unobserved")),
             };
-            let envelope = rejected.envelope();
-            if fault.kind != FaultKind::Transport
-                || fault.pid.is_some()
-                || fault.error != kind.source_error()
-                || fault.location.source != inner.scope().entity
-                || fault.location.offset != rejected.source_offset()
-                || !rejected.fully_checked()
-                || rejected.secondary_error().is_some()
-                || rejected.format() != crate::PacketFormat::Ts188
-                || rejected.bytes().len() != TS188_BYTES
-                || envelope.header.pid != inner.scope().pid
-                || !envelope.header.pusi
-                || envelope.header.tei
-                || envelope.header.scrambling != 0
-                || envelope.header.afc != 3
-                || envelope.flags
-                    != (if kind == PesFaultKind::PcrEncoding {
-                        16
-                    } else {
-                        8
-                    })
+            if !is_sole_clock_fault(&fault, rejected, inner.scope().entity)
+                || !has_clock_envelope(rejected, inner.scope().pid, kind)
             {
                 return Err(Error::Unsupported(
                     "rejected clock is not the sole checked source fault",
                 ));
             }
-            Ok((
-                rejected.clone(),
-                kind,
-                envelope.payload_start,
-                inner.media_position(rejected.source_offset())?,
-                BudgetVec::new(budget),
-                BudgetVec::new(budget),
-            ))
+            let position = inner.media_position(rejected.source_offset())?;
+            Ok((rejected.clone(), kind, position, budget))
         })();
-        let (rejected, kind, start, position, header_ranges, spans) = match admission {
-            Ok(value) => value,
-            Err(error) => {
-                return Err(Refused {
-                    error,
-                    value: fault,
-                });
+        match admission {
+            Ok((rejected, kind, position, budget)) => {
+                let start = rejected.envelope().payload_start;
+                Ok(Self {
+                    diagnostic: Some((fault, input)),
+                    position,
+                    ..Self::staged(
+                        PesFaultCarrier::Rejected(rejected),
+                        kind,
+                        input,
+                        start,
+                        budget,
+                    )
+                })
             }
-        };
-        Ok(Self {
-            carrier: PesFaultCarrier::Rejected(rejected),
+            Err(error) => Err(Refused {
+                error,
+                value: fault,
+            }),
+        }
+    }
+    fn staged(
+        carrier: PesFaultCarrier,
+        kind: PesFaultKind,
+        input: SourceContext,
+        start: usize,
+        budget: &Budget,
+    ) -> Self {
+        Self {
+            carrier,
             kind,
             input,
-            diagnostic: Some((fault, input)),
+            diagnostic: None,
             start,
             phase: FaultPhase::CheckEnvelope,
             pts: None,
             header_len: 0,
-            position,
-            header_ranges,
-            spans,
-        })
+            position: 0,
+            header_ranges: BudgetVec::new(budget),
+            spans: BudgetVec::new(budget),
+        }
     }
     pub(crate) fn confirm(&mut self, fault: &TraceFault, context: SourceContext) -> Result<()> {
         if self.diagnostic.is_some()
             || fault.rejected.is_some()
             || fault.kind != self.kind.source_layer()
             || fault.error != self.kind.source_error()
-            || fault.pid
-                != Some(
-                    u16::from(self.carrier.backing_bytes().as_ref()[1] & 31) << 8
-                        | u16::from(self.carrier.backing_bytes().as_ref()[2]),
-                )
+            || fault.pid != Some(self.carrier.header()?.pid)
             || fault.location.source
                 != self
                     .carrier
@@ -846,7 +842,7 @@ impl TransportFaultJob {
         if matches!(result, Err(Error::Backpressure { .. })) {
             let budget = self.header_ranges.budget();
             let storage = self.carrier.retained_storage();
-            let mut minimum = triergon_core::Budget::control_storage_bytes()
+            let mut minimum = Budget::control_storage_bytes()
                 .checked_add(inner.recovery_storage_bytes()?)
                 .ok_or(Error::Overflow)?;
             for (index, bytes) in storage.iter().enumerate() {
@@ -957,17 +953,12 @@ impl TransportFaultJob {
                         ));
                     }
                     let (tei, scrambling) = (header.tei, header.scrambling);
-                    let flags = match self.kind {
-                        PesFaultKind::PcrEncoding => 16,
-                        PesFaultKind::OpcrWithoutPcr => 8,
-                        _ => 0,
-                    };
                     let envelope = match self.kind {
                         PesFaultKind::TransportError => tei && scrambling == 0,
                         PesFaultKind::Scrambling => !tei && scrambling != 0,
                         _ => !tei && scrambling == 0,
                     };
-                    if !envelope || raw[5] != flags {
+                    if !envelope || raw[5] != self.kind.adaptation_flags() {
                         return Err(Error::Unsupported(
                             "selected diagnostic additional transport fault/context",
                         ));
@@ -1184,10 +1175,10 @@ impl TransportFaultJob {
 impl TransportFaultJob {
     /// A fully checked rejected OPCR carrier whose envelope was admitted by the source view.
     pub(crate) fn comparison_opcr(
-        rejection: crate::transport::RejectedTransport,
+        rejection: RejectedTransport,
         input: SourceContext,
         scope: DemuxScope,
-        budget: &triergon_core::Budget,
+        budget: &Budget,
     ) -> Self {
         let start = rejection.envelope().payload_start;
         let diagnostic = TraceFault {
@@ -1201,17 +1192,15 @@ impl TransportFaultJob {
             rejected: Some(rejection.clone()),
         };
         Self {
-            carrier: PesFaultCarrier::Rejected(rejection),
-            kind: PesFaultKind::OpcrWithoutPcr,
-            input,
             diagnostic: Some((diagnostic, input)),
-            start,
             phase: FaultPhase::CheckPrefix,
-            pts: None,
-            header_len: 0,
-            position: 0,
-            header_ranges: BudgetVec::new(budget),
-            spans: BudgetVec::new(budget),
+            ..Self::staged(
+                PesFaultCarrier::Rejected(rejection),
+                PesFaultKind::OpcrWithoutPcr,
+                input,
+                start,
+                budget,
+            )
         }
     }
 
@@ -1224,34 +1213,12 @@ impl TransportFaultJob {
         self.poll_qualified::<true>(inner, work, cancel)
     }
 
-    /// The job for an accepted carrier whose PES header has a timing fault, positioned by
-    /// `cursor`.
-    #[expect(
-        clippy::result_large_err,
-        reason = "return the original charged transport inline"
-    )]
-    pub(crate) fn staged_header(
-        packet: TransportPacket,
-        input: SourceContext,
-        inner: &DemuxObserver,
-        cursor: Option<&triergon_core::InputCursor>,
-    ) -> std::result::Result<Self, Refused<TransportPacket>> {
-        Self::from_transport(packet, input, inner, cursor, true)
-    }
-    /// The job for a carrier the source view rejected only for its PCR or OPCR field.
-    #[expect(
-        clippy::result_large_err,
-        reason = "return the original charged diagnostic inline"
-    )]
-    pub(crate) fn staged_rejected(
-        fault: TraceFault,
-        input: SourceContext,
-        inner: &DemuxObserver,
-    ) -> std::result::Result<Self, Refused<TraceFault>> {
-        Self::new_rejected(fault, input, inner)
+    /// Whether this is the rejected OPCR carrier of [`Self::comparison_opcr`].
+    pub(crate) fn is_opcr(&self) -> bool {
+        self.kind == PesFaultKind::OpcrWithoutPcr
     }
     /// The rejected carrier the job holds, when it was staged from a rejection.
-    pub(crate) fn rejection(&self) -> Option<&crate::transport::RejectedTransport> {
+    pub(crate) fn rejection(&self) -> Option<&RejectedTransport> {
         match &self.carrier {
             PesFaultCarrier::Rejected(rejection) => Some(rejection),
             PesFaultCarrier::Transport(_) => None,

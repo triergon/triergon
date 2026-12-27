@@ -3,6 +3,7 @@
 // the strict source Timeline, rather than compatibility timestamps, binds it.
 use super::{SourceContext, TransportFaultRecovery};
 use crate::PacketFormat;
+use crate::compat::input::{check_token, confirm_end};
 use crate::compat::pes::observer::{DemuxBoundary, DemuxPacket};
 use crate::pes::stream_id;
 use crate::psi::stream_type;
@@ -12,9 +13,7 @@ use crate::transport::TransportPacket;
 use crate::transport::carrier::TS188_BYTES;
 use crate::transport::{SYNC, SYNC_BYTE};
 use std::sync::atomic::{AtomicBool, Ordering};
-use triergon_core::{
-    Error, InputCursor, InputToken, Refused, Result, SourceLocation, Step, WorkBudget,
-};
+use triergon_core::{Error, InputCursor, InputToken, Refused, Result, SourceLocation, WorkBudget};
 
 /// A final unusable carrier was excluded after nonempty finite packet output.
 /// The unchanged strict diagnostic and real physical/source EOF remain available.
@@ -56,10 +55,17 @@ enum Tail {
     Pending(TailFault),
     Confirmed(TransportTailConfirmation),
 }
+/// The last ordinary carrier admitted before a possible terminal fault.
+#[derive(Clone, Copy, Debug)]
+struct LastCarrier {
+    end: u64,
+    context: SourceContext,
+    ts188: bool,
+}
 #[derive(Debug, Default)]
 pub(super) struct Boundaries {
     source_input: Option<InputToken>,
-    last_carrier: Option<(u64, SourceContext, bool)>,
+    last_carrier: Option<LastCarrier>,
     finite_output: bool,
     timeline: Option<SourceContext>,
     tail: Option<Tail>,
@@ -136,19 +142,7 @@ impl TransportFaultRecovery {
             .ok_or(Error::Unsupported(
                 "terminal transport source input not bound",
             ))?;
-        if expected.generation() != received.generation() {
-            return Err(Error::StaleGeneration {
-                expected: expected.generation(),
-                received: received.generation(),
-            });
-        }
-        if expected.request() != received.request() {
-            return Err(Error::StaleRequest {
-                expected: expected.request(),
-                received: received.request(),
-            });
-        }
-        Ok(())
+        check_token(expected, received)
     }
 
     /// Advance the bound cursor through a proved contiguous entity boundary.
@@ -184,7 +178,7 @@ impl TransportFaultRecovery {
             || self
                 .boundaries
                 .last_carrier
-                .is_some_and(|(offset, _, _)| offset > end.location.offset)
+                .is_some_and(|last| last.end > end.location.offset)
         {
             return Err(Error::Invalid(
                 "transport recovery media entity not drained",
@@ -237,13 +231,17 @@ impl TransportFaultRecovery {
         let end = packet.source_offset.checked_add(packet.source.len() as u64);
         let ts188 = packet.prefix.is_none() && packet.source.len() == TS188_BYTES;
         if boundary {
-            self.inner.push_clock_boundary(packet, context)?;
+            self.inner.push_clock_boundary(packet, context, None)?;
             self.boundaries.timeline = Some(context);
         } else {
             self.inner.push_unconfirmed(packet, context, None)?;
         }
         // The ordinary assembler checked the full-width physical end already.
-        self.boundaries.last_carrier = end.map(|end| (end, context, ts188));
+        self.boundaries.last_carrier = end.map(|end| LastCarrier {
+            end,
+            context,
+            ts188,
+        });
         self.boundaries.finite_output = false;
         Ok(())
     }
@@ -351,11 +349,11 @@ impl TransportFaultRecovery {
             || fault.location.source != scope.entity
             || context.epochs != scope.epochs
             || context.byte_run_epoch.is_some()
-            || !last.is_some_and(|(end, previous, ts188)| {
-                ts188
-                    && end == fault.location.offset
-                    && previous.epochs == context.epochs
-                    && previous.source_event_ordinal < context.source_event_ordinal
+            || !last.is_some_and(|last| {
+                last.ts188
+                    && last.end == fault.location.offset
+                    && last.context.epochs == context.epochs
+                    && last.context.source_event_ordinal < context.source_event_ordinal
             })
         {
             return Err(Error::Unsupported("terminal transport context unobserved"));
@@ -432,14 +430,12 @@ impl TransportFaultRecovery {
         if !work.try_charge(1) {
             return Ok(false);
         }
-        match input.read_into(&mut [0_u8; 1], &mut WorkBudget::new(1), cancel)? {
-            Step::End(actual) if actual == end.location => {}
-            _ => {
-                return Err(Error::Invalid(
-                    "terminal transport requires actual core EOF",
-                ));
-            }
-        }
+        confirm_end(
+            input,
+            end.location,
+            cancel,
+            Error::Invalid("terminal transport requires actual core EOF"),
+        )?;
         tail.end = Some(end.clone());
         Ok(true)
     }
@@ -489,14 +485,12 @@ impl TransportFaultRecovery {
         if !work.try_charge(1) {
             return Ok(false);
         }
-        match input.read_into(&mut [0_u8; 1], &mut WorkBudget::new(1), cancel)? {
-            Step::End(actual) if actual == end.location => {}
-            _ => {
-                return Err(Error::Invalid(
-                    "terminal transport requires actual core EOF",
-                ));
-            }
-        }
+        confirm_end(
+            input,
+            end.location,
+            cancel,
+            Error::Invalid("terminal transport requires actual core EOF"),
+        )?;
         let end = end.location;
         let Some(Tail::Pending(tail)) = self.boundaries.tail.take() else {
             return Err(Error::Internal("terminal transport state missing"));

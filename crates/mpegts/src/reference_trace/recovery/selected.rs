@@ -2,12 +2,12 @@
 //! [`TransportFaultRecovery`](crate::compat::pes::TransportFaultRecovery), under this
 //! observer's own admission.
 use super::*;
-use crate::compat::pes::fault::video_timing_hint;
-use crate::stream::{FaultKind, TraceFault};
-use crate::transport::PCR_ENCODING;
+use crate::compat::pes::fault::{is_sole_clock_fault, video_timing_hint};
+use crate::stream::TraceFault;
+use crate::transport::carrier::TS188_BYTES;
 
-/// Constant bounded hint only; no source header is validated or replaced here.
-/// The staged carrier cannot emit until its actual strict diagnostic arrives.
+/// Whether the carrier may have a fault this view selects. The carrier is held until the
+/// source's own diagnostic confirms the fault.
 pub(super) fn has_selected_hint(packet: &TransportPacket) -> bool {
     packet.transport_error || packet.scrambling != 0 || video_timing_hint(packet)
 }
@@ -59,8 +59,10 @@ impl RecoveryObserver {
         {
             return Err(Error::Invalid("selected diagnostic source order"));
         }
-        offset.checked_add(188).ok_or(Error::Overflow)?;
-        if bytes.len() != 188 {
+        offset
+            .checked_add(TS188_BYTES as u64)
+            .ok_or(Error::Overflow)?;
+        if bytes.len() != TS188_BYTES {
             return Err(Error::Unsupported("selected diagnostic TS188 only"));
         }
         Ok(())
@@ -95,14 +97,10 @@ impl RecoveryObserver {
             });
         }
         let offset = packet.source_offset;
-        let job = if packet.transport_error || packet.scrambling != 0 {
-            TransportFaultJob::new(packet, c, &self.inner, input)?
-        } else {
-            TransportFaultJob::staged_header(packet, c, &self.inner, input)?
-        };
+        let job = TransportFaultJob::new(packet, c, &self.inner, input)?;
         self.last = Some((c.source_event_ordinal, offset));
         self.entity_first = false;
-        self.pending = Some(RecoveryPending::TransportFault(job));
+        self.pending = Some(job);
         Ok(())
     }
     /// Stage the source diagnostic and its complete original carrier after
@@ -130,28 +128,14 @@ impl RecoveryObserver {
                 .as_ref()
                 .ok_or(Error::Invalid("selected rejection owner missing"))?;
             self.selected_context(r.source_id(), r.source_offset(), c, r.bytes())?;
-            if fault.kind != FaultKind::Transport
-                || fault.pid.is_some()
-                || fault.error != Error::Invalid(PCR_ENCODING)
-                || r.error() != fault.error
-                || fault.location.source != self.scope().entity
-                || fault.location.offset != r.source_offset()
-                || r.secondary_error().is_some()
-                || !r.fully_checked()
-                || r.format() != PacketFormat::Ts188
+            if fault.error != PesFaultKind::PcrEncoding.source_error()
+                || !is_sole_clock_fault(&fault, r, self.scope().entity)
             {
                 return Err(Error::Unsupported(
                     "selected PCR rejection is not the sole checked source fault",
                 ));
             }
-            let f = r.envelope();
-            if f.header.pid != self.scope().pid
-                || !f.header.pusi
-                || f.header.tei
-                || f.header.scrambling != 0
-                || f.header.afc != 3
-                || f.flags != 16
-            {
+            if !has_clock_envelope(r, self.scope().pid, PesFaultKind::PcrEncoding) {
                 return Err(Error::Unsupported(
                     "selected invalid PCR envelope unobserved",
                 ));
@@ -167,20 +151,21 @@ impl RecoveryObserver {
                 });
             }
         };
-        let job = TransportFaultJob::staged_rejected(fault, c, &self.inner)?;
+        let job = TransportFaultJob::new_rejected(fault, c, &self.inner)?;
         self.last = Some((c.source_event_ordinal, offset));
         self.entity_first = false;
-        self.pending = Some(RecoveryPending::TransportFault(job));
+        self.pending = Some(job);
         Ok(())
     }
     /// A wrong/stale diagnostic leaves the one original pending storage intact.
     pub fn confirm_source_fault(&mut self, fault: &TraceFault, c: SourceContext) -> Result<()> {
-        let Some(RecoveryPending::TransportFault(job)) = self.pending.as_mut() else {
-            return Err(Error::Invalid(
+        self.pending
+            .as_mut()
+            .filter(|job| !job.is_opcr())
+            .ok_or(Error::Invalid(
                 "no selected source fault awaiting diagnostic",
-            ));
-        };
-        job.confirm(fault, c)?;
+            ))?
+            .confirm(fault, c)?;
         self.last = Some((c.source_event_ordinal, fault.location.offset));
         self.entity_first = false;
         Ok(())

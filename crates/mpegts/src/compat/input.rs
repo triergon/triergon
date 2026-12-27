@@ -14,8 +14,14 @@ use crate::PacketFormat;
 use crate::transport::SYNC;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{
-    Bytes, Error, InputCursor, InputToken, InputWindow, Result, SourceId, WorkBudget,
+    Bytes, Error, InputCursor, InputToken, InputWindow, Result, SourceId, SourceLocation, Step,
+    WorkBudget,
 };
+
+/// Sync bytes at one phase of a packet size that make it a carrier grid.
+const GRID_SYNCS: u16 = 7;
+/// Sync bytes at one phase of another packet size that make an M2TS prefix ambiguous.
+const RIVAL_SYNCS: u16 = 6;
 
 /// Which byte of a carrier the demuxer's packet positions point at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,15 +46,60 @@ impl Extent {
     }
 }
 
+/// The source and request a cursor must still be reading.
+#[derive(Clone, Copy, Debug)]
+struct BoundRequest {
+    source: SourceId,
+    token: InputToken,
+}
+impl BoundRequest {
+    fn check(&self, input: &InputCursor) -> Result<()> {
+        if input.source() != self.source {
+            return Err(Error::SourceMismatch);
+        }
+        if input.token() != self.token {
+            return Err(Error::Invalid("stale PES startup request"));
+        }
+        Ok(())
+    }
+}
+
+/// Refuses a cursor token other than `expected`, naming the generation or request that moved.
+pub(crate) fn check_token(expected: &InputToken, received: &InputToken) -> Result<()> {
+    if expected.generation() != received.generation() {
+        return Err(Error::StaleGeneration {
+            expected: expected.generation(),
+            received: received.generation(),
+        });
+    }
+    if expected.request() != received.request() {
+        return Err(Error::StaleRequest {
+            expected: expected.request(),
+            received: received.request(),
+        });
+    }
+    Ok(())
+}
+
+/// Reads past `end` and refuses with `moved` unless the cursor itself reports its end there.
+/// An advertised length, a missing window or a source failure does not confirm the end.
+pub(crate) fn confirm_end(
+    input: &mut InputCursor,
+    end: SourceLocation,
+    cancel: &AtomicBool,
+    moved: Error,
+) -> Result<()> {
+    match input.read_into(&mut [0; 1], &mut WorkBudget::new(1), cancel)? {
+        Step::End(actual) if actual == end => Ok(()),
+        _ => Err(moved),
+    }
+}
+
 /// The carrier grid and position basis found at the start of one input, bound to its request.
 #[derive(Clone, Debug)]
 pub struct InputContext {
-    source: SourceId,
-    token: InputToken,
-    format: PacketFormat,
+    binding: InputBinding,
     backing: Bytes,
-    extent: Extent,
-    basis: PositionBasis,
     inspected_bytes: usize,
 }
 impl InputContext {
@@ -56,12 +107,12 @@ impl InputContext {
     /// `SyncStart` for a finite M2TS input with fewer than seven sync bytes on its
     /// 192-byte grid, `CarrierStart` otherwise.
     pub fn basis(&self) -> PositionBasis {
-        self.basis
+        self.binding.basis
     }
     /// True when the context came from an M2TS prefix window rather than a whole finite
     /// input, so reads may continue past the inspected bytes.
     pub fn is_prefix(&self) -> bool {
-        matches!(self.extent, Extent::Prefix(_))
+        matches!(self.binding.extent, Extent::Prefix(_))
     }
     /// Bytes of the initial window inspected to find the grid.
     pub fn inspected_bytes(&self) -> usize {
@@ -77,30 +128,14 @@ impl InputContext {
     /// (a range request, reset or entity change makes a new one) or a position past a finite
     /// input's end, and `ForeignPool` when the window belongs to another byte pool.
     pub fn validate_cursor(&self, input: &InputCursor) -> Result<()> {
-        if input.source() != self.source {
-            return Err(Error::SourceMismatch);
-        }
-        if input.token() != self.token {
-            return Err(Error::Invalid("stale PES startup request"));
-        }
+        self.binding.request.check(input)?;
         if !self.backing.belongs_to(input.budget()) {
             return Err(Error::ForeignPool);
         }
-        if !self.extent.permits(input.position()) {
-            return Err(Error::Invalid(
-                "PES input position is beyond the observed entity end",
-            ));
-        }
-        Ok(())
+        self.binding.check_position(input)
     }
     pub(crate) fn binding(&self) -> InputBinding {
-        InputBinding {
-            source: self.source,
-            token: self.token,
-            format: self.format,
-            extent: self.extent,
-            basis: self.basis,
-        }
+        self.binding.clone()
     }
 }
 
@@ -108,8 +143,7 @@ impl InputContext {
 /// inspected window.
 #[derive(Clone, Debug)]
 pub(crate) struct InputBinding {
-    source: SourceId,
-    token: InputToken,
+    request: BoundRequest,
     format: PacketFormat,
     extent: Extent,
     basis: PositionBasis,
@@ -120,8 +154,8 @@ impl InputBinding {
         end: &crate::stream::MediaEntityEnd,
         input: &InputCursor,
     ) -> Result<Self> {
-        if self.source != end.location.source
-            || self.token != end.token
+        if self.request.source != end.location.source
+            || self.request.token != end.token
             || self.format != end.format
             || !matches!(self.extent, Extent::Finite(bytes) if bytes == end.location.offset)
         {
@@ -133,20 +167,20 @@ impl InputBinding {
             "input-bound PES continuation requires a known entity length",
         ))?;
         Ok(Self {
-            source: input.source(),
-            token: input.token(),
+            request: BoundRequest {
+                source: input.source(),
+                token: input.token(),
+            },
             format: self.format,
             extent: Extent::Finite(bytes),
             basis: self.basis,
         })
     }
     pub(crate) fn validate_cursor(&self, input: &InputCursor) -> Result<()> {
-        if input.source() != self.source {
-            return Err(Error::SourceMismatch);
-        }
-        if input.token() != self.token {
-            return Err(Error::Invalid("stale PES startup request"));
-        }
+        self.request.check(input)?;
+        self.check_position(input)
+    }
+    fn check_position(&self, input: &InputCursor) -> Result<()> {
         if !self.extent.permits(input.position()) {
             return Err(Error::Invalid(
                 "PES input position is beyond the observed entity end",
@@ -161,7 +195,7 @@ impl InputBinding {
         carrier_bytes: usize,
         prefix_bytes: usize,
     ) -> Result<i64> {
-        if entity != self.source {
+        if entity != self.request.source {
             return Err(Error::SourceMismatch);
         }
         let end = offset
@@ -198,8 +232,7 @@ pub enum InputStep {
 /// ([`Self::new_m2ts_prefix`]).
 #[derive(Debug)]
 pub struct InputBootstrap {
-    source: SourceId,
-    token: InputToken,
+    request: BoundRequest,
     format: PacketFormat,
     backing: Bytes,
     eof: bool,
@@ -283,8 +316,10 @@ impl InputBootstrap {
             });
         }
         Ok(Self {
-            source: window.source,
-            token: window.token,
+            request: BoundRequest {
+                source: window.source,
+                token: window.token,
+            },
             format,
             backing: window.bytes().clone(),
             eof: false,
@@ -296,15 +331,6 @@ impl InputBootstrap {
             bad_sync: false,
             ready: None,
         })
-    }
-    fn validate(&self, input: &InputCursor) -> Result<()> {
-        if input.source() != self.source {
-            return Err(Error::SourceMismatch);
-        }
-        if input.token() != self.token {
-            return Err(Error::Invalid("stale PES startup request"));
-        }
-        Ok(())
     }
     /// Records that a read past the window found the end of the finite input at `end`.
     /// Report a read that returned end of input, not a declared length; finish the cursor
@@ -320,11 +346,13 @@ impl InputBootstrap {
         token: &InputToken,
         end: u64,
     ) -> Result<()> {
-        self.validate(input)?;
-        if source != self.source {
+        self.request.check(input)?;
+        if source != self.request.source {
             return Err(Error::SourceMismatch);
         }
-        if *token != self.token || !matches!(self.extent, Extent::Finite(bytes) if bytes == end) {
+        if *token != self.request.token
+            || !matches!(self.extent, Extent::Finite(bytes) if bytes == end)
+        {
             return Err(Error::Invalid(
                 "PES startup EOF does not match the request or initial window",
             ));
@@ -357,7 +385,7 @@ impl InputBootstrap {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        self.validate(input)?;
+        self.request.check(input)?;
         if let Some(context) = &self.ready {
             return Ok(InputStep::Ready(context.clone()));
         }
@@ -428,9 +456,11 @@ impl InputBootstrap {
         let s204 = self.scores204.iter().copied().max().unwrap_or(0);
         let basis = if finite {
             match self.format {
-                PacketFormat::Ts188 if s192 < 7 && s204 < 7 => PositionBasis::CarrierStart,
-                PacketFormat::M2ts192 if s188 < 7 && s204 < 7 => {
-                    if s192 >= 7 {
+                PacketFormat::Ts188 if s192 < GRID_SYNCS && s204 < GRID_SYNCS => {
+                    PositionBasis::CarrierStart
+                }
+                PacketFormat::M2ts192 if s188 < GRID_SYNCS && s204 < GRID_SYNCS => {
+                    if s192 >= GRID_SYNCS {
                         PositionBasis::CarrierStart
                     } else {
                         PositionBasis::SyncStart
@@ -443,21 +473,26 @@ impl InputBootstrap {
                 }
             }
         } else {
-            // Require an unambiguous 192-byte prefix. Cap competing markers
-            // and reject enough off-grid noise to obscure the selected chain.
+            // Sync values off the selected chain obscure it beyond this many per carrier.
+            const NOISE_PER_SYNC: u32 = 10;
             let markers: u32 = self.scores192.iter().map(|&n| u32::from(n)).sum();
-            if s192 < 7 || s188 >= 6 || s204 >= 6 || markers > 10 * u32::from(s192) {
+            if s192 < GRID_SYNCS
+                || s188 >= RIVAL_SYNCS
+                || s204 >= RIVAL_SYNCS
+                || markers > NOISE_PER_SYNC * u32::from(s192)
+            {
                 return Err(Error::Unsupported("M2TS prefix grid is ambiguous"));
             }
             PositionBasis::CarrierStart
         };
         let context = InputContext {
-            source: self.source,
-            token: self.token,
-            format: self.format,
+            binding: InputBinding {
+                request: self.request,
+                format: self.format,
+                extent: self.extent,
+                basis,
+            },
             backing: self.backing.clone(),
-            extent: self.extent,
-            basis,
             inspected_bytes: self.inspected,
         };
         self.ready = Some(context.clone());

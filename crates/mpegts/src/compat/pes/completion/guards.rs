@@ -3,7 +3,7 @@ use crate::SourceEpochs;
 use crate::compat::pes::PacketCompletion;
 use crate::stream::TransportStream;
 use crate::stream::test_source::{Item, Run, new_source, record};
-use triergon_core::{InputRequest, InputWindow, SourceCapabilities, SourceFailure};
+use triergon_core::{InputRequest, InputWindow, SourceCapabilities, SourceFailure, Step};
 macro_rules! fixture {
     ($name:literal) => {
         include_bytes!(concat!("../../../../tests/data/", $name))

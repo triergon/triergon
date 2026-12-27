@@ -2,8 +2,9 @@
 //! §§2.4.3.3, 2.4.3.6), each reported beside the source view's own refusal, and the
 //! confirmation that an input held no packet once every carrier is accounted for.
 use super::{SourceContext, TransportFaultRecovery};
+use crate::compat::input::{check_token, confirm_end};
 use crate::compat::pes::observer::DemuxScope;
-use crate::pes::{START_CODE_PREFIX, stream_id};
+use crate::pes::{HeaderTarget, PacketPrefix, stream_id};
 use crate::psi::{DescriptorNamespace, fields, stream_type};
 use crate::stream::{
     FaultKind, MediaEntityEnd, ObservedTrace, TraceEvent, TraceFault, TransportStream,
@@ -383,20 +384,7 @@ impl MalformedInputCompletion {
         if self.source != input.source() {
             return Err(Error::SourceMismatch);
         }
-        let received = input.token();
-        if self.token.generation() != received.generation() {
-            return Err(Error::StaleGeneration {
-                expected: self.token.generation(),
-                received: received.generation(),
-            });
-        }
-        if self.token.request() != received.request() {
-            return Err(Error::StaleRequest {
-                expected: self.token.request(),
-                received: received.request(),
-            });
-        }
-        Ok(())
+        check_token(&self.token, &input.token())
     }
     fn coverage(&mut self, offset: u64) -> Result<()> {
         if offset < self.next_offset {
@@ -481,17 +469,19 @@ impl MalformedInputCompletion {
         {
             packet.payload.as_ref().and_then(|payload| {
                 let raw = payload.as_ref();
-                if raw.len() < 6 || raw[3] != stream_id::VIDEO_FIRST {
-                    None
-                } else if raw[..3] != START_CODE_PREFIX {
-                    Some(MalformedInputKind::PesStartCode)
-                } else if raw.len() >= 9 && raw[6] & 0xc0 == 0x80 {
-                    let size = usize::from(u16::from_be_bytes([raw[4], raw[5]]));
-                    (size != 0 && 9 + usize::from(raw[8]) > size + 6)
-                        .then_some(MalformedInputKind::PesHeaderLength)
-                } else {
-                    None
+                if raw.len() < HeaderTarget::PACKET_PREFIX.bytes()
+                    || raw[3] != stream_id::VIDEO_FIRST
+                {
+                    return None;
                 }
+                let Some(prefix) = PacketPrefix::read(raw) else {
+                    return Some(MalformedInputKind::PesStartCode);
+                };
+                let header = raw.get(..HeaderTarget::OPTIONAL_PREFIX.bytes())?;
+                let length = HeaderTarget::with_optional_data(header[8]).bytes();
+                (header[6] & 0xc0 == 0x80
+                    && prefix.declared_total().is_some_and(|total| length > total))
+                .then_some(MalformedInputKind::PesHeaderLength)
             })
         } else {
             None
@@ -604,17 +594,15 @@ impl MalformedInputCompletion {
             return Ok(MalformedSourceDisposition::Forward);
         };
         let raw = rejected.bytes().as_ref();
-        let kind = match CarrierHeader::parse(raw) {
-            Ok(header) if raw.len() == TS188_BYTES && !header.tei && header.scrambling == 0 => {
-                match header.afc {
-                    0 => Some(MalformedInputKind::ReservedAdaptationControl),
-                    3 if raw[4] > 183 => Some(MalformedInputKind::AdaptationLengthOverrun),
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
-        let Some(kind) = kind else {
+        let discarded = CarrierHeader::parse(raw)
+            .ok()
+            .filter(|header| raw.len() == TS188_BYTES && !header.tei && header.scrambling == 0)
+            .and_then(|header| match header.afc {
+                0 => Some((header, MalformedInputKind::ReservedAdaptationControl)),
+                3 if raw[4] > 183 => Some((header, MalformedInputKind::AdaptationLengthOverrun)),
+                _ => None,
+            });
+        let Some((header, kind)) = discarded else {
             self.blocked = true;
             if rejected.source_id() == Some(self.source)
                 && rejected.format() == self.format
@@ -632,9 +620,7 @@ impl MalformedInputCompletion {
             || fault.location.source != self.source
             || rejected.source_id() != Some(self.source)
             || rejected.source_offset() != fault.location.offset
-            || self
-                .scope
-                .is_none_or(|scope| scope.pid != (u16::from(raw[1] & 31) << 8 | u16::from(raw[2])))
+            || self.scope.is_none_or(|scope| scope.pid != header.pid)
             || fault.location.offset != self.next_offset
         {
             return Err(Error::Invalid(
@@ -646,7 +632,7 @@ impl MalformedInputCompletion {
         self.coverage(fault.location.offset)?;
         self.retire_control();
         observer.inner.note_recovered(
-            raw[3] & 15,
+            header.cc,
             fault.location.offset,
             context.source_event_ordinal,
         );
@@ -885,14 +871,12 @@ impl MalformedInputCompletion {
         if !work.try_charge(1) {
             return Ok(None);
         }
-        match input.read_into(&mut [0; 1], &mut WorkBudget::new(1), cancel)? {
-            Step::End(actual) if actual == end.location => (),
-            _ => {
-                return Err(Error::Invalid(
-                    "malformed completion requires real core EOF",
-                ));
-            }
-        }
+        confirm_end(
+            input,
+            end.location,
+            cancel,
+            Error::Invalid("malformed completion requires real core EOF"),
+        )?;
         let confirmation = NoPacketsConfirmation {
             end: end.clone(),
             finished,

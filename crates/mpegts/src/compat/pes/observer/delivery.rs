@@ -199,7 +199,7 @@ impl FeedObserver {
                 .map(|step| step.map(FeedPacket::Compact))
         } else {
             self.state
-                .poll_bound(work, cancel, input)
+                .poll_payload_bound(work, cancel, input)
                 .map(|step| step.map(FeedPacket::Owned))
         }
     }

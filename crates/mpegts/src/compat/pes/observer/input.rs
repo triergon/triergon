@@ -44,24 +44,10 @@ impl DemuxObserver {
         context: SourceContext,
         input: &triergon_core::InputCursor,
     ) -> std::result::Result<(), Refused<TransportPacket>> {
-        match self.push_input_boundary(packet, context, false, input) {
+        match self.push_boundary(packet, context, false, Some(input)) {
             Err(refused) => self.push_refused(refused, context),
             admitted => admitted,
         }
-    }
-
-    #[expect(
-        clippy::result_large_err,
-        reason = "recover the original charged inline carrier"
-    )]
-    pub(crate) fn push_input_boundary(
-        &mut self,
-        packet: TransportPacket,
-        context: SourceContext,
-        boundary: bool,
-        input: &triergon_core::InputCursor,
-    ) -> std::result::Result<(), Refused<TransportPacket>> {
-        self.push_boundary(packet, context, boundary, Some(input))
     }
 
     /// Retain the same logical TS/PES/demux-clock operation across a confirmed
@@ -353,8 +339,9 @@ impl DemuxObserver {
         &mut self,
         packet: TransportPacket,
         context: SourceContext,
+        input: Option<&triergon_core::InputCursor>,
     ) -> std::result::Result<(), Refused<TransportPacket>> {
-        self.push_boundary(packet, context, true, None)
+        self.push_boundary(packet, context, true, input)
     }
 
     pub(crate) fn commit_clock_epoch(&mut self, context: SourceContext) {

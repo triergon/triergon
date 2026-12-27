@@ -4,6 +4,7 @@
 //!
 //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 
+use super::input::{check_token, confirm_end};
 use super::pes::{
     DemuxBoundary, DemuxPacket, DemuxPayloadKind, DemuxSpan, RecoveredPes, SourceContext,
     TransportFaultRecovery,
@@ -307,19 +308,7 @@ impl OpaqueRecovery {
         if input.source() != self.trigger.location.source {
             return Err(Error::SourceMismatch);
         }
-        let received = input.token();
-        if received.generation() != self.token.generation() {
-            return Err(Error::StaleGeneration {
-                expected: self.token.generation(),
-                received: received.generation(),
-            });
-        }
-        if received.request() != self.token.request() {
-            return Err(Error::StaleRequest {
-                expected: self.token.request(),
-                received: received.request(),
-            });
-        }
+        check_token(&self.token, &input.token())?;
         if input.position() != self.position {
             return Err(Error::Invalid(
                 "opaque recovery cursor advanced outside poll",
@@ -674,20 +663,19 @@ impl OpaqueRecovery {
                 "opaque recovery has unproved byte boundaries",
             ));
         }
+        if let SourceEnd::Confirmed { end, .. } = &self.end {
+            confirm_end(
+                input,
+                end.location(),
+                cancel,
+                Error::Invalid("opaque recovery requires actual core EOF"),
+            )?;
+        }
         let SourceEnd::Confirmed { end, finished } =
             std::mem::replace(&mut self.end, SourceEnd::Open)
         else {
             return Err(Error::Internal("opaque source completion missing"));
         };
-        match input.read_discard(1, &mut WorkBudget::new(0), cancel) {
-            Ok(Step::End(actual)) if actual == end.location() => {}
-            Err(Error::Cancelled) => {
-                self.end = SourceEnd::Confirmed { end, finished };
-                return Err(Error::Cancelled);
-            }
-            Err(error) => return Err(error),
-            _ => return Err(Error::Invalid("opaque recovery requires actual core EOF")),
-        }
         let (fault, diagnostic) = self
             .diagnostic
             .take()

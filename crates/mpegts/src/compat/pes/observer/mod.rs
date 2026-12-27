@@ -280,7 +280,7 @@ impl DemuxPacket {
 /// ([`CompactPayload`]); it reports the same header, spans and carrier facts.
 pub type CompactDemuxPacket = DemuxPacket<CompactPayload>;
 
-trait PublishedPayload {
+pub(crate) trait PublishedPayload {
     fn from_spans(spans: BudgetVec<DemuxSpan>, logical: usize, grouped: bool) -> Self;
 }
 
@@ -653,7 +653,7 @@ impl DemuxObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<DemuxPacket>> {
-        self.poll_bound(work, cancel, None)
+        self.poll_payload_bound(work, cancel, None)
     }
     /// As [`poll`](Self::poll), for an observer bound to `input` with
     /// [`bind_input`](Self::bind_input).
@@ -665,17 +665,8 @@ impl DemuxObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<DemuxPacket>> {
-        self.poll_bound(work, cancel, Some(input))
+        self.poll_payload_bound(work, cancel, Some(input))
     }
-    pub(crate) fn poll_bound(
-        &mut self,
-        work: &mut WorkBudget,
-        cancel: &AtomicBool,
-        input: Option<&triergon_core::InputCursor>,
-    ) -> Result<AssemblyStep<DemuxPacket>> {
-        self.poll_payload_bound(work, cancel, input)
-    }
-
     /// Hands back the span list of a packet this observer emitted once its
     /// payload has been consumed ([`PayloadCursor::into_spans`]), so the next
     /// PES fills it without allocating. Admission, payload runs and growth
@@ -710,7 +701,7 @@ impl DemuxObserver {
         Ok(())
     }
 
-    fn poll_payload_bound<P: PublishedPayload>(
+    pub(crate) fn poll_payload_bound<P: PublishedPayload>(
         &mut self,
         work: &mut WorkBudget,
         cancel: &AtomicBool,

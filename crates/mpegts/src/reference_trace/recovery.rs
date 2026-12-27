@@ -4,7 +4,9 @@
 //! carriers or selected AVC diagnostics ([`PesFaultPacket`]).
 //! It keeps the original carrier and follows one program through PAT and PMT
 //! changes ([`PatSelection`], [`PmtBindingJob`]).
-use crate::compat::pes::fault::{FaultStep, PesFaultPacket, TransportFaultJob};
+use crate::compat::pes::fault::{
+    FaultStep, PesFaultKind, PesFaultPacket, TransportFaultJob, has_clock_envelope,
+};
 use crate::compat::pes::observer::{
     DemuxObserver, DemuxPacket, DemuxScope, PrivateAudioCarriage, PrivateAudioDescriptors,
     RegisteredCarriage, SourceContext,
@@ -39,22 +41,15 @@ pub enum DemuxObservation {
     FromSelectedDiagnostic(PesFaultPacket),
 }
 
-#[derive(Debug)]
-enum RecoveryPending {
-    Opcr(TransportFaultJob),
-    TransportFault(TransportFaultJob),
-}
-
-/// Accepted inputs reuse the established assembly. A rejected complete finite
-/// single-carrier PES is assembled directly from that real boundary, never from
-/// a completed output. Exactly one pending mailbox, shared pool and clock scope.
+/// A [`DemuxObserver`] that also emits the finite PES of one rejected or diagnosed carrier
+/// at a time, cut from the carrier itself.
 #[derive(Debug)]
 pub struct RecoveryObserver {
     inner: DemuxObserver,
     pmt_binding: Option<PmtBinding>,
     budget: Budget,
     mode: RecoveryMode,
-    pending: Option<RecoveryPending>,
+    pending: Option<TransportFaultJob>,
     pending_timeline: Option<(u64, SourceEpochs)>,
     last: Option<(u64, u64)>,
     entity_first: bool,
@@ -149,9 +144,7 @@ impl RecoveryObserver {
     }
     /// The rejected carrier held for assembly, if any.
     pub fn pending_rejection(&self) -> Option<&RejectedTransport> {
-        self.pending.as_ref().and_then(|p| match p {
-            RecoveryPending::Opcr(job) | RecoveryPending::TransportFault(job) => job.rejection(),
-        })
+        self.pending.as_ref().and_then(TransportFaultJob::rejection)
     }
     /// Pushes the next accepted carrier of the selected PID in source order.
     ///
@@ -230,17 +223,10 @@ impl RecoveryObserver {
                     value: packet,
                 });
             }
-            if let Some(input) = input {
-                self.inner
-                    .push_input_boundary(packet, context, true, input)?;
-            } else {
-                self.inner.push_clock_boundary(packet, context)?;
-            }
+            self.inner.push_clock_boundary(packet, context, input)?;
             self.pending_timeline = Some((context.source_event_ordinal, context.epochs));
-        } else if let Some(input) = input {
-            self.inner.push_unconfirmed(packet, context, Some(input))?;
         } else {
-            self.inner.push_unconfirmed(packet, context, None)?;
+            self.inner.push_unconfirmed(packet, context, input)?;
         }
         self.last = Some((context.source_event_ordinal, offset));
         self.entity_first = false;
@@ -269,7 +255,6 @@ impl RecoveryObserver {
             });
         }
         let scope = self.scope();
-        let f = rejection.envelope();
         let error = if let Some(error) = self.fault {
             Some(error)
         } else if self.pending.is_some() || !self.inner.recovery_idle() {
@@ -309,12 +294,7 @@ impl RecoveryObserver {
         } else if rejection.format() != PacketFormat::Ts188
             || scope.stream_type != stream_type::H264
             || scope.stream_id != stream_id::VIDEO_FIRST
-            || f.header.pid != scope.pid
-            || !f.header.pusi
-            || f.header.tei
-            || f.header.scrambling != 0
-            || f.header.afc != 3
-            || f.flags != 8
+            || !has_clock_envelope(&rejection, scope.pid, PesFaultKind::OpcrWithoutPcr)
         {
             Some(Error::Unsupported(
                 "rejected carrier lacks the TS188 start and adaptation fields required for AVC PES recovery",
@@ -329,12 +309,12 @@ impl RecoveryObserver {
             });
         }
         self.last = Some((context.source_event_ordinal, rejection.source_offset()));
-        self.pending = Some(RecoveryPending::Opcr(TransportFaultJob::comparison_opcr(
+        self.pending = Some(TransportFaultJob::comparison_opcr(
             rejection,
             context,
             scope,
             &self.budget,
-        )));
+        ));
         Ok(())
     }
     /// Declares logical end of the source.
@@ -390,10 +370,10 @@ impl RecoveryObserver {
     fn poll_transport_fault(
         &mut self,
         mut job: TransportFaultJob,
-        opcr: bool,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<DemuxObservation>> {
+        let opcr = job.is_opcr();
         let polled = if opcr {
             job.poll_comparison_opcr(&self.inner, work, cancel)
         } else {
@@ -412,11 +392,7 @@ impl RecoveryObserver {
             Ok(FaultStep::NeedDiagnostic) => Ok(AssemblyStep::NeedPayload),
             Err(error) => Err(error),
         };
-        self.pending = Some(if opcr {
-            RecoveryPending::Opcr(job)
-        } else {
-            RecoveryPending::TransportFault(job)
-        });
+        self.pending = Some(job);
         step
     }
 
@@ -429,12 +405,9 @@ impl RecoveryObserver {
         match self.pending.take() {
             None => self
                 .inner
-                .poll_bound(work, cancel, input)
+                .poll_payload_bound(work, cancel, input)
                 .map(|step| step.map(DemuxObservation::Accepted)),
-            Some(RecoveryPending::TransportFault(job)) => {
-                self.poll_transport_fault(job, false, work, cancel)
-            }
-            Some(RecoveryPending::Opcr(job)) => self.poll_transport_fault(job, true, work, cancel),
+            Some(job) => self.poll_transport_fault(job, work, cancel),
         }
     }
 }
