@@ -1,60 +1,42 @@
 # Status
 
-Everything is experimental. Full module acceptance remains open
-(see [quality](quality.md)). The tables below give each area's state on the gate's two
-targets: what is implemented, what is verified against the reference, its runtime and
-memory, and what is open.
+Everything is experimental, and full module acceptance remains open
+([quality](quality.md)). The tables give each area's state on the gate's two targets: what
+is implemented, what is verified against the reference, its runtime and memory, and what
+is open.
 
-The runtime and memory bounds below were measured on earlier revisions of `main`.
-Those measurements predate the changes described by the current comparison registry.
+**The runtime and memory bounds were measured on earlier revisions than the current
+code.** Each cell names its revision.
 
 Runtime is the worst per-case upper bound of `T_triergon / T_reference`, graded against
 the [ceiling](quality.md#gates), with how many cases pass and which is worst. Memory is
 the largest per-case upper bounds of peak heap and of total resident peak RSS relative
-to the reference, with how many cases are below it in both. Linux memory is measured
-under the `linux-glibc-v4` observer, which counts `strdup` and `strndup`, admits
-libstdc++'s operator `new` and `delete`, and counts read-only file mappings made during
-the operation toward total RSS ([harness](quality.md#harness)). Every result comes from
-the qualified host class, the AWS c6g.4xlarge (Graviton2); x86_64 has no performance runs
-yet.
+to the reference, with how many cases are below it in both. Every result comes from the
+AWS c6g.4xlarge (Graviton2); x86_64 has no performance runs.
 
 Containers, framing, subtitles and playback are measured against FFmpeg git revision
 `d32b387f` on the 9.0 branch; codecs, decode sessions, capture and the playback MP4
 terminal-media matrix against the FFmpeg 9.0.2 release; fonts against FreeType 2.15.0;
 shaping against HarfBuzz 14.6.0 and FriBidi 1.0.17; rasterising, ASS parsing and ASS
 rendering against libass 0.17.5 ([reference pins](quality.md#reference-and-corpus)).
-The harness records the exact MPEG-TS PES reference build in its worker identity.
-Workers and references link under the [link policy](quality.md#measuring-performance)
-`static-toolchain-runtime-trained-order-v1`: both sides link their toolchain runtime
-support libraries from their static archives, and the media, playback and Matroska
-playback workers, the framing worker on Linux AArch64 and the transport worker on ARMv7
-link with the toolchain's `lld` in their trained orders, so their results reflect the
-linker, the module order and the trained order together. The other workers keep the
-default linker and module order, because a trained order made a row worse or would not
-help.
+The media, playback and Matroska playback workers, the framing worker on Linux AArch64
+and the transport worker on ARMv7 are linked in their
+[trained orders](quality.md#trained-link-order); the other workers keep the default
+order.
 
 ## Reading the tables
 
-The Runtime and Memory cells come from the evidence index:
-[harness/status-rows.json](../harness/status-rows.json) names the gate results each row
-shows and the run they come from, and `cargo xtask check-design` fails when a cell
-differs from what those results measured; `cargo xtask status --write` writes them. A
-rendered cell names its run's revision. The rows the file lists under `open_cells` keep
-cells written by hand until `cargo xtask evidence measure` records what their results
-measured ([evidence](quality.md#evidence)). Unless such a cell names another revision,
-it comes from its table's full gate run at `5b8dd88f`, which includes the gate's
-`codecs-audio` item, whose AAC, AC-3, E-AC-3 and DTS correctness lanes pass on both
-targets. AAC in MOV uses the separate measurements of `codecs aac-access-units` at
-that revision on one host per target. The gate schedules the same comparison and
-collections as the `aac-access-units` item. A seek capability whose
-cases belong to another row's feature names that row in both cells, and the feature's
-row lists each capability's results. The Open column of the Linux AArch64 table says
-what is not yet implemented, compared or within the gates, on both targets unless it
-names one.
+The Runtime and Memory cells, and the counts of listed cases in the Verified cells, are
+rendered from the recorded results and the comparisons' registries
+([how](quality.md#evidence)). A count of listed cases has its entries in the table of
+[listed differences](#listed-differences).
 
-A Verified cell that counts listed differences or refusals counts the cases of its
-comparison in the table of [listed differences](#listed-differences), which says what
-each is.
+Some Runtime and Memory cells are written by hand. Unless such a cell names
+another revision, it comes from its table's full gate run at `5b8dd88f`; AAC in MOV uses
+the separate measurements of `codecs aac-access-units` at that revision. A seek
+capability whose cases belong to another row's feature names that row in both cells. The
+Open column of the Linux AArch64 table says what is not yet implemented, compared or
+within the gates, on both targets unless it names one.
 
 ## Listed differences
 
@@ -250,7 +232,7 @@ with the specification; every other listed case withholds its comparison's accep
 | HLS AAC segment clocks | Exact AAC presentation and decode clocks, anchor origin and 90 kHz projection | 27/28 match on AArch64. [Contract](../harness/features/hls-aac-clocks/contract.json) | parity only (the same reads as hls-segments and progressive-ts188, which are measured) | parity only (the same reads as hls-segments and progressive-ts188, which are measured) | One declared duplicate-carrier deviation. |
 | HLS compact access-unit readers | Compact AVC and AAC PES input with source access-unit payloads | 14/16 match on AArch64. [Contract](../harness/features/hls-compact-push/contract.json) | parity only (awaiting native gate-host measurement) | parity only (awaiting native gate-host measurement) | Declared deviations cover duplicate carriers and AVC delimiters. |
 | HLS segment push input | AVC/HEVC and AAC/Dolby feed spans and tails in 1-, 188- and 4096-byte windows | 246/246 match in [hls-push-input](../harness/features/hls-push-input/contract.json) | parity only (awaiting native gate-host measurement) | parity only (awaiting native gate-host measurement) | gate-host measurements |
-| Packet framing | AVC/HEVC configuration and NAL framing, AV1, VP9, AC-3, E-AC-3, DTS core with consistent coded-window diagnostics from owned and packed inspectors | 135/135 AVC/HEVC reference comparisons. At `7c730ff8` on AArch64, both DTS inspectors agreed on all 27 fields and every core matched its reference length and bytes across seven inputs. [DTS corpus and instruction counts](#dts-core-header-inspection). | 0.920327 (135/135 pass) at `964b36cb` | heap ≤0.336667, total RSS ≤0.813201 (135/135 lower, kernel-bound) at `964b36cb` | full AVC/HEVC/ADTS grammar |
+| Packet framing | AVC/HEVC configuration and NAL framing, AV1, VP9, AC-3, E-AC-3, DTS core with consistent coded-window diagnostics from owned and packed inspectors | 135/135 AVC/HEVC reference comparisons. At `7c730ff8` on AArch64, both DTS inspectors agreed on all 27 fields and every core matched its reference length and bytes across seven inputs. | 0.920327 (135/135 pass) at `964b36cb` | heap ≤0.336667, total RSS ≤0.813201 (135/135 lower, kernel-bound) at `964b36cb` | full AVC/HEVC/ADTS grammar |
 | AV1 OBU framing | Low-overhead and externally sized OBUs at three input window sizes | 99/108 match in [av1-obu-reading](../harness/features/av1-obu-reading/contract.json); 9 listed differences | parity only (awaiting isolated AArch64 and ARMv7 gate hosts, both workers refuse the input, declared differences or a recovered complete prefix) | parity only (awaiting isolated AArch64 and ARMv7 gate hosts, both workers refuse the input, declared differences or a recovered complete prefix) | The opaque sequence is compared through an independent wire reader. |
 | AV1 OBU wire fields | OBU offsets, raw headers, exact size fields and source bytes | 270/270 match in [av1-obu-wire](../harness/features/av1-obu-wire/contract.json) | parity only (no public reference operation exposes the complete OBU wire view) | parity only (no public reference operation exposes the complete OBU wire view) | ARMv7 parity |
 | AAC ADTS frames | Aligned ADTS frame boundaries, AudioSpecificConfig and payloads | 85/96 match in [aac-adts-frames](../harness/features/aac-adts-frames/contract.json); 11 listed differences | parity only (awaiting isolated AArch64 and ARMv7 gate hosts, both workers refuse the input, open parity differences require resolution) | parity only (awaiting isolated AArch64 and ARMv7 gate hosts, both workers refuse the input, open parity differences require resolution) | Frame length, layer and the selected AAC-LC single-block grammar |
@@ -351,24 +333,15 @@ with the specification; every other listed case withholds its comparison's accep
 
 ## 32-bit ARMv7
 
-The gate build for `thumbv7neon-unknown-linux-gnueabihf` (Rust 1.99.1, default flags:
-Thumb-2, assuming NEON; `codec-aac-worker` and the AAC decode example by the pinned
-nightly with codec-aac's `simd` feature, as on Linux AArch64), with every FFmpeg,
-FreeType, HarfBuzz, FriBidi and libass reference built from the same pins in the same user
-space (Thumb-2, the armhf compiler's default; FFmpeg selects NEON at run time). The Ubuntu
-24.04 armhf user space archived as `armv7-userland` ([how to repeat
-it](quality.md#32-bit-armv7)), with the 15 packages libzvbi's build adds (autoconf,
-automake, autopoint, libtool, gettext and what they depend on), on c6g.4xlarge hosts
-(Neoverse N1 r3p1), kernel `7.0.0-1014-aws`: each feature timed on CPU 1, then its memory
-collected in parallel on CPUs 1–15 ([memory in parallel](quality.md#memory-in-parallel)).
+The gate build for `thumbv7neon-unknown-linux-gnueabihf` (Rust 1.99.1, Thumb-2 with NEON),
+with every reference built from the same pins in the same Ubuntu 24.04 armhf user space
+([how to repeat it](quality.md#32-bit-armv7)), on c6g.4xlarge hosts (Neoverse N1 r3p1),
+kernel `7.0.0-1014-aws`.
 The workspace and worker tests were run at `fa7e4621`, the rasterising, shaping and ASS
 parsing comparisons at `3df7ae6d`, and the font and shaping comparisons at `69d4d0f8`, on
 c6g.4xlarge hosts with the same user space and kernel. Memory is kernel-bound in every
-row: measured under the kernel RSS bound, through its 32-bit entry point, with both
-workers' cached pages dropped before every run
-([quality](quality.md#measuring-performance)), so total RSS is the candidate's proven
-resident peak over the reference's observed peak. The codec bounds are gated as on
-AArch64, and no codec workload is open on this target.
+row, so total RSS is the candidate's proven resident peak over the reference's observed
+peak. No codec workload is open on this target.
 
 | Area | Verified against the reference | Runtime | Memory |
 |---|---|---|---|
@@ -461,7 +434,7 @@ AArch64, and no codec workload is open on this target.
 | HLS AAC segment clocks | ARMv7 parity pending. The [contract](../harness/features/hls-aac-clocks/contract.json) lists 1 departure. | parity only (the same reads as hls-segments and progressive-ts188, which are measured) | parity only (the same reads as hls-segments and progressive-ts188, which are measured) |
 | HLS compact access-unit readers | ARMv7 parity pending. The [contract](../harness/features/hls-compact-push/contract.json) lists 1 departure and 1 refusal. | parity only (awaiting native gate-host measurement) | parity only (awaiting native gate-host measurement) |
 | HLS segment push input | [hls-push-input](../harness/features/hls-push-input/contract.json) parity pending | parity only (awaiting native gate-host measurement) | parity only (awaiting native gate-host measurement) |
-| Packet framing | 135/135 AVC/HEVC reference comparisons. [DTS header instruction counts](#dts-core-header-inspection) at `7c730ff8`. | 0.851265 (135/135 pass) at `964b36cb` | heap ≤0.271429, total RSS ≤0.998503 (135/135 lower, kernel-bound) at `964b36cb` |
+| Packet framing | 135/135 AVC/HEVC reference comparisons. | 0.851265 (135/135 pass) at `964b36cb` | heap ≤0.271429, total RSS ≤0.998503 (135/135 lower, kernel-bound) at `964b36cb` |
 | AV1 OBU framing | [av1-obu-reading](../harness/features/av1-obu-reading/contract.json) parity pending | parity only (awaiting isolated AArch64 and ARMv7 gate hosts, both workers refuse the input, declared differences or a recovered complete prefix) | parity only (awaiting isolated AArch64 and ARMv7 gate hosts, both workers refuse the input, declared differences or a recovered complete prefix) |
 | AV1 OBU wire fields | [av1-obu-wire](../harness/features/av1-obu-wire/contract.json) parity pending | parity only (no public reference operation exposes the complete OBU wire view) | parity only (no public reference operation exposes the complete OBU wire view) |
 | AAC ADTS frames | [aac-adts-frames](../harness/features/aac-adts-frames/contract.json) parity pending | parity only (awaiting isolated AArch64 and ARMv7 gate hosts, both workers refuse the input, open parity differences require resolution) | parity only (awaiting isolated AArch64 and ARMv7 gate hosts, both workers refuse the input, open parity differences require resolution) |
@@ -568,10 +541,6 @@ no flagging code runs in the reference's timed span or memory window.
 
 ## Measured revisions
 
-A rendered cell names the revision of the run it comes from, and
-[harness/status-rows.json](../harness/status-rows.json) names the run's evidence sets. The
-[evidence index](../harness/evidence/sets/) lists every archived set by its SHA-256 with the
-gate results it holds, each with its gate target and what it measured, and every other
-measurement the project cites, instruction counts and probes among them, with a reason
-that says what the set holds. How each result changed over time is in the index and in
-git.
+[harness/status-rows.json](../harness/status-rows.json) names the evidence sets of each
+cell's run, and the [evidence index](../harness/evidence/sets/) lists every archived set
+with the gate results it holds and its reason.
