@@ -28,7 +28,6 @@ enum PlaneSource {
 impl Synthesis {
     /// Charges synthesis scratch, then saves the predictor history and resets filter
     /// banks on output rate changes.
-    #[inline(always)]
     pub(super) fn prepare_synthesis(
         &mut self,
         core: &mut SubBuf,
@@ -74,7 +73,6 @@ impl Synthesis {
 
     /// Synthesis: transpose each slot to time-major blocks and run the filter bank
     /// straight into its output plane.
-    #[inline(always)]
     pub(super) fn synthesize(
         &mut self,
         core: &SubBuf,
@@ -114,7 +112,6 @@ impl Synthesis {
     }
 
     /// LFE interpolation into its output plane (with the 2x stage at the X96 rate).
-    #[inline(always)]
     pub(super) fn synthesize_lfe(
         &mut self,
         plane: &mut [f32],
@@ -141,7 +138,6 @@ impl Synthesis {
 
     /// Output plane order (FFmpeg native order) and output format, the frame's storage
     /// charged first. Returns the plane of every coded slot and the LFE plane.
-    #[inline(always)]
     pub(super) fn output_layout(
         &mut self,
         out: &mut AudioFrame,
@@ -196,7 +192,6 @@ impl Synthesis {
 }
 
 /// Recombines X96 rows and restores uncoupled full-band channels in place.
-#[inline(always)]
 pub(super) fn postprocess_subbands(
     core: &mut SubBuf,
     f: &CoreFrame<'_>,
@@ -249,7 +244,6 @@ pub(super) fn postprocess_subbands(
 }
 
 /// Transposes each slot's subband rows and synthesizes its output plane.
-#[inline(always)]
 fn synthesize_slots<const TAPS: usize, const BANDS: usize, const HALF: usize>(
     source: &SubBuf,
     qmf: &Qmf<TAPS>,

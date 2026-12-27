@@ -325,7 +325,6 @@ impl FrameDecoder {
     }
 
     /// Frame header and primary audio coding header, and the history continuity rule.
-    #[inline(always)]
     fn begin_frame<'a>(
         &mut self,
         data: &'a [u8],
@@ -391,7 +390,6 @@ impl FrameDecoder {
     }
 
     /// Core subframes of the primary channel set, with the decimated LFE samples.
-    #[inline(always)]
     fn decode_core(
         &mut self,
         br: &mut BitReader<'_>,
@@ -435,7 +433,6 @@ impl FrameDecoder {
     }
 
     /// XCh extension (clause 6.4): one extra channel decoded into the slot after the core.
-    #[inline(always)]
     fn decode_xch(
         &mut self,
         f: &CoreFrame<'_>,
@@ -475,7 +472,6 @@ impl FrameDecoder {
 
 impl X96Decoder {
     /// Decodes the residual rows of a supported 64-band extension (clause 6.2.4).
-    #[inline(always)]
     fn decode(
         &mut self,
         f: &CoreFrame<'_>,
@@ -520,7 +516,6 @@ impl X96Decoder {
 /// Optional information (Table 5-30). It carries nothing the output depends on, and
 /// FFmpeg treats malformed auxiliary data as non-fatal; it only bounds the search for
 /// the extensions that follow. Returns the bit position where the core data ends.
-#[inline(always)]
 fn optional_info(br: &mut BitReader<'_>, f: &CoreFrame<'_>) -> usize {
     let h = &f.h;
     if h.timestamp_present {
