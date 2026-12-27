@@ -3,11 +3,12 @@
 The decoder vocabulary shared by the codec crates: the `VideoDecoder` and
 `AudioDecoder` traits, decoded audio as `AudioFrame` with a `ChannelLayout` of
 `Speaker`s, stream downmix metadata, and the windows, inverse MDCT
-and run-time integer division several decoders share. It depends only on
+and run-time integer division several decoders share. It depends on
 [triergon-core](../core/README.md), whose storage types it re-exports for the decoders'
-budgets, and [triergon-pixel](../pixel/README.md), whose picture views (`PictureView`,
-`Plane`, `Colour`) it re-exports. It contains no decoder; sessions and workers drive the
-nine decoders only through these traits.
+budgets, on [triergon-pixel](../pixel/README.md), whose picture views (`PictureView`,
+`Plane`, `Colour`) it re-exports, and on [triergon-framing](../framing/README.md) for
+`VideoCodec`. It contains no decoder: each codec crate implements one of the traits, and
+a session that holds decoders of several kinds holds them boxed through these traits.
 
 `VideoCodec` is the AVC/HEVC identity that the framing readers use. Both
 `AudioCodec` and `VideoCodec` convert directly to a container's `CodecId`.
@@ -73,7 +74,7 @@ unit as a whole. An end-of-stream flush emits previously decoded samples.
 |---|---|
 | `VideoDecoder` | `send(au, pts) -> Result<(), Self::Error>`, `receive() -> Option<PictureView>`, `flush`, `reset`; `Send` |
 | `AudioDecoder` | `decode(au, &mut AudioFrame) -> Result<Decoded, Self::Error>`, `reset`; `delay()` (samples a stream starts with that carry no signal, 0 by default) and `flush(&mut AudioFrame)` (samples held back at the end, none by default); `Send` |
-| `AudioFrame` | `sample_rate`, `layout`, `samples_per_channel`, `planes`: planar `f32`, full scale 1.0; `sample_format` (`SampleFormat::Float`, `S16`, `S32`): the decoder's native format, for mixing as FFmpeg mixes it |
+| `AudioFrame` | `sample_rate`, `layout`, `samples_per_channel`, `planes`: planar `f32`, full scale 1.0; `sample_format` (`SampleFormat::Float`, `S16`, `S32`): the sample format the decoder computes in, which a mixer may match |
 | `ChannelLayout` | speaker of each plane in plane order; `new`, `unspecified(n)` (no positions), `speakers`, `channels`, `position`, `mask`, `EMPTY`, `MONO`, `STEREO`, `CAPACITY` |
 | `vorbis_order`, `flac_order`, `native_order` | the Vorbis/Opus and FLAC coded channel orders, and the plane each coded channel goes to |
 | `mdct::Imdct` | inverse MDCT and DCT-IV for any `N` with `N / 4` a product of 2, 3 and 5: an iterative mixed-radix FFT over split real and imaginary planes; `new` charges its tables to a budget |
@@ -104,10 +105,9 @@ by channel count when the stream supplies none.
 | 9–17 | SL, SR, TC, TFL, TFC, TFR, TBL, TBC, TBR |
 | 31–40 | WL, WR, SDL, SDR, LFE2, TSL, TSR, BFC, BFL, BFR |
 
-Every decoder emits one plane per speaker in ascending id order, FFmpeg's native
-order, so plane `i` is channel `i` of the reference output. The one exception is an
-AAC program configuration element that FFmpeg cannot map to a known layout: FFmpeg
-then keeps the element order of the PCE, and so does the AAC decoder.
+Every decoder emits one plane per speaker in ascending id order. The one exception is an
+AAC program configuration element that maps to no known layout: its planes
+keep the element order of the PCE.
 
 ## Behaviour and limits
 
