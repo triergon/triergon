@@ -158,10 +158,12 @@ struct PictureScratch {
     dbk: deblock::Progress,
 }
 
+/// The parameter sets a scaling matrix comes from: the sequence, and the picture parameter
+/// set when it codes a matrix of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScaleSource {
-    Sequence(u32),
-    Picture(u32),
+struct ScaleSource {
+    sps: u32,
+    pps: Option<u32>,
 }
 
 /// One decoder's reusable LevelScale tables (8.5.12 and 8.5.13).
@@ -184,19 +186,14 @@ impl Default for LevelScale {
 
 impl LevelScale {
     fn activate(&mut self, sps: &Sps, pps: &Pps) {
-        let source = if pps.pic_scaling_matrix_present {
-            ScaleSource::Picture(pps.id)
-        } else {
-            ScaleSource::Sequence(sps.id)
+        let source = ScaleSource {
+            sps: sps.id,
+            pps: pps.scaling.is_some().then_some(pps.id),
         };
         if self.source == Some(source) {
             return;
         }
-        let (s4, s8) = if pps.pic_scaling_matrix_present {
-            (pps.scaling4, pps.scaling8)
-        } else {
-            (sps.scaling4, sps.scaling8)
-        };
+        let (s4, s8) = pps.scaling_lists(sps);
         for (out, list) in self.ls4.iter_mut().zip(&s4) {
             level_scale::<16, 4>(list, &ZIGZAG4, norm_adjust4, out);
         }
@@ -489,19 +486,25 @@ impl Decoder {
                 let len = unescape(&nal[1..], &mut self.rbsp)?;
                 let mut r = BitReader::with_end(&self.rbsp, len * 8);
                 // A replaced parameter set no longer supplies the cached level scales.
-                let replaced = if h.nal_unit_type == avc::SPS {
+                let is_sps = h.nal_unit_type == avc::SPS;
+                let id = if is_sps {
                     let sps = ps::parse_sps(&mut r)?;
                     let id = sps.id;
                     self.spss[id as usize] = Some(Arc::new(sps));
-                    ScaleSource::Sequence(id)
+                    id
                 } else {
                     let pps = ps::parse_pps(&mut r, &self.spss)?;
                     let id = pps.id;
                     self.ppss[id as usize] = Some(Arc::new(pps));
-                    ScaleSource::Picture(id)
+                    id
                 };
                 if let Some(scale) = &mut self.level_scale
-                    && scale.source == Some(replaced)
+                    && let Some(source) = scale.source
+                    && (if is_sps {
+                        source.sps == id
+                    } else {
+                        source.pps == Some(id)
+                    })
                 {
                     scale.source = None;
                 }

@@ -131,7 +131,7 @@ pub fn inspect(data: &[u8]) -> StreamFeatures {
                     f.fmo |= p.num_slice_groups > 1;
                     f.redundant_pic_cnt_present |= p.redundant_pic_cnt_present;
                     f.transform_8x8 |= p.transform_8x8_mode;
-                    f.scaling_matrices |= p.pic_scaling_matrix_present;
+                    f.scaling_matrices |= p.scaling.is_some();
                     f.constrained_intra_pred |= p.constrained_intra_pred;
                     let id = p.id as usize;
                     ppss[id] = Some(Arc::new(p));
