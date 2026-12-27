@@ -574,7 +574,7 @@ pub(crate) fn parse_sps(rbsp: &[u8]) -> Result<Sps> {
     for i in start..=max_sub_layers_minus1 {
         let i = i as usize;
         max_dec_pic_buffering[i] = r.ue_max(15, "sps_max_dec_pic_buffering_minus1")? + 1;
-        max_num_reorder[i] = r.ue_max(15, "sps_max_num_reorder_pics")?;
+        max_num_reorder[i] = r.ue_max(max_dec_pic_buffering[i] - 1, "sps_max_num_reorder_pics")?;
         max_latency_increase_plus1[i] = r.ue()?;
     }
     if !sub_layer_ordering_info {

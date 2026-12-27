@@ -314,3 +314,21 @@ fn a_pps_is_checked_against_the_sps_it_refers_to() {
         Err(DecodeError::Invalid("diff_cu_qp_delta_depth"))
     );
 }
+
+/// No more pictures are reordered than the decoded picture buffer holds beside the
+/// current one (7.4.3.2.1).
+#[test]
+fn a_reorder_depth_is_bounded_by_the_decoded_picture_buffer() {
+    let options = SpsOptions {
+        reorder: 2,
+        ..SpsOptions::default()
+    };
+    let mut decoder = Decoder::new();
+    assert_eq!(
+        decoder.send_nal(
+            &bare_nal(33, &support::sps_with(64, 64, 8, 2, &options)),
+            None
+        ),
+        Err(DecodeError::Invalid("sps_max_num_reorder_pics"))
+    );
+}

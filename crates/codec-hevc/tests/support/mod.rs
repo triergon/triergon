@@ -60,6 +60,8 @@ pub struct SpsOptions {
     pub conformance_window: Option<[u32; 4]>,
     /// long_term_ref_pics_present_flag, with no long-term pictures in the SPS.
     pub long_term_refs: bool,
+    /// sps_max_num_reorder_pics.
+    pub reorder: u32,
 }
 
 /// Main (8-bit) or Main 10 sequence of `width` x `height` with 16x16 CTBs and a DPB of
@@ -101,7 +103,7 @@ pub fn sps_with(
     b.ue(4); // log2_max_pic_order_cnt_lsb_minus4
     b.flag(true); // sps_sub_layer_ordering_info_present_flag
     b.ue(dpb - 1); // sps_max_dec_pic_buffering_minus1
-    b.ue(0); // sps_max_num_reorder_pics
+    b.ue(options.reorder); // sps_max_num_reorder_pics
     b.ue(0); // sps_max_latency_increase_plus1
     b.ue(0); // log2_min_luma_coding_block_size_minus3
     b.ue(1); // log2_diff_max_min_luma_coding_block_size: 16x16 CTBs
