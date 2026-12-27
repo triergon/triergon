@@ -274,7 +274,7 @@ pub struct PmtBinding {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Initial,
-    Rebind,
+    Rebind(PmtBinding),
 }
 
 #[derive(Debug)]
@@ -323,7 +323,8 @@ impl RecoveryObserver {
         map: &'a ProgramMap,
         context: SourceContext,
     ) -> Result<PmtBindingJob<'a>> {
-        PmtBindingJob::begin(self, route, map, context, Mode::Initial)
+        let mode = (self.pmt_binding.is_none() && self.last.is_none()).then_some(Mode::Initial);
+        PmtBindingJob::begin(self, route, map, context, mode)
     }
     /// Starts rebinding a drained, bound observer to a later PMT `map` of the selected program.
     ///
@@ -335,7 +336,8 @@ impl RecoveryObserver {
         map: &'a ProgramMap,
         context: SourceContext,
     ) -> Result<PmtBindingJob<'a>> {
-        PmtBindingJob::begin(self, route, map, context, Mode::Rebind)
+        let mode = self.pmt_binding.map(Mode::Rebind);
+        PmtBindingJob::begin(self, route, map, context, mode)
     }
 }
 impl<'a> PmtBindingJob<'a> {
@@ -344,7 +346,7 @@ impl<'a> PmtBindingJob<'a> {
         route: PatRoute,
         map: &'a ProgramMap,
         context: SourceContext,
-        mode: Mode,
+        mode: Option<Mode>,
     ) -> Result<Self> {
         if observer.pending.is_some()
             || observer.pending_timeline.is_some()
@@ -355,11 +357,7 @@ impl<'a> PmtBindingJob<'a> {
                 "selected PMT binding requires drained observer",
             ));
         }
-        if (mode == Mode::Initial && (observer.pmt_binding.is_some() || observer.last.is_some()))
-            || (mode == Mode::Rebind && observer.pmt_binding.is_none())
-        {
-            return Err(Error::Invalid("selected PMT binding state"));
-        }
+        let mode = mode.ok_or(Error::Invalid("selected PMT binding state"))?;
         Ok(Self {
             observer,
             map,
@@ -458,38 +456,38 @@ impl<'a> PmtBindingJob<'a> {
                         ));
                     }
                     let mut target = current;
-                    if self.mode == Mode::Initial {
-                        if stream.stream_type != current.stream_type
-                            || self.context.epochs != current.epochs
-                        {
-                            return Err(Error::Invalid("selected initial PMT scope mismatch"));
+                    match self.mode {
+                        Mode::Initial => {
+                            if stream.stream_type != current.stream_type
+                                || self.context.epochs != current.epochs
+                            {
+                                return Err(Error::Invalid("selected initial PMT scope mismatch"));
+                            }
                         }
-                    } else {
-                        let old = self
-                            .observer
-                            .pmt_binding
-                            .ok_or(Error::Invalid("selected old PMT binding missing"))?;
-                        if self.route.tsid != old.route.tsid
-                            || self.route.pmt_pid != old.route.pmt_pid
-                            || self.map.pcr_pid != old.pcr_pid
-                            || current.stream_type != stream_type::H264
-                            || stream.stream_type != stream_type::HEVC
-                        {
-                            return Err(Error::Unsupported(
-                                "selected PMT routing/retype context unobserved",
-                            ));
-                        }
-                        if self.map.header.version != ((old.version + 1) & 31)
-                            || self.context.epochs.clock != current.epochs.clock
-                            || self.context.epochs.configuration
-                                != current
-                                    .epochs
-                                    .configuration
-                                    .checked_add(1)
-                                    .ok_or(Error::Overflow)?
-                            || self.context.source_event_ordinal <= old.context.source_event_ordinal
-                        {
-                            return Err(Error::Invalid("selected PMT version/epoch sequence"));
+                        Mode::Rebind(old) => {
+                            if self.route.tsid != old.route.tsid
+                                || self.route.pmt_pid != old.route.pmt_pid
+                                || self.map.pcr_pid != old.pcr_pid
+                                || current.stream_type != stream_type::H264
+                                || stream.stream_type != stream_type::HEVC
+                            {
+                                return Err(Error::Unsupported(
+                                    "selected PMT routing/retype context unobserved",
+                                ));
+                            }
+                            if self.map.header.version != ((old.version + 1) & 31)
+                                || self.context.epochs.clock != current.epochs.clock
+                                || self.context.epochs.configuration
+                                    != current
+                                        .epochs
+                                        .configuration
+                                        .checked_add(1)
+                                        .ok_or(Error::Overflow)?
+                                || self.context.source_event_ordinal
+                                    <= old.context.source_event_ordinal
+                            {
+                                return Err(Error::Invalid("selected PMT version/epoch sequence"));
+                            }
                         }
                     }
                     target.stream_type = stream.stream_type;
@@ -539,7 +537,7 @@ impl<'a> PmtBindingJob<'a> {
                     if cancel.load(Ordering::Relaxed) {
                         return Err(Error::Cancelled);
                     }
-                    if self.mode == Mode::Rebind {
+                    if matches!(self.mode, Mode::Rebind(_)) {
                         self.observer.inner.commit_pmt_scope(scope);
                         if self.observer.mode == RecoveryMode::SelectedFaults {
                             self.observer.mode = RecoveryMode::RejectedOpcr;

@@ -398,7 +398,9 @@ impl OpaqueRecovery {
                         {
                             self.phase = Phase::Publish;
                         }
-                        _ => return Err(Error::Invalid("opaque observer and source end disagree")),
+                        _ => {
+                            return Err(Error::Internal("opaque observer and source end disagree"));
+                        }
                     }
                 }
                 Phase::Scan(scan) => {

@@ -310,6 +310,21 @@ fn later_valid_pes_is_emitted_and_prevents_no_packets_confirmation() {
 }
 
 #[test]
+fn program_zero_is_refused_by_name() {
+    let pool = Budget::new(1 << 20).unwrap();
+    let caps = SourceCapabilities {
+        length: None,
+        random_access: false,
+    };
+    let input = InputCursor::new(&pool, SourceId(1), caps, 188).unwrap();
+    let limits = ParseLimits::default();
+    assert_eq!(
+        MalformedInputCompletion::new(&input, PacketFormat::Ts188, limits, 0).unwrap_err(),
+        Error::Invalid("malformed completion requires a nonzero program number")
+    );
+}
+
+#[test]
 fn zero_carriers_still_need_the_original_cursors_actual_end_and_finished() {
     let pool = Budget::new(1 << 20).unwrap();
     let mut run = Run::new(&[], &pool, 1);

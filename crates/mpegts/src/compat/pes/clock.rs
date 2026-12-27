@@ -96,7 +96,7 @@ fn representative(raw: Option<u64>, origin: Option<ClockOrigin>) -> Result<Optio
         return Ok(None);
     };
     let start = origin
-        .ok_or(Error::Invalid("demux clock origin missing"))?
+        .ok_or(Error::Internal("demux clock origin missing"))?
         .interval_origin90;
     // start is produced only by initial_interval and is bounded by two
     // periods. This is the unique congruent value in [start, start + PERIOD90).

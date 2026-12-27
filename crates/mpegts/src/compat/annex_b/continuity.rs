@@ -162,6 +162,16 @@ impl Proof {
         self.route = None;
     }
 
+    /// Give up the proof when the source is outside it or its storage is refused; the
+    /// reader goes on alone. Cancellation and a broken internal state are the caller's.
+    pub(super) fn retire(&mut self, error: Error) -> Result<()> {
+        if matches!(error, Error::Cancelled | Error::Internal(_)) {
+            return Err(error);
+        }
+        self.disable();
+        Ok(())
+    }
+
     pub(super) fn matches(&self, event: crate::reader::SourceEventView<'_>) -> bool {
         let crate::reader::SourceEventView::Other(event) = event else {
             return false;

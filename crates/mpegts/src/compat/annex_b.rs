@@ -131,7 +131,8 @@ impl ContinuityReader {
     /// Inspect carrier observations by reference and return the next packet,
     /// other source event or progress step. The continuity proof still sees
     /// its original carriers and applies the same bounds. The source reader’s validation
-    /// and cancellation errors propagate, as do errors from the continuity proof.
+    /// and cancellation errors propagate. An input the proof does not cover retires the
+    /// proof without an error.
     pub fn step_with_carriers(
         &mut self,
         work: &mut WorkBudget,
@@ -178,14 +179,13 @@ impl ContinuityReader {
                 {
                     Ok(Some(pending)) => pending,
                     Ok(None) => return Ok(Step::Yield),
-                    Err(Error::Cancelled) => return Err(Error::Cancelled),
-                    Err(_) => {
-                        self.proof.disable();
+                    Err(error) => {
+                        self.proof.retire(error)?;
                         false
                     }
                 };
                 let Some(job) = self.pending.take() else {
-                    return Err(Error::Invalid("Annex B source job missing"));
+                    return Err(Error::Internal("Annex B source job missing"));
                 };
                 if job.published {
                     continue;
@@ -198,19 +198,16 @@ impl ContinuityReader {
                 })));
             }
             if let Some(end) = self.end {
-                let result = self.proof.finish(&self.reader, end, work, cancel);
-                match result {
+                match self.proof.finish(&self.reader, end, work, cancel) {
                     Ok(EofStep::Yield) => return Ok(Step::Yield),
                     Ok(EofStep::Residue(residue)) => {
                         self.proof.disable();
                         return Ok(Step::Ready(Event::Other(ContinuityEvent::Residue(residue))));
                     }
-                    Err(Error::Cancelled) => return Err(Error::Cancelled),
-                    Ok(EofStep::Done) | Err(_) => {
-                        self.proof.disable();
-                        return Ok(Step::End(end));
-                    }
+                    Ok(EofStep::Done) => self.proof.disable(),
+                    Err(error) => self.proof.retire(error)?,
                 }
+                return Ok(Step::End(end));
             }
             let step = match read(&mut self.reader, self.proof.enabled(), work, cancel) {
                 Ok(step) => step,
@@ -325,5 +322,28 @@ impl ContainerReader for ContinuityReader {
     }
     fn capabilities(&self) -> SourceCapabilities {
         self.reader.capabilities()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_refused_proof_is_retired() {
+        for error in [
+            Error::Unsupported("unobserved"),
+            Error::Allocation,
+            Error::Policy("bound"),
+        ] {
+            let mut proof = Proof::new();
+            assert_eq!(proof.retire(error), Ok(()));
+            assert!(!proof.enabled());
+        }
+        for error in [Error::Cancelled, Error::Internal("broken state")] {
+            let mut proof = Proof::new();
+            assert_eq!(proof.retire(error), Err(error));
+            assert!(proof.enabled());
+        }
     }
 }

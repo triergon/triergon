@@ -499,7 +499,7 @@ impl TransportFaultRecovery {
         }
         let end = end.location;
         let Some(Tail::Pending(tail)) = self.boundaries.tail.take() else {
-            return Err(Error::Invalid("terminal transport state missing"));
+            return Err(Error::Internal("terminal transport state missing"));
         };
         self.boundaries.tail = Some(Tail::Confirmed(TransportTailConfirmation {
             fault: tail.fault,

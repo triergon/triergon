@@ -436,7 +436,7 @@ impl PacketCompletion {
         }
         let mut reader = PatReader::new(section, &self.budget, self.limits)?;
         let TableStep::Output(decoded) = reader.poll(work, cancel)? else {
-            return Err(Error::Invalid(
+            return Err(Error::Internal(
                 "packet completion reserved PAT work exhausted",
             ));
         };
@@ -740,7 +740,9 @@ impl PacketCompletion {
             return Ok(None);
         }
         if !self.validate_finished(input, &mut WorkBudget::new(1), cancel)? {
-            return Err(Error::Invalid("packet completion terminal grant exhausted"));
+            return Err(Error::Internal(
+                "packet completion terminal grant exhausted",
+            ));
         }
         if let Some(e) = self.no_media_blocker {
             return Err(e);

@@ -183,7 +183,7 @@ impl DemuxObserver {
         let bytes = packet
             .source
             .take()
-            .ok_or(Error::Invalid("missing continuation source"))?
+            .ok_or(Error::Internal("missing continuation source"))?
             .into_slice(start..width)?;
         self.append_ready_span(
             DemuxSpan {

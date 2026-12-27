@@ -256,7 +256,7 @@ impl MalformedInputCompletion {
     ) -> Result<Self> {
         if program == 0 {
             return Err(Error::Invalid(
-                "malformed completion must bind before input",
+                "malformed completion requires a nonzero program number",
             ));
         }
         Self::new_with_namespace(
@@ -580,11 +580,10 @@ impl MalformedInputCompletion {
                 ));
             }
             let observer = self.observer(observer, context)?;
-            let Some(pending) = self.pending.take() else {
-                return Err(Error::Invalid(
-                    "malformed completion source diagnostic mismatch",
-                ));
-            };
+            let pending = self
+                .pending
+                .take()
+                .ok_or(Error::Internal("malformed completion carrier missing"))?;
             observer.inner.note_recovered(
                 pending.packet.continuity_counter,
                 pending.packet.source_offset,
