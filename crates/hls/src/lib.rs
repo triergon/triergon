@@ -24,6 +24,15 @@ pub mod progressive;
 pub mod segment;
 mod transport;
 
+/// The PES feed the readers assemble from and its carriage types: the crate's
+/// only use of the crate that hosts the feed.
+mod feed {
+    pub(crate) use triergon_playback::compat::pes::{AdmittedCarriage, ProgramTrack};
+    pub(crate) use triergon_playback::pes_feed::{
+        Feed, FeedEvent, FeedSignal, ProgressiveFeed, SegmentFeed, SegmentProfile,
+    };
+}
+
 // Identity of the elementary bytes assembled from PES payloads.
 const ELEMENTARY_SOURCE: triergon_core::SourceId = triergon_core::SourceId(0);
 

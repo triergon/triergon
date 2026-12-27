@@ -1,5 +1,7 @@
 //! Complete, bounded playback feed for one independent TS188 media segment.
 
+use crate::feed::AdmittedCarriage;
+use crate::feed::{FeedEvent, SegmentFeed, SegmentProfile};
 use crate::transport::{Transport, TransportStep, check_extent, validate_reply};
 use crate::{
     avc::{AvcRaster, AvcTsLimits},
@@ -17,8 +19,6 @@ use triergon_mpegts::{
     AssemblyStep, PacketFormat, ParseLimits,
     compat::pes::{FeedPacket, PrivateAudioCarriage, PrivateAudioDescriptors, SpentLists},
 };
-use triergon_playback::compat::pes::AdmittedCarriage;
-use triergon_playback::pes_feed::{FeedEvent, SegmentFeed, SegmentProfile};
 
 mod lanes;
 use lanes::{AudioAssembler, VideoAssembler};

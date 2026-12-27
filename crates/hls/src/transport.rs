@@ -1,8 +1,8 @@
 //! Source requests and event publication for the two TS188 feed modes.
+use crate::feed::{Feed, FeedEvent, FeedSignal};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::source::{Source, SourceOwner, SourceReply};
 use triergon_core::{Error, InputRequest, Result, WorkBudget};
-use triergon_playback::pes_feed::{Feed, FeedEvent, FeedSignal};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum TransportStep {

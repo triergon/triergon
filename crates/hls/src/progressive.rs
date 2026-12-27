@@ -1,6 +1,8 @@
 //! Sequential TS188 feed for AVC and ADTS AAC.
 
 use crate::compat::StartupSei;
+use crate::feed::{AdmittedCarriage, ProgramTrack};
+use crate::feed::{FeedEvent, ProgressiveFeed};
 use crate::transport::{Transport, TransportStep};
 use crate::{
     aac::{HlsAac, HlsAacFrame, MAXIMUM_ADTS_BYTES},
@@ -17,8 +19,6 @@ use triergon_mpegts::psi::{PatTable, ProgramMap, stream_type};
 use triergon_mpegts::stream::{FaultKind, TraceEvent};
 use triergon_mpegts::transport::{ContinuityOutcome, pid};
 use triergon_mpegts::{AssemblyStep, ParseLimits};
-use triergon_playback::compat::pes::{AdmittedCarriage, ProgramTrack};
-use triergon_playback::pes_feed::{FeedEvent, ProgressiveFeed};
 
 /// Bounds of a [`TsProgressiveReader`].
 #[derive(Clone, Copy, Debug, Default)]
