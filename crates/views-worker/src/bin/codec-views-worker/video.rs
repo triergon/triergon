@@ -150,8 +150,11 @@ fn pictures(
         rows.row_with(kind, &fields, payload)
     })?;
     let Some(error) = error else { return Ok(()) };
-    if proof && let Error::Unsupported(detail) = error {
-        rows.outcome.unsupported = Some(detail);
+    // The result line names an unsupported feature, on request; the trace any other error.
+    match error {
+        Error::Unsupported(detail) if proof => rows.outcome.unsupported = Some(detail),
+        Error::Unsupported(_) => {}
+        error => rows.reason(error),
     }
     if rows.outcome.packets == 0 {
         rows.row(8, &[])?;
