@@ -76,8 +76,16 @@ impl MpegAudio {
         self.first.map_or(1152, |h| h.samples_per_frame())
     }
 
+    /// The information frame, unless the source length contradicts it: then neither the
+    /// duration nor a seek rests on it.
+    fn trusted_info(&self) -> Option<&InfoFrame> {
+        self.info.as_ref().filter(|info| info.consistent)
+    }
+
     fn audio_frames(&self) -> Option<u64> {
-        self.info.and_then(|info| info.frame.frames).map(u64::from)
+        self.trusted_info()
+            .and_then(|info| info.frame.frames)
+            .map(u64::from)
     }
 
     /// Average bytes per audio frame: the information frame's counts, else the first
@@ -105,7 +113,6 @@ impl MpegAudio {
 
 impl Syntax for MpegAudio {
     type Header = MpegAudioHeader;
-    type FrameClock = std::convert::Infallible;
     const PROBE: usize = 4;
     const SYNC: u8 = 0xff;
     const GAP: Gap = Gap::PrependToNext;
@@ -221,7 +228,7 @@ impl Syntax for MpegAudio {
     }
 
     fn duration(&self) -> Option<u64> {
-        let info = self.info.filter(|info| info.consistent)?;
+        let info = self.trusted_info()?;
         let total = u64::from(info.frame.frames?) * u64::from(self.samples_per_frame());
         let trim = info.frame.lame.map_or(0, |tag| {
             u64::from(tag.encoder_delay) + u64::from(tag.encoder_padding)
@@ -243,7 +250,7 @@ impl Syntax for MpegAudio {
         }
     }
 
-    fn plan_seek(&self, target: u64, context: SeekContext) -> Plan<Self::FrameClock> {
+    fn plan_seek(&self, target: u64, context: SeekContext) -> Plan {
         if target == 0 && self.info.is_some() {
             return Plan::Scan(context.audio_start);
         }
@@ -308,13 +315,5 @@ impl Syntax for MpegAudio {
                 .map_or(0, |bytes| (into as f64 / bytes).round() as u64),
         };
         frame.saturating_mul(spf)
-    }
-
-    fn reset(&mut self) {
-        *self = MpegAudio {
-            first: None,
-            info: None,
-            gapless: None,
-        };
     }
 }

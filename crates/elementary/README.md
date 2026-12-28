@@ -54,6 +54,8 @@ pauses the reader until it can retain the entry.
 
 A frame cut short by the end of the input is delivered with `Packet::is_complete`
 false, and so are MPEG audio bytes after the last frame, as FFmpeg 9.0.2 delivers them.
+A FLAC or free-format frame states no length, so it counts as cut short only without
+room for a frame after its header.
 A protected ADTS frame has room for its header CRC and any raw block positions.
 ADTS can carry consecutive sequences (ISO/IEC 13818-7 section 6.2.1). A change
 in coded sampling frequency, MPEG ID, profile or channel configuration produces
@@ -65,8 +67,8 @@ coded rate. Use each packet's own time base when converting its timestamps.
 FLAC metadata blocks are kept up to the retention limit (PADDING by length only). A
 paused metadata read resumes at the same block when the pool has room for it.
 SEEKTABLE and STREAMINFO are read. A stream beginning with `fLaC` needs exactly
-one STREAMINFO block before other metadata, with a 34-byte body. A shorter
-body is truncated and a longer body is invalid. Metadata block type 127 is invalid.
+one STREAMINFO block before other metadata, with a 34-byte body. Any other length
+and metadata block type 127 are invalid.
 Without the `fLaC` marker, the stream starts at the first frame header that a
 CRC-16-confirmed frame follows. Its track comes from that header and its configuration
 is empty.
@@ -83,14 +85,16 @@ the decoder to assess.
 MPEG audio follows FFmpeg 9.0.2 where the specification leaves room: a first Layer III
 frame with a Xing, Info or VBRI description is not delivered; a LAME tag written by
 LAME or FFmpeg trims `delay + 529` samples from the first packet and `padding - 529`
-from frame `frames - 1`, unless the source holds more than a sixteenth more bytes than
-the Info frame states; the reserved emphasis value is accepted.
+from frame `frames - 1`; when the source holds more than a sixteenth more bytes than
+the information frame states, its end trim, duration and table of contents are not used;
+the reserved emphasis value is accepted.
 
 Seeking reports a receipt and, through `Reader::last_seek`, whether the landing is
 exact. FLAC bisects by frame header timestamps within the SEEKTABLE interval (or the
 whole file) and reads forward to the frame holding the target. FLAC seek points
-outside the source or its offset range are ignored when choosing the interval. MPEG
-audio estimates from the Xing table of contents or the bit rate (`SeekBasis::Toc`, `SeekBasis::Bitrate`)
+outside the source or its offset range are ignored when choosing the interval, and so
+is a point with no frame starting by the target at its offset. MPEG audio estimates
+from the Xing table of contents or the bit rate (`SeekBasis::Toc`, `SeekBasis::Bitrate`)
 and counts from the start when the jump passes the last frame. After a bit-rate jump,
 if the next confirmed frame estimates past the target, the reader counts from the
 start to land on a complete packet. It keeps the estimated seek basis if the jump
@@ -118,10 +122,10 @@ persist until reset.
 marker, MPEG audio, ADTS and AC-3 by two frames from the first byte (the second needs
 only its header), FLAC without its marker by a frame header the next one numbers on
 from. After other bytes, MPEG audio, ADTS and AC-3 need three frames that agree on the
-stream, and FLAC a first frame its CRC-16 confirms. The end of the prefix is never
-taken as the end of the stream: one frame, or one and a second header cut short, is
-`None`, and the readers, which confirm a first frame by the frame after it, do not
-read such a source either.
+stream, and FLAC a first frame its CRC-16 confirms at the next header. The end of the
+prefix is never taken as the end of the stream: one frame, or one and a second header
+cut short, is `None`, and the readers, which confirm a first frame by the frame after
+it, do not read such a source either.
 
 ## Conformance
 

@@ -24,7 +24,7 @@ pub enum Kind {
 /// The elementary stream `bytes` holds, after any ID3v2 tag: native FLAC by its marker,
 /// MPEG audio, ADTS and AC-3 by two frames that follow each other from the first byte,
 /// and FLAC without its marker by a frame header the next header numbers on from.
-/// Every format may also start after other bytes, as FFmpeg's probe allows: MPEG audio,
+/// Every format may also start after other bytes: MPEG audio,
 /// ADTS and AC-3 then need three frames that agree on the stream (MPEG audio its
 /// version, layer and rate; ADTS its MPEG version and rate; AC-3 its rate), FLAC a
 /// first frame its CRC-16 confirms. `None` when `bytes` is too short to tell, including
@@ -74,9 +74,14 @@ pub fn probe(bytes: &[u8]) -> Option<Kind> {
     None
 }
 
+/// The later headers of the same blocking a first FLAC frame after other bytes may end at.
+const CONFIRMED_HEADERS: usize = 4;
+
 /// Whether `bytes` starts with a FLAC frame header (sync, reserved values, CRC-8) and
-/// holds a later header with the same blocking that numbers on from it. `confirm` also
-/// asks the first frame's CRC-16 to hold, for a header found after other bytes.
+/// holds a later header with the same blocking that numbers on from it. `confirm`, for a
+/// header found after other bytes, also asks the first frame's CRC-16 to hold up to that
+/// header, and looks at [`CONFIRMED_HEADERS`] later ones: a frame's payload may hold a
+/// false header, and the bound keeps trying every start of a prefix linear in its length.
 fn flac_frames(bytes: &[u8], confirm: bool) -> bool {
     let Ok(first) = FlacFrameHeader::parse(bytes) else {
         return false;
@@ -85,15 +90,19 @@ fn flac_frames(bytes: &[u8], confirm: bool) -> bool {
         FlacBlocking::Fixed => first.number + 1,
         FlacBlocking::Variable => first.number + u64::from(first.block_size),
     };
-    (first.len + 3..bytes.len().saturating_sub(1))
+    let mut later = (first.len + 3..bytes.len().saturating_sub(1))
         .filter(|&at| bytes[at] == 0xff && bytes[at + 1] & 0xfe == 0xf8)
-        .any(|at| {
-            FlacFrameHeader::parse(&bytes[at..]).is_ok_and(|next| {
-                next.blocking == first.blocking
-                    && next.number == next_number
-                    && (!confirm || Crc16A52::of(&bytes[..at]) == 0)
-            })
-        })
+        .filter_map(|at| Some((at, FlacFrameHeader::parse(&bytes[at..]).ok()?)))
+        .filter(|(_, next)| next.blocking == first.blocking);
+    if !confirm {
+        return later.any(|(_, next)| next.number == next_number);
+    }
+    let (mut crc, mut checked) = (Crc16A52::default(), 0);
+    later.take(CONFIRMED_HEADERS).any(|(at, next)| {
+        crc.update(&bytes[checked..at]);
+        checked = at;
+        next.number == next_number && crc.remainder() == 0
+    })
 }
 
 /// Whether `count` frames follow each other from the start of `bytes`, each agreeing
@@ -209,5 +218,27 @@ mod tests {
             Some(Kind::Flac),
             "at the start the headers suffice"
         );
+    }
+
+    #[test]
+    fn a_false_header_in_a_flac_payload_does_not_end_its_frame() {
+        let mut first = flac_frame(7, 40, true);
+        first.truncate(first.len() - 2);
+        first.extend_from_slice(&flac_frame(3, 0, true)[..6]);
+        first.extend_from_slice(&[0x11; 40]);
+        let crc = Crc16A52::of(&first);
+        first.extend(crc.to_be_bytes());
+        let stream = [vec![0x21], first, flac_frame(8, 300, true)].concat();
+        assert_eq!(probe(&stream), Some(Kind::Flac));
+    }
+
+    #[test]
+    fn probing_dense_flac_headers_takes_linear_work() {
+        // Headers numbered 0 and 1 in turn, whose frames fail their CRC-16: checking
+        // every pair of them would take hours.
+        let pair = [flac_frame(0, 1, false), flac_frame(1, 1, false)].concat();
+        let mut bytes = vec![0x21];
+        bytes.extend(pair.repeat((64 << 10) / pair.len()));
+        assert_eq!(probe(&bytes), None);
     }
 }

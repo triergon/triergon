@@ -43,7 +43,6 @@ pub(crate) struct Assembler {
 }
 
 impl Assembler {
-    /// An assembler holding packets of at most `max_packet` bytes.
     pub(crate) fn new(budget: &Budget, max_packet: usize) -> Assembler {
         Assembler {
             partial: BudgetVec::new(budget),
@@ -114,9 +113,8 @@ impl Assembler {
         let mut pieces = header.pieces(page);
         let mut rest_broken = false;
         if continues {
-            let (range, complete) = pieces
-                .next()
-                .ok_or(Error::Invalid("Ogg page without pieces"))?;
+            // A page without lacing values continues the packet by nothing.
+            let (range, complete) = pieces.next().unwrap_or((0..0, false));
             let length = self.partial.len() + range.len();
             self.check(length)?;
             let before = self.partial.len();
@@ -142,7 +140,8 @@ impl Assembler {
             pieces.next();
             rest_broken = !first_complete;
         }
-        // From here the page applies without failing.
+        // From here the page applies without failing: the pieces sliced below lie inside
+        // the page, whose length is checked above.
         if !continues {
             self.partial.clear();
         }
@@ -224,6 +223,26 @@ mod tests {
         write_page(0, 1, 1, 8, &[1], &[4], &mut page);
         let (continuity, done) = push(&mut assembler, &page);
         assert_eq!((continuity, done), (Continuity::Lost, vec![vec![4]]));
+    }
+
+    #[test]
+    fn a_page_without_lacing_values_leaves_the_packet_in_progress() {
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut assembler = Assembler::new(&budget, 1 << 16);
+        let mut page = Vec::new();
+        write_page(0, -1, 1, 0, &[255], &[1; 255], &mut page);
+        push(&mut assembler, &page);
+        page.clear();
+        write_page(CONTINUED, -1, 1, 1, &[], &[], &mut page);
+        let (continuity, done) = push(&mut assembler, &page);
+        assert_eq!((continuity, done.len()), (Continuity::Continuous, 0));
+        page.clear();
+        write_page(CONTINUED, 9, 1, 2, &[3], &[1; 3], &mut page);
+        let (continuity, done) = push(&mut assembler, &page);
+        assert_eq!(
+            (continuity, done),
+            (Continuity::Continuous, vec![vec![1; 258]])
+        );
     }
 
     #[test]

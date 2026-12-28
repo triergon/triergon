@@ -39,7 +39,6 @@ pub(crate) enum Leading {
     Tag(u64),
 }
 
-/// Whether an ID3v2 tag starts `view`.
 pub(crate) fn id3v2(view: &[u8]) -> Leading {
     let marker = view
         .get(..3)
@@ -75,7 +74,6 @@ const ID3V1_LEN: u64 = 128;
 /// What starts at a frame boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Trailing {
-    /// Not a tag.
     No,
     /// More bytes, or the source length, would decide.
     Undecided,

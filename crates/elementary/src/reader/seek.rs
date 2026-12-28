@@ -1,7 +1,7 @@
 //! Seeking: plan, jump, and land on the unit that holds the target.
 use super::{Cut, Flow, Format, Next, Phase, Reader, Wait};
 use crate::stream::{SeekDetail, TRACK};
-use crate::syntax::{FrameClock, Gap, Plan, SeekBasis, SeekContext};
+use crate::syntax::{Gap, Plan, SeekBasis, SeekContext};
 
 use triergon_core::container::{Event, SeekMethod, SeekPolicy, SeekReceipt, SeekRequest};
 use triergon_core::{Error, InputRequest, Result, Rounding, Time};
@@ -11,11 +11,11 @@ const BISECT_SPAN: u64 = 64 << 10;
 
 /// A seek in progress.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Seeking<P> {
+pub(super) struct Seeking {
     pub(super) requested: Time,
     pub(super) target: u64,
     pub(super) policy: SeekPolicy,
-    pub(super) progress: Progress<P>,
+    pub(super) progress: Progress,
     pub(super) method: SeekMethod,
     pub(super) basis: SeekBasis,
     pub(super) probes: u32,
@@ -27,15 +27,17 @@ pub(super) struct Seeking<P> {
 /// What to do with the first confirmed frame at or after the input position.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(target_pointer_width = "64", repr(u8))]
-pub(super) enum Progress<P> {
+pub(super) enum Progress {
     Bisect {
-        clock: P,
         high: u64,
         low: (u64, u64),
     },
     Estimate {
         start: u64,
     },
+    /// The low end of a bisection, from which reading goes forward if its frame starts
+    /// by the target: a seek point may misstate its sample.
+    Low,
     Forward,
     VerifyEstimate {
         offset: u64,
@@ -43,27 +45,35 @@ pub(super) enum Progress<P> {
     },
 }
 
+/// How a seek following `plan` gets to its landing, and what the landing time rests on.
+fn foundation(plan: &Plan) -> (SeekMethod, SeekBasis) {
+    match *plan {
+        Plan::Bisect { method, .. } => (method, SeekBasis::Exact),
+        Plan::Estimate { basis, .. } => (
+            if basis == SeekBasis::Toc {
+                SeekMethod::Index
+            } else {
+                SeekMethod::BoundedScan
+            },
+            basis,
+        ),
+        Plan::Scan(_) => (SeekMethod::Restart, SeekBasis::Exact),
+    }
+}
+
 impl<F: Format> Reader<F> {
     /// Advance the seek's input position and remember what to do with the next sync.
-    pub(super) fn jump(
-        &mut self,
-        mut seeking: Seeking<F::FrameClock>,
-        plan: Plan<F::FrameClock>,
-    ) -> Result<InputRequest> {
+    pub(super) fn jump(&mut self, mut seeking: Seeking, plan: Plan) -> Result<InputRequest> {
         let (offset, progress) = match plan {
-            Plan::Bisect {
-                low, high, clock, ..
-            } if high.saturating_sub(low.0) > BISECT_SPAN
-                && seeking.probes < self.limits.seek_probes =>
+            Plan::Bisect { low, high, .. }
+                if high.saturating_sub(low.0) > BISECT_SPAN
+                    && seeking.probes < self.limits.seek_probes =>
             {
-                (
-                    low.0 + (high - low.0) / 2,
-                    Progress::Bisect { low, high, clock },
-                )
+                (low.0 + (high - low.0) / 2, Progress::Bisect { low, high })
             }
             Plan::Bisect { low, .. } => {
                 self.next_pts = i64::try_from(low.1).map_err(|_| Error::Overflow)?;
-                (low.0, Progress::Forward)
+                (low.0, Progress::Low)
             }
             Plan::Estimate { offset, start, .. } => (offset, Progress::Estimate { start }),
             Plan::Scan(start) => (
@@ -94,23 +104,32 @@ impl<F: Format> Reader<F> {
 
     /// A sync found after a jump.
     #[inline(always)]
-    pub(super) fn seek_found(
-        &mut self,
-        seeking: Seeking<F::FrameClock>,
-        header: F::Header,
-    ) -> Result<Next> {
+    pub(super) fn seek_found(&mut self, mut seeking: Seeking, header: F::Header) -> Result<Next> {
         let offset = self.input.position();
         match seeking.progress {
-            Progress::Forward | Progress::VerifyEstimate { .. } => {
+            Progress::Low | Progress::Forward | Progress::VerifyEstimate { .. } => {
+                if matches!(seeking.progress, Progress::Low) {
+                    let late = self
+                        .format
+                        .first_sample(&header)
+                        .is_some_and(|sample| sample > seeking.target);
+                    if late && self.audio_start.is_some_and(|start| seeking.probe > start) {
+                        let plan = self.plan_below(&mut seeking);
+                        let request = self.jump(seeking, plan)?;
+                        return Ok(Flow::Wait(Wait::Input(request)));
+                    }
+                    seeking.progress = Progress::Forward;
+                    self.seeking = Some(seeking);
+                }
                 self.phase = Phase::Frame(Cut::found(header));
                 Ok(Flow::Ready(None))
             }
-            Progress::Bisect { low, high, clock } => {
-                let sample = clock.first_sample(&header);
-                let (low, high) = if offset < high && sample <= seeking.target {
-                    ((offset, sample), high)
-                } else {
-                    (low, seeking.probe)
+            Progress::Bisect { low, high } => {
+                // Only a format whose headers state their first sample plans a bisection.
+                let sample = self.format.first_sample(&header);
+                let (low, high) = match sample.filter(|&sample| sample <= seeking.target) {
+                    Some(sample) if offset < high => ((offset, sample), high),
+                    _ => (low, seeking.probe),
                 };
                 let request = self.jump(
                     seeking,
@@ -118,7 +137,6 @@ impl<F: Format> Reader<F> {
                         low,
                         high,
                         method: seeking.method,
-                        clock,
                     },
                 )?;
                 Ok(Flow::Wait(Wait::Input(request)))
@@ -133,7 +151,6 @@ impl<F: Format> Reader<F> {
                     if basis == SeekBasis::Bitrate {
                         // Confirm whether the bitrate jump reached a packet boundary
                         // or the middle of a frame by reading from the first frame.
-                        let mut seeking = seeking;
                         seeking.progress = Progress::VerifyEstimate {
                             offset: seeking.probe,
                             sample: self.format.estimate(seeking.probe, context, basis),
@@ -156,6 +173,51 @@ impl<F: Format> Reader<F> {
         }
     }
 
+    /// The source ended without a sync after a jump.
+    pub(super) fn seek_exhausted(&mut self, mut seeking: Seeking) -> Result<Next> {
+        let plan = match seeking.progress {
+            // No frame starts after the probe: the target lies before it.
+            Progress::Bisect { low, .. } => Plan::Bisect {
+                low,
+                high: seeking.probe,
+                method: seeking.method,
+            },
+            // The estimate fell past the last frame: count from the start instead.
+            Progress::Estimate { start } => {
+                seeking.method = SeekMethod::Restart;
+                seeking.basis = SeekBasis::Exact;
+                Plan::Scan(start)
+            }
+            Progress::Low if seeking.probe > self.audio_start.unwrap_or(0) => {
+                self.plan_below(&mut seeking)
+            }
+            Progress::Low | Progress::Forward | Progress::VerifyEstimate { .. } => {
+                self.seeking = None;
+                return Ok(Flow::Wait(Wait::End));
+            }
+        };
+        self.jump(seeking, plan)
+            .map(|request| Flow::Wait(Wait::Input(request)))
+    }
+
+    /// Plan again below the last jump, whose seek point has no frame starting by the
+    /// target. Every jump counts against [`Limits::seek_probes`](crate::Limits), after
+    /// which the seek reads from the start.
+    #[cold]
+    pub(super) fn plan_below(&self, seeking: &mut Seeking) -> Plan {
+        let context = SeekContext {
+            audio_start: self.audio_start.unwrap_or(0),
+            audio_end: Some(seeking.probe),
+        };
+        let plan = if seeking.probes < self.limits.seek_probes {
+            self.format.plan_seek(seeking.target, context)
+        } else {
+            Plan::Scan(context.audio_start)
+        };
+        (seeking.method, seeking.basis) = foundation(&plan);
+        plan
+    }
+
     fn seek_context(&self, audio_start: u64) -> SeekContext {
         SeekContext {
             audio_start,
@@ -164,11 +226,7 @@ impl<F: Format> Reader<F> {
     }
 
     /// Finish the seek at a unit starting at `landing`.
-    pub(super) fn land(
-        &mut self,
-        mut seeking: Seeking<F::FrameClock>,
-        landing: i64,
-    ) -> Result<SeekReceipt> {
+    pub(super) fn land(&mut self, mut seeking: Seeking, landing: i64) -> Result<SeekReceipt> {
         if let Progress::VerifyEstimate { offset, sample } = seeking.progress
             && (self.input.position() != offset || u64::try_from(landing) != Ok(sample))
         {
@@ -226,18 +284,7 @@ impl<F: Format> Reader<F> {
         } else {
             Plan::Scan(audio_start)
         };
-        let (method, basis) = match plan {
-            Plan::Bisect { method, .. } => (method, SeekBasis::Exact),
-            Plan::Estimate { basis, .. } => (
-                if basis == SeekBasis::Toc {
-                    SeekMethod::Index
-                } else {
-                    SeekMethod::BoundedScan
-                },
-                basis,
-            ),
-            Plan::Scan(_) => (SeekMethod::Restart, SeekBasis::Exact),
-        };
+        let (method, basis) = foundation(&plan);
         self.jump(
             Seeking {
                 requested: request.target,
