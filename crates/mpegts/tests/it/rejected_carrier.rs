@@ -303,6 +303,13 @@ fn invalid_marker_never_becomes_a_validated_source_or_demux_header() {
     ));
     assert_eq!(work.spent(), 0);
     assert_eq!(parser.pending_rejection().unwrap().bytes().as_ref(), raw);
+    let refused = parser
+        .push_rejected(original(&budget), context(9))
+        .unwrap_err();
+    assert_eq!(
+        refused.error,
+        Error::Invalid("invalid PTS prefix or marker bits in rejected PES")
+    );
 }
 
 #[test]

@@ -2,8 +2,6 @@
 //! [`TransportFaultRecovery`](crate::compat::pes::TransportFaultRecovery).
 use super::*;
 use crate::compat::pes::fault::{is_sole_clock_fault, video_timing_hint};
-use crate::stream::TraceFault;
-use crate::transport::carrier::TS188_BYTES;
 
 /// Whether the carrier may have a fault this view selects. The carrier is held until the
 /// source's own diagnostic confirms the fault.
@@ -29,74 +27,6 @@ impl RecoveryObserver {
         observer.mode = RecoveryMode::SelectedFaults;
         Ok(observer)
     }
-    fn selected_context(
-        &self,
-        source: Option<triergon_core::SourceId>,
-        offset: u64,
-        c: SourceContext,
-        bytes: &Bytes,
-    ) -> Result<()> {
-        let s = self.scope();
-        if self.mode != RecoveryMode::SelectedFaults {
-            return Err(Error::Unsupported("selected diagnostics not enabled"));
-        }
-        if self.pending.is_some() || !self.inner.recovery_idle() || self.fault.is_some() {
-            return Err(Error::Invalid("selected diagnostic input not drained"));
-        }
-        if !bytes.belongs_to(self.budget()) {
-            return Err(Error::ForeignPool);
-        }
-        if source != Some(s.entity) || c.epochs != s.epochs || c.byte_run_epoch.is_some() {
-            return Err(Error::Unsupported(
-                "selected diagnostic source context unobserved",
-            ));
-        }
-        if !self.is_next(c, offset) {
-            return Err(Error::Invalid("selected diagnostic source order"));
-        }
-        offset
-            .checked_add(TS188_BYTES as u64)
-            .ok_or(Error::Overflow)?;
-        if bytes.len() != TS188_BYTES {
-            return Err(Error::Unsupported("selected diagnostic TS188 only"));
-        }
-        Ok(())
-    }
-    #[expect(
-        clippy::result_large_err,
-        reason = "original full charged carrier returned inline"
-    )]
-    pub(super) fn stage_selected_input(
-        &mut self,
-        packet: TransportPacket,
-        c: SourceContext,
-        input: Option<&triergon_core::InputCursor>,
-    ) -> std::result::Result<(), Refused<TransportPacket>> {
-        let admission = (|| {
-            self.selected_context(packet.source_id, packet.source_offset, c, &packet.source)?;
-            DemuxObserver::transport_bounds(&packet)?;
-            if packet.pid != self.scope().pid
-                || packet.prefix.is_some()
-                || !packet.payload_unit_start
-            {
-                return Err(Error::Unsupported(
-                    "selected diagnostic envelope unobserved",
-                ));
-            }
-            Ok(())
-        })();
-        if let Err(error) = admission {
-            return Err(Refused {
-                error,
-                value: packet,
-            });
-        }
-        let offset = packet.source_offset;
-        let job = TransportFaultJob::new(packet, c, &self.inner, input)?;
-        self.last = Some((c.source_event_ordinal, offset));
-        self.pending = Some(job);
-        Ok(())
-    }
     /// Stage the source diagnostic and its complete original carrier after
     /// checking that the PCR encoding is its sole transport failure. The source
     /// scope and ordinal must match, and pending input must be drained. A refusal
@@ -110,31 +40,23 @@ impl RecoveryObserver {
         fault: TraceFault,
         c: SourceContext,
     ) -> std::result::Result<(), Refused<TraceFault>> {
-        if let Err(error) = self.inner.validate_input(None) {
-            return Err(Refused {
-                error,
-                value: fault,
-            });
-        }
         let admission = (|| {
-            let r = fault
+            let rejected = fault
                 .rejected
                 .as_ref()
                 .ok_or(Error::Invalid("selected rejection owner missing"))?;
-            self.selected_context(r.source_id(), r.source_offset(), c, r.bytes())?;
+            if self.mode != RecoveryMode::SelectedFaults {
+                return Err(Error::Unsupported("selected diagnostics not enabled"));
+            }
+            self.check_next(c, rejected.source_offset())?;
             if fault.error != PesFaultKind::PcrEncoding.source_error()
-                || !is_sole_clock_fault(&fault, r, self.scope().entity)
+                || !is_sole_clock_fault(&fault, rejected, self.scope().entity)
             {
                 return Err(Error::Unsupported(
                     "selected PCR rejection is not the sole checked source fault",
                 ));
             }
-            if !has_clock_envelope(r, self.scope().pid, PesFaultKind::PcrEncoding) {
-                return Err(Error::Unsupported(
-                    "selected invalid PCR envelope unobserved",
-                ));
-            }
-            Ok(r.source_offset())
+            Ok(rejected.source_offset())
         })();
         let offset = match admission {
             Ok(offset) => offset,
@@ -146,15 +68,13 @@ impl RecoveryObserver {
             }
         };
         let job = TransportFaultJob::new_rejected(fault, c, &self.inner)?;
-        self.last = Some((c.source_event_ordinal, offset));
-        self.pending = Some(job);
+        self.hold(job, c, offset);
         Ok(())
     }
     /// A wrong/stale diagnostic leaves the one original pending storage intact.
     pub fn confirm_source_fault(&mut self, fault: &TraceFault, c: SourceContext) -> Result<()> {
         self.pending
             .as_mut()
-            .filter(|job| !job.is_opcr())
             .ok_or(Error::Invalid(
                 "no selected source fault awaiting diagnostic",
             ))?

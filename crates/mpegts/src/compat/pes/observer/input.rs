@@ -527,7 +527,7 @@ impl DemuxObserver {
             })
     }
 
-    #[cfg(any(test, feature = "reference-trace"))]
+    #[cfg(test)]
     pub(crate) fn transport_bounds(packet: &TransportPacket) -> Result<()> {
         Self::transport_bounds_to(packet, None)
     }

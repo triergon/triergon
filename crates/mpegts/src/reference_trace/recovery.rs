@@ -6,7 +6,8 @@
 //! changes ([`PatSelection`], [`PmtBindingJob`]).
 use crate::compat::check_cancel;
 use crate::compat::pes::fault::{
-    FaultStep, PesFaultKind, PesFaultPacket, TransportFaultJob, has_clock_envelope,
+    ADDITIONAL_HEADER_FAULT, ADDITIONAL_TIMESTAMP_FAULT, FaultStep, PesFaultKind, PesFaultPacket,
+    TransportFaultJob,
 };
 use crate::compat::pes::observer::{
     DemuxObserver, DemuxPacket, DemuxScope, PrivateAudioCarriage, PrivateAudioDescriptors,
@@ -14,11 +15,11 @@ use crate::compat::pes::observer::{
 };
 use crate::pes::stream_id;
 use crate::psi::stream_type;
-use crate::transport::OPCR_WITHOUT_PCR;
+use crate::stream::{FaultKind, TraceFault};
 use crate::transport::{RejectedTransport, TransportPacket};
-use crate::{AssemblyStep, PacketFormat, ParseLimits, SourceEpochs};
+use crate::{AssemblyStep, ParseLimits, SourceEpochs};
 use std::sync::atomic::AtomicBool;
-use triergon_core::{Budget, Bytes, Error, Refused, Result, WorkBudget};
+use triergon_core::{Budget, Error, Refused, Result, SourceLocation, WorkBudget};
 
 mod lifecycle;
 mod selected;
@@ -111,6 +112,23 @@ impl RecoveryObserver {
             .last
             .is_none_or(|(event, last)| context.source_event_ordinal > event && offset > last)
     }
+    /// Refuses an input at `offset` after a failure, while another is pending or out of order.
+    fn check_next(&self, context: SourceContext, offset: u64) -> Result<()> {
+        if let Some(error) = self.fault {
+            return Err(error);
+        }
+        if self.pending.is_some() || !self.is_next(context, offset) {
+            return Err(Error::Invalid(
+                "PES recovery input is pending or out of order",
+            ));
+        }
+        Ok(())
+    }
+    /// Holds `job`, whose carrier starts at `offset`, until [`Self::poll`] has cut its packet.
+    fn hold(&mut self, job: TransportFaultJob, context: SourceContext, offset: u64) {
+        self.last = Some((context.source_event_ordinal, offset));
+        self.pending = Some(job);
+    }
 
     /// Binds the observer to the input positions `context` found; see
     /// [`DemuxObserver::bind_input`].
@@ -177,25 +195,19 @@ impl RecoveryObserver {
         context: SourceContext,
         input: Option<&triergon_core::InputCursor>,
     ) -> std::result::Result<(), Refused<TransportPacket>> {
-        if let Err(error) = self.inner.validate_input(input) {
+        let offset = packet.source_offset;
+        let admission = self.inner.validate_input(input);
+        if let Err(error) = admission.and_then(|()| self.check_next(context, offset)) {
             return Err(Refused {
                 error,
                 value: packet,
             });
         }
-        if self.pending.is_some()
-            || self.fault.is_some()
-            || !self.is_next(context, packet.source_offset)
-        {
-            return Err(Refused {
-                error: Error::Invalid("PES recovery input is pending or out of order"),
-                value: packet,
-            });
-        }
         if self.mode == RecoveryMode::SelectedFaults && selected::has_selected_hint(&packet) {
-            return self.stage_selected_input(packet, context, input);
+            let job = TransportFaultJob::new(packet, context, &self.inner, input)?;
+            self.hold(job, context, offset);
+            return Ok(());
         }
-        let offset = packet.source_offset;
         let boundary = self.mode == RecoveryMode::SelectedFaults
             && packet.discontinuity_indicator()
             && packet.adaptation.as_ref().is_some_and(|a| a.pcr.is_some());
@@ -231,72 +243,43 @@ impl RecoveryObserver {
         rejection: RejectedTransport,
         context: SourceContext,
     ) -> std::result::Result<(), Refused<RejectedTransport>> {
-        // This finite-input position view does not admit new rejected-carrier
-        // contexts. Unbound recovery is unaffected.
-        if let Err(error) = self.inner.validate_input(None) {
-            return Err(Refused {
+        let offset = rejection.source_offset();
+        let admission = self.check_next(context, offset).and_then(|()| {
+            if self.mode == RecoveryMode::AcceptedOnly {
+                return Err(Error::Unsupported(if self.inner.is_dvb_subtitles() {
+                    "DVB subtitle PES does not recover rejected carriers"
+                } else {
+                    "private audio PES does not recover rejected carriers"
+                }));
+            }
+            if rejection.error() != PesFaultKind::OpcrWithoutPcr.source_error() {
+                return Err(Error::Unsupported(
+                    "PES recovery requires a carrier rejected only for OPCR without PCR",
+                ));
+            }
+            let fault = TraceFault {
+                kind: FaultKind::Transport,
+                pid: None,
+                location: SourceLocation {
+                    source: self.scope().entity,
+                    offset,
+                },
+                error: rejection.error(),
+                rejected: Some(rejection.clone()),
+            };
+            TransportFaultJob::new_rejected(fault, context, &self.inner)
+                .map_err(|refused| refused.error)
+        });
+        match admission {
+            Ok(job) => {
+                self.hold(job, context, offset);
+                Ok(())
+            }
+            Err(error) => Err(Refused {
                 error,
                 value: rejection,
-            });
+            }),
         }
-        let scope = self.scope();
-        let error = if let Some(error) = self.fault {
-            Some(error)
-        } else if self.pending.is_some() || !self.inner.recovery_idle() {
-            Some(Error::Invalid(
-                "rejected-carrier recovery must drain pending input",
-            ))
-        } else if !rejection.bytes().belongs_to(self.budget()) {
-            Some(Error::ForeignPool)
-        } else if self.mode == RecoveryMode::AcceptedOnly {
-            Some(Error::Unsupported(if self.inner.is_dvb_subtitles() {
-                "DVB subtitle PES does not recover rejected carriers"
-            } else {
-                "private audio PES does not recover rejected carriers"
-            }))
-        } else if rejection.source_id() != Some(scope.entity)
-            || context.epochs != scope.epochs
-            || context.byte_run_epoch.is_some()
-        {
-            Some(Error::Unsupported(
-                "rejected carrier belongs to a different entity or source epoch",
-            ))
-        } else if !self.is_next(context, rejection.source_offset()) {
-            Some(Error::Invalid(
-                "PES recovery source events are out of order",
-            ))
-        } else if rejection.error() != Error::Invalid(OPCR_WITHOUT_PCR)
-            || rejection.secondary_error().is_some()
-            || !rejection.fully_checked()
-        {
-            Some(Error::Unsupported(
-                "PES recovery requires a fully checked carrier rejected only for OPCR without PCR",
-            ))
-        } else if rejection.format() != PacketFormat::Ts188
-            || scope.stream_type != stream_type::H264
-            || scope.stream_id != stream_id::VIDEO_FIRST
-            || !has_clock_envelope(&rejection, scope.pid, PesFaultKind::OpcrWithoutPcr)
-        {
-            Some(Error::Unsupported(
-                "rejected carrier lacks the TS188 start and adaptation fields required for AVC PES recovery",
-            ))
-        } else {
-            None
-        };
-        if let Some(error) = error {
-            return Err(Refused {
-                error,
-                value: rejection,
-            });
-        }
-        self.last = Some((context.source_event_ordinal, rejection.source_offset()));
-        self.pending = Some(TransportFaultJob::comparison_opcr(
-            rejection,
-            context,
-            scope,
-            self.budget(),
-        ));
-        Ok(())
     }
     /// Declares logical end of the source.
     ///
@@ -354,13 +337,8 @@ impl RecoveryObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<AssemblyStep<DemuxObservation>> {
-        let opcr = job.is_opcr();
-        let polled = if opcr {
-            job.poll_comparison_opcr(&self.inner, work, cancel)
-        } else {
-            job.poll(&self.inner, work, cancel)
-        };
-        let step = match polled {
+        let opcr = job.kind() == PesFaultKind::OpcrWithoutPcr;
+        let step = match job.poll(&self.inner, work, cancel) {
             Ok(FaultStep::Output(publication)) => {
                 let packet = job.finish(publication, &mut self.inner);
                 return Ok(AssemblyStep::Output(if opcr {
@@ -371,6 +349,12 @@ impl RecoveryObserver {
             }
             Ok(FaultStep::Yield) => Ok(AssemblyStep::Yield),
             Ok(FaultStep::NeedDiagnostic) => Ok(AssemblyStep::NeedPayload),
+            Err(ADDITIONAL_HEADER_FAULT) if opcr => Err(Error::Unsupported(
+                "rejected PES requires an MPEG-2 PTS-only header with no extra flags",
+            )),
+            Err(ADDITIONAL_TIMESTAMP_FAULT) if opcr => Err(Error::Invalid(
+                "invalid PTS prefix or marker bits in rejected PES",
+            )),
             Err(error) => Err(error),
         };
         self.pending = Some(job);
