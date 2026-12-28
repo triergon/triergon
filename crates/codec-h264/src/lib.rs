@@ -912,7 +912,7 @@ impl Decoder {
             };
             // Cannot fail: the room is reserved above.
             if let Err(refused) = self.dpb.store(stored, fs) {
-                self.free.push(refused.picture);
+                self.free.push(refused.value);
                 return Err(refused.error.into());
             }
             self.poc_state.pass_inferred_frame(unused, max);
@@ -1244,7 +1244,7 @@ impl Decoder {
                             });
                         }
                     }
-                    Err(refused) => self.free.push(refused.picture),
+                    Err(refused) => self.free.push(refused.value),
                 }
             }
             Target::SecondField(id, second_field) => {

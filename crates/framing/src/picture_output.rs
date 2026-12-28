@@ -66,7 +66,7 @@ pub mod levels;
 pub mod order;
 
 use std::num::NonZeroU64;
-use triergon_core::{Budget, BudgetVec, Error, Result};
+use triergon_core::{Budget, BudgetVec, Error, Refused, Result};
 
 /// A picture leaving the buffer, in the order the processes produce them.
 #[derive(Debug, PartialEq, Eq)]
@@ -276,22 +276,14 @@ pub struct NewPicture {
     pub hold: bool,
 }
 
-/// A picture the buffer did not take, given back.
-#[derive(Debug)]
-pub struct Refused<P> {
-    /// The storage refusal or identifier exhaustion.
-    pub error: Error,
-    /// The payload of the picture that was not stored.
-    pub picture: P,
-}
-
 /// Why an H.264 picture was not stored.
 #[derive(Debug)]
 pub enum StoreError<P> {
     /// Every frame buffer holds a picture used for reference and none waits
     /// for output: the stream overflows the buffer.
     Full(P),
-    /// Storage was refused or picture identifiers are exhausted.
+    /// Storage was refused or picture identifiers are exhausted; the value is the
+    /// payload of the picture that was not stored.
     Refused(Refused<P>),
 }
 
@@ -469,7 +461,7 @@ impl<P> DecodedPictures<P> {
         let Some(next_id) = self.next_id.checked_add(1) else {
             return Err(Refused {
                 error: Error::Overflow,
-                picture,
+                value: picture,
             });
         };
         let mut marking = [new.marking; 2];
@@ -490,7 +482,7 @@ impl<P> DecodedPictures<P> {
             })
             .map_err(|rejected| Refused {
                 error: rejected.error,
-                picture: rejected.value.picture,
+                value: rejected.value.picture,
             })?;
         self.next_id = next_id;
         Ok(id)

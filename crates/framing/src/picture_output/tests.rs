@@ -150,7 +150,7 @@ fn a_refused_hevc_store_does_not_age_the_pictures_waiting_for_output() {
     let refused = dpb
         .hevc_store(4, true, 4, limits, seen.leave())
         .unwrap_err();
-    assert_eq!(refused.picture, 4);
+    assert_eq!(refused.value, 4);
     drop(blocker);
 
     dpb.hevc_store(4, true, 4, limits, seen.leave()).unwrap();
@@ -610,7 +610,7 @@ fn a_store_the_pool_refuses_gives_the_picture_back() {
     let mut dpb = DecodedPictures::new(&pool);
     let new = frame(0, Marking::Unused, true);
     let refused = dpb.store(new, [7u8; 256]).expect_err("refused");
-    assert_eq!(refused.picture, [7u8; 256]);
+    assert_eq!(refused.value, [7u8; 256]);
 }
 
 #[test]
@@ -644,7 +644,7 @@ fn a_stored_picture_keeps_its_identity_across_the_32_bit_boundary() {
     dpb.next_id = NonZeroU64::MAX;
     assert_eq!(dpb.try_reserve(1), Err(Error::Overflow));
     let refused = dpb.store(new, 4).unwrap_err();
-    assert_eq!((refused.error, refused.picture), (Error::Overflow, 4));
+    assert_eq!((refused.error, refused.value), (Error::Overflow, 4));
     assert!(dpb.is_empty());
 }
 
