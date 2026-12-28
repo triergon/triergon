@@ -2,29 +2,29 @@
 use crate::{ReaderInput, retryable};
 use triergon_core::{Error, InputCursor, InputToken, Result, SourceFailure, SourceId};
 
-pub(super) struct ReaderState<S> {
-    pub(super) input: ReaderInput,
-    pub(super) stage: S,
+pub(crate) struct ReaderState<S> {
+    pub(crate) input: ReaderInput,
+    pub(crate) stage: S,
 }
 
 impl<S: Default> ReaderState<S> {
-    pub(super) fn new(cursor: InputCursor) -> Self {
+    pub(crate) fn new(cursor: InputCursor) -> Self {
         Self {
             input: ReaderInput::Open(cursor),
             stage: S::default(),
         }
     }
 
-    pub(super) fn healthy(&self) -> Result<()> {
+    pub(crate) fn healthy(&self) -> Result<()> {
         self.input.failure().map_or(Ok(()), Err)
     }
 
-    pub(super) fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
+    pub(crate) fn finish(&mut self, source: SourceId, token: InputToken) -> Result<()> {
         self.input
             .finish(source, token, || self.stage = S::default())
     }
 
-    pub(super) fn fail(
+    pub(crate) fn fail(
         &mut self,
         source: SourceId,
         token: InputToken,
@@ -34,7 +34,7 @@ impl<S: Default> ReaderState<S> {
             .fail(source, token, failure, || self.stage = S::default())
     }
 
-    pub(super) fn keep_error<T>(&mut self, result: Result<T>) -> Result<T> {
+    pub(crate) fn keep_error<T>(&mut self, result: Result<T>) -> Result<T> {
         if let Err(error) = result
             && !retryable(error)
         {

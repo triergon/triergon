@@ -245,10 +245,10 @@ impl AccessUnits {
                 parameters,
                 pending: false,
                 ..
-            } => Job::Adts(AacAdtsWriter::new(
+            } => Job::Adts(AacAdtsWriter::from_slice(
                 &self.pool,
                 AAC_SOURCE,
-                Bytes::copy_from_slice(&self.pool, payload)?,
+                payload,
                 *parameters,
                 self.limits.unit_bytes,
             )?),
@@ -374,7 +374,7 @@ impl AccessUnitsSetup {
 #[derive(Debug)]
 enum Job<'a> {
     Nal(NalPacketJob<'a, ()>),
-    Adts(AacAdtsWriter),
+    Adts(AacAdtsWriter<&'a [u8]>),
     /// The frame that carries the program config element of the track's framing.
     AdtsProgram(AacAdtsWriter, &'a mut bool),
     Packet {

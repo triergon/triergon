@@ -4,9 +4,10 @@ use triergon_core::{
     Budget, Bytes, Error, InputWindow, SourceCapabilities, SourceFailure, SourceId, Step,
     WorkBudget,
 };
-use triergon_framing::dts::{
-    Dts14CarrierBoundary, Dts14CarrierPacket, Dts14CarrierReader, Dts14CarrierSyntax, DtsWordOrder,
+use triergon_framing::compat::dts::{
+    Dts14CarrierBoundary, Dts14CarrierPacket, Dts14CarrierReader, Dts14CarrierSyntax,
 };
+use triergon_framing::dts::DtsWordOrder;
 const FIXED: &[u8] = include_bytes!("../../fixtures/dts-native-v1/fixed-big.bin");
 const GOOD: &[u8] =
     include_bytes!("../../fixtures/dts-native-v1/primary-sync-example-variable-big.bin");
@@ -65,7 +66,7 @@ fn nonconventional_marker_is_one_owned_opaque_eof_packet() {
             assert_eq!(p.len(), 1);
             assert_eq!(p[0].source_bytes().as_ref(), FIXED);
             assert_eq!(p[0].syntax, Dts14CarrierSyntax::OpaqueCarrier);
-            assert!(p[0].canonical_bytes().is_none());
+            assert!(p[0].payload().is_none());
             assert_eq!(p[0].boundary, Dts14CarrierBoundary::ExplicitSourceEnd);
             drop(p);
             assert_eq!(pool.used(), Budget::control_storage_bytes());
@@ -82,7 +83,10 @@ fn conventional_variable_carrier_has_literal_ranges_and_headers() {
                 assert_eq!(p[i].identity.offset, at as u64);
                 assert_eq!(p[i].source_bytes().as_ref(), &GOOD[at..end]);
                 assert!(matches!(p[i].syntax, Dts14CarrierSyntax::ExactNormal(_)));
-                assert_eq!(p[i].canonical_bytes().unwrap().len(), (end - at) * 7 / 8);
+                assert_eq!(
+                    p[i].payload().unwrap().storage_bytes().len(),
+                    (end - at) * 7 / 8
+                );
             }
             assert_eq!(
                 p[0].boundary,
@@ -103,8 +107,10 @@ fn endian_views_do_not_change_source_bytes_or_order() {
     let (_, b) = acquire(&le, DtsWordOrder::LittleEndian, 31, 1);
     for (a, b) in a.iter().zip(&b) {
         assert_eq!(
-            a.canonical_bytes().map(AsRef::as_ref),
-            b.canonical_bytes().map(AsRef::as_ref)
+            a.payload()
+                .map(|p| (p.storage_bytes().as_ref(), p.valid_bits())),
+            b.payload()
+                .map(|p| (p.storage_bytes().as_ref(), p.valid_bits()))
         );
         assert_eq!(a.syntax, b.syntax);
     }
@@ -141,7 +147,7 @@ fn odd_conventional_tail_remains_raw_truncated_refusal() {
     let (_, p) = acquire(&GOOD[..111], DtsWordOrder::BigEndian, 1, 1);
     assert_eq!(p[0].source_bytes().len(), 111);
     assert_eq!(p[0].syntax, Dts14CarrierSyntax::Refused(Error::Truncated));
-    assert!(p[0].canonical_bytes().is_none());
+    assert!(p[0].payload().is_none());
 }
 #[test]
 fn a_complete_frame_before_half_a_word_keeps_its_header() {
@@ -152,7 +158,7 @@ fn a_complete_frame_before_half_a_word_keeps_its_header() {
         panic!("{:?}", p[0].syntax)
     };
     assert_eq!(header.frame_bytes, 98);
-    assert_eq!(p[0].canonical_bytes().unwrap().len(), 98);
+    assert_eq!(p[0].payload().unwrap().storage_bytes().len(), 98);
 }
 #[test]
 fn unresolved_extent_is_not_complete_syntax() {
@@ -349,7 +355,8 @@ fn tiny_packets_retain_bounded_actual_capacity_after_producer_close() {
         .iter()
         .map(|p| {
             p.source_bytes().retained_storage_bytes()
-                + p.canonical_bytes().map_or(0, Bytes::retained_storage_bytes)
+                + p.payload()
+                    .map_or(0, |p| p.storage_bytes().retained_storage_bytes())
         })
         .sum();
     assert_eq!(pool.used(), Budget::control_storage_bytes() + owned);

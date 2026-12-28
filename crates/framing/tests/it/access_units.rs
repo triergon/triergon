@@ -82,6 +82,25 @@ fn reset_rearms_the_program_element_until_a_frame_is_published() {
 }
 
 #[test]
+fn an_aac_packet_is_borrowed_until_its_frame_is_written() {
+    let pool = Budget::new(1 << 20).unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut setup = AccessUnits::for_track(&pool, &Audio, AccessUnitLimits::default()).unwrap();
+    let mut units = run_build(|work| setup.step(work, &cancel))
+        .unwrap()
+        .unwrap();
+    // The first frame is made from the program config element and the packet.
+    let mut first = units.packet(&Audio).unwrap();
+    drop(run_build(|work| first.step(work, &cancel)).unwrap());
+    drop(first);
+    let before = pool.used();
+    let mut job = units.packet(&Audio).unwrap();
+    assert_eq!(pool.used(), before);
+    let unit = run_build(|work| job.step(work, &cancel)).unwrap().unwrap();
+    assert_eq!(&unit.payload()[7..], BLOCK);
+}
+
+#[test]
 fn a_refused_program_allocation_keeps_the_parsed_configuration() {
     use triergon_core::{Bytes, Error, SourceId, WorkBudget};
     use triergon_framing::{

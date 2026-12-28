@@ -861,7 +861,8 @@ fn termination_frame_keeps_the_coded_window_and_padding_count() {
     assert_eq!(frame.bytes().as_ref(), bytes);
     let header = frame.facts().header;
     assert_eq!(header.coding_window_samples, 192);
-    assert_eq!(header.termination_padding_samples(), Some(1));
+    // A termination frame padded by one sample per channel.
+    assert_eq!((header.normal, header.short), (0, 0));
     assert_eq!(header.window, Time::new(192, 48000).unwrap());
 }
 

@@ -28,19 +28,31 @@ pub struct Ac3ConfigLimits {
     pub maximum_input_window: usize,
 }
 
-/// Bits: 1 nonzero fixed reserved fields; 2 reserved fscod; 4 unsupported bsid;
-/// 8 reserved dac3 bit-rate code. No full stream/record consistency assertion.
+/// Which fields of a `dac3` or `dec3` record hold reserved or unsupported values. The
+/// record is not compared with its stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ac3ConfigIssues(u8);
 
 impl Ac3ConfigIssues {
-    /// The issue bits listed on the type; 0 when there is none.
+    /// Reserved bits are not zero.
+    pub const RESERVED: Self = Self(1);
+    /// `fscod` is the reserved code 3.
+    pub const SAMPLE_RATE: Self = Self(2);
+    /// `bsid` is above 8 in a `dac3` record, or outside 11 to 16 in a `dec3` record.
+    pub const BSID: Self = Self(4);
+    /// `bit_rate_code` of a `dac3` record is above 18.
+    pub const BIT_RATE: Self = Self(8);
+    /// The set as bits, one for each constant.
     pub const fn bits(self) -> u8 {
         self.0
     }
     /// Whether no issue was found.
     pub const fn is_empty(self) -> bool {
         self.0 == 0
+    }
+    /// Whether every issue of `issues` is in the set.
+    pub const fn contains(self, issues: Self) -> bool {
+        self.0 & issues.0 == issues.0
     }
 }
 
@@ -331,12 +343,19 @@ impl Ac3Configuration {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What the bytes being read are.
 enum Phase {
     Dac3,
+    /// `data_rate` and `num_ind_sub`.
     Dec3Header,
-    Descriptor,
-    Finish,
+    /// The substream entries; the record is complete once `count` of them are read.
+    Entries {
+        data_rate: u16,
+        count: u8,
+        entries: [Dec3Substream; 8],
+        completed: u8,
+        offset: usize,
+    },
 }
 
 /// Parses a complete `dac3` or `dec3` box payload charged to the parser's pool. The
@@ -347,29 +366,56 @@ pub struct Ac3ConfigParser {
     identity: SourceId,
     generation: u64,
     limits: Ac3ConfigLimits,
+}
+
+/// Where a parse stands. The record and cursor are dropped when parsing ends.
+enum State {
+    Reading(Read),
+    Complete,
+    Failed(Error),
+}
+
+/// The record, and the bytes of the current phase read so far.
+struct Read {
+    source: Bytes,
+    cursor: InputCursor,
     phase: Phase,
     scratch: [u8; 4],
     used: usize,
-    need: usize,
-    descriptor_offset: usize,
-    entries: [Dec3Substream; 8],
-    count: u8,
-    completed: usize,
-    data_rate: u16,
 }
 
-/// The record and cursor are dropped when parsing ends.
-enum State {
-    Reading { source: Bytes, cursor: InputCursor },
-    Complete,
-    Failed(Error),
+impl Read {
+    /// How many bytes the current phase takes, as far as those read show.
+    fn need(&self) -> usize {
+        match &self.phase {
+            Phase::Dac3 => 3,
+            Phase::Dec3Header => 2,
+            Phase::Entries {
+                count, completed, ..
+            } if completed == count => 0,
+            Phase::Entries { .. } => usize::from(self.entry().width),
+        }
+    }
+    /// The entry in `scratch`, which has a fourth byte when its third declares
+    /// dependent substreams.
+    fn entry(&self) -> Dec3Substream {
+        let mut entry = Dec3Substream {
+            raw: self.scratch,
+            width: 3,
+            offset: 0,
+        };
+        if self.used >= 3 && entry.num_dependent() != 0 {
+            entry.width = 4;
+        }
+        entry
+    }
 }
 
 impl std::fmt::Debug for Ac3ConfigParser {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let failure = match self.state {
             State::Failed(error) => Some(error),
-            State::Reading { .. } | State::Complete => None,
+            State::Reading(_) | State::Complete => None,
         };
         formatter
             .debug_struct("Ac3ConfigParser")
@@ -407,26 +453,19 @@ impl Ac3ConfigParser {
         let cursor = record_input::cursor(pool, source, &record, limits.maximum_input_window)?;
         let generation = cursor.generation();
         Ok(Self {
-            state: State::Reading {
+            state: State::Reading(Read {
                 source: record,
                 cursor,
-            },
+                phase: match kind {
+                    Ac3ConfigKind::Dac3 => Phase::Dac3,
+                    Ac3ConfigKind::Dec3 => Phase::Dec3Header,
+                },
+                scratch: [0; 4],
+                used: 0,
+            }),
             identity: source,
             generation,
             limits,
-            phase: if kind == Ac3ConfigKind::Dac3 {
-                Phase::Dac3
-            } else {
-                Phase::Dec3Header
-            },
-            scratch: [0; 4],
-            used: 0,
-            need: if kind == Ac3ConfigKind::Dac3 { 3 } else { 2 },
-            descriptor_offset: 2,
-            entries: [Dec3Substream::EMPTY; 8],
-            count: 0,
-            completed: 0,
-            data_rate: 0,
         })
     }
     /// Advances by at most the work left in `work`, and returns the record once it is
@@ -456,98 +495,102 @@ impl Ac3ConfigParser {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<BuildStep<Ac3Configuration>> {
-        let State::Reading { source, cursor } = &mut self.state else {
+        let State::Reading(read) = &mut self.state else {
             return Ok(BuildStep::Complete);
         };
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            if self.phase != Phase::Finish && self.used < self.need {
-                match cursor.read_into(&mut self.scratch[self.used..self.need], work, cancel)? {
+            let need = read.need();
+            if read.used < need {
+                let target = &mut read.scratch[read.used..need];
+                match read.cursor.read_into(target, work, cancel)? {
                     Step::Ready(count) => {
-                        self.used = self.used.checked_add(count).ok_or(Error::Overflow)?;
+                        read.used = read.used.checked_add(count).ok_or(Error::Overflow)?;
                     }
                     Step::Yield => return Ok(BuildStep::Yield),
                     Step::End(_) => return Err(Error::Truncated),
-                    Step::NeedInput(request) => match record_input::window(source, &request)? {
-                        Some(window) => cursor.provide(&window)?,
-                        None => cursor.finish(request.source, request.token)?,
-                    },
+                    Step::NeedInput(request) => {
+                        match record_input::window(&read.source, &request)? {
+                            Some(window) => read.cursor.provide(&window)?,
+                            None => read.cursor.finish(request.source, request.token)?,
+                        }
+                    }
                 }
-                continue;
-            }
-            if self.phase == Phase::Descriptor && self.need == 3 && (self.scratch[2] >> 1) & 15 != 0
-            {
-                self.need = 4;
                 continue;
             }
             if !work.try_charge(1) {
                 return Ok(BuildStep::Yield);
             }
-            match self.phase {
+            let [first, second, third, _] = read.scratch;
+            let entry = read.entry();
+            let configuration = match &mut read.phase {
                 Phase::Dac3 => {
-                    if source.len() != 3 {
+                    if read.source.len() != 3 {
                         return Err(Error::Invalid("extra dac3 record bytes"));
                     }
-                    let fields = Dac3Fields {
-                        raw: [self.scratch[0], self.scratch[1], self.scratch[2]],
-                    };
-                    let raw = source.clone();
-                    self.state = State::Complete;
-                    return Ok(BuildStep::Ready(Ac3Configuration::Dac3(
-                        Dac3Configuration {
-                            raw,
-                            fields,
-                            source: self.identity,
-                            generation: self.generation,
+                    Ac3Configuration::Dac3(Dac3Configuration {
+                        raw: read.source.clone(),
+                        fields: Dac3Fields {
+                            raw: [first, second, third],
                         },
-                    )));
+                        source: self.identity,
+                        generation: self.generation,
+                    })
                 }
                 Phase::Dec3Header => {
-                    let word = u16::from_be_bytes([self.scratch[0], self.scratch[1]]);
-                    self.data_rate = word >> 3;
-                    self.count = ((word & 7) as u8).checked_add(1).ok_or(Error::Overflow)?;
-                    if self.count > self.limits.maximum_independent_substreams {
+                    let word = u16::from_be_bytes([first, second]);
+                    let count = (word & 7) as u8 + 1;
+                    if count > self.limits.maximum_independent_substreams {
                         return Err(Error::Policy("E-AC-3 independent substream count"));
                     }
-                    self.scratch = [0; 4];
-                    self.used = 0;
-                    self.need = 3;
-                    self.phase = Phase::Descriptor;
-                }
-                Phase::Descriptor => {
-                    self.entries[self.completed] = Dec3Substream {
-                        raw: self.scratch,
-                        width: u8::try_from(self.need).map_err(|_| Error::Overflow)?,
-                        offset: self.descriptor_offset,
+                    read.phase = Phase::Entries {
+                        data_rate: word >> 3,
+                        count,
+                        entries: [Dec3Substream::EMPTY; 8],
+                        completed: 0,
+                        offset: 2,
                     };
-                    self.completed = self.completed.checked_add(1).ok_or(Error::Overflow)?;
-                    self.descriptor_offset =
-                        usize::try_from(cursor.position()).map_err(|_| Error::Overflow)?;
-                    self.scratch = [0; 4];
-                    self.used = 0;
-                    self.need = 3;
-                    if self.completed == usize::from(self.count) {
-                        self.phase = Phase::Finish;
-                    }
+                    read.scratch = [0; 4];
+                    read.used = 0;
+                    continue;
                 }
-                Phase::Finish => {
-                    let raw = source.clone();
-                    self.state = State::Complete;
-                    return Ok(BuildStep::Ready(Ac3Configuration::Dec3(
-                        Dec3Configuration {
-                            raw,
-                            data_rate: self.data_rate,
-                            entries: self.entries,
-                            count: self.count,
-                            tail_offset: self.descriptor_offset,
-                            source: self.identity,
-                            generation: self.generation,
-                        },
-                    )));
+                Phase::Entries {
+                    count,
+                    entries,
+                    completed,
+                    offset,
+                    ..
+                } if *completed < *count => {
+                    entries[usize::from(*completed)] = Dec3Substream {
+                        offset: *offset,
+                        ..entry
+                    };
+                    *completed += 1;
+                    *offset += usize::from(entry.width);
+                    read.scratch = [0; 4];
+                    read.used = 0;
+                    continue;
                 }
-            }
+                &mut Phase::Entries {
+                    data_rate,
+                    count,
+                    entries,
+                    offset,
+                    ..
+                } => Ac3Configuration::Dec3(Dec3Configuration {
+                    raw: read.source.clone(),
+                    data_rate,
+                    entries,
+                    count,
+                    tail_offset: offset,
+                    source: self.identity,
+                    generation: self.generation,
+                }),
+            };
+            self.state = State::Complete;
+            return Ok(BuildStep::Ready(configuration));
         }
     }
 }

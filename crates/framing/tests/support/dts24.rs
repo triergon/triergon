@@ -61,10 +61,10 @@ pub fn from_core(h: &DtsCoreHeader) -> [u32; 24] {
 /// A complete physical source observation can exist with invalid/unsupported
 /// semantics. It stays distinct from the strict source operation's acceptance.
 pub fn from_inspection(i: &DtsInspection) -> Option<[u32; 24]> {
-    if !i.syntax_complete() {
+    if !i.header().syntax_complete() {
         return None;
     }
-    read_fields(|field| i.field(field).value())
+    read_fields(|field| i.header().value(field))
 }
 
 pub fn from_packed(header: &DtsPackedHeader) -> Option<[u32; 24]> {

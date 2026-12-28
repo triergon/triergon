@@ -7,13 +7,12 @@ use triergon_core::{
     Budget, Bytes, Error, InputRequest, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget,
 };
 use triergon_framing::BuildStep;
+use triergon_framing::compat::dts::{Dts14CarrierLimits, Dts14CarrierReader, Dts14CarrierSyntax};
 use triergon_framing::dts::{
-    self, Dts14BitUnpacker, Dts14CarrierLimits, Dts14CarrierReader, Dts14CarrierSyntax,
-    Dts14SyncLimits, Dts14SyncReader, DtsCoreField, DtsCoreFrameLimits, DtsCoreFrameReader,
-    DtsFrameExtentLimits, DtsHeaderInspector, DtsInspection, DtsInspectionSourceStatus,
-    DtsNormalLimits, DtsNormalSourceReader, DtsPackedBitLocation, DtsPackedLimits,
-    DtsPackedPayloadJob, DtsPacking, DtsPackingLimits, DtsSourceIdentity, DtsWordOrder,
-    FieldObservation,
+    self, DtsCoreField, DtsCoreFrameLimits, DtsCoreFrameReader, DtsFrameExtentLimits, DtsFraming,
+    DtsHeaderInspector, DtsInspection, DtsInspectionSourceStatus, DtsPackedBitLocation,
+    DtsPackedFrameLimits, DtsPackedFrameReader, DtsPackedHeader, DtsPackedLimits,
+    DtsPackedPayloadJob, DtsPacking, DtsSourceIdentity, DtsWordOrder, FieldObservation,
 };
 use triergon_framing::reference_trace::dts::{
     ParserHints, ParserOperation, ParserOperationEvent, ParserOperationLimits, ParserOperationStep,
@@ -138,10 +137,10 @@ fn pool(input: usize, window: usize) -> Result<Budget> {
     Budget::new(input.saturating_mul(5).saturating_add(window).max(1 << 20)).map_err(error)
 }
 
-fn sync_limits(window: usize) -> Dts14SyncLimits {
-    Dts14SyncLimits {
-        maximum_physical_frame_bytes: 2 * FRAME_BYTES,
-        maximum_canonical_frame_bytes: FRAME_BYTES,
+fn frame_limits(window: usize) -> DtsPackedFrameLimits {
+    DtsPackedFrameLimits {
+        maximum_source_frame_bytes: 2 * FRAME_BYTES,
+        maximum_storage_bytes: FRAME_BYTES,
         maximum_frames: PACKET_BYTES,
         maximum_input_window: window,
     }
@@ -264,7 +263,7 @@ fn core(
         let owned = inspect(&pool, identity, bytes.clone())?;
         let packed = dts::inspect_header_bits(bytes.as_ref(), bytes.len() * 8).map_err(error)?;
         verify_inspectors(&owned, &packed)?;
-        let declared = owned.views().declared_frame_bytes.ok_or("complete frame has no size")?;
+        let declared = owned.header().views().declared_frame_bytes.ok_or("complete frame has no size")?;
         let extent = dts::probe_frame_extent(bytes.as_ref(), DtsFrameExtentLimits {
             maximum_header_bytes: 15,
             maximum_frame_bytes: maximum,
@@ -311,14 +310,20 @@ fn packed(
     let pool = pool(input.len(), window)?;
     match reader {
         Reader::Sync14(order) => {
-            let mut reader =
-                Dts14SyncReader::per_frame(&pool, SOURCE, CAPABILITIES, order, sync_limits(window))
-                    .map_err(error)?;
+            let mut reader = DtsPackedFrameReader::new(
+                &pool,
+                SOURCE,
+                CAPABILITIES,
+                DtsFraming::ExactWords14(order),
+                frame_limits(window),
+            )
+            .map_err(error)?;
             drive!(reader, pool, input, window, output, frame => {
                 let facts = frame.facts();
-                packed_packet(&mut output, facts.identity.offset, frame.physical_bytes().as_ref(), facts.header.core_rate_hz, facts.header.coding_window_samples)?;
+                let header = dts::probe_core_header(frame.storage_bytes().as_ref()).map_err(error)?;
+                packed_packet(&mut output, facts.identity.offset, frame.source_bytes().as_ref(), header.core_rate_hz, header.coding_window_samples)?;
                 if let Some(trace) = output.trace.as_mut() {
-                    writeln!(trace, "canonical {} {}", facts.identity.offset, hex(frame.canonical_bytes().as_ref())).map_err(error)?;
+                    writeln!(trace, "canonical {} {}", facts.identity.offset, hex(frame.storage_bytes().as_ref())).map_err(error)?;
                 }
                 // Keep the comparison fold confined to public parser output.
             })
@@ -332,8 +337,8 @@ fn packed(
                 let (rate, samples) = match packet.syntax {
                     Dts14CarrierSyntax::ExactNormal(header)
                     | Dts14CarrierSyntax::NormalAndHalfWord(header) => (header.core_rate_hz, header.coding_window_samples),
-                    _ => match packet.canonical_bytes() {
-                        Some(bytes) => coded_clock(&dts::inspect_header_bits(bytes.as_ref(), bytes.len() * 8).map_err(error)?, raw.len()),
+                    _ => match packet.payload() {
+                        Some(payload) => coded_clock(&dts::inspect_header_bits(payload.storage_bytes().as_ref(), payload.valid_bits()).map_err(error)?, raw.len()),
                         None => (0, 0),
                     },
                 };
@@ -341,16 +346,14 @@ fn packed(
             })
         }
         Reader::Normal(packing) => {
-            let mut reader = DtsNormalSourceReader::new(
+            let mut reader = DtsPackedFrameReader::new(
                 &pool,
                 SOURCE,
                 CAPABILITIES,
-                packing,
-                DtsNormalLimits {
-                    maximum_source_frame_bytes: 2 * FRAME_BYTES,
+                DtsFraming::NextSync(packing),
+                DtsPackedFrameLimits {
                     maximum_storage_bytes: FRAME_BYTES + 2,
-                    maximum_frames: PACKET_BYTES,
-                    maximum_input_window: window,
+                    ..frame_limits(window)
                 },
             )
             .map_err(error)?;
@@ -368,7 +371,7 @@ fn packed(
 /// neither `Invalid` (a field the specification rules out) nor `Truncated`. Zero for
 /// both otherwise, and for a code without a value. Both readers start every span at
 /// the core sync word.
-fn coded_clock(header: &dts::DtsPackedHeader, span: usize) -> (u32, u32) {
+fn coded_clock(header: &DtsPackedHeader, span: usize) -> (u32, u32) {
     let views = header.views();
     let complete = views
         .declared_frame_bytes
@@ -419,7 +422,7 @@ fn parser(
         CAPABILITIES,
         order,
         ParserOperationLimits {
-            source: sync_limits(window),
+            source: frame_limits(window),
             parser: carrier_limits(window),
         },
     )
@@ -444,7 +447,7 @@ fn parser(
                             trace,
                             "source {} {}",
                             frame.facts().identity.offset,
-                            frame.physical_bytes().len()
+                            frame.source_bytes().len()
                         )
                         .map_err(error)?;
                     }
@@ -533,15 +536,8 @@ fn ready<T>(
         .ok_or(Error::Invalid("DTS job did not publish a result"))
 }
 
-fn verify_inspectors(owned: &DtsInspection, packed: &dts::DtsPackedHeader) -> Result<()> {
-    if owned.views() != packed.views()
-        || owned.issues().bits() != packed.issues()
-        || owned.required_header_bits() != packed.required_header_bits()
-        || owned.source_status() != packed.source_status()
-        || DtsCoreField::ALL
-            .into_iter()
-            .any(|field| owned.field(field) != packed.field(field))
-    {
+fn verify_inspectors(owned: &DtsInspection, packed: &DtsPackedHeader) -> Result<()> {
+    if owned.header() != packed {
         return Err(format!(
             "DTS inspectors disagree at byte {}",
             owned.identity().offset
@@ -577,25 +573,9 @@ fn headers(
         )?;
         let packed = dts::inspect_header_bits(prefix, prefix.len() * 8).map_err(error)?;
         output.row(&format!("3 header {offset}"), 3, &[offset as u64], &[])?;
-        header_rows(
-            &mut output,
-            "3 owned",
-            |field| owned.field(field),
-            owned.views(),
-            owned.issues().bits(),
-            owned.required_header_bits(),
-            owned.source_status(),
-        )?;
-        header_rows(
-            &mut output,
-            "3 packed",
-            |field| packed.field(field),
-            packed.views(),
-            packed.issues(),
-            packed.required_header_bits(),
-            packed.source_status(),
-        )?;
-        let views = owned.views();
+        header_rows(&mut output, "3 owned", owned.header())?;
+        header_rows(&mut output, "3 packed", &packed)?;
+        let views = packed.views();
         let Some(size) = views.declared_frame_bytes else {
             break;
         };
@@ -610,11 +590,7 @@ fn headers(
 fn header_rows(
     output: &mut Output<'_, '_>,
     inspector: &str,
-    observe: impl Fn(DtsCoreField) -> FieldObservation,
-    views: dts::DtsInspectionViews,
-    issues: u32,
-    required: Option<u16>,
-    status: DtsInspectionSourceStatus,
+    header: &DtsPackedHeader,
 ) -> Result<()> {
     output.row(
         inspector,
@@ -624,7 +600,7 @@ fn header_rows(
     )?;
     for field in DtsCoreField::ALL {
         let index = field as u64;
-        let (status, start, width, observed, value) = match observe(field) {
+        let (status, start, width, observed, value) = match header.field(field) {
             FieldObservation::NotReached => (0, 0, 0, 0, 0),
             FieldObservation::NotInSyntax => (1, 0, 0, 0, 0),
             FieldObservation::Bits {
@@ -647,6 +623,7 @@ fn header_rows(
             &[],
         )?;
     }
+    let views = header.views();
     let optional = |value: Option<i64>| value.map_or_else(|| "-".to_owned(), |n| n.to_string());
     let duration = views.normal_window.map_or_else(
         || "-".to_owned(),
@@ -654,7 +631,7 @@ fn header_rows(
     );
     let row = format!(
         "3 views {} {} {} {} {} {} {} {} {} {} {:?}",
-        issues,
+        header.issues().bits(),
         optional(views.declared_frame_bytes.map(i64::from)),
         optional(views.core_rate_hz.map(i64::from)),
         optional(views.coded_window_samples.map(i64::from)),
@@ -663,8 +640,8 @@ fn header_rows(
         optional(views.open_bitrate.map(i64::from)),
         duration,
         optional(views.dialog_gain_db.map(i64::from)),
-        optional(required.map(i64::from)),
-        status
+        optional(header.required_header_bits().map(i64::from)),
+        header.source_status()
     );
     output.row(&row, 3, &[row.len() as u64], row.as_bytes())?;
     Ok(())
@@ -715,7 +692,7 @@ fn unpack(
     let mut job = match DtsPackedPayloadJob::new(
         &pool,
         identity,
-        raw.clone(),
+        raw,
         format,
         DtsPackedLimits {
             maximum_source_bytes: PACKET_BYTES,
@@ -736,40 +713,15 @@ fn unpack(
         &[bits as u64, bytes.len() as u64],
         bytes,
     )?;
-    if let Ok(order) = order(format) {
-        let mut unpacker = Dts14BitUnpacker::new(
-            &pool,
-            identity,
-            raw,
-            order,
-            DtsPackingLimits {
-                maximum_source_bytes: PACKET_BYTES,
-                maximum_output_bytes: PACKET_BYTES,
-            },
-        )
-        .map_err(error)?;
-        let unpacked =
-            ready(|| unpacker.step(&mut WorkBudget::new(65536), &CANCEL)).map_err(error)?;
-        if unpacked.canonical_bytes().as_ref() != &bytes[..bits / 8]
-            || unpacked.payload_bits() != bits
-        {
-            return Err("DTS unpackers disagree on canonical payload".into());
+    for index in 0..head {
+        let source = payload.source_bit(index).map_err(error)?;
+        let stored = input
+            .get(source.offset as usize)
+            .map(|byte| (byte >> (7 - source.msb0_bit)) & 1);
+        if stored != Some(payload.bit(index).map_err(error)?) {
+            return Err("DTS payload bit differs from the source bit it names".into());
         }
-        for index in 0..head {
-            let source = payload.source_bit(index).map_err(error)?;
-            if source != unpacked.payload_bit_source(index).map_err(error)? {
-                return Err("DTS unpackers disagree on source bits".into());
-            }
-            location(&mut output, index, source)?;
-        }
-    } else {
-        for index in 0..head {
-            location(
-                &mut output,
-                index,
-                payload.source_bit(index).map_err(error)?,
-            )?;
-        }
+        location(&mut output, index, source)?;
     }
     Ok(())
 }
@@ -783,16 +735,21 @@ fn sync_canonical(
     let window = 4096;
     let pool = pool(input.len(), window)?;
     let mut output = Output { work, trace };
-    let mut reader =
-        Dts14SyncReader::per_frame(&pool, SOURCE, CAPABILITIES, order, sync_limits(window))
-            .map_err(error)?;
+    let mut reader = DtsPackedFrameReader::new(
+        &pool,
+        SOURCE,
+        CAPABILITIES,
+        DtsFraming::ExactWords14(order),
+        frame_limits(window),
+    )
+    .map_err(error)?;
     drive!(reader, pool, input, window, output, frame => {
         let facts = frame.facts();
-        let data = frame.canonical_bytes().as_ref();
+        let data = frame.storage_bytes().as_ref();
         output.row(
-            &format!("1 frame {} {} {}", facts.identity.offset, facts.physical_bytes, hex(data)),
+            &format!("1 frame {} {} {}", facts.identity.offset, frame.source_bytes().len(), hex(data)),
             1,
-            &[facts.identity.offset, facts.physical_bytes as u64, data.len() as u64],
+            &[facts.identity.offset, frame.source_bytes().len() as u64, data.len() as u64],
             data,
         )?;
     })

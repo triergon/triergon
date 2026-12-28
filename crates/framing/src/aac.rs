@@ -3,7 +3,7 @@
 //! | Need | Entry points |
 //! |---|---|
 //! | AudioSpecificConfig | [`AacAscParser`], [`AacAudioSpecificConfig`], [`AacAscFacts`] |
-//! | The configuration a decoder is opened with | [`AacAscScopeParser`], [`decoder_configuration_view`], [`decoder_channel_view`] |
+//! | The same record at its declared and its physical length | [`AacAscScopeParser`] |
 //! | ADTS header | [`inspect_adts_header`], [`AacAdtsHeader`] |
 //! | ADTS frames of a complete buffer or a stream | [`AacAdtsParser`], [`AacAdtsStreamReader`], [`AacAdtsCarrierReader`] |
 //! | Raw access units wrapped in ADTS | [`AacAdtsParameters`], [`AacAdtsWriter`] |
@@ -25,9 +25,5 @@ pub use config::{
     AacPceElementKind, AacPceFacts, AacProgramConfig, AacSource, fixed_channel_count,
     indexed_frequency,
 };
-pub use config_views::{
-    AacAscScopeOutcome, AacAscScopeParser, AacAscScopeViews, AacDecoderChannelReason,
-    AacDecoderChannelView, AacDecoderConfigDecision, AacDecoderConfigPolicy,
-    AacDecoderConfigRefusal, decoder_channel_view, decoder_configuration_view,
-};
+pub use config_views::{AacAscScopeOutcome, AacAscScopeParser, AacAscScopeViews};
 pub use program::AacProgramElement;

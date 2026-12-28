@@ -8,8 +8,11 @@ use triergon_framing::{
     BuildStep,
     aac::{
         self, AacAdtsCarrier, AacAdtsCarrierBoundary, AacAdtsCarrierLimits, AacAdtsCarrierReader,
-        AacAscParser, AacAscScopeParser, AacDecoderChannelReason, AacDecoderConfigDecision,
-        AacDecoderConfigPolicy, AacDecoderConfigRefusal, AacSource,
+        AacAscParser, AacAscScopeParser, AacSource,
+    },
+    compat::aac::{
+        AacDecoderChannelReason, AacDecoderConfigDecision, AacDecoderConfigPolicy,
+        AacDecoderConfigRefusal, decoder_channel_view, decoder_configuration_view,
     },
     hevc::{
         HvcConfigLimits, HvcConfigParser, HvcConfigSource, HvcConfiguration,
@@ -520,6 +523,38 @@ fn dual_scope_keeps_all_truncated_declared_bits_and_parses_real_physical_bytes()
     assert_eq!(pool.used(), Budget::control_storage_bytes());
 }
 #[test]
+fn publishing_both_scopes_costs_one_unit_after_their_parses() {
+    let cancel = AtomicBool::new(false);
+    let pool = Budget::new(100000).unwrap();
+    let raw = || Bytes::copy_from_slice(&pool, &[0x12, 0x10]).unwrap();
+    let parse_units = |bits| {
+        let mut parser =
+            AacAscParser::with_bit_length(&pool, source(), raw(), bits, limits()).unwrap();
+        let mut work = WorkBudget::new(1 << 16);
+        let _ = parser.step(&mut work, &cancel);
+        work.spent()
+    };
+    for (bits, parses) in [(16, parse_units(16)), (8, parse_units(8) + parse_units(16))] {
+        let mut parser = AacAscScopeParser::new(&pool, source(), raw(), bits, limits()).unwrap();
+        let mut work = WorkBudget::new(parses);
+        assert!(matches!(
+            parser.step(&mut work, &cancel),
+            Ok(BuildStep::Yield)
+        ));
+        assert_eq!(work.remaining(), 0);
+        let mut work = WorkBudget::new(1);
+        let BuildStep::Ready(views) = parser.step(&mut work, &cancel).unwrap() else {
+            panic!("the views were not published")
+        };
+        assert_eq!(work.remaining(), 0);
+        assert!(views.physical().parsed().is_some());
+        assert!(matches!(
+            parser.step(&mut WorkBudget::new(1), &cancel),
+            Ok(BuildStep::Complete)
+        ));
+    }
+}
+#[test]
 fn equal_scope_does_not_duplicate_pce_or_invent_an_unknown_bit_extent() {
     let pool = Budget::new(100000).unwrap();
     let mut p = AacAscScopeParser::new(
@@ -575,7 +610,7 @@ fn decoder_channel_choice_keeps_signalled_mono_and_raw_bytes_unchanged() {
                 let f = o.facts();
                 assert_eq!(f.core_channels, 1);
                 assert_eq!(f.signalled_render_channels(), 1);
-                let view = aac::decoder_channel_view(f);
+                let view = decoder_channel_view(f);
                 assert_eq!(view.channels, 2);
                 assert_eq!(view.reason, AacDecoderChannelReason::SbrMonoDecoderChoice);
                 assert_eq!(o.source_bytes().as_ref(), raw);
@@ -726,11 +761,11 @@ fn explicit_decoder_limits_do_not_reject_or_rewrite_source_frequency_and_pce() {
     let f = parse_asc(&pool, &[0x17, 0x80, 0x5d, 0xc0, 0x38]);
     assert_eq!(f.facts().core_frequency.hz, 48000);
     assert_eq!(
-        aac::decoder_configuration_view(&f, p).unwrap(),
+        decoder_configuration_view(&f, p).unwrap(),
         AacDecoderConfigDecision::Refused(AacDecoderConfigRefusal::ExplicitFrequency)
     );
     assert!(matches!(
-        aac::decoder_configuration_view(
+        decoder_configuration_view(
             &f,
             AacDecoderConfigPolicy {
                 allow_explicit_core_frequency: true,
@@ -742,14 +777,14 @@ fn explicit_decoder_limits_do_not_reject_or_rewrite_source_frequency_and_pce() {
     let c = parse_asc(&pool, include_bytes!("../aac-fixtures/compat-pce-93.bin"));
     assert_eq!(c.facts().core_channels, 93);
     assert_eq!(
-        aac::decoder_configuration_view(&c, p).unwrap(),
+        decoder_configuration_view(&c, p).unwrap(),
         AacDecoderConfigDecision::Refused(AacDecoderConfigRefusal::Channels {
             declared: 93,
             maximum: 64
         })
     );
     assert!(matches!(
-        aac::decoder_configuration_view(
+        decoder_configuration_view(
             &c,
             AacDecoderConfigPolicy {
                 maximum_channels: 93,
@@ -767,7 +802,7 @@ fn explicit_ps_false_and_lc_mono_do_not_acquire_the_sbr_decoder_choice() {
         &[0x11, 0x88, 0x56, 0xe5, 0x85, 0x48, 0x00][..],
     ] {
         let o = parse_asc(&pool, raw);
-        let v = aac::decoder_channel_view(o.facts());
+        let v = decoder_channel_view(o.facts());
         assert_eq!(v.channels, 1);
         assert_eq!(v.reason, AacDecoderChannelReason::Signalled);
     }

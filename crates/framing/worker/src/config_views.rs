@@ -3,9 +3,10 @@ use std::{ffi::OsString, sync::atomic::AtomicBool};
 use triergon_core::{Budget, Bytes, Error, SourceId, WorkBudget};
 use triergon_framing::{
     BuildStep,
-    aac::{
-        AacAscScopeParser, AacAudioSpecificConfig, AacConfigLimits, AacDecoderConfigDecision,
-        AacDecoderConfigPolicy, AacSource, decoder_channel_view, decoder_configuration_view,
+    aac::{AacAscScopeParser, AacAudioSpecificConfig, AacConfigLimits, AacSource},
+    compat::aac::{
+        AacDecoderConfigDecision, AacDecoderConfigPolicy, decoder_channel_view,
+        decoder_configuration_view,
     },
     hevc::inspect_config_prefix,
     vp9::{Vp9ConfigContext, Vp9ConfigLimits, Vp9ConfigParser},
