@@ -396,16 +396,15 @@ impl TransportFaultRecovery {
     fn check_live(&self) -> Result<()> {
         self.fault.map_or(Ok(()), Err)
     }
-    /// Why no carrier can be admitted now: a stopping error, an unconfirmed source boundary
-    /// or a carrier that is not drained.
-    fn admission_error(&self) -> Option<Error> {
-        self.fault
-            .or_else(|| self.boundaries.input_error())
-            .or_else(|| {
-                self.pending
-                    .is_some()
-                    .then_some(Error::Invalid("transport recovery input not drained"))
-            })
+    /// Refuses a carrier after a stopping error, at an unconfirmed source boundary or before
+    /// the last one is drained.
+    fn check_admission(&self) -> Result<()> {
+        self.check_live()?;
+        self.boundaries.check_input()?;
+        if self.pending.is_some() {
+            return Err(Error::Invalid("transport recovery input not drained"));
+        }
+        Ok(())
     }
     /// Pushes the next carrier of the selected PID. A carrier with a fault this policy admits is
     /// held
@@ -422,7 +421,7 @@ impl TransportFaultRecovery {
         packet: TransportPacket,
         context: SourceContext,
     ) -> std::result::Result<(), Refused<TransportPacket>> {
-        if let Some(error) = self.admission_error() {
+        if let Err(error) = self.check_admission() {
             return Err(Refused {
                 error,
                 value: packet,
@@ -476,11 +475,14 @@ impl TransportFaultRecovery {
         fault: TraceFault,
         context: SourceContext,
     ) -> std::result::Result<(), Refused<TraceFault>> {
-        let error = self.admission_error().or_else(|| {
-            (!self.policy.rejected_clock_fields)
-                .then_some(Error::Unsupported("rejected clock recovery disabled"))
+        let admission = self.check_admission().and_then(|()| {
+            if self.policy.rejected_clock_fields {
+                Ok(())
+            } else {
+                Err(Error::Unsupported("rejected clock recovery disabled"))
+            }
         });
-        if let Some(error) = error {
+        if let Err(error) = admission {
             return Err(Refused {
                 error,
                 value: fault,

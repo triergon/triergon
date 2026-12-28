@@ -92,8 +92,8 @@ impl DemuxObserver {
             || count == 0
             || !self.ready_body(packet.continuity_counter, count)
             || self
-                .input_error(packet, context, false, input, false)
-                .is_some()
+                .check_input(packet, context, false, input, false)
+                .is_err()
             || cancel.load(Ordering::Relaxed)
             || !work.try_charge(2)
         {

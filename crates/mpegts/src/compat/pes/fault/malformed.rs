@@ -441,7 +441,7 @@ impl MalformedInputCompletion {
         if self.scope != Some(observer.scope())
             || context.epochs != observer.scope().epochs
             || observer.pending.is_some()
-            || observer.boundaries.input_error().is_some()
+            || observer.boundaries.check_input().is_err()
             || !observer.inner.recovery_idle()
         {
             return Err(Error::Unsupported(

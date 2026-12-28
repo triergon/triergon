@@ -69,9 +69,11 @@ pub(super) struct Boundaries {
     tail: Option<Tail>,
 }
 impl Boundaries {
-    pub(super) fn input_error(&self) -> Option<Error> {
-        (self.timeline.is_some() || self.tail.is_some())
-            .then_some(Error::Unsupported("source boundary confirmation required"))
+    pub(super) fn check_input(&self) -> Result<()> {
+        if self.timeline.is_some() || self.tail.is_some() {
+            return Err(Error::Unsupported("source boundary confirmation required"));
+        }
+        Ok(())
     }
     pub(super) fn check_end(&self) -> Result<()> {
         if self.timeline.is_some() || matches!(self.tail, Some(Tail::Pending(_))) {
@@ -99,7 +101,7 @@ impl TransportFaultRecovery {
         }
         if self.boundaries.source_input.is_some()
             || self.pending.is_some()
-            || self.boundaries.input_error().is_some()
+            || self.boundaries.check_input().is_err()
             || self.boundaries.last_carrier.is_some()
             || !self.inner.recovery_pristine()
         {
@@ -125,7 +127,7 @@ impl TransportFaultRecovery {
     pub fn discard_idle(&self) -> bool {
         self.fault.is_none()
             && self.pending.is_none()
-            && self.boundaries.input_error().is_none()
+            && self.boundaries.check_input().is_ok()
             && self.inner.recovery_idle()
     }
 
@@ -162,9 +164,7 @@ impl TransportFaultRecovery {
             return Err(Error::ForeignPool);
         }
         self.check_source_token(&end.token)?;
-        if let Some(error) = self.boundaries.input_error() {
-            return Err(error);
-        }
+        self.boundaries.check_input()?;
         if self.pending.is_some()
             || self
                 .boundaries
@@ -315,7 +315,7 @@ impl TransportFaultRecovery {
         };
         if !self.policy.terminal_transport
             || self.pending.is_some()
-            || self.boundaries.input_error().is_some()
+            || self.boundaries.check_input().is_err()
             || !self.inner.recovery_idle()
             || !self.boundaries.finite_output
             || !scope.is_avc()
