@@ -93,21 +93,21 @@ impl Visits {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CmapFormat {
     /// Format 0: one byte per code 0 to 255.
-    ByteEncoding,
+    ByteEncoding = 0,
     /// Format 2: one- and two-byte codes through high-byte subheaders.
-    HighByte,
+    HighByte = 2,
     /// Format 4: segments of 16-bit codes with deltas or glyph arrays.
-    SegmentDelta,
+    SegmentDelta = 4,
     /// Format 6: one run of 16-bit codes.
-    Trimmed,
+    Trimmed = 6,
     /// Format 8: groups of mixed 16- and 32-bit codes.
-    Mixed,
+    Mixed = 8,
     /// Format 10: one run of 32-bit codes.
-    TrimmedArray,
+    TrimmedArray = 10,
     /// Format 12: groups of consecutive codes mapping to consecutive glyphs.
-    SegmentedCoverage,
+    SegmentedCoverage = 12,
     /// Format 13: groups of codes mapping to one glyph.
-    ManyToOne,
+    ManyToOne = 13,
 }
 
 impl CmapFormat {
@@ -127,16 +127,7 @@ impl CmapFormat {
 
     /// The format number the subtable stores.
     pub const fn number(self) -> u16 {
-        match self {
-            Self::ByteEncoding => 0,
-            Self::HighByte => 2,
-            Self::SegmentDelta => 4,
-            Self::Trimmed => 6,
-            Self::Mixed => 8,
-            Self::TrimmedArray => 10,
-            Self::SegmentedCoverage => 12,
-            Self::ManyToOne => 13,
-        }
+        self as u16
     }
 
     /// Whether the subtable passes validation, given the bytes from its
@@ -315,15 +306,23 @@ struct Record {
     kept: Kept,
 }
 
+/// Whether an encoding record is for the Unicode platform or Windows (3, 1).
+const fn lists_unicode(platform: Platform, encoding: u16) -> bool {
+    matches!(
+        (platform, encoding),
+        (Platform::Unicode, _) | (Platform::Windows, 1)
+    )
+}
+
 impl Subtables {
     /// Whether a subtable of any format, variation sequences included, is
     /// listed for the Unicode platform or as Windows (3, 1).
     pub(crate) fn has_unicode(&self) -> bool {
         self.unicode_variations
-            || self.list.iter().any(|s| {
-                s.platform == Platform::Unicode
-                    || (s.platform == Platform::Windows && s.encoding == 1)
-            })
+            || self
+                .list
+                .iter()
+                .any(|s| lists_unicode(s.platform, s.encoding))
     }
 
     /// No subtables.
@@ -358,8 +357,7 @@ impl Subtables {
                 self.list.try_push(subtable).map_err(|e| e.error)?;
             }
             Kept::Variations { extended } => {
-                self.unicode_variations |= platform == Platform::Unicode
-                    || (platform == Platform::Windows && encoding == 1);
+                self.unicode_variations |= lists_unicode(platform, encoding);
                 if platform == Platform::Unicode && encoding == 5 {
                     self.variation_sequences.get_or_insert(Variations {
                         table: Table {
@@ -458,18 +456,26 @@ impl Subtable {
             CmapFormat::SegmentDelta => {
                 Some(SegmentDelta::new(table, self.order, glyph_count).glyph(code))
             }
-            CmapFormat::Trimmed => {
-                let first = u32::from(u16_at(table, 6)?);
-                let count = u32::from(u16_at(table, 8)?);
-                trimmed(table, 10, first, count, code)
+            CmapFormat::Trimmed | CmapFormat::TrimmedArray => {
+                let (first, count, glyphs) = self.run(table)?;
+                let index = code.checked_sub(first).filter(|&i| i < count)?;
+                let at = glyphs + 2 * usize::try_from(index).ok()?;
+                u16_at(table, at).map(u32::from)
             }
             CmapFormat::Mixed => groups::glyph(groups::after_bitmap(table)?, code, true),
-            CmapFormat::TrimmedArray => {
-                trimmed(table, 20, u32_at(table, 12)?, u32_at(table, 16)?, code)
-            }
             CmapFormat::SegmentedCoverage => groups::glyph(table, code, true),
             CmapFormat::ManyToOne => groups::glyph(table, code, false),
         }
+    }
+
+    /// Formats 6 and 10: the first code, how many codes have a glyph word, and
+    /// where those words start.
+    fn run(&self, table: &[u8]) -> Option<(u32, u32, usize)> {
+        let short = |at| u16_at(table, at).map(u32::from);
+        Some(match self.format {
+            CmapFormat::Trimmed => (short(6)?, short(8)?, 10),
+            _ => (u32_at(table, 12)?, u32_at(table, 16)?, 20),
+        })
     }
 
     /// For formats 2, 4 and 8: the first code after `code` that maps to a
@@ -501,12 +507,7 @@ impl Subtable {
         match self.format {
             CmapFormat::ByteEncoding => (i == 0).then_some((0, 255)),
             CmapFormat::Trimmed | CmapFormat::TrimmedArray => {
-                (i == 0).then_some(())?;
-                let (first, count) = if self.format == CmapFormat::Trimmed {
-                    (u32::from(u16_at(table, 6)?), u32::from(u16_at(table, 8)?))
-                } else {
-                    (u32_at(table, 12)?, u32_at(table, 16)?)
-                };
+                let (first, count, _) = self.run(table).filter(|_| i == 0)?;
                 Some((first, first.checked_add(count.checked_sub(1)?)?))
             }
             CmapFormat::SegmentedCoverage | CmapFormat::ManyToOne => {
@@ -833,13 +834,6 @@ fn next_step(
             return Some(Ok((code, glyph)));
         }
     }
-}
-
-/// Formats 6 and 10: `count` glyph words for codes from `first`, at `array`.
-fn trimmed(table: &[u8], array: usize, first: u32, count: u32, code: u32) -> Option<u32> {
-    let index = code.checked_sub(first).filter(|&i| i < count)?;
-    let at = array + 2 * usize::try_from(index).ok()?;
-    u16_at(table, at).map(u32::from)
 }
 
 #[cfg(test)]

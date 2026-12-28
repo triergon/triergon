@@ -124,31 +124,21 @@ impl Font {
         if let Outlines::Glyf(_, TrueTypeHinting::Instructed(bytecode)) = &self.outlines {
             bytecode.request();
         }
-        // Observed: FreeType's request fails for a TrueType face and succeeds
-        // for a CFF one, and glyphs load so either way (`zero-ppem`,
-        // `zero-ppem-control-program`, `zero-ppem-uninstructed`).
-        if ppem == 0 {
-            return Ok(SizedFont {
-                font: self,
-                metrics,
-                scale: Scale::UNITS,
-                hinted_scale: Scale::UNITS,
-            });
-        }
+        let both = |scale| Scale { x: scale, y: scale };
         let integer_ppem = matches!(self.outlines, Outlines::Glyf(..)) && self.head.integer_ppem();
-        let hinted_scale = if integer_ppem {
-            div_fix(i64::from(ppem) << 6, upem)
-        } else {
-            scale
+        let (scale, hinted_scale) = match ppem {
+            // Observed: FreeType's request fails for a TrueType face and succeeds
+            // for a CFF one, and glyphs load so either way (`zero-ppem`,
+            // `zero-ppem-control-program`, `zero-ppem-uninstructed`).
+            0 => (Scale::UNITS, Scale::UNITS),
+            _ if integer_ppem => (both(scale), both(div_fix(i64::from(ppem) << 6, upem))),
+            _ => (both(scale), both(scale)),
         };
         Ok(SizedFont {
             font: self,
             metrics,
-            scale: Scale { x: scale, y: scale },
-            hinted_scale: Scale {
-                x: hinted_scale,
-                y: hinted_scale,
-            },
+            scale,
+            hinted_scale,
         })
     }
 }

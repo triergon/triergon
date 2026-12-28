@@ -178,26 +178,18 @@ impl Font {
     /// phantom points scaled by `scale`, and the scaled origin the outline is
     /// moved by.
     pub(crate) fn glyf_advances(&self, m: glyf::Metrics, scale: Scale) -> (i64, Advances) {
-        let data = self.data.as_ref();
-        // The horizontal phantom points: the origin and the advance.
-        let origin = i64::from(m.x_min) - i64::from(self.bearing(m.glyph));
-        let advance = i64::from(self.hmtx.advance(data, m.glyph));
-        let pp1 = mul_fix(origin, scale.x);
-        let pp2 = mul_fix(origin + advance, scale.x);
-        let vertical_units = match self.vmtx {
-            Some(vmtx) => {
-                // The vertical ones, scaled; their distance back in font
-                // units, as a 16-bit advance height.
-                let top = i64::from(m.y_max) + i64::from(vmtx.bearing(data, m.glyph));
-                let bottom = top - i64::from(vmtx.advance(data, m.glyph));
-                let (top, bottom) = (mul_fix(top, scale.y), mul_fix(bottom, scale.y));
-                if top <= bottom {
-                    0
-                } else {
-                    i32::from(div_fix(top - bottom, scale.y) as u16)
-                }
+        let [origin, advance, top, bottom] = self.phantom_points(m);
+        let pp1 = mul_fix(origin.x.into(), scale.x);
+        let pp2 = mul_fix(advance.x.into(), scale.x);
+        let vertical_units = if self.vmtx.is_some() {
+            // The scaled distance back in font units, as a 16-bit advance height.
+            let (top, bottom) = (top.y.into(), bottom.y.into());
+            match mul_fix(top, scale.y) - mul_fix(bottom, scale.y) {
+                ..=0 => 0,
+                height => i32::from(div_fix(height, scale.y) as u16),
             }
-            None => self.made_up_vertical_advance(),
+        } else {
+            self.made_up_vertical_advance()
         };
         let advances = Advances {
             horizontal: pp2 - pp1,
