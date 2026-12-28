@@ -367,6 +367,11 @@ impl DtsPackedFrameReader {
     /// Reads on, as far as `work` allows. [`Step::Ready`] carries the next frame, and
     /// [`Step::End`] the end of the source once the last frame is returned.
     ///
+    /// One unit of work pays for each source byte read, header probed, frame buffer
+    /// reserved, check for a sync and frame completed, and the unpacking costs what a
+    /// [`DtsPackedPayloadJob`] does. Moving bytes already read into the frame, at most
+    /// 18 at a time, costs no more. A frame costs the same however the work is divided.
+    ///
     /// [`Error::Backpressure`] and [`Error::Allocation`] leave the reader as it was:
     /// free pool storage and call again. Every other error is kept and returned by all
     /// later calls:

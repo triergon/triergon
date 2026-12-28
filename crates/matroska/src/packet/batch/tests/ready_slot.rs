@@ -19,12 +19,7 @@ fn cancellation_observed_by_ready_poll_poisoning_cannot_be_bypassed_by_take() {
         job.step_ready(None, &mut WorkBudget::new(0), &AtomicBool::new(true)),
         Err(Error::Cancelled)
     ));
-    assert!(matches!(
-        job.take_ready(),
-        Err(Error::Invalid(
-            "packet batch requires replacement after error"
-        ))
-    ));
+    assert!(matches!(job.take_ready(), Err(Error::Closed)));
     assert_eq!(pool.used(), used);
     assert_owners_visible(&job, &pool);
     drop(job);
@@ -41,14 +36,12 @@ fn premature_take_poisoning_preserves_the_exact_source_until_drop() {
     let used = pool.used();
     assert!(matches!(
         job.take_ready(),
-        Err(Error::Invalid("packet is not ready"))
+        Err(Error::Internal("packet is not ready"))
     ));
     assert_eq!(pool.used(), used);
     assert!(matches!(
         job.step_ready(None, &mut WorkBudget::new(7), &AtomicBool::new(false)),
-        Err(Error::Invalid(
-            "packet batch requires replacement after error"
-        ))
+        Err(Error::Closed)
     ));
     assert_owners_visible(&job, &pool);
     drop(job);
@@ -70,7 +63,7 @@ fn recovery_prefix_still_drops_early_video_and_keeps_unknown_second_lace() {
             .step_ready(
                 Some(RecoveryCutoff {
                     lower_ns: 1,
-                    block_start_ticks: None,
+                    blocks: None,
                 }),
                 &mut work,
                 &AtomicBool::new(false),

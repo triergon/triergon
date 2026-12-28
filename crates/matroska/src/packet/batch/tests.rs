@@ -120,7 +120,7 @@ fn recovery_uses_the_exact_end_of_a_fractional_audio_lace() {
     assert_eq!(packet.duration_ns, Some(20_000_001));
     let cutoff = |lower_ns| RecoveryCutoff {
         lower_ns,
-        block_start_ticks: None,
+        blocks: None,
     };
     assert!(!keep_recovery_packet(Track::AUDIO, &packet, cutoff(40_000_001)).unwrap());
     assert!(keep_recovery_packet(Track::AUDIO, &packet, cutoff(40_000_000)).unwrap());
@@ -148,7 +148,7 @@ fn packet_batch_withholds_every_lace_when_the_last_checksum_fails() {
     assert!(failed);
     assert!(matches!(
         job.step(&mut WorkBudget::new(1000), &AtomicBool::new(false)),
-        Err(Error::Invalid(_))
+        Err(Error::Closed)
     ));
 }
 
@@ -252,7 +252,7 @@ fn packet_batch_keeps_pending_output_across_pressure_and_checks_cancel_before_pu
             .unwrap()
         {
             ParseStep::Yield => (),
-            ParseStep::Backpressure { .. } => {
+            ParseStep::Backpressure(_) => {
                 saw_pressure = true;
                 break;
             }
@@ -272,7 +272,7 @@ fn packet_batch_keeps_pending_output_across_pressure_and_checks_cancel_before_pu
     ));
     assert!(matches!(
         job.step(&mut WorkBudget::new(1000), &AtomicBool::new(false)),
-        Err(Error::Invalid(_))
+        Err(Error::Closed)
     ));
 }
 

@@ -65,7 +65,7 @@ fn raw_tracks_job_builds_configuration_with_bounded_work_and_original_source_vie
         match job.step(&mut work, &AtomicBool::new(false)).unwrap() {
             ParseStep::Yield => (),
             ParseStep::Event(value) => {
-                result = Some(value);
+                result = value;
                 break;
             }
             other => panic!("raw Tracks: {other:?}"),
@@ -146,7 +146,7 @@ fn read_tracks(raw: &[u8], pool: &Budget, quantum: u64) -> Configuration {
         assert!(work.spent() <= quantum);
         match step {
             ParseStep::Yield => (),
-            ParseStep::Event(config) => return config,
+            ParseStep::Event(config) => return config.unwrap(),
             other => panic!("authored tracks did not build a configuration: {other:?}"),
         }
     }

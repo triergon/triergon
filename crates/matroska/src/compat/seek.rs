@@ -1,4 +1,7 @@
-use crate::seek::{SeekReceipt, SeekRequest, plan::RecoveryAudio};
+use crate::seek::{
+    SeekReceipt, SeekRequest,
+    plan::{BlockClock, RecoveryAudio},
+};
 use crate::timing::BlockTiming;
 use crate::{BlockingReader, Error, Result, Track};
 use std::{io::Read, num::NonZeroU64, sync::atomic::AtomicBool};
@@ -7,8 +10,17 @@ use triergon_core::{
     container::{CodecId, TrackInfo},
 };
 
+/// Blocks by their start in the comparison clock's Segment ticks.
+static BLOCK_START: BlockClock = BlockClock {
+    delay_ns,
+    cutoff_ticks,
+    keeps_block,
+};
+/// Audio selected by Block start.
+pub(crate) const AUDIO_AT_BLOCK_START: RecoveryAudio = RecoveryAudio::Blocks(&BLOCK_START);
+
 /// Seek for playback with audio selected by whole block in the prefix
-/// recovered for subtitles. Packet timing and the video landing stay in the
+/// recovered for subtitles. Packet timing and the landing stay in the
 /// normal reader's source clock.
 pub fn at_block_start<R: Read>(
     reader: &mut BlockingReader<R>,
@@ -22,13 +34,12 @@ pub fn at_block_start<R: Read>(
             requested_ns,
             playback_preroll: true,
         },
-        RecoveryAudio::BlockStart,
+        AUDIO_AT_BLOCK_START,
         cancel,
     )
 }
 
-#[inline(always)]
-pub(crate) fn delay_ns(track: &Track, scale_ns: NonZeroU64) -> Result<u64> {
+fn delay_ns(track: &Track, scale_ns: NonZeroU64) -> Result<u64> {
     if track.codec_delay_ns == 0 {
         return Ok(0);
     }
@@ -62,8 +73,7 @@ pub(crate) fn delay_ns(track: &Track, scale_ns: NonZeroU64) -> Result<u64> {
         .ok_or(Error::Overflow)
 }
 
-#[inline(always)]
-pub(crate) fn cutoff_ticks(
+fn cutoff_ticks(
     actual_ns: i64,
     video_delay_ns: u64,
     delay_ns: u64,
@@ -75,8 +85,7 @@ pub(crate) fn cutoff_ticks(
     i64::try_from(cutoff).map_err(|_| Error::Overflow)
 }
 
-#[inline(always)]
-pub(crate) fn keeps_block(timing: BlockTiming, cutoff_ticks: i64) -> Result<bool> {
+fn keeps_block(timing: BlockTiming, cutoff_ticks: i64) -> Result<bool> {
     Ok(super::clock::block_start_ticks(
         timing.timestamp_ticks,
         timing.codec_delay_ns,

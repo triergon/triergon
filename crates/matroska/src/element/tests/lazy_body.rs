@@ -84,7 +84,7 @@ fn lazy_body_empty_freeze_pressure_recovers_then_publishes_exact_zero_capacity()
     let mut one = WorkBudget::new(1);
     assert!(matches!(
         reader.step(&mut one, &AtomicBool::new(false)).unwrap(),
-        ParseStep::Backpressure { available: 0, .. }
+        ParseStep::Backpressure(triergon_core::Backpressure { available: 0, .. })
     ));
     assert_eq!(one.spent(), 1);
     assert_eq!(reader.position(), 5);

@@ -511,7 +511,9 @@ impl Catalogue {
 }
 
 mod views;
-pub use views::{Chapter, ChapterDisplay, Edition, SegmentInfo, SimpleTag, Tag, Targets};
+pub use views::{
+    Chapter, ChapterDisplay, Edition, SegmentInfo, SimpleTag, Tag, TagTarget, Targets,
+};
 
 #[cfg(test)]
 mod tests;

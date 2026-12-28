@@ -4,6 +4,7 @@
 use super::Cue;
 use crate::configuration::Configuration;
 use crate::step::{ParseStep, check};
+use crate::timing::BlockTiming;
 use crate::track::Track;
 use crate::{Error, Result};
 use std::num::NonZeroU64;
@@ -15,7 +16,9 @@ pub(crate) struct ScanPlan {
     pub start: u64,
     pub stop: Option<u64>,
     pub target_ns: i64,
+    /// Without a keyframe at or before the target, land on the first one after it.
     pub allow_first_after_target: bool,
+    /// Without a keyframe at or before the negative target, look again at zero first.
     pub allow_first_after_negative_preroll: bool,
     pub replay_whole_cluster: bool,
 }
@@ -37,17 +40,41 @@ pub(crate) struct SeekPlan {
     pub landing: LandingPlan,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Which audio a playback seek replays from before its landing for subtitles.
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum RecoveryAudio {
+    /// Every packet that overlaps the recovered span.
     Overlap,
-    BlockStart,
+    /// Whole Blocks, by their place on another clock.
+    Blocks(&'static BlockClock),
+}
+
+/// A clock that places whole Blocks against a cutoff in its own ticks.
+#[derive(Debug)]
+pub(crate) struct BlockClock {
+    /// How far a track's audio lags its Block timestamps, in nanoseconds.
+    pub delay_ns: fn(&Track, NonZeroU64) -> Result<u64>,
+    /// The cutoff for a landing time in nanoseconds, the landing track's CodecDelay
+    /// and the longest audio lag.
+    pub cutoff_ticks: fn(i64, u64, u64, NonZeroU64) -> Result<i64>,
+    /// Whether a Block starts at or after the cutoff.
+    pub keeps_block: fn(BlockTiming, i64) -> Result<bool>,
 }
 
 impl RecoveryAudio {
     pub(crate) fn delay_ns(self, track: &Track, scale_ns: NonZeroU64) -> Result<u64> {
         match self {
             Self::Overlap => Ok(track.codec_delay_ns),
-            Self::BlockStart => crate::compat::seek::delay_ns(track, scale_ns),
+            Self::Blocks(clock) => (clock.delay_ns)(track, scale_ns),
+        }
+    }
+}
+impl PartialEq for RecoveryAudio {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Overlap, Self::Overlap) => true,
+            (Self::Blocks(a), Self::Blocks(b)) => std::ptr::eq(*a, *b),
+            _ => false,
         }
     }
 }
@@ -81,7 +108,8 @@ pub(crate) struct SeekPlanJob {
     best: Option<Cue>,
     track_count: usize,
     before: usize,
-    stop: Option<u64>,
+    // The nearest Clusters that Cues after the target point into.
+    later: [Option<u64>; 2],
     failed: bool,
 }
 impl SeekPlanJob {
@@ -99,13 +127,7 @@ impl SeekPlanJob {
         first_cluster: u64,
         recovery_audio: RecoveryAudio,
     ) -> Result<Self> {
-        if configuration
-            .tracks()
-            .get(track)
-            .is_none_or(|t| t.kind != Track::VIDEO)
-        {
-            return Err(Error::Unsupported("seek requires video track"));
-        }
+        super::landing_track(configuration.tracks(), track)?;
         Ok(Self {
             configuration,
             track,
@@ -126,7 +148,7 @@ impl SeekPlanJob {
             best: None,
             track_count: 0,
             before: 0,
-            stop: None,
+            later: [None; 2],
             failed: false,
         })
     }
@@ -136,14 +158,7 @@ impl SeekPlanJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<SeekPlan>> {
-        if self.failed {
-            return Err(Error::Invalid("seek plan requires replacement after error"));
-        }
-        let result = self.advance(cues, work, cancel);
-        if result.is_err() {
-            self.failed = true;
-        }
-        result
+        crate::step::finish_job_step!(self, ParseStep, self.advance(cues, work, cancel))
     }
     fn advance(
         &mut self,
@@ -162,7 +177,7 @@ impl SeekPlanJob {
             match self.phase {
                 Phase::Preroll => {
                     if self.preroll && self.at < self.configuration.tracks().len() {
-                        let track = &self.configuration.tracks()[self.at];
+                        let track = self.configuration.track(self.at)?;
                         self.roll = self.roll.max(track.seek_preroll_ns);
                         self.subtitle_tracks |= track.kind == Track::SUBTITLE;
                         if track.kind == Track::AUDIO && track.sample_rate != 0.0 {
@@ -181,7 +196,7 @@ impl SeekPlanJob {
                     self.target = i64::try_from(i128::from(self.requested) - i128::from(self.roll))
                         .map_err(|_| Error::Overflow)?;
                     let delay = Time::new(
-                        i128::from(self.configuration.tracks()[self.track].codec_delay_ns),
+                        i128::from(self.configuration.track(self.track)?.codec_delay_ns),
                         1_000_000_000,
                     )?;
                     let base = TimeBase::new(self.scale.get(), 1_000_000_000)?;
@@ -219,7 +234,7 @@ impl SeekPlanJob {
                     }
                     let cue = cues[self.at];
                     self.at += 1;
-                    if cue.track != self.configuration.tracks()[self.track].number {
+                    if cue.track != self.configuration.track(self.track)?.number {
                         continue;
                     }
                     self.track_count += 1;
@@ -261,12 +276,16 @@ impl SeekPlanJob {
                         continue;
                     }
                     if self.at == cues.len() {
+                        // Every audio Block is a landing, also those before the later
+                        // Cue's in its Cluster, so audio is scanned through that Cluster.
+                        let audio = self.configuration.track(self.track)?.kind == Track::AUDIO;
+                        let stop = self.later[usize::from(audio)];
                         self.finish(LandingPlan::Cue {
                             cue,
                             whole_cluster: false,
                             scan_after_validation: Some(ScanPlan {
                                 start: cue.cluster,
-                                stop: self.stop,
+                                stop,
                                 target_ns: self.target,
                                 allow_first_after_target: false,
                                 allow_first_after_negative_preroll: false,
@@ -281,8 +300,18 @@ impl SeekPlanJob {
                         && i128::from(next.ticks) > self.target_ticks
                         && next.cluster > cue.cluster
                     {
-                        self.stop =
-                            Some(self.stop.map_or(next.cluster, |old| old.min(next.cluster)));
+                        let mut cluster = next.cluster;
+                        for slot in &mut self.later {
+                            match slot {
+                                None => {
+                                    *slot = Some(cluster);
+                                    break;
+                                }
+                                Some(near) if *near == cluster => break,
+                                Some(near) if *near > cluster => std::mem::swap(near, &mut cluster),
+                                Some(_) => {}
+                            }
+                        }
                     }
                 }
                 Phase::Done(result) => return Ok(ParseStep::Event(result)),

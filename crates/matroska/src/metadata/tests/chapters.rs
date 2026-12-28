@@ -210,7 +210,7 @@ fn typed_chapter_ranges_keep_nested_unknown_payloads_and_final_empty_children_ex
         );
         assert_eq!(child.displays().next().unwrap().title().unwrap(), "");
         let unknown = child
-            .0
+            .element()
             .children()
             .find(|element| element.id() == 0x4abc)
             .unwrap();

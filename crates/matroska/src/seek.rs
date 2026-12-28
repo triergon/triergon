@@ -4,12 +4,30 @@ pub(crate) mod cues;
 pub(crate) mod epoch;
 pub(crate) mod plan;
 
+use crate::{Error, Result, Track};
+
+/// The track at `index`, when a seek can land on it: a video track, or an audio track
+/// of a Segment without video. Beside video, an audio landing would leave the picture
+/// undecodable until its next keyframe.
+pub(crate) fn landing_track(tracks: &[Track], index: usize) -> Result<&Track> {
+    tracks
+        .get(index)
+        .filter(|track| {
+            track.kind == Track::VIDEO
+                || track.kind == Track::AUDIO
+                    && tracks.iter().all(|other| other.kind != Track::VIDEO)
+        })
+        .ok_or(Error::Unsupported(
+            "seek track is neither video nor audio without video",
+        ))
+}
+
 /// The outcome of a completed seek; times are source presentation times in nanoseconds.
 #[derive(Clone, Copy, Debug)]
 pub struct SeekReceipt {
     /// The target the seek was asked for.
     pub requested_ns: i64,
-    /// Presentation time of the video keyframe the seek landed on.
+    /// Presentation time of the keyframe Block the seek landed on.
     pub actual_ns: i64,
     /// Source bytes the seek read to find and verify its landing, metadata included.
     pub scanned_bytes: u64,
@@ -34,10 +52,10 @@ pub(crate) struct Cue {
     pub codec_state: u64,
 }
 
-/// A seek on one video track of a [`Reader`](crate::Reader).
+/// A seek on one track of a [`Reader`](crate::Reader).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SeekRequest {
-    /// Index of the video track in [`Configuration::tracks`](crate::Configuration::tracks).
+    /// Index of the track in [`Configuration::tracks`](crate::Configuration::tracks).
     pub track: usize,
     /// Target presentation time in nanoseconds.
     pub requested_ns: i64,
@@ -49,14 +67,14 @@ pub(crate) struct SeekRequest {
 
 impl SeekRequest {
     pub(crate) fn from_neutral(
-        tracks: &[crate::Track],
+        tracks: &[Track],
         request: triergon_core::container::SeekRequest,
-    ) -> crate::Result<Self> {
+    ) -> Result<Self> {
         use triergon_core::{Rounding, container::SeekPolicy};
         let track = tracks
             .iter()
             .position(|track| track.number == request.track.0)
-            .ok_or(crate::Error::Invalid("seek track is not in the Segment"))?;
+            .ok_or(Error::Invalid("seek track is not in the Segment"))?;
         Ok(Self {
             track,
             requested_ns: request.target.to_nanoseconds(Rounding::Floor)?,

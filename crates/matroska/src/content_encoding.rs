@@ -1,7 +1,7 @@
 //! Ordered header-removal and bounded zlib content encoding, RFC 9559 §5.1.4.1.31.
 use crate::{Error, Result, storage::SharedBytes};
 
-const MAX_CONTENT_ENCODINGS: usize = 8;
+pub(crate) const MAX_CONTENT_ENCODINGS: usize = 8;
 
 #[derive(Debug, Clone)]
 pub(crate) enum DecodeStep {
@@ -24,11 +24,6 @@ impl Decoder {
         decoder
     }
 
-    pub(crate) fn contains_zlib(&self) -> bool {
-        self.steps[..self.count]
-            .iter()
-            .any(|s| matches!(s, Some(DecodeStep::Zlib)))
-    }
     pub(crate) fn is_zlib_only(&self) -> bool {
         self.count == 1 && matches!(self.steps[0], Some(DecodeStep::Zlib))
     }

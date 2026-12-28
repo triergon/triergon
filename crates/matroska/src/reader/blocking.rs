@@ -33,9 +33,9 @@ impl SeekEvents {
     }
 }
 
-type OpenOwned<R> = fn(R, Limits, Option<&Budget>, PayloadOwnership) -> Result<BlockingReader<R>>;
+type OpenOwned<R> = fn(BlockingSource<R>, Limits, Option<&Budget>) -> Result<BlockingReader<R>>;
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 enum Access<R: Read> {
     Sequential,
     Seekable(Reposition<R>),
@@ -51,6 +51,7 @@ pub struct BlockingSource<R: Read> {
     source: R,
     access: Access<R>,
     payload: PayloadOwnership,
+    additions: Additions,
 }
 
 impl<R: Read> BlockingSource<R> {
@@ -60,6 +61,7 @@ impl<R: Read> BlockingSource<R> {
             source,
             access: Access::Sequential,
             payload: PayloadOwnership::OwnedExact,
+            additions: Additions::DECLARED,
         }
     }
 
@@ -69,6 +71,17 @@ impl<R: Read> BlockingSource<R> {
     pub fn with_payload_ownership(mut self, payload: PayloadOwnership) -> Self {
         self.payload = payload;
         self
+    }
+
+    pub(crate) fn with_additions(mut self, additions: Additions) -> Self {
+        self.additions = additions;
+        self
+    }
+
+    fn options(&self, random_access: bool, limits: Limits) -> ReaderOptions {
+        ReaderOptions::new(capabilities(random_access), limits, WINDOW)
+            .with_payload_ownership(self.payload)
+            .with_additions(self.additions)
     }
 }
 
@@ -86,9 +99,7 @@ impl BlockingSource<Cursor<OwnedInputBytes>> {
     /// supplied pool must match the input's pool.
     pub fn owned(source: OwnedInputBytes) -> Self {
         Self {
-            access: Access::Owned(|source, limits, pool, payload| {
-                BlockingReader::open_owned(source, limits, pool, payload, Additions::Declared)
-            }),
+            access: Access::Owned(BlockingReader::open_owned),
             ..Self::stream(Cursor::new(source))
         }
     }
@@ -108,39 +119,13 @@ pub struct BlockingReader<R: Read> {
     seek: Option<Seeking<R>>,
 }
 
-/// Whether the seek trace includes initial padding after reopening at the start.
-#[cfg(feature = "reference-trace")]
-pub fn seek_initial_trim<R: Read>(
-    reader: &BlockingReader<R>,
-    track: usize,
-    landing: &SeekReceipt,
-) -> Result<bool> {
-    if !landing.replays_from_start {
-        return Ok(false);
-    }
-    let tracks = reader.tracks();
-    let video = tracks
-        .get(track)
-        .ok_or(Error::Unsupported("seek requires video track"))?;
-    let time = i128::from(landing.actual_ns) + i128::from(video.codec_delay_ns);
-    let scale = reader.reader.stream.scale;
-    let mut delay = 0;
-    for audio in tracks
-        .iter()
-        .filter(|track| track.kind == crate::track::Track::AUDIO)
-    {
-        delay = delay.max(RecoveryAudio::BlockStart.delay_ns(audio, scale)?);
-    }
-    Ok(delay != 0 && time < i128::from(delay))
-}
-
 impl<R: Read> BlockingReader<R> {
     /// Open a source with explicit access and payload ownership options.
     /// Owned input supplies its pool. Other sources use a new pool bounded by
     /// [Limits::live_storage_bytes].
     pub fn open(source: BlockingSource<R>, limits: Limits) -> Result<Self> {
         if let Access::Owned(open) = source.access {
-            return open(source.source, limits, None, source.payload);
+            return open(source, limits, None);
         }
         let pool = Budget::new(limits.live_storage_bytes)?;
         Self::open_in(source, limits, &pool)
@@ -153,17 +138,17 @@ impl<R: Read> BlockingReader<R> {
         let reposition = match source.access {
             Access::Sequential => None,
             Access::Seekable(seek) => Some(seek),
-            Access::Owned(open) => return open(source.source, limits, Some(pool), source.payload),
+            Access::Owned(open) => return open(source, limits, Some(pool)),
         };
-        let reader = Reader::new(
-            pool,
-            SOURCE,
-            capabilities(reposition.is_some()),
-            limits,
-            WINDOW,
-        )?;
+        let options = source.options(reposition.is_some(), limits);
+        let reader = Reader::with_options(pool, SOURCE, options)?;
         let input = InputFeeder::new(source.source, WINDOW)?;
-        Self::construct(reader, input, reposition, source.payload)
+        Self::construct(reader, input, reposition)
+    }
+
+    #[cfg(feature = "reference-trace")]
+    pub(crate) fn scale(&self) -> NonZeroU64 {
+        self.reader.stream.scale
     }
 
     /// The block-payload policy this reader was opened with.
@@ -174,12 +159,10 @@ impl<R: Read> BlockingReader<R> {
         self.seek.as_ref().map(|seek| seek.reposition)
     }
     fn construct(
-        mut reader: Reader,
+        reader: Reader,
         input: InputFeeder<R>,
         reposition: Option<Reposition<R>>,
-        policy: PayloadOwnership,
     ) -> Result<Self> {
-        reader.stream.envelope.set_payload_ownership(policy);
         Self::initialize(Self {
             reader,
             input,
@@ -194,7 +177,7 @@ impl<R: Read> BlockingReader<R> {
         while !result.reader.is_ready() {
             match result.poll(&cancel)? {
                 Step::Ready(Event::Packet(_)) => {
-                    return Err(Error::Invalid("packet before stream initialization"));
+                    return Err(Error::Internal("packet before stream initialization"));
                 }
                 Step::End(_) if !result.tracks().is_empty() => return Ok(result),
                 Step::End(_) => return Err(Error::Truncated),
@@ -332,6 +315,10 @@ impl<R: Read> BlockingReader<R> {
     pub fn budget(&self) -> &Budget {
         self.reader.budget()
     }
+    /// The DocType of the EBML header; `None` until it has been read.
+    pub fn doc_type(&self) -> Option<DocType> {
+        self.reader.doc_type()
+    }
     /// The tracks of the current configuration, in TrackEntry order.
     pub fn tracks(&self) -> &[crate::track::Track] {
         self.reader.tracks()
@@ -446,7 +433,7 @@ impl<R: Read> BlockingReader<R> {
             }
         }
     }
-    /// Seeks video track index `track` to its latest keyframe at or before
+    /// Seeks track index `track` to its latest keyframe Block at or before
     /// `requested_ns` nanoseconds; packets continue from the landing. Fails as
     /// [`Reader::seek_previous`] does; a call that failed with
     /// [`Error::Backpressure`] can be repeated, and after any other failure the next
@@ -543,7 +530,7 @@ impl<R: Read> BlockingReader<R> {
                     return Ok(receipt);
                 }
                 Step::Ready(Event::Packet(_)) => {
-                    return Err(Error::Invalid("packet before seek receipt"));
+                    return Err(Error::Internal("packet before seek receipt"));
                 }
                 Step::Ready(Event::Configuration(configuration)) => {
                     crate::ReaderEvent::Configuration(configuration)
@@ -561,7 +548,10 @@ impl<R: Read> BlockingReader<R> {
     }
 
     fn take_seek_events(&mut self) -> Result<Box<SeekEvents>> {
-        let seek = self.seek.as_mut().required("seeking a sequential source")?;
+        let seek = self
+            .seek
+            .as_mut()
+            .ok_or(Error::Invalid("seeking a sequential source"))?;
         if let Some(events) = seek.events.take() {
             return Ok(events);
         }
@@ -587,37 +577,18 @@ fn capabilities(random_access: bool) -> SourceCapabilities {
 
 impl BlockingReader<Cursor<OwnedInputBytes>> {
     fn open_owned(
-        source: Cursor<OwnedInputBytes>,
+        source: BlockingSource<Cursor<OwnedInputBytes>>,
         limits: Limits,
         pool: Option<&Budget>,
-        policy: PayloadOwnership,
-        additions: Additions,
     ) -> Result<Self> {
-        let input_pool = source.get_ref().as_bytes().budget();
+        let input_pool = source.source.get_ref().as_bytes().budget();
         let pool = pool.unwrap_or(input_pool);
         if !input_pool.same_pool(pool) {
             return Err(Error::ForeignPool);
         }
-        let reader = if additions != Additions::Declared {
-            let mut options = ReaderOptions::new(capabilities(true), limits, WINDOW);
-            options.additions = additions;
-            Reader::with_options(pool, SOURCE, options)?
-        } else {
-            Reader::new(pool, SOURCE, capabilities(true), limits, WINDOW)?
-        };
-        let input = InputFeeder::from_owned(source, WINDOW)?;
-        Self::construct(reader, input, Some(Self::SEEK), policy)
-    }
-}
-
-/// Configure immutable input to admit WebM VP9's implicit ITU-T T.35 addition.
-/// Pass the source to [BlockingReader::open] to use the input's pool.
-pub fn owned_source(source: OwnedInputBytes) -> BlockingSource<Cursor<OwnedInputBytes>> {
-    BlockingSource {
-        access: Access::Owned(|source, limits, pool, payload| {
-            BlockingReader::open_owned(source, limits, pool, payload, Additions::ImplicitWebmVp9)
-        }),
-        ..BlockingSource::stream(Cursor::new(source))
+        let reader = Reader::with_options(pool, SOURCE, source.options(true, limits))?;
+        let input = InputFeeder::from_owned(source.source, WINDOW)?;
+        Self::construct(reader, input, Some(Self::SEEK))
     }
 }
 

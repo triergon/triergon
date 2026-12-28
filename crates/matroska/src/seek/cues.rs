@@ -5,7 +5,7 @@ use crate::ids::{
     CUE_BLOCK_NUMBER, CUE_CLUSTER_POSITION, CUE_CODEC_STATE, CUE_POINT, CUE_RELATIVE_POSITION,
     CUE_TIME, CUE_TRACK, CUE_TRACK_POSITIONS,
 };
-use crate::step::{ParseStep, Required, check};
+use crate::step::{ParseStep, check};
 use crate::storage::{SharedBytes, copy_vec::CopyVec};
 use crate::{Error, Result};
 use std::sync::atomic::AtomicBool;
@@ -17,6 +17,15 @@ struct Position {
     relative: Option<u64>,
     block: Option<u64>,
     codec_state: u64,
+}
+/// The first of each field of a CueTrackPositions.
+#[derive(Clone, Copy, Debug, Default)]
+struct Fields {
+    track: Option<u64>,
+    cluster: Option<u64>,
+    relative: Option<u64>,
+    block: Option<u64>,
+    codec_state: Option<u64>,
 }
 #[derive(Debug)]
 pub(crate) struct SourceOrderedCues {
@@ -60,13 +69,11 @@ enum Phase {
 pub(crate) struct CuesJob {
     source: SharedBytes,
     segment: u64,
-    segment_end: Option<u64>,
     limit: usize,
     root: ChildCursor,
-    // The first CueTime and the first of each position field read in the current
-    // CuePoint and CueTrackPositions.
+    // The first CueTime of the current CuePoint.
     ticks: Option<u64>,
-    fields: [Option<u64>; 5],
+    fields: Fields,
     positions: CopyVec<Position>,
     output: CopyVec<Cue>,
     phase: Phase,
@@ -76,7 +83,6 @@ impl CuesJob {
     pub(crate) fn new(
         source: SharedBytes,
         segment: u64,
-        segment_end: Option<u64>,
         limit: usize,
         pool: &Budget,
     ) -> Result<Self> {
@@ -87,11 +93,10 @@ impl CuesJob {
         Ok(Self {
             source,
             segment,
-            segment_end,
             limit,
             root: ChildCursor::new(0..len),
             ticks: None,
-            fields: [None; 5],
+            fields: Fields::default(),
             positions: CopyVec::new(pool),
             output: CopyVec::new(pool),
             phase: Phase::Root,
@@ -103,32 +108,32 @@ impl CuesJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<SourceOrderedCues>> {
-        if self.failed {
-            return Err(Error::Invalid("Cues job requires replacement after error"));
-        }
         crate::step::finish_job_step!(self, ParseStep, self.advance(work, cancel))
     }
     #[inline]
     fn position(&self) -> Result<Position> {
-        let track = self.fields[0]
+        let track = self
+            .fields
+            .track
             .filter(|n| *n != 0)
-            .required("missing CueTrack")?;
+            .ok_or(Error::Invalid("missing CueTrack"))?;
         let cluster = self
             .segment
-            .checked_add(self.fields[1].required("missing CueClusterPosition")?)
+            .checked_add(
+                self.fields
+                    .cluster
+                    .ok_or(Error::Invalid("missing CueClusterPosition"))?,
+            )
             .ok_or(Error::Overflow)?;
-        if self.segment_end.is_some_and(|end| cluster >= end) {
-            return Err(Error::Invalid("CueClusterPosition outside Segment"));
-        }
-        if self.fields[3] == Some(0) {
+        if self.fields.block == Some(0) {
             return Err(Error::Invalid("zero CueBlockNumber"));
         }
         Ok(Position {
             track,
             cluster,
-            relative: self.fields[2],
-            block: self.fields[3],
-            codec_state: self.fields[4].unwrap_or(0),
+            relative: self.fields.relative,
+            block: self.fields.block,
+            codec_state: self.fields.codec_state.unwrap_or(0),
         })
     }
 
@@ -160,7 +165,7 @@ impl CuesJob {
                 Phase::Point(point) => match point.step(&self.source, work, cancel)? {
                     ChildStep::Yield => return Ok(ParseStep::Yield),
                     ChildStep::End => {
-                        let ticks = self.ticks.required("missing CueTime")?;
+                        let ticks = self.ticks.ok_or(Error::Invalid("missing CueTime"))?;
                         if self.positions.len() == 0 {
                             return Err(Error::Invalid("missing CueTrackPositions"));
                         }
@@ -181,7 +186,7 @@ impl CuesJob {
                             {
                                 return Err(Error::Policy("cue entries"));
                             }
-                            self.fields = [None; 5];
+                            self.fields = Fields::default();
                             self.phase = Phase::Position {
                                 point: *point,
                                 cursor: ChildCursor::new(child.payload),
@@ -194,16 +199,16 @@ impl CuesJob {
                     match cursor.step(&self.source, work, cancel)? {
                         ChildStep::Yield => return Ok(ParseStep::Yield),
                         ChildStep::Child(child) => {
-                            let index = match child.id {
-                                CUE_TRACK => 0,
-                                CUE_CLUSTER_POSITION => 1,
-                                CUE_RELATIVE_POSITION => 2,
-                                CUE_BLOCK_NUMBER => 3,
-                                CUE_CODEC_STATE => 4,
+                            let field = match child.id {
+                                CUE_TRACK => &mut self.fields.track,
+                                CUE_CLUSTER_POSITION => &mut self.fields.cluster,
+                                CUE_RELATIVE_POSITION => &mut self.fields.relative,
+                                CUE_BLOCK_NUMBER => &mut self.fields.block,
+                                CUE_CODEC_STATE => &mut self.fields.codec_state,
                                 _ => continue,
                             };
-                            if self.fields[index].is_none() {
-                                self.fields[index] = Some(ebml::uint(&self.source[child.payload])?);
+                            if field.is_none() {
+                                *field = Some(ebml::uint(&self.source[child.payload])?);
                             }
                         }
                         ChildStep::End => {

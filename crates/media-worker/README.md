@@ -34,7 +34,7 @@ nanoseconds and prints the packet there; `seek-trace` and `playback-seek-trace` 
 every packet after a block-start or playback seek of track 0, from the end with
 `after-eof`. `inflate` decompresses FILE as one zlib stream under the given limits. The
 `baseline` modes read the input and parse nothing. Inputs are read whole before the
-operation, at most 64 MiB. A read supports up to 64 tracks across all Tracks
+operation, at most 256 MiB. A read supports up to 64 tracks across all Tracks
 elements. For packet traces and digests, first-packet trim also covers tracks
 added after opening. `catalogue-source` preserves the raw metadata and writes JSON
 `null` for the decoded value of a malformed repeated leaf.

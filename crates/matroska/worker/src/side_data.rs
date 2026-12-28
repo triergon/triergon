@@ -3,7 +3,7 @@ use std::io::Write;
 use std::sync::atomic::AtomicBool;
 
 use triergon_core::{Budget, Bytes, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget};
-use triergon_matroska::compat::block_additions::{self, BlockAdditionContainer};
+use triergon_matroska::{DocType, compat::block_additions};
 use triergon_matroska::{Error, Event, Hdr10Plus, Hdr10PlusPeakGrid, Limits, Reader};
 
 use super::extensions::track_extensions;
@@ -218,7 +218,7 @@ fn hdr_words(hdr: &Hdr10Plus<'_>) -> Vec<u64> {
 
 fn side_data(
     bytes: &[u8],
-    container: BlockAdditionContainer,
+    container: DocType,
     rows: &mut Rows<'_, '_>,
 ) -> triergon_matroska::Result<()> {
     let mut input = Input::new(bytes, true)?;
@@ -351,8 +351,8 @@ pub(super) fn operation<'a>(
         }),
         ("mkv-side-data-", [container]) => {
             let container = match container.to_str() {
-                Some("matroska") => BlockAdditionContainer::Matroska,
-                Some("webm") => BlockAdditionContainer::WebM,
+                Some("matroska") => DocType::Matroska,
+                Some("webm") => DocType::WebM,
                 _ => return Err("expected matroska or webm".into()),
             };
             Ok(Operation {
@@ -398,7 +398,7 @@ mod tests {
             work: &mut work,
             trace: Some(&mut trace),
         };
-        side_data(&bytes, BlockAdditionContainer::Matroska, &mut rows).unwrap();
+        side_data(&bytes, DocType::Matroska, &mut rows).unwrap();
         assert_eq!(trace, b"1 0\n1 1\n");
     }
 }

@@ -121,10 +121,10 @@ fn step_view(
                 false,
             )),
             ParseStep::Yield => Ok(("yield".into(), None, false)),
-            ParseStep::Backpressure {
+            ParseStep::Backpressure(triergon_core::Backpressure {
                 requested,
                 available,
-            } => Ok((format!("pressure {requested} {available}"), None, false)),
+            }) => Ok((format!("pressure {requested} {available}"), None, false)),
             ParseStep::Finished => Ok(("finished".into(), None, true)),
         },
     }
@@ -275,7 +275,7 @@ fn compact_envelope_ready_owns_exact_bytes_and_take_is_single_use() {
     wrong.start += 1;
     assert!(matches!(
         reader.take_compact_leaf(wrong),
-        Err(Error::Invalid("compact leaf identity changed"))
+        Err(Error::Internal("compact leaf identity changed"))
     ));
     assert_eq!(pool.used(), held);
     let mut zero = WorkBudget::new(0);
@@ -362,7 +362,7 @@ fn compact_envelope_freeze_pressure_retains_builder_and_retries_once() {
         &[0x1a, 0x45, 0xdf, 0xa3, 0x83, b'a', b'b', b'c'],
     );
     for _ in 0..128 {
-        if matches!(&reader.phase, Phase::Body(body) if body.remaining==0 && body.span.is_none() && body.direct.is_none() && body.stage == BodyStage::Sized)
+        if matches!(&reader.phase, Phase::Body(body) if body.remaining==0 && matches!(body.input, BodyInput::None) && body.stage == BodyStage::Sized)
         {
             break;
         }
@@ -380,7 +380,7 @@ fn compact_envelope_freeze_pressure_retains_builder_and_retries_once() {
         }
     }
     assert!(
-        matches!(&reader.phase, Phase::Body(body) if body.buffer.as_ref().is_some_and(|b| b.as_slice()==b"abc") && body.direct.is_none())
+        matches!(&reader.phase, Phase::Body(body) if body.buffer.as_ref().is_some_and(|b| b.as_slice()==b"abc") && matches!(body.input, BodyInput::None))
     );
     let blocker = pool.reserve(pool.available()).unwrap();
     let held = pool.used();
@@ -389,12 +389,12 @@ fn compact_envelope_freeze_pressure_retains_builder_and_retries_once() {
         reader
             .step_typed_compact(&mut one, &AtomicBool::new(false))
             .unwrap(),
-        CompactEnvelopeProgress::Step(ParseStep::Backpressure { .. })
+        CompactEnvelopeProgress::Step(ParseStep::Backpressure(_))
     ));
     assert_eq!(one.spent(), 1);
     assert_eq!(pool.used(), held);
     assert!(
-        matches!(&reader.phase, Phase::Body(body) if body.transfer!=BodyTransfer::Ready && body.buffer.as_ref().is_some_and(|b| b.as_slice()==b"abc"))
+        matches!(&reader.phase, Phase::Body(body) if !matches!(body.input, BodyInput::Ready(_)) && body.buffer.as_ref().is_some_and(|b| b.as_slice()==b"abc"))
     );
     drop(blocker);
     let result = reader
@@ -412,7 +412,7 @@ fn compact_envelope_freeze_pressure_retains_builder_and_retries_once() {
 }
 #[test]
 fn compact_envelope_progress_has_no_leaf_owner_and_uses_bounded_existing_state() {
-    assert_eq!(size_of::<BodyTransfer>(), 1);
+    assert!(size_of::<BodyInput>() <= size_of::<Bytes>() + 2 * size_of::<usize>());
     assert!(size_of::<CompactEnvelopeProgress>() < size_of::<EnvelopeProgress>());
     // At most one 8-byte word beyond the header (a `usize` on 64-bit targets; on 32-bit
     // targets the event keeps the header's 8-byte alignment).

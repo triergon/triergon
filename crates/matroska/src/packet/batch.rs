@@ -10,6 +10,7 @@ use crate::zlib::restore::{COPY_CHUNK_BYTES, RestoreJob, RestorePlan};
 use crate::{
     Error, Limits, Result, ebml,
     packet::{Packet, PacketData},
+    seek::plan::BlockClock,
     step::ParseStep,
     storage::SharedBytes,
     timing::BlockTiming,
@@ -155,15 +156,16 @@ fn validate_track_lacing(flags: u8, track: &Track) -> Result<()> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RecoveryCutoff {
     pub(crate) lower_ns: i64,
-    pub(crate) block_start_ticks: Option<i64>,
+    /// Selects audio by whole Block: a cutoff on this clock.
+    pub(crate) blocks: Option<(&'static BlockClock, i64)>,
 }
 
 fn keep_recovery_packet(kind: u64, packet: &Packet, cutoff: RecoveryCutoff) -> Result<bool> {
     let lower = cutoff.lower_ns;
     if kind == Track::AUDIO
-        && let Some(cutoff_ticks) = cutoff.block_start_ticks
+        && let Some((clock, cutoff_ticks)) = cutoff.blocks
     {
-        return crate::compat::seek::keeps_block(packet.timing, cutoff_ticks);
+        return (clock.keeps_block)(packet.timing, cutoff_ticks);
     }
     let Some(pts) = packet.pts_ns else {
         return Ok(true);
@@ -172,6 +174,7 @@ fn keep_recovery_packet(kind: u64, packet: &Packet, cutoff: RecoveryCutoff) -> R
         return Ok(kind == Track::SUBTITLE || pts >= lower);
     }
     let mut timing = packet.timing;
+    // A zero BlockDuration says nothing; DefaultDuration does.
     let zero_block_duration = timing.duration_ticks == Some(0);
     if zero_block_duration {
         timing.duration_ticks = None;
@@ -353,9 +356,9 @@ enum SideJob {
 #[derive(Debug)]
 pub(crate) struct PacketBatchJob {
     source: SharedBytes,
+    // The block's last packet takes it, so a block of one frame counts no reference.
     configuration: Option<Configuration>,
     limits: Limits,
-    simple: bool,
     phase: Phase,
     side: SideJob,
     // `None` for a block of one frame; `frames` is set once the lace is read.
@@ -407,7 +410,6 @@ impl PacketBatchJob {
             source,
             configuration: Some(configuration),
             limits,
-            simple,
             phase: Phase::Header,
             side,
             lace: None,
@@ -469,11 +471,6 @@ impl PacketBatchJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<ParseStep<()>> {
-        if self.failed {
-            return Err(Error::Invalid(
-                "packet batch requires replacement after error",
-            ));
-        }
         crate::step::finish_job_step!(self, ParseStep, self.advance(prefix, work, cancel))
     }
     fn advance(
@@ -591,16 +588,16 @@ impl PacketBatchJob {
                             self.phase = Phase::Lace;
                         }
                     }
-                    Phase::Lace => match &mut self.lace {
-                        Some(lace) => match lace.step_descriptors(work, cancel)? {
+                    Phase::Lace => {
+                        let lace = self.lace.as_mut().required("missing lace")?;
+                        match lace.step_descriptors(work, cancel)? {
                             ParseStep::Event(frames) => {
                                 self.frames = frames;
                                 self.phase = Phase::Reserve;
                             }
                             other => return crate::step::pending(other),
-                        },
-                        None => self.phase = Phase::Reserve,
-                    },
+                        }
+                    }
                     Phase::Reserve => {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
@@ -621,7 +618,7 @@ impl PacketBatchJob {
                         if !work.try_charge(1) {
                             return Ok(ParseStep::Yield);
                         }
-                        let track = &self.live_configuration()?.tracks()[self.track];
+                        let track = self.live_configuration()?.track(self.track)?;
                         let laced = frames != 1;
                         let plain = scan_track_is_plain(track);
                         if !laced && plain {
@@ -705,7 +702,7 @@ impl PacketBatchJob {
                         }
                         if let Some(cutoff) = prefix {
                             let packet = self.staged.peek(self.publish)?;
-                            let kind = self.live_configuration()?.tracks()[packet.track].kind;
+                            let kind = self.live_configuration()?.track(packet.track)?.kind;
                             // Consumer recovery selection at the real replay input
                             // boundary. Every subtitle packet in this prefix is kept,
                             // including known ends before the cutoff. This is not a visibility test:
@@ -729,7 +726,7 @@ impl PacketBatchJob {
     #[inline]
     fn store_frame(&mut self) -> Result<()> {
         let frames = self.frames;
-        let track = &self.live_configuration()?.tracks()[self.track];
+        let track = self.live_configuration()?.track(self.track)?;
         let capacity = if frames != 1 {
             self.decoded_capacity
                 .checked_add(self.ready.retained_capacity())
@@ -749,7 +746,8 @@ impl PacketBatchJob {
         .fields(
             self.track,
             track,
-            if self.simple {
+            // Only a SimpleBlock carries the flag; a Block refers to others or not.
+            if self.group.is_none() {
                 self.flags & 0x80 != 0
             } else {
                 !self.reference
@@ -776,45 +774,28 @@ impl PacketBatchJob {
     #[inline(always)]
     pub(crate) fn take_ready(&mut self) -> Result<TypedPacket> {
         if self.failed {
-            return Err(Error::Invalid(
-                "packet batch requires replacement after error",
-            ));
+            return Err(Error::Closed);
         }
+        let packet = self.publish_ready();
+        self.failed = packet.is_err();
+        packet
+    }
+    #[inline(always)]
+    fn publish_ready(&mut self) -> Result<TypedPacket> {
         if !matches!(self.phase, Phase::Ready) {
-            self.failed = true;
-            return Err(Error::Invalid("packet is not ready"));
+            return Err(Error::Internal("packet is not ready"));
         }
-        let packet = match self.staged.take(self.publish) {
-            Ok(packet) => packet,
-            Err(error) => {
-                self.failed = true;
-                return Err(error);
-            }
-        };
+        let packet = self.staged.take(self.publish)?;
         self.publish += 1;
-        let last = self.publish == self.staged.len();
-        let configuration = if last {
-            let Some(configuration) = self.configuration.take() else {
-                self.failed = true;
-                return Err(Error::Invalid("missing packet configuration"));
-            };
-            configuration
+        let (configuration, group) = if self.publish == self.staged.len() {
+            (self.configuration.take(), self.group.take())
         } else {
-            let Some(configuration) = self.configuration.as_ref() else {
-                self.failed = true;
-                return Err(Error::Invalid("missing packet configuration"));
-            };
-            configuration.clone()
-        };
-        let group = if last {
-            self.group.take()
-        } else {
-            self.group.clone()
+            (self.configuration.clone(), self.group.clone())
         };
         self.phase = Phase::Publish;
         Ok(TypedPacket {
             packet,
-            configuration,
+            configuration: configuration.required("missing packet configuration")?,
             group,
         })
     }
@@ -836,43 +817,17 @@ crate::storage::usage::storage!(PacketBatchJob, |s| [
     s.configuration_change
 ]);
 
-impl crate::storage::usage::Storage for Staged {
-    fn storage_slots(&self) -> Result<usize> {
-        use crate::storage::usage::{Packets, slots};
-        match self {
-            Self::Single(packet) => Packets(std::slice::from_ref(packet)).storage_slots(),
-            Self::Laced(packets) => slots(&[packets, &Packets(packets.as_slice())]),
-        }
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        use crate::storage::usage::{Packets, owner};
-        match self {
-            Self::Single(packet) => Packets(std::slice::from_ref(packet)).storage_owner(index),
-            Self::Laced(packets) => owner(&[packets, &Packets(packets.as_slice())], index),
-        }
-    }
-}
+crate::storage::usage::storage_union!(Staged {
+    Self::Single(packet) => [crate::storage::usage::Packets(std::slice::from_ref(packet))],
+    Self::Laced(packets) => [packets, crate::storage::usage::Packets(packets.as_slice())],
+});
 
-// An inline union owns only its active variant. Every nested unique allocation
-// and shared retained owner still joins the same bounded deduplication proof.
-impl crate::storage::usage::Storage for SideJob {
-    fn storage_slots(&self) -> Result<usize> {
-        match self {
-            Self::Idle | Self::Restore(_) => Ok(0),
-            Self::Group(job) => crate::storage::usage::Storage::storage_slots(job),
-            Self::StateCopy(job) => crate::storage::usage::Storage::storage_slots(job),
-            Self::StateChange(job) => crate::storage::usage::Storage::storage_slots(job),
-        }
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        match self {
-            Self::Idle | Self::Restore(_) => Ok(None),
-            Self::Group(job) => crate::storage::usage::Storage::storage_owner(job, index),
-            Self::StateCopy(job) => crate::storage::usage::Storage::storage_owner(job, index),
-            Self::StateChange(job) => crate::storage::usage::Storage::storage_owner(job, index),
-        }
-    }
-}
+crate::storage::usage::storage_union!(SideJob {
+    Self::Idle | Self::Restore(_) => [],
+    Self::Group(job) => [job],
+    Self::StateCopy(job) => [job],
+    Self::StateChange(job) => [job],
+});
 
 #[cfg(test)]
 mod tests;

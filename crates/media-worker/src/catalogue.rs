@@ -10,9 +10,11 @@ use triergon_harness_protocol::{
 use triergon_matroska::BlockingReader as Demuxer;
 use triergon_matroska::ids::{
     ATTACHED_FILE, DATE_UTC, DURATION, FILE_DATA, FILE_DESCRIPTION, FILE_MEDIA_TYPE, FILE_NAME,
-    FILE_UID, TAG_ATTACHMENT_UID, TAG_CHAPTER_UID, TAG_LANGUAGE, TAG_TRACK_UID,
+    FILE_UID, TAG_LANGUAGE,
 };
-use triergon_matroska::metadata::{self, Chapter, Document, Element, SimpleTag};
+use triergon_matroska::metadata::{
+    self, Chapter, Document, Element, SimpleTag, TagTarget, Targets,
+};
 
 // The reference's stream disposition bits.
 const DEFAULT: u32 = 1;
@@ -261,7 +263,7 @@ fn flatten_tag<'a>(
         Cow::Owned(format!("{prefix}/{name}"))
     };
     if let Some(value) = tag.text()? {
-        let language = tag.0.string(TAG_LANGUAGE)?.unwrap_or("und");
+        let language = tag.element().string(TAG_LANGUAGE)?.unwrap_or("und");
         let output_key = if language != "und" && !language.is_empty() {
             Cow::Owned(format!("{key}-{language}"))
         } else {
@@ -280,11 +282,10 @@ fn tag_values<'a>(tag: metadata::Tag<'a>, out: &mut Dictionary<'a>) -> Result<()
     }
     Ok(())
 }
-/// The last nonzero UID of element `kind` among a tag's Targets.
-fn target_id(target: Option<Element<'_>>, kind: u64) -> Result<Option<u64>, Error> {
-    Ok(target
-        .and_then(|e| e.children().filter(|v| v.id() == kind).last())
-        .map(Element::uint)
+/// The last UID a tag's Targets names `target` by, unless it is zero.
+fn target_id(targets: Option<Targets<'_>>, target: TagTarget) -> Result<Option<u64>, Error> {
+    Ok(targets
+        .and_then(|targets| targets.uids(target).last())
         .transpose()?
         .filter(|v| *v != 0))
 }
@@ -381,10 +382,10 @@ impl<'a> CatalogueView<'a> {
         }
         for doc in d.metadata_documents() {
             for tag in doc.tags() {
-                let target = tag.targets().map(|v| v.0);
-                let track = target_id(target, TAG_TRACK_UID)?;
-                let chapter = target_id(target, TAG_CHAPTER_UID)?;
-                let attachment = target_id(target, TAG_ATTACHMENT_UID)?;
+                let targets = tag.targets();
+                let track = target_id(targets, TagTarget::Track)?;
+                let chapter = target_id(targets, TagTarget::Chapter)?;
+                let attachment = target_id(targets, TagTarget::Attachment)?;
                 if let Some(uid) = attachment {
                     for a in &mut this.attachments {
                         if a.uid == uid {

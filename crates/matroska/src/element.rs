@@ -197,12 +197,10 @@ struct BodyState {
     // Whether the payload is collected into a leaf or passed over unread.
     collect: bool,
     stage: BodyStage,
+    // The leaf as copied so far; absent until the first copy.
     buffer: Option<BudgetVec<u8>>,
-    span: Option<Bytes>,
-    direct: Option<Bytes>,
+    input: BodyInput,
     target: usize,
-    copied: usize,
-    transfer: BodyTransfer,
     scan: ScanBody,
 }
 /// How far a body is towards reading its payload.
@@ -215,12 +213,25 @@ enum BodyStage {
     /// A collected leaf's `target` capacity is set and paid for.
     Sized,
 }
-/// Which of the span and direct slots owns a body's bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BodyTransfer {
-    Copy,
-    Borrow,
-    Ready,
+/// The payload bytes a body holds outside its builder.
+#[derive(Debug)]
+enum BodyInput {
+    None,
+    /// A span whose first `copied` bytes are in the builder.
+    Copy {
+        span: Bytes,
+        copied: usize,
+    },
+    /// The whole leaf inside a larger input allocation, shared once its bytes are
+    /// charged.
+    Share {
+        span: Bytes,
+        charged: usize,
+    },
+    /// The whole leaf.
+    Leaf(Bytes),
+    /// The whole leaf, announced and awaiting its consumer.
+    Ready(Bytes),
 }
 
 // One parser and one set of work/error/byte rules. Only the leaf delivery
@@ -232,13 +243,6 @@ trait EnvelopeDelivery {
     fn end(id: u64, offset: u64, generation: u64) -> Self::Event;
     fn skipped(header: ElementHeader) -> Self::Event;
     fn leaf(body: &mut BodyState, bytes: Bytes) -> Self::Event;
-    fn retained_leaf(body: &mut BodyState) -> Result<Self::Event> {
-        let bytes = body
-            .direct
-            .take()
-            .ok_or(Error::Invalid("missing compact leaf owner"))?;
-        Ok(Self::leaf(body, bytes))
-    }
 }
 struct PublicDelivery;
 impl EnvelopeDelivery for PublicDelivery {
@@ -469,40 +473,35 @@ impl ElementReader {
         &mut self,
         checkpoint: &ClusterCheckpoint,
     ) -> Result<InputRequest> {
-        if !checkpoint.pool.same_pool(self.input.budget()) {
-            return Err(Error::ForeignPool);
-        }
-        if checkpoint.parser != self.parser || checkpoint.source != self.input.source() {
-            return Err(Error::SourceMismatch);
-        }
-        if !self.input.capabilities().random_access {
-            return Err(Error::Unsupported("random-access input"));
-        }
+        self.check_anchor(checkpoint, checkpoint.offset)?;
         let request = self.input.reset(checkpoint.offset)?;
-        self.phase = Phase::Between;
-        self.document = Document::Segment {
-            segment: checkpoint.segment,
-            cluster: None,
-        };
-        self.pending_header = None;
-        self.elements_left = self.limits.elements;
-        self.scan_left = self.limits.scan_bytes;
-        self.failed = false;
-        self.expected_cluster = true;
+        self.restart_at_cluster(checkpoint);
         Ok(request)
     }
     /// Reset the logical document. Caller-retained earlier events remain valid
     /// and charged; their old range tokens are rejected by the core cursor.
     pub(crate) fn reset(&mut self) -> Result<InputRequest> {
         let request = self.input.reset(0)?;
+        self.restart(Document::Start);
+        Ok(request)
+    }
+    /// Continues at an element header inside `document`, with fresh limits.
+    fn restart(&mut self, document: Document) {
         self.phase = Phase::Between;
-        self.document = Document::Start;
+        self.document = document;
         self.pending_header = None;
         self.elements_left = self.limits.elements;
         self.scan_left = self.limits.scan_bytes;
         self.failed = false;
         self.expected_cluster = false;
-        Ok(request)
+    }
+    /// Continues at the header of a Cluster in the Segment of `anchor`.
+    fn restart_at_cluster(&mut self, anchor: &ClusterCheckpoint) {
+        self.restart(Document::Segment {
+            segment: anchor.segment,
+            cluster: None,
+        });
+        self.expected_cluster = true;
     }
     fn ended<D: EnvelopeDelivery>(&self, master: Master) -> D::Event {
         D::end(master.id, self.position(), self.generation())
@@ -612,11 +611,8 @@ impl ElementReader {
             collect,
             stage: BodyStage::Pending,
             buffer: None,
-            span: None,
-            direct: None,
+            input: BodyInput::None,
             target: 0,
-            copied: 0,
-            transfer: BodyTransfer::Copy,
             scan: ScanBody::Off,
         });
         Ok(None)
@@ -649,9 +645,6 @@ impl ElementReader {
         cancel: &AtomicBool,
         admit: Admit,
     ) -> Result<ParseStep<D::Event>> {
-        if self.failed {
-            return Err(Error::Invalid("reader requires explicit reset after error"));
-        }
         crate::step::finish_job_step!(self, ParseStep, self.advance::<D>(work, cancel, admit))
     }
     /// Checks cancellation between bounded operations after this uninterrupted
@@ -711,12 +704,12 @@ impl ElementReader {
         let (size, _, unknown) = ebml::vint(&bytes[id_width..width], false)?;
         let start = self.input.position();
         if !matches!(self.input.read_discard(width, work, cancel)?, Step::Ready(n) if n == width) {
-            return Err(Error::Invalid("buffered header length changed"));
+            return Err(Error::Internal("buffered header length changed"));
         }
         self.scan_left -= width as u64;
         Self::check_input_cancel(&mut self.input, cancel)?;
         if !work.try_charge(1) {
-            return Err(Error::Invalid("buffered header work changed"));
+            return Err(Error::Internal("buffered header work changed"));
         }
         Ok(Some(ElementHeader {
             id,
@@ -808,8 +801,9 @@ impl ElementReader {
                     other => return crate::step::pending(other),
                 },
                 Phase::Body(body) => {
-                    if body.transfer == BodyTransfer::Ready {
-                        let event = D::retained_leaf(body)?;
+                    if let BodyInput::Ready(bytes) = &body.input {
+                        let bytes = bytes.clone();
+                        let event = D::leaf(body, bytes);
                         if !D::RETAIN_LEAF {
                             self.phase = Phase::Between;
                         }
@@ -856,29 +850,27 @@ impl ElementReader {
                         // leaf directly; partial/hidden owners use the builder.
                         body.stage = BodyStage::Sized;
                     }
-                    if let Some(span) = &body.span {
-                        let span_work = span.len() as u64;
-                        if body.transfer == BodyTransfer::Copy
-                            && span.len() == body.target
-                            && body.buffer.is_none()
-                            && work.remaining() > span_work
-                            && let Ok(bytes) = Bytes::copy_from_slice(self.input.budget(), span)
-                        {
-                            // The whole leaf fits this quantum. Copy and charge
-                            // the backing storage and header together, before
-                            // the publication step.
-                            work.take(span_work);
-                            body.direct = Some(bytes);
-                            body.span = None;
-                            continue;
-                        }
-                        let count = work.take(span_work - body.copied as u64) as usize;
-                        if count == 0 {
-                            return Ok(ParseStep::Yield);
-                        }
-                        // Both transfer modes have the same byte work and publication boundary.
-                        if body.transfer != BodyTransfer::Borrow {
-                            // Direct and discarded bodies need no empty pool
+                    // Copying and sharing have the same byte work and publication boundary.
+                    match &mut body.input {
+                        BodyInput::Copy { span, copied } => {
+                            let span_work = span.len() as u64;
+                            if span.len() == body.target
+                                && body.buffer.is_none()
+                                && work.remaining() > span_work
+                                && let Ok(bytes) = Bytes::copy_from_slice(self.input.budget(), span)
+                            {
+                                // The whole leaf fits this quantum. Copy and charge
+                                // the backing storage and header together, before
+                                // the publication step.
+                                work.take(span_work);
+                                body.input = BodyInput::Leaf(bytes);
+                                continue;
+                            }
+                            let count = work.take(span_work - *copied as u64) as usize;
+                            if count == 0 {
+                                return Ok(ParseStep::Yield);
+                            }
+                            // Shared and discarded bodies need no empty pool
                             // owner. Construct the exact builder only once the
                             // bounded copy work is available.
                             let buffer = body
@@ -889,20 +881,28 @@ impl ElementReader {
                             if buffer.capacity() < body.target {
                                 buffer.try_reserve_exact(body.target - buffer.len())?;
                             }
-                            buffer
-                                .try_extend_from_slice(&span[body.copied..body.copied + count])?;
-                        }
-                        body.copied += count;
-                        if body.copied == span.len() {
-                            if body.transfer == BodyTransfer::Borrow {
-                                body.direct = body.span.take();
-                                body.transfer = BodyTransfer::Copy;
-                            } else {
-                                body.span = None;
+                            buffer.try_extend_from_slice(&span[*copied..*copied + count])?;
+                            *copied += count;
+                            if *copied == span.len() {
+                                body.input = BodyInput::None;
                             }
-                            body.copied = 0;
+                            continue;
                         }
-                        continue;
+                        BodyInput::Share { span, charged } => {
+                            let count = work.take((span.len() - *charged) as u64) as usize;
+                            if count == 0 {
+                                return Ok(ParseStep::Yield);
+                            }
+                            *charged += count;
+                            if *charged == span.len()
+                                && let BodyInput::Share { span, .. } =
+                                    std::mem::replace(&mut body.input, BodyInput::None)
+                            {
+                                body.input = BodyInput::Leaf(span);
+                            }
+                            continue;
+                        }
+                        BodyInput::None | BodyInput::Leaf(_) | BodyInput::Ready(_) => {}
                     }
                     if body.remaining == 0 {
                         if !work.try_charge(1) {
@@ -918,7 +918,9 @@ impl ElementReader {
                             return Ok(ParseStep::Yield);
                         }
                         let event = if body.collect {
-                            let bytes = if let Some(bytes) = body.direct.take() {
+                            let bytes = if let BodyInput::Leaf(bytes) =
+                                std::mem::replace(&mut body.input, BodyInput::None)
+                            {
                                 bytes
                             } else {
                                 let buffer = match body.buffer.take() {
@@ -927,7 +929,7 @@ impl ElementReader {
                                     // Freeze still follows the one-unit
                                     // publication check and recovers on pressure.
                                     None if body.target == 0 => BudgetVec::new(self.input.budget()),
-                                    None => return Err(Error::Invalid("missing body builder")),
+                                    None => return Err(Error::Internal("missing body builder")),
                                 };
                                 match buffer.freeze() {
                                     Ok(bytes) => bytes,
@@ -950,14 +952,12 @@ impl ElementReader {
                             // Keep only the exhausted body's already-owned frozen
                             // Bytes; discard the empty builder at that boundary.
                             body.buffer = None;
-                            body.span = None;
                         } else {
                             self.phase = Phase::Between;
                         }
                         return Ok(ParseStep::Event(event));
                     }
-                    let maximum =
-                        usize::try_from(body.remaining.min(8192)).map_err(|_| Error::Overflow)?;
+                    let maximum = body.remaining.min(8192) as usize;
                     let old = self.input.position();
                     if !body.collect {
                         match self.input.read_discard(maximum, work, cancel)? {
@@ -995,34 +995,32 @@ impl ElementReader {
                             self.input.read_discard(maximum, work, cancel)?,
                             Step::Ready(count) if count == maximum
                         ) {
-                            return Err(Error::Invalid("complete buffered leaf"));
+                            return Err(Error::Internal("complete buffered leaf"));
                         }
                         self.scan_left -= byte_work;
                         body.remaining = 0;
-                        body.direct = Some(bytes);
+                        body.input = BodyInput::Leaf(bytes);
                         continue;
                     }
                     match self.input.read_span(maximum, work, cancel)? {
                         Step::Ready(bytes) => {
                             body.remaining -= bytes.len() as u64;
-                            if body.remaining == 0
-                                && bytes.len() == body.target
-                                && bytes.retained_capacity() == body.target
-                            {
+                            let whole = body.remaining == 0 && bytes.len() == body.target;
+                            body.input = if whole && bytes.retained_capacity() == body.target {
                                 // Equal visible length and full capacity
                                 // exclude a hidden prefix or suffix.
-                                body.direct = Some(bytes);
+                                BodyInput::Leaf(bytes)
+                            } else if whole && share_block {
+                                BodyInput::Share {
+                                    span: bytes,
+                                    charged: 0,
+                                }
                             } else {
-                                body.transfer = if body.remaining == 0
-                                    && bytes.len() == body.target
-                                    && share_block
-                                {
-                                    BodyTransfer::Borrow
-                                } else {
-                                    BodyTransfer::Copy
-                                };
-                                body.span = Some(bytes);
-                            }
+                                BodyInput::Copy {
+                                    span: bytes,
+                                    copied: 0,
+                                }
+                            };
                         }
                         Step::NeedInput(mut request) => {
                             request.maximum = request.maximum.min(maximum);

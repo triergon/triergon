@@ -1,6 +1,7 @@
 //! Small ordinary SimpleBlock transaction. Header grammar, track validation,
 //! packet time/fields, source owners and publication use the batch's helpers.
 //! Non-plain cases promote their already validated facts to the full batch.
+//! The phases that only charge work keep the batch's work units on this path.
 use super::*;
 use std::mem::size_of;
 use std::num::NonZeroU64;
@@ -27,7 +28,7 @@ pub(crate) enum SimpleProgress {
     Ready,
     Finished,
     Promote,
-    Backpressure { requested: usize, available: usize },
+    Backpressure(triergon_core::Backpressure),
 }
 
 #[derive(Debug)]
@@ -82,7 +83,6 @@ impl SimplePacketJob {
             source: std::mem::take(&mut self.source),
             configuration: Some(configuration.clone()),
             limits,
-            simple: true,
             phase: Phase::StartLace,
             side: SideJob::Idle,
             lace: None,
@@ -113,11 +113,6 @@ impl SimplePacketJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<SimpleProgress> {
-        if self.failed {
-            return Err(Error::Invalid(
-                "packet batch requires replacement after error",
-            ));
-        }
         crate::step::finish_job_step!(
             self,
             SimpleProgress,
@@ -193,7 +188,7 @@ impl SimplePacketJob {
             if !work.try_charge(1) {
                 return Ok(SimpleProgress::Yield);
             }
-            let track = &configuration.tracks()[self.track];
+            let track = configuration.track(self.track)?;
             let fields = FrameParameters {
                 cluster_ticks: self.cluster_ticks,
                 offset: self.offset,
@@ -219,7 +214,7 @@ impl SimplePacketJob {
             }
             if let Some(cutoff) = prefix {
                 let packet = self.staged.as_ref().required("missing staged packet")?;
-                let kind = configuration.tracks()[packet.track].kind;
+                let kind = configuration.track(packet.track)?.kind;
                 if !keep_recovery_packet(kind, packet, cutoff)? {
                     self.staged = None;
                     self.phase = SimplePhase::Done;
@@ -236,7 +231,7 @@ impl SimplePacketJob {
             SimplePhase::Ready => Ok(SimpleProgress::Ready),
             SimplePhase::Done => Ok(SimpleProgress::Finished),
             SimplePhase::Promote => Ok(SimpleProgress::Promote),
-            _ => Err(Error::Invalid("unfinished SimpleBlock phase")),
+            _ => Err(Error::Internal("unfinished SimpleBlock phase")),
         }
     }
     #[cfg(test)]
@@ -252,29 +247,21 @@ impl SimplePacketJob {
                 SimpleProgress::Yield | SimpleProgress::Promote => ParseStep::Yield,
                 SimpleProgress::Ready => ParseStep::Event(()),
                 SimpleProgress::Finished => ParseStep::Finished,
-                SimpleProgress::Backpressure {
-                    requested,
-                    available,
-                } => ParseStep::Backpressure {
-                    requested,
-                    available,
-                },
+                SimpleProgress::Backpressure(pressure) => ParseStep::Backpressure(pressure),
             },
         )
     }
     pub(crate) fn take_packet_ready(&mut self) -> Result<Packet> {
         if self.failed {
-            return Err(Error::Invalid(
-                "packet batch requires replacement after error",
-            ));
+            return Err(Error::Closed);
         }
         if !matches!(self.phase, SimplePhase::Ready) {
             self.failed = true;
-            return Err(Error::Invalid("packet is not ready"));
+            return Err(Error::Internal("packet is not ready"));
         }
         let Some(packet) = self.staged.take() else {
             self.failed = true;
-            return Err(Error::Invalid("missing staged packet"));
+            return Err(Error::Internal("missing staged packet"));
         };
         self.phase = SimplePhase::Done;
         Ok(packet)

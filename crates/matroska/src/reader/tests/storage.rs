@@ -3,8 +3,7 @@
 //! Pool observations are test oracles; the reader itself visits owners.
 use crate::ebml_kit::catalogue_file;
 use crate::reader::*;
-use crate::storage::usage::Pressure;
-use crate::test_kit::window;
+use crate::test_kit::{exact_floor, window};
 use std::io::Cursor;
 use triergon_core::{Bytes, Reservation};
 fn supply(reader: &mut Reader, request: InputRequest, raw: &[u8], hidden_parent: bool) {
@@ -22,43 +21,6 @@ fn supply(reader: &mut Reader, request: InputRequest, raw: &[u8], hidden_parent:
         Bytes::copy_from_slice(reader.budget(), &raw[at..at + 1]).unwrap()
     };
     reader.provide(&window(request, bytes)).unwrap();
-}
-fn exact_floor(reader: &Reader, adapter: usize) {
-    let available = reader.budget().available();
-    // No caller retains any pool allocation here. One byte beyond the observed
-    // exact remaining capacity must be permanent; the exact boundary must fit.
-    for (requested, permanent) in [(available, false), (available + 1, true)] {
-        let mut proof = Pressure::new(requested);
-        let mut done = false;
-        for _ in 0..100_000 {
-            let mut work = WorkBudget::new(7);
-            let result = proof.step(reader, reader.budget(), &mut work, &AtomicBool::new(false));
-            assert!(work.spent() <= 7);
-            match result {
-                Ok(ParseStep::Yield) => (),
-                Ok(ParseStep::Event(())) => {
-                    assert!(
-                        !permanent,
-                        "missing operation owner (adapter capacity {adapter})"
-                    );
-                    done = true;
-                    break;
-                }
-                Err(Error::Limit { requested, maximum })
-                    if maximum == reader.budget().limit() && requested > maximum =>
-                {
-                    assert!(
-                        permanent,
-                        "owner counted more than once (adapter capacity {adapter})"
-                    );
-                    done = true;
-                    break;
-                }
-                other => panic!("unexpected exact-floor outcome: {other:?}"),
-            }
-        }
-        assert!(done, "bounded owner comparison did not finish");
-    }
 }
 #[test]
 fn own_storage_proof_matches_live_charges_through_typed_jobs_and_hidden_input_parents() {
