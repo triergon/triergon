@@ -43,3 +43,9 @@ pub const SPS: u8 = 7;
 pub const PPS: u8 = 8;
 /// Access unit delimiter.
 pub const AUD: u8 = 9;
+/// End of sequence.
+pub const END_OF_SEQUENCE: u8 = 10;
+/// End of stream.
+pub const END_OF_STREAM: u8 = 11;
+/// Filler data.
+pub const FILLER_DATA: u8 = 12;

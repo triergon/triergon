@@ -62,6 +62,8 @@ pub const AUD: u8 = 35;
 pub const EOS: u8 = 36;
 /// End of bitstream.
 pub const EOB: u8 = 37;
+/// Filler data.
+pub const FILLER_DATA: u8 = 38;
 /// Prefix supplemental enhancement information.
 pub const PREFIX_SEI: u8 = 39;
 /// Suffix supplemental enhancement information.

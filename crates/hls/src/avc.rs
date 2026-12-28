@@ -9,7 +9,7 @@ use crate::pes::{PesRule, admit, clock_describes, take_payload};
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, BudgetVec, Bytes, Error, Result, SourceId, WorkBudget};
 use triergon_framing::{
-    avc::{self, AUD, SEI},
+    avc::{self, AUD, END_OF_SEQUENCE, END_OF_STREAM, FILLER_DATA, SEI},
     nal::{Codec, NalHeader},
 };
 use triergon_mpegts::AssemblyStep;
@@ -20,9 +20,6 @@ use triergon_mpegts::transport::pid;
 
 pub use triergon_framing::avc::AvcRaster;
 
-const END_OF_SEQUENCE: u8 = 10;
-const END_OF_STREAM: u8 = 11;
-const FILLER_DATA: u8 = 12;
 const PREFIX: &[u8] = &[0, 0, 0, 1];
 const LOOKAHEAD: usize = PREFIX.len() + 1;
 

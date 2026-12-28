@@ -194,9 +194,6 @@ pub(super) fn avc_chain<'a>(nals: impl Iterator<Item = &'a [u8]>) -> Result<(u8,
     Ok((pps, reorder))
 }
 
-/// The AVC NAL unit type of filler data (H.264 Table 7-1).
-const FILLER_DATA: u8 = 12;
-
 pub(super) fn picture_nal(codec: Codec, nal: &[u8], reorders: bool) -> Result<hevc::StartupNal> {
     match NalHeader::parse(codec, nal)? {
         NalHeader::Avc {
@@ -214,7 +211,7 @@ pub(super) fn picture_nal(codec: Codec, nal: &[u8], reorders: bool) -> Result<he
             })
         }
         NalHeader::Avc {
-            nal_unit_type: avc::SEI | avc::AUD | FILLER_DATA,
+            nal_unit_type: avc::SEI | avc::AUD | avc::FILLER_DATA,
             ..
         } => Ok(hevc::StartupNal::Supplemental),
         header @ NalHeader::Hevc { .. } => hevc::startup_nal(nal, header),

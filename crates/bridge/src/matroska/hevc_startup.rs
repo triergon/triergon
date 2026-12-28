@@ -3,12 +3,10 @@
 
 use triergon_core::{Error, Result};
 use triergon_framing::hevc::{
-    AUD, BLA_W_LP, PPS, PREFIX_SEI, SPS, SUFFIX_SEI, VPS, check_parameter_sets, is_slice,
-    read_pps_ids, read_slice_prefix, read_sps_reorder, read_vps_id,
+    AUD, BLA_W_LP, FILLER_DATA, PPS, PREFIX_SEI, SPS, SUFFIX_SEI, VPS, check_parameter_sets,
+    is_slice, read_pps_ids, read_slice_prefix, read_sps_reorder, read_vps_id,
 };
 use triergon_framing::nal::{Codec, NalHeader};
-
-const FILLER_DATA: u8 = 38;
 
 /// One active single-layer VPS, SPS and PPS, as NAL payloads after their headers.
 #[derive(Debug)]
