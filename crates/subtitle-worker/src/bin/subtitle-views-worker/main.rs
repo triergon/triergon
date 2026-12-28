@@ -4,6 +4,7 @@
 
 mod carriage;
 mod charset;
+mod context;
 mod dvb;
 mod dvd;
 mod pgs;
