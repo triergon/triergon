@@ -7,7 +7,7 @@
 mod record;
 mod store;
 
-use record::{Dump, Record, Sink, Size, Style};
+use record::{Dump, Kind, Sink, Style};
 use std::error::Error;
 use std::io::{self, BufWriter, Write};
 use std::process::ExitCode;
@@ -44,9 +44,9 @@ enum Mode {
     /// What libass obtains with hinting off: size metrics, kerning, and every
     /// glyph's unhinted outline and advance with its synthetic styles, each
     /// outline with its orientation.
-    Scaled,
+    Outlines,
     /// The default-load (hinted) advance of every glyph.
-    Hinted,
+    Advances,
     /// The vertical advances of every glyph, unhinted and of the default load.
     Vertical,
     /// The default-load metrics and outline of every glyph.
@@ -57,8 +57,8 @@ impl Operation {
     const fn name(&self) -> &'static str {
         match self {
             Self::Faces => "font-outlines",
-            Self::Sized(Mode::Scaled, _) => "font-sized-outlines",
-            Self::Sized(Mode::Hinted, _) => "font-sized-advances",
+            Self::Sized(Mode::Outlines, _) => "font-sized-outlines",
+            Self::Sized(Mode::Advances, _) => "font-sized-advances",
             Self::Sized(Mode::Vertical, _) => "font-sized-vertical",
             Self::Sized(Mode::Default, _) => "font-sized-default",
         }
@@ -76,41 +76,33 @@ fn postscript(record: NameRecord<'_>) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Every pair the `kern` subtables list, once, in glyph order.
-fn kerning_pairs(font: &Font) -> Vec<(GlyphId, GlyphId)> {
-    let mut pairs: Vec<(GlyphId, GlyphId)> = font.kerning_pairs().collect();
-    pairs.sort_unstable();
-    pairs.dedup();
-    pairs
-}
-
 /// One operation: parse every face of `file` and read what `operation` covers.
 fn read(file: &Bytes, budget: &Budget, operation: &Operation, sink: &mut impl Sink) -> Result<()> {
     let faces = Font::face_count(file.as_ref())?;
     for index in 0..faces {
         let Ok(font) = Font::new(file.clone(), index, budget, Limits::default()) else {
-            sink.record(Record::FaceError(index))?;
+            sink.rejected(Kind::FACE_ERROR, &[index.into()])?;
             continue;
         };
         let Operation::Sized(mode, heights) = operation else {
             face(&font, &mut Outline::new(budget), sink)?;
             continue;
         };
-        sink.record(Record::SizedFace(index))?;
+        sink.line(Kind::SIZED_FACE, &[index.into()])?;
         for &height in heights {
             if heights.len() > 1 {
-                sink.record(Record::Request(height))?;
+                sink.line(Kind::REQUEST, &[height.into()])?;
             }
             let Ok(sized) = libass::at_size(&font, height) else {
-                sink.record(Record::SizeError(height))?;
+                sink.rejected(Kind::SIZE_ERROR, &[height.into()])?;
                 continue;
             };
             let measured = match mode {
-                Mode::Scaled => {
+                Mode::Outlines => {
                     scaled(&font, &sized, height, budget, sink)?;
                     continue;
                 }
-                Mode::Hinted => hinted(&font, &sized, sink),
+                Mode::Advances => hinted(&font, &sized, sink),
                 Mode::Vertical => vertical(&font, &sized, &mut Outline::new(budget), sink),
                 Mode::Default => default(&font, &sized, &mut Outline::new(budget), sink),
             };
@@ -123,66 +115,85 @@ fn read(file: &Bytes, budget: &Budget, operation: &Operation, sink: &mut impl Si
 fn face(font: &Font, outline: &mut Outline, sink: &mut impl Sink) -> io::Result<()> {
     let metrics = font.vertical_metrics();
     let style = font.style();
-    sink.record(Record::Face {
-        index: font.index(),
-        glyphs: font.glyph_count(),
-        units_per_em: font.units_per_em(),
-        ascender: metrics.ascender,
-        descender: metrics.descender,
-        height: metrics.height,
-        max_advance: font.horizontal_header().advance_max.cast_signed(),
-        bold: style.bold,
-        italic: style.italic,
-    })?;
-    sink.record(Record::Family(font.family_name().map(ascii).as_deref()))?;
-    sink.record(Record::StyleName(font.style_name().map(ascii).as_deref()))?;
-    sink.record(Record::PostScript(
-        font.postscript_name().and_then(postscript).as_deref(),
-    ))?;
-    sink.record(Record::Weight(font.os2().map_or(0, |o| o.weight_class)))?;
+    let face = [
+        font.index().into(),
+        font.glyph_count().into(),
+        font.units_per_em().into(),
+        metrics.ascender.into(),
+        metrics.descender.into(),
+        metrics.height.into(),
+        // Read as a signed 16-bit value, as the reference worker folds it.
+        font.horizontal_header().advance_max.cast_signed().into(),
+        style.bold.into(),
+        style.italic.into(),
+    ];
+    sink.line(Kind::FACE, &face)?;
+    for (kind, name) in [
+        (Kind::FAMILY, font.family_name().map(ascii)),
+        (Kind::STYLE_NAME, font.style_name().map(ascii)),
+        (
+            Kind::POSTSCRIPT,
+            font.postscript_name().and_then(postscript),
+        ),
+    ] {
+        sink.begin(kind, &[])?;
+        sink.text(name.as_deref())?;
+        sink.end()?;
+    }
+    let weight = font.os2().map_or(0, |o| o.weight_class);
+    sink.line(Kind::WEIGHT, &[weight.into()])?;
     for name in font.names() {
-        sink.record(Record::Name {
-            platform: name.platform.id(),
-            encoding: name.encoding_id,
-            language: name.language.0,
-            id: name.name_id.id(),
-            bytes: name.bytes,
-        })?;
+        let (platform, id) = (name.platform.id(), name.name_id.id());
+        let keys = [platform, name.encoding_id, name.language.0, id].map(i64::from);
+        sink.begin(Kind::NAME, &keys)?;
+        sink.bytes(name.bytes)?;
+        sink.end()?;
     }
     for charmap in font.charmaps() {
-        sink.record(Record::Charmap(charmap))?;
+        sink.begin(Kind::CHARMAP, &[])?;
+        sink.charmap(Some(charmap))?;
+        sink.end()?;
         for mapping in charmap.mappings() {
             let Ok((code, glyph)) = mapping else {
-                sink.record(Record::MapError)?;
+                sink.rejected(Kind::MAP_ERROR, &[])?;
                 break;
             };
-            sink.record(Record::Map {
-                code,
-                glyph: glyph.0,
-            })?;
+            sink.line(Kind::MAP, &[code.into(), glyph.0.into()])?;
         }
     }
-    sink.record(Record::TextCharmap(libass::text_charmap(font)))?;
-    for (left, right) in kerning_pairs(font) {
-        let value = font.kerning(left, right);
-        if value != 0 {
-            sink.record(Record::Kern {
-                left: left.0,
-                right: right.0,
-                value,
-            })?;
-        }
-    }
+    sink.begin(Kind::TEXT_CHARMAP, &[])?;
+    sink.charmap(libass::text_charmap(font))?;
+    sink.end()?;
+    kerning(font, |left, right| font.kerning(left, right), sink)?;
     for glyph in font.glyphs() {
+        // The `hmtx` advance, -1 when it cannot be read.
         let advance = font.advance(glyph).map_or(-1, i64::from);
-        match font.outline_into(glyph, outline) {
-            Ok(loaded) => sink.record(Record::Glyph {
-                index: glyph.0,
-                advance,
-                loaded: loaded.advance,
-                outline,
-            })?,
-            Err(_) => sink.record(Record::GlyphError(glyph.0))?,
+        let index = glyph.0.into();
+        let Ok(loaded) = font.outline_into(glyph, outline) else {
+            sink.rejected(Kind::GLYPH_ERROR, &[index])?;
+            continue;
+        };
+        sink.begin(Kind::GLYPH, &[index, advance, loaded.advance.into()])?;
+        sink.outline(outline)?;
+        sink.end()?;
+    }
+    Ok(())
+}
+
+/// The nonzero kerning of every pair the `kern` subtables list, once, in glyph
+/// order.
+fn kerning(
+    font: &Font,
+    value: impl Fn(GlyphId, GlyphId) -> i32,
+    sink: &mut impl Sink,
+) -> io::Result<()> {
+    let mut pairs: Vec<(GlyphId, GlyphId)> = font.kerning_pairs().collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    for (left, right) in pairs {
+        let value = value(left, right);
+        if value != 0 {
+            sink.line(Kind::KERN, &[left.0.into(), right.0.into(), value.into()])?;
         }
     }
     Ok(())
@@ -195,32 +206,41 @@ fn scaled(
     budget: &Budget,
     sink: &mut impl Sink,
 ) -> io::Result<()> {
-    sink.record(Record::Size(&Size::new(
-        height,
-        sized,
-        font.outline_format() == OutlineFormat::Cff,
-    )))?;
-    for (left, right) in kerning_pairs(font) {
-        let value = sized.kerning(left, right);
-        if value != 0 {
-            sink.record(Record::Kern {
-                left: left.0,
-                right: right.0,
-                value,
-            })?;
-        }
-    }
+    let metrics = sized.metrics();
+    let (ascent, descent) = libass::ascent_descent(sized);
+    let (x_scale, y_scale) = libass::harfbuzz_scale(sized);
+    let size = [
+        height.into(),
+        metrics.x_ppem.into(),
+        metrics.y_ppem.into(),
+        metrics.x_scale,
+        metrics.y_scale,
+        metrics.ascender,
+        metrics.descender,
+        metrics.height,
+        metrics.max_advance,
+        ascent.into(),
+        descent.into(),
+        x_scale.into(),
+        y_scale.into(),
+        libass::embolden_strength(sized).into(),
+        (font.outline_format() == OutlineFormat::Cff).into(),
+    ];
+    sink.begin(Kind::SIZE, &size)?;
+    sink.band("underline", libass::underline(sized))?;
+    sink.band("strikeout", libass::strikeout(sized))?;
+    sink.end()?;
+    kerning(font, |left, right| sized.kerning(left, right), sink)?;
     let (mut outline, mut styled) = (Outline::new(budget), Outline::new(budget));
     for glyph in font.glyphs() {
+        let index = glyph.0.into();
         let Ok(metrics) = sized.outline_into(glyph, &mut outline) else {
-            sink.record(Record::GlyphError(glyph.0))?;
+            sink.rejected(Kind::GLYPH_ERROR, &[index])?;
             continue;
         };
-        sink.record(Record::ScaledGlyph {
-            index: glyph.0,
-            advance: metrics.advance,
-            outline: &outline,
-        })?;
+        sink.begin(Kind::SCALED_GLYPH, &[index, metrics.advance.into()])?;
+        sink.oriented(&outline)?;
+        sink.end()?;
         for style in Style::ALL {
             let synthesis = Synthesis {
                 oblique: !matches!(style, Style::Bold),
@@ -230,11 +250,13 @@ fn scaled(
             // outline without an orientation.
             let applied = styled.copy_from(&outline).is_ok()
                 && matches!(libass::synthesize(sized, &mut styled, synthesis), Ok(true));
-            sink.record(Record::Styled {
-                style,
-                index: glyph.0,
-                outline: applied.then_some(&styled),
-            })?;
+            sink.begin(Kind::styled(style), &[index])?;
+            if applied {
+                sink.oriented(&styled)?;
+            } else {
+                sink.error(1)?;
+            }
+            sink.end()?;
         }
     }
     Ok(())
@@ -257,10 +279,13 @@ fn supported<T>(loaded: triergon_core::Result<T>, glyph: GlyphId, what: &str) ->
 fn hinted(font: &Font, sized: &SizedFont<'_>, sink: &mut impl Sink) -> Result<()> {
     for glyph in font.glyphs() {
         let advance = supported(sized.default_advance(glyph), glyph, "hinted advance")?;
-        sink.record(Record::Hinted {
-            index: glyph.0,
-            advance,
-        })?;
+        sink.begin(Kind::HINTED, &[glyph.0.into()])?;
+        match advance {
+            Some(advance) => sink.numbers(&[advance.into()])?,
+            None => sink.error(1)?,
+        }
+        sink.count();
+        sink.end()?;
     }
     Ok(())
 }
@@ -280,11 +305,20 @@ fn vertical(
             glyph,
             "hinted vertical advance",
         )?;
-        sink.record(Record::Vertical {
-            index: glyph.0,
-            unhinted,
-            hinted,
-        })?;
+        sink.begin(Kind::VERTICAL, &[glyph.0.into()])?;
+        match unhinted {
+            Some(m) => {
+                let advances = [m.linear_vertical_advance, m.vertical_advance];
+                sink.numbers(&advances.map(i64::from))?;
+            }
+            None => sink.error(2)?,
+        }
+        match hinted {
+            Some(advance) => sink.numbers(&[advance.into()])?,
+            None => sink.error(1)?,
+        }
+        sink.count();
+        sink.end()?;
     }
     Ok(())
 }
@@ -300,10 +334,17 @@ fn default(
         let mut work = WorkBudget::new(Limits::default().work);
         let load = sized.load(glyph, Load::Default, outline, &mut work);
         let loaded = supported(load, glyph, "default load")?;
-        sink.record(Record::Default {
-            index: glyph.0,
-            loaded: loaded.map(|m| (m, &*outline)),
-        })?;
+        sink.begin(Kind::DEFAULT, &[glyph.0.into()])?;
+        if let Some(m) = loaded {
+            let box_metrics = [m.bearing_x, m.bearing_y, m.width, m.height];
+            sink.numbers(&[m.advance, m.vertical_advance].map(i64::from))?;
+            sink.numbers(&box_metrics.map(i64::from))?;
+            sink.outline(outline)?;
+        } else {
+            sink.error(1)?;
+            sink.count();
+        }
+        sink.end()?;
     }
     Ok(())
 }
@@ -329,8 +370,8 @@ fn parse(args: &[String]) -> Result<(Invocation<'_>, Operation)> {
         ("font", []) => Operation::Faces,
         ("font-sized", [mode, height]) => {
             let mode = match mode.as_str() {
-                "outlines" => Mode::Scaled,
-                "advances" => Mode::Hinted,
+                "outlines" => Mode::Outlines,
+                "advances" => Mode::Advances,
                 "vertical" => Mode::Vertical,
                 "default" => Mode::Default,
                 _ => return Err(USAGE.into()),

@@ -22,10 +22,12 @@ impl<T: Copy, const N: usize> FixedList<T, N> {
         self.len == 0
     }
 
+    /// Adds `item`, or drops it when the list is full.
     pub(crate) fn push(&mut self, item: T) {
         self.try_push(item);
     }
 
+    /// Adds `item`; false when the list is full.
     pub(crate) fn try_push(&mut self, item: T) -> bool {
         let Some(slot) = self.items.get_mut(self.len) else {
             return false;

@@ -52,10 +52,6 @@ impl Adjustment {
     const fn intersects(self, flags: Self) -> bool {
         self.0 & flags.0 != 0
     }
-
-    const fn union(self, flags: Self) -> Self {
-        Self(self.0 | flags.0)
-    }
 }
 
 /// The flags of `code`, by binary search over the database in FreeType's
@@ -77,59 +73,14 @@ pub(super) fn prepare(
     top_to_bottom: bool,
     work: &mut WorkBudget,
 ) -> Result<i64> {
-    let has = |flags| adjustment.intersects(flags);
-    let tilde = Adjustment::TILDE_TOP
-        .union(Adjustment::TILDE_BOTTOM)
-        .union(Adjustment::TILDE_TOP2)
-        .union(Adjustment::TILDE_BOTTOM2);
-    // A glyph without contours has no tilde: the contour searches would
-    // return a contour 0 it lacks. FreeType hints only outlines with points,
-    // and so with contours.
-    if has(tilde) && !hints.contours.is_empty() {
-        compute_vertical_extrema(hints, work)?;
-        // Inner tildes first.
-        for (side, inner, flag) in [
-            (Side::Top, true, Adjustment::TILDE_TOP2),
-            (Side::Bottom, true, Adjustment::TILDE_BOTTOM2),
-            (Side::Top, false, Adjustment::TILDE_TOP),
-            (Side::Bottom, false, Adjustment::TILDE_BOTTOM),
-        ] {
-            if has(flag) {
-                let contour = side.outermost(hints, inner);
-                let top = side == Side::Top;
-                let stretch = stretch_tilde(hints, contour, top);
-                let align = align_tilde(hints, contour, top);
-                if inner {
-                    let (limit, _) = side.extrema(hints, contour);
-                    move_contours(hints, side, limit, wrap(stretch + side.outward(align)));
-                }
-            }
-        }
-    }
+    fit_tildes(hints, adjustment, work)?;
     analysis::detect_features(hints, Dimension::Vertical, metrics, top_to_bottom, work)?;
-    let (mut capital, mut small) = ((None, None), (None, None));
-    let mut accent_height_limit = 0;
-    if adjustment != Adjustment::EMPTY {
-        capital = base_glyph_blues(metrics, true);
-        small = base_glyph_blues(metrics, false);
-        if !has(Adjustment::NO_HEIGHT_CHECK) {
-            // A heuristic height an accent stays under: 2/3 of the small
-            // letters' zone, else half the capitals', else 0.4 em.
-            accent_height_limit = match (small, capital) {
-                ((Some(top), Some(bottom)), _) => {
-                    wrap(2 * top.shoot.cur.distance_from(bottom.shoot.cur).bits()) / 3
-                }
-                (_, (Some(top), Some(bottom))) => {
-                    top.shoot.cur.distance_from(bottom.shoot.cur).bits() / 2
-                }
-                _ => metrics
-                    .scales()
-                    .y
-                    .pixels(i64::from(metrics.units_per_em) * 4 / 10),
-            };
-        }
+    if adjustment == Adjustment::EMPTY {
+        return Ok(0);
     }
-    for ((top, bottom), ignore_top, ignore_bottom) in [
+    let capital = base_glyph_blues(metrics, BlueFlags::TOP, BlueFlags::BOTTOM);
+    let small = base_glyph_blues(metrics, BlueFlags::ADJUSTMENT, BlueFlags::BOTTOM_SMALL);
+    for (zones, top, bottom) in [
         (
             capital,
             Adjustment::IGNORE_CAPITAL_TOP,
@@ -141,43 +92,98 @@ pub(super) fn prepare(
             Adjustment::IGNORE_SMALL_BOTTOM,
         ),
     ] {
-        let (Some(top), Some(bottom)) = (top, bottom) else {
-            continue;
-        };
-        // Above or below the base by more than about 14% of its height
-        // and a quarter pixel, edges take no blue zone.
-        let height = top.shoot.cur.distance_from(bottom.shoot.cur).bits();
-        let axis = &mut hints.axis[Dimension::Vertical.index()];
-        if has(ignore_top) {
-            let limit = wrap(top.shoot.cur.bits() + height / 7 + 16);
-            for e in axis.edges.iter_mut().filter(|e| e.pos.bits() > limit) {
-                e.flags.insert(EdgeFlags::NO_BLUE);
-            }
-        }
-        if has(ignore_bottom) {
-            let limit = wrap(bottom.shoot.cur.bits() - height / 7 - 16);
-            for e in axis.edges.iter_mut().filter(|e| e.pos.bits() < limit) {
-                e.flags.insert(EdgeFlags::NO_BLUE);
-            }
+        if let Some(zones) = zones {
+            let (top, bottom) = (adjustment.intersects(top), adjustment.intersects(bottom));
+            keep_blues_off(hints, &zones, top, bottom);
         }
     }
-    Ok(accent_height_limit)
+    if adjustment.intersects(Adjustment::NO_HEIGHT_CHECK) {
+        return Ok(0);
+    }
+    // A heuristic height an accent stays under: 2/3 of the small letters'
+    // zone, else half the capitals', else 0.4 em.
+    Ok(match (small, capital) {
+        (Some(small), _) => wrap(2 * small.height()) / 3,
+        (_, Some(capital)) => capital.height() / 2,
+        _ => metrics
+            .scales()
+            .y
+            .pixels(i64::from(metrics.units_per_em) * 4 / 10),
+    })
 }
 
-/// The first active top and bottom blue zones of capital (else small)
-/// letters.
-fn base_glyph_blues(metrics: &Metrics, capital: bool) -> (Option<Blue>, Option<Blue>) {
-    let (top, bottom) = if capital {
-        (BlueFlags::TOP, BlueFlags::BOTTOM)
-    } else {
-        (BlueFlags::ADJUSTMENT, BlueFlags::BOTTOM_SMALL)
-    };
+/// Stretches and aligns the contours `adjustment` says are tildes.
+fn fit_tildes(hints: &mut GlyphHints, adjustment: Adjustment, work: &mut WorkBudget) -> Result<()> {
+    // Inner tildes first.
+    let tildes = [
+        (Side::Top, true, Adjustment::TILDE_TOP2),
+        (Side::Bottom, true, Adjustment::TILDE_BOTTOM2),
+        (Side::Top, false, Adjustment::TILDE_TOP),
+        (Side::Bottom, false, Adjustment::TILDE_BOTTOM),
+    ];
+    let wanted = |(.., flag): &(Side, bool, Adjustment)| adjustment.intersects(*flag);
+    // A glyph without contours has no tilde.
+    if hints.contours.is_empty() || !tildes.iter().any(wanted) {
+        return Ok(());
+    }
+    compute_vertical_extrema(hints, work)?;
+    for (side, inner, _) in tildes.into_iter().filter(wanted) {
+        let contour = side.outermost(hints, inner);
+        let top = side == Side::Top;
+        let stretch = stretch_tilde(hints, contour, top);
+        let align = align_tilde(hints, contour, top);
+        if inner {
+            let (limit, _) = side.extrema(hints, contour);
+            move_contours(hints, side, limit, wrap(stretch + side.outward(align)));
+        }
+    }
+    Ok(())
+}
+
+/// Marks the edges above (below) the base glyph of `zones` by more than about
+/// 14% of its height and a quarter pixel to take no blue zone.
+fn keep_blues_off(hints: &mut GlyphHints, zones: &BaseZones, top: bool, bottom: bool) {
+    let height = zones.height();
+    let above = wrap(zones.top.shoot.cur.bits() + height / 7 + 16);
+    let below = wrap(zones.bottom.shoot.cur.bits() - height / 7 - 16);
+    let axis = &mut hints.axis[Dimension::Vertical.index()];
+    for edge in axis.edges.iter_mut() {
+        let pos = edge.pos.bits();
+        if top && pos > above || bottom && pos < below {
+            edge.flags.insert(EdgeFlags::NO_BLUE);
+        }
+    }
+}
+
+/// The blue zones a base glyph's top and bottom are fitted to.
+#[derive(Clone, Copy)]
+struct BaseZones {
+    top: Blue,
+    bottom: Blue,
+}
+
+impl BaseZones {
+    fn height(&self) -> i64 {
+        self.top
+            .shoot
+            .cur
+            .distance_from(self.bottom.shoot.cur)
+            .bits()
+    }
+}
+
+/// The first active blue zones with the flags `top` and `bottom`, those of
+/// the capital or the small letters, if both are found.
+fn base_glyph_blues(metrics: &Metrics, top: BlueFlags, bottom: BlueFlags) -> Option<BaseZones> {
     let blues = metrics.axis[Dimension::Vertical.index()].blues.as_slice();
     let find = |f: BlueFlags| {
         let f = f.union(BlueFlags::ACTIVE);
         blues.iter().find(|b| b.flags.contains(f)).copied()
     };
-    (find(top), find(bottom))
+    Some(BaseZones {
+        top: find(top)?,
+        bottom: find(bottom)?,
+    })
 }
 
 /// Each contour's lowest and highest point; contours of one or two points
@@ -449,53 +455,56 @@ pub(super) fn separate_vertically(
     let has = |flags| adjustment.intersects(flags);
     let contours = hints.contours.len();
     let sides = [
-        (
-            Side::Top,
-            Adjustment::UP,
-            Adjustment::UP2,
-            Adjustment::TILDE_TOP,
-            Adjustment::TILDE_TOP2,
-        ),
-        (
-            Side::Bottom,
-            Adjustment::DOWN,
-            Adjustment::DOWN2,
-            Adjustment::TILDE_BOTTOM,
-            Adjustment::TILDE_BOTTOM2,
-        ),
+        Separation {
+            side: Side::Top,
+            outer: has(Adjustment::UP),
+            inner: has(Adjustment::UP2),
+            tilde: has(Adjustment::TILDE_TOP),
+            tilde2: has(Adjustment::TILDE_TOP2),
+        },
+        Separation {
+            side: Side::Bottom,
+            outer: has(Adjustment::DOWN),
+            inner: has(Adjustment::DOWN2),
+            tilde: has(Adjustment::TILDE_BOTTOM),
+            tilde2: has(Adjustment::TILDE_BOTTOM2),
+        },
     ];
-    let wanted = |outer, inner| has(outer) && contours >= 2 || has(inner) && contours >= 3;
-    if sides
-        .iter()
-        .any(|&(_, outer, inner, _, _)| wanted(outer, inner))
-    {
+    let wanted = |s: &Separation| s.outer && contours >= 2 || s.inner && contours >= 3;
+    if sides.iter().any(wanted) {
         compute_vertical_extrema(hints, work)?;
     }
-    for (side, outer, inner, tilde, tilde2) in sides {
-        if wanted(outer, inner)
-            && !separate_side(
-                hints,
-                side,
-                has(outer),
-                has(inner),
-                (has(tilde), has(tilde2)),
-                accent_height_limit,
-            )
-        {
+    for separation in sides.into_iter().filter(wanted) {
+        if !separate_side(hints, separation, accent_height_limit) {
             break;
         }
     }
     Ok(())
 }
 
-fn separate_side(
-    hints: &mut GlyphHints,
+/// What to move on one side of the base.
+#[derive(Clone, Copy)]
+struct Separation {
     side: Side,
+    /// The outermost contour.
     outer: bool,
+    /// The one before it, with it.
     inner: bool,
-    (tilde, tilde2): (bool, bool),
-    accent_height_limit: i64,
-) -> bool {
+    /// The outermost contour is a tilde.
+    tilde: bool,
+    /// The one before it is.
+    tilde2: bool,
+}
+
+/// Moves the diacritics of one side. Returns whether they are ones to move.
+fn separate_side(hints: &mut GlyphHints, separation: Separation, accent_height_limit: i64) -> bool {
+    let Separation {
+        side,
+        outer,
+        inner,
+        tilde,
+        tilde2,
+    } = separation;
     let accent = side.outermost(hints, inner);
     if !overlaps_horizontally(hints, accent) {
         return false;

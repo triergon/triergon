@@ -4,8 +4,8 @@
 //! variations. Translated from FreeType 2.15.0 (see `docs/provenance.md`).
 
 use super::super::hints::{
-    Dimension, EdgeFlags, EdgeId, EdgeSlice, GlyphHints, PixelDelta, PixelPosition,
-    balance_three_stems, place_blue,
+    Dimension, EdgeId, EdgeSlice, GlyphHints, PixelDelta, PixelPosition, balance_three_stems,
+    place_blue,
 };
 use super::{Axis, Metrics, analysis};
 use crate::fixed::wrap32::{abs, mul_div, wrap};
@@ -162,12 +162,12 @@ impl Fitter<'_> {
     fn align_blues(&mut self) -> bool {
         let mut anchored = false;
         for e in (0..self.edges.len()).map(EdgeId) {
-            let Some((blued, opposite)) = place_blue::<false>(&mut self.edges, e) else {
+            let Some((blued, opposite)) = place_blue::<true>(&mut self.edges, e) else {
                 continue;
             };
             if let Some(other) = opposite {
                 self.align_linked(blued, other);
-                self.edges[other].flags.insert(EdgeFlags::DONE);
+                self.edges[other].finish();
             }
             anchored = true;
         }
@@ -175,16 +175,14 @@ impl Fitter<'_> {
     }
 
     #[inline]
-    fn fit_stems(&mut self, dim: Dimension, mut anchored: bool) -> i32 {
+    fn fit_stems(&mut self, dim: Dimension, mut anchored: bool) {
         let mut last_stem: Option<PixelPosition> = None;
         let mut delta = 0;
-        let mut skipped = 0;
         for e in (0..self.edges.len()).map(EdgeId) {
-            if self.edges[e].flags.contains(EdgeFlags::DONE) {
+            if self.edges[e].is_done() {
                 continue;
             }
             let Some(link) = self.edges[e].link else {
-                skipped += 1;
                 continue;
             };
             // An edge too close to the last stem would merge with it: it is
@@ -192,19 +190,18 @@ impl Fitter<'_> {
             if let Some(last) = last_stem {
                 let limit = last.shifted(PixelDelta::from_bits(64));
                 if self.edges[e].pos < limit || self.edges[link].pos < limit {
-                    skipped += 1;
                     continue;
                 }
             }
             if self.edges[link].blue_edge.is_some() {
                 // The linked edge sits on a blue zone: this one follows it.
                 self.align_linked(link, e);
-                self.edges[e].flags.insert(EdgeFlags::DONE);
+                self.edges[e].finish();
                 continue;
             }
             if link < e {
                 self.align_linked(link, e);
-                self.edges[e].flags.insert(EdgeFlags::DONE);
+                self.edges[e].finish();
                 last_stem = Some(self.edges[e].pos);
                 continue;
             }
@@ -214,37 +211,32 @@ impl Fitter<'_> {
                 self.normal_stem(e, link, delta);
             }
             anchored = true;
-            self.edges[e].flags.insert(EdgeFlags::DONE);
-            self.edges[link].flags.insert(EdgeFlags::DONE);
+            self.edges[e].finish();
+            self.edges[link].finish();
             last_stem = Some(self.edges[link].pos);
         }
-        skipped
     }
 
     #[inline]
-    fn align_serifs(&mut self, mut skipped: i32) -> i32 {
+    fn align_serifs(&mut self) {
         // Serifs follow their base.
         for e in (0..self.edges.len()).map(EdgeId) {
-            if self.edges[e].flags.contains(EdgeFlags::DONE) {
+            if self.edges[e].is_done() {
                 continue;
             }
             if let Some(serif) = self.edges[e].serif {
                 self.align_serif(serif, e);
-                self.edges[e].flags.insert(EdgeFlags::DONE);
-                skipped -= 1;
+                self.edges[e].finish();
             }
         }
-        skipped
     }
 
     /// Fills each gap between fitted edges, visiting the endpoints once.
     #[inline]
     fn interpolate_remaining(&mut self) {
         let end = EdgeId(self.edges.len());
-        let fitted = |edges: &EdgeSlice<'_>, from: EdgeId| {
-            from.until(end)
-                .find(|&i| edges[i].flags.contains(EdgeFlags::DONE))
-        };
+        let fitted =
+            |edges: &EdgeSlice<'_>, from: EdgeId| from.until(end).find(|&i| edges[i].is_done());
         let (mut before, mut after) = (None, fitted(&self.edges, EdgeId(0)));
         for e in EdgeId(0).until(end) {
             if Some(e) == after {
@@ -299,11 +291,10 @@ fn hint_edges(
         axis,
     };
     let anchored = fit.align_blues();
-    let skipped = fit.fit_stems(dim, anchored);
+    fit.fit_stems(dim, anchored);
     balance_three_stems::<true>(&mut fit.edges, dim);
-    if skipped != 0 && fit.align_serifs(skipped) != 0 {
-        fit.interpolate_remaining();
-    }
+    fit.align_serifs();
+    fit.interpolate_remaining();
     Ok(())
 }
 
@@ -315,9 +306,7 @@ fn align_edge_points(hints: &mut GlyphHints, dim: Dimension, work: &mut WorkBudg
     let points = hints.points.as_mut_slice();
     for edge in axis.edges.as_slice() {
         let delta = edge.pos.distance_from(edge.opos);
-        let mut s = edge.first;
-        loop {
-            let segment = axis.segments[s];
+        for segment in axis.segments.view().of_edge(edge.first) {
             let mut p = segment.first;
             loop {
                 charge(work, 1)?;
@@ -328,10 +317,6 @@ fn align_edge_points(hints: &mut GlyphHints, dim: Dimension, work: &mut WorkBudg
                     break;
                 }
                 p = target.next;
-            }
-            s = segment.edge_next.unwrap_or(edge.first);
-            if s == edge.first {
-                break;
             }
         }
     }

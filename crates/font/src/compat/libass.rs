@@ -12,7 +12,7 @@ mod matching;
 
 pub use matching::{FaceInfo, Request, select};
 
-use crate::cmap::Charmap;
+use crate::cmap::{Charmap, preferred_unicode};
 use crate::fixed::mul_fix;
 use crate::name::Platform;
 use crate::outline::Outline;
@@ -120,24 +120,21 @@ pub fn text_charmap(font: &Font) -> Option<Charmap<'_>> {
 
 /// [`text_charmap_index`] over a face's charmaps in their order.
 pub(crate) fn text_charmap_among<'f>(
-    charmaps: impl Iterator<Item = Charmap<'f>>,
+    charmaps: impl Iterator<Item = Charmap<'f>> + Clone,
 ) -> Option<(usize, Charmap<'f>)> {
-    let mut best = None;
-    let mut priority = 0;
-    for (index, charmap) in charmaps.enumerate() {
-        let rank = match (charmap.platform(), charmap.encoding_id()) {
-            (Platform::Windows, 10) => return Some((index, charmap)),
-            (Platform::Windows, 1) => 4,
-            (Platform::Windows, _) => 3,
-            _ => charmap.unicode_priority(),
-        };
-        // Equal Windows ranks keep the first; equal Unicode ranks keep the last.
-        if best.is_none() || rank > priority || (rank == priority && matches!(rank, 1 | 2)) {
-            best = Some((index, charmap));
-            priority = rank;
-        }
-    }
-    best
+    let charmaps = charmaps.enumerate();
+    let mut windows = charmaps
+        .clone()
+        .filter(|(_, charmap)| charmap.platform() == Platform::Windows);
+    let encoded = |id| {
+        let mut windows = windows.clone();
+        windows.find(|(_, charmap)| charmap.encoding_id() == id)
+    };
+    encoded(10)
+        .or_else(|| encoded(1))
+        .or_else(|| windows.next())
+        .or_else(|| preferred_unicode(charmaps.clone()))
+        .or_else(|| charmaps.clone().next())
 }
 
 /// `charmap`, one of `font`'s, read as libass reads text through it.

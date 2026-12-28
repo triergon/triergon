@@ -22,7 +22,7 @@ use super::hints::{
     BluePosition, Dimension, FontPosition, GlyphHints, HintScale, HintScales, PixelDelta,
     sort_and_quantize_widths,
 };
-use super::style::{BlueFlags, MAX_BLUES, MAX_CLUSTERS, blue_positions, clusters};
+use super::style::{BlueFlags, BlueString, MAX_BLUES, MAX_CLUSTERS, blue_positions, clusters};
 use super::tables::{SCRIPTS, STYLES};
 use crate::fixed::wrap32::{self, abs, wrap};
 use crate::fixed_list::FixedList;
@@ -50,6 +50,29 @@ impl BlueProperties {
     }
     const fn union(self, flags: Self) -> Self {
         Self(self.0 | flags.0)
+    }
+
+    /// Whether the zone is a top one, whose overshoot is above it.
+    const fn upward(self) -> bool {
+        self.intersects(Self::TOP.union(Self::SUB_TOP))
+    }
+
+    /// The flags of the zone the string gives.
+    fn zone_flags(self) -> BlueFlags {
+        let mut flags = BlueFlags::EMPTY;
+        for (property, flag) in [
+            (Self::TOP, BlueFlags::TOP),
+            (Self::SUB_TOP, BlueFlags::SUB_TOP),
+            (Self::NEUTRAL, BlueFlags::NEUTRAL),
+            (Self::CAPITAL_BOTTOM, BlueFlags::BOTTOM),
+            (Self::SMALL_BOTTOM, BlueFlags::BOTTOM_SMALL),
+            (Self::X_HEIGHT, BlueFlags::ADJUSTMENT),
+        ] {
+            if self.intersects(property) {
+                flags.insert(flag);
+            }
+        }
+        flags
     }
 }
 
@@ -159,6 +182,89 @@ struct Blue {
     flags: BlueFlags,
 }
 
+impl Blue {
+    /// The zone of `string`, if the face maps any of its characters to a
+    /// glyph that renders: its reference the median of their flat extrema
+    /// and its overshoot the median of the round ones.
+    fn measure(
+        face: &Face<'_>,
+        string: &BlueString,
+        outline: &mut Outline,
+        work: &mut WorkBudget,
+    ) -> Result<Option<Self>> {
+        let properties = BlueProperties(string.properties);
+        let mut flats = FixedList::<_, MAX_CLUSTERS>::new(0);
+        let mut rounds = flats;
+        let (mut ascender, mut descender) = (FontPosition::ZERO, FontPosition::ZERO);
+        // Clusters of several characters are unavailable.
+        for glyph in clusters(string.text).filter_map(|c| face.glyph(c?)) {
+            if !face.load_units(glyph, outline, work)? || outline.points().len() <= 2 {
+                continue;
+            }
+            let found = extremum(
+                outline.points(),
+                outline.contour_ends(),
+                properties,
+                i64::from(face.font.units_per_em()),
+                &mut ascender,
+                &mut descender,
+            );
+            match found {
+                Some((y, true)) => rounds.push(y),
+                Some((y, false)) => flats.push(y),
+                None => {}
+            }
+        }
+        let positions = blue_positions(
+            flats.as_mut_slice(),
+            rounds.as_mut_slice(),
+            properties.upward(),
+        );
+        Ok(positions.map(|(reference, shoot)| Self {
+            reference: BluePosition::new(reference),
+            shoot: BluePosition::new(shoot),
+            ascender,
+            descender,
+            flags: properties.zone_flags(),
+        }))
+    }
+
+    const fn upward(&self) -> bool {
+        self.flags
+            .intersects(BlueFlags::TOP.union(BlueFlags::SUB_TOP))
+    }
+
+    fn bottom(&self) -> FontPosition {
+        if self.upward() {
+            self.reference.org
+        } else {
+            self.shoot.org
+        }
+    }
+
+    fn top(&mut self) -> &mut FontPosition {
+        if self.upward() {
+            &mut self.shoot.org
+        } else {
+            &mut self.reference.org
+        }
+    }
+}
+
+/// Lowers the top of each zone that reaches into the next one up to the top
+/// of that one.
+fn lower_overlapping_tops(blues: &mut [Blue]) {
+    let mut sorted: [usize; MAX_BLUES] = std::array::from_fn(|i| i);
+    let sorted = &mut sorted[..blues.len()];
+    // A stable sort: zones with equal bottoms keep their order.
+    sorted.sort_by_key(|&i| blues[i].bottom());
+    for pair in sorted.windows(2) {
+        let limit = *blues[pair[1]].top();
+        let top = blues[pair[0]].top();
+        *top = (*top).min(limit);
+    }
+}
+
 /// One dimension's metrics: standard widths, and for the vertical dimension
 /// the blue zones.
 #[derive(Clone, Copy, Debug)]
@@ -233,115 +339,22 @@ impl Metrics {
     }
 
     /// Measures one blue zone per blue string of the style that finds a
-    /// glyph, its reference the median of the flat extrema of its characters
-    /// and its overshoot the median of the round ones, then lowers the
-    /// zones' tops where zones overlap. Returns whether any zone was found.
+    /// glyph, then lowers the zones' tops where zones overlap. Returns
+    /// whether any zone was found.
     fn init_blues(
         &mut self,
         face: &Face<'_>,
         outline: &mut Outline,
         work: &mut WorkBudget,
     ) -> Result<bool> {
-        let units_per_em = i64::from(self.units_per_em);
-        let axis = &mut self.axis[Dimension::Vertical.index()];
+        let blues = &mut self.axis[Dimension::Vertical.index()].blues;
         for string in STYLES[self.style].blues {
-            let properties = BlueProperties(string.properties);
-            let mut flats = FixedList::<_, MAX_CLUSTERS>::new(0);
-            let mut rounds = flats;
-            let (mut ascender, mut descender) = (FontPosition::ZERO, FontPosition::ZERO);
-            for c in clusters(string.text) {
-                // Clusters of several characters are unavailable.
-                let Some(c) = c else {
-                    continue;
-                };
-                let Some(glyph) = face.glyph(c) else {
-                    continue;
-                };
-                // Glyphs that render nothing are skipped.
-                if !face.load_units(glyph, outline, work)? || outline.points().len() <= 2 {
-                    continue;
-                }
-                let found = extremum(
-                    outline.points(),
-                    outline.contour_ends(),
-                    properties,
-                    units_per_em,
-                    &mut ascender,
-                    &mut descender,
-                );
-                let Some((y, round)) = found else {
-                    continue;
-                };
-                // One glyph per cluster: its extremum always beats the
-                // initial one.
-                if round {
-                    rounds.push(y);
-                } else {
-                    flats.push(y);
-                }
-            }
-            let upward = properties.intersects(BlueProperties::TOP.union(BlueProperties::SUB_TOP));
-            let Some((reference, shoot)) =
-                blue_positions(flats.as_mut_slice(), rounds.as_mut_slice(), upward)
-            else {
-                continue;
-            };
-            let mut flags = BlueFlags::EMPTY;
-            for (from, to) in [
-                (BlueProperties::TOP, BlueFlags::TOP),
-                (BlueProperties::SUB_TOP, BlueFlags::SUB_TOP),
-                (BlueProperties::NEUTRAL, BlueFlags::NEUTRAL),
-                (BlueProperties::CAPITAL_BOTTOM, BlueFlags::BOTTOM),
-                (BlueProperties::SMALL_BOTTOM, BlueFlags::BOTTOM_SMALL),
-                (BlueProperties::X_HEIGHT, BlueFlags::ADJUSTMENT),
-            ] {
-                if properties.intersects(from) {
-                    flags.insert(to);
-                }
-            }
-            axis.blues.push(Blue {
-                reference: BluePosition::new(reference),
-                shoot: BluePosition::new(shoot),
-                ascender,
-                descender,
-                flags,
-            });
-        }
-        if axis.blues.is_empty() {
-            return Ok(false);
-        }
-        // Sort the zones bottom to top, then lower each top that reaches into
-        // the next zone.
-        let upward = |b: &Blue| b.flags.intersects(BlueFlags::TOP.union(BlueFlags::SUB_TOP));
-        let bottom = |b: &Blue| {
-            if upward(b) {
-                b.reference.org
-            } else {
-                b.shoot.org
-            }
-        };
-        let mut sorted: [usize; MAX_BLUES] = std::array::from_fn(|i| i);
-        let sorted = &mut sorted[..axis.blues.len()];
-        // A stable sort: zones with equal bottoms keep their order.
-        sorted.sort_by_key(|&i| bottom(&axis.blues.as_slice()[i]));
-        for i in 0..sorted.len() - 1 {
-            let next = &axis.blues.as_slice()[sorted[i + 1]];
-            let b = if upward(next) {
-                next.shoot.org
-            } else {
-                next.reference.org
-            };
-            let zone = &mut axis.blues.as_mut_slice()[sorted[i]];
-            let a = if upward(zone) {
-                &mut zone.shoot.org
-            } else {
-                &mut zone.reference.org
-            };
-            if *a > b {
-                *a = b;
+            if let Some(blue) = Blue::measure(face, string, outline, work)? {
+                blues.push(blue);
             }
         }
-        Ok(true)
+        lower_overlapping_tops(blues.as_mut_slice());
+        Ok(!blues.is_empty())
     }
 
     /// The metrics at the given 16.16 scales (font units to
@@ -353,40 +366,45 @@ impl Metrics {
         scaled
     }
 
-    /// Scales one dimension. The vertical scale is first adjusted so that
-    /// the x height blue zone's overshoot lands on a pixel, rounding up
-    /// from 40/64, unless that moves any extent by two pixels or more.
-    /// BluePositions and blue zones are scaled; a zone under 3/4 pixel tall is
+    /// The vertical `scale` adjusted so that the x height blue zone's
+    /// overshoot lands on a pixel, rounding up from 40/64, unless that moves
+    /// any extent by two pixels or more.
+    fn fitted_to_x_height(&self, scale: HintScale) -> HintScale {
+        let blues = self.axis[Dimension::Vertical.index()].blues.as_slice();
+        let Some(x_height) = blues
+            .iter()
+            .find(|b| b.flags.intersects(BlueFlags::ADJUSTMENT))
+        else {
+            return scale;
+        };
+        let scaled = scale.pixels(x_height.shoot.org.units());
+        let fitted = wrap((scaled + 40) & !63);
+        if scaled == fitted {
+            return scale;
+        }
+        let adjusted = scale.adjusted(fitted, scaled);
+        let max_height = blues
+            .iter()
+            .flat_map(|b| [b.ascender.units(), wrap(-b.descender.units())])
+            .fold(i64::from(self.units_per_em), i64::max);
+        let distance = adjusted.difference(scale).pixels(max_height);
+        if -128 < distance && distance < 128 {
+            adjusted
+        } else {
+            scale
+        }
+    }
+
+    /// Scales one dimension, the vertical one by the scale fitted to the x
+    /// height. Blue zones are scaled; a zone under 3/4 pixel tall is
     /// active, with its reference rounded and its overshoot at 0, 1/2 or 1
     /// pixel from it. A sub-top zone overlapping another active zone is
     /// inactive.
-    fn scale_dim(&mut self, dim: Dimension, mut scale: HintScale) {
-        let vertical = &self.axis[Dimension::Vertical.index()];
-        if dim == Dimension::Vertical
-            && let Some(x_height) = vertical
-                .blues
-                .as_slice()
-                .iter()
-                .find(|b| b.flags.intersects(BlueFlags::ADJUSTMENT))
-        {
-            let scaled = scale.pixels(x_height.shoot.org.units());
-            let fitted = wrap((scaled + 40) & !63);
-            if scaled != fitted {
-                let new_scale = scale.adjusted(fitted, scaled);
-                let max_height = vertical.blues.as_slice().iter().fold(
-                    i64::from(self.units_per_em),
-                    |height, b| {
-                        height
-                            .max(b.ascender.units())
-                            .max(wrap(-b.descender.units()))
-                    },
-                );
-                let distance = new_scale.difference(scale).pixels(max_height);
-                if -128 < distance && distance < 128 {
-                    scale = new_scale;
-                }
-            }
-        }
+    fn scale_dim(&mut self, dim: Dimension, scale: HintScale) {
+        let scale = match dim {
+            Dimension::Horizontal => scale,
+            Dimension::Vertical => self.fitted_to_x_height(scale),
+        };
         let axis = &mut self.axis[dim.index()];
         axis.scale = scale;
         axis.standard_scaled = PixelDelta::from_bits(scale.pixels(axis.stems.standard));
@@ -451,7 +469,7 @@ fn extremum(
     ascender: &mut FontPosition,
     descender: &mut FontPosition,
 ) -> Option<(i64, bool)> {
-    let upward = properties.intersects(BlueProperties::TOP.union(BlueProperties::SUB_TOP));
+    let upward = properties.upward();
     let mut best: Option<(i64, usize, usize, usize)> = None;
     let mut first = 0;
     for &end in ends {
@@ -604,7 +622,7 @@ impl BlueContour<'_> {
         let best_y = self.y(best);
         let length = units_per_em / 25;
         if abs(self.x(segment.last) - self.x(segment.first)) >= length
-            || segment.last as i64 - segment.first as i64 + 2 > (self.last - self.first) as i64
+            || segment.last + 2 > segment.first + (self.last - self.first)
         {
             return Some((segment, best_y));
         }

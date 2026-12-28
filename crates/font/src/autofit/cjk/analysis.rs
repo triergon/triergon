@@ -3,7 +3,9 @@
 //! into and the blue zones those edges lie in. Translated from FreeType
 //! 2.15.0 (see `docs/provenance.md`).
 
-use super::super::hints::{Dimension, EdgeId, GlyphHints, SegmentId};
+use super::super::hints::{
+    Dimension, Direction, EdgeId, GlyphHints, SegmentId, SegmentSlice, SegmentSliceMut,
+};
 use super::super::latin::{self, add_to_edge, edge_properties, start_edge};
 use super::{Axis, BlueFlags, Metrics};
 use crate::fixed::wrap32::abs;
@@ -22,9 +24,7 @@ pub(super) fn detect_features(
     compute_edges(hints, dim, &metrics.axis[dim.index()], work)
 }
 
-/// Pairs nearby opposing segments, favouring longer overlap. Hanzi strokes
-/// can widen at the ends, where a narrower stem may take the wider one's
-/// segments as serifs.
+/// Finds the stems and serifs the segments form.
 fn link_segments(
     hints: &mut GlyphHints,
     dim: Dimension,
@@ -33,12 +33,36 @@ fn link_segments(
 ) -> Result<()> {
     let scale = hints.scales.along(dim);
     let axis = &mut hints.axis[dim.index()];
-    let major_dir = axis.major_dir;
     let mut segments = axis.segments.view_mut();
     let count = segments.len();
     charge_pairs(work, count, 2, count)?;
     let len_threshold = latin::constant(units_per_em, 8);
     let dist_threshold = scale.units(64 * 3);
+    pair_segments(&mut segments, axis.major_dir, len_threshold);
+    for i in (0..count).map(SegmentId) {
+        settle_widened_stems(&mut segments, i, dist_threshold);
+    }
+    // A segment linked to one that links elsewhere is a serif there, if near.
+    for i in (0..count).map(SegmentId) {
+        let Some(other) = segments[i].link else {
+            continue;
+        };
+        if segments[other].link != Some(i) {
+            segments[i].link = None;
+            if segments[other].score < dist_threshold
+                || segments[i].score < segments[other].score * 4
+            {
+                segments[i].serif = segments[other].link;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Links each segment to the nearest one in the opposite direction that
+/// overlaps it by `len_threshold` or more, favouring longer overlap.
+fn pair_segments(segments: &mut SegmentSliceMut<'_>, major_dir: Direction, len_threshold: i64) {
+    let count = segments.len();
     for i in (0..count).map(SegmentId) {
         if segments[i].dir != major_dir {
             continue;
@@ -59,81 +83,83 @@ fn link_segments(
             if len < len_threshold {
                 continue;
             }
-            // Nearer by an eighth, or nearer by less but overlapping longer.
-            let better = |score: i64, kept: i64| {
-                dist * 8 < score * 9 && (dist * 8 < score * 7 || kept < len)
-            };
-            if better(first.score, first.len) {
-                let segment = &mut segments[i];
-                (segment.score, segment.len, segment.link) = (dist, len, Some(j));
-            }
-            let second = segments[j];
-            if better(second.score, second.len) {
-                let segment = &mut segments[j];
-                (segment.score, segment.len, segment.link) = (dist, len, Some(i));
-            }
-        }
-    }
-    // Stems ending in wider strokes: seg2 < seg1 < link1 < link2.
-    for i in (0..count).map(SegmentId) {
-        let Some(link1) = segments[i].link else {
-            continue;
-        };
-        if segments[link1].link != Some(i) || segments[link1].pos <= segments[i].pos {
-            continue;
-        }
-        if segments[i].score >= dist_threshold {
-            continue;
-        }
-        for j in (0..count).map(SegmentId) {
-            let (seg1, seg2) = (segments[i], segments[j]);
-            if seg2.pos > seg1.pos || j == i {
-                continue;
-            }
-            let Some(link2) = seg2.link else {
-                continue;
-            };
-            if segments[link2].link != Some(j) || segments[link2].pos < segments[link1].pos {
-                continue;
-            }
-            if seg1.pos == seg2.pos && segments[link1].pos == segments[link2].pos {
-                continue;
-            }
-            if seg2.score <= seg1.score || seg1.score * 4 <= seg2.score {
-                continue;
-            }
-            if seg1.len >= seg2.len * 3 {
-                // The wider stem's segments become serifs of the narrower.
-                for segment in segments.iter_mut() {
-                    if segment.link == Some(j) {
-                        segment.link = None;
-                        segment.serif = Some(link1);
-                    } else if segment.link == Some(link2) {
-                        segment.link = None;
-                        segment.serif = Some(i);
-                    }
+            for (from, to) in [(i, j), (j, i)] {
+                let segment = &mut segments[from];
+                // Nearer by an eighth, or nearer by less but overlapping longer.
+                if dist * 8 < segment.score * 9
+                    && (dist * 8 < segment.score * 7 || segment.len < len)
+                {
+                    (segment.score, segment.len, segment.link) = (dist, len, Some(to));
                 }
-            } else {
-                segments[link1].link = None;
-                segments[i].link = None;
-                break;
             }
         }
     }
-    for i in (0..count).map(SegmentId) {
-        let Some(other) = segments[i].link else {
+}
+
+/// Hanzi strokes can widen at the ends, where the narrow stem that starts at
+/// segment `i` may lie within wider ones: a wider one much shorter than it
+/// becomes its serifs, and otherwise neither narrow segment keeps its link.
+fn settle_widened_stems(segments: &mut SegmentSliceMut<'_>, i: SegmentId, dist_threshold: i64) {
+    // The narrow stem, and each wider one: seg2 < seg1 < link1 < link2.
+    let Some(link1) = segments[i].link else {
+        return;
+    };
+    let seg1 = segments[i];
+    if segments[link1].link != Some(i)
+        || segments[link1].pos <= seg1.pos
+        || seg1.score >= dist_threshold
+    {
+        return;
+    }
+    for j in (0..segments.len()).map(SegmentId) {
+        let (seg1, seg2) = (segments[i], segments[j]);
+        if seg2.pos > seg1.pos || j == i {
+            continue;
+        }
+        let Some(link2) = seg2.link else {
             continue;
         };
-        if segments[other].link != Some(i) {
+        let (end1, end2) = (segments[link1].pos, segments[link2].pos);
+        if segments[link2].link != Some(j)
+            || end2 < end1
+            || seg1.pos == seg2.pos && end1 == end2
+            || seg2.score <= seg1.score
+            || seg1.score * 4 <= seg2.score
+        {
+            continue;
+        }
+        if seg1.len < seg2.len * 3 {
+            segments[link1].link = None;
             segments[i].link = None;
-            if segments[other].score < dist_threshold
-                || segments[i].score < segments[other].score * 4
-            {
-                segments[i].serif = segments[other].link;
-            }
+            return;
+        }
+        for segment in segments.iter_mut() {
+            let serif = if segment.link == Some(j) {
+                link1
+            } else if segment.link == Some(link2) {
+                i
+            } else {
+                continue;
+            };
+            (segment.link, segment.serif) = (None, Some(serif));
         }
     }
-    Ok(())
+}
+
+/// Whether the links of the segments of the edge starting at `first` all lie
+/// less than `threshold` from the segment `link`.
+fn links_lie_near(
+    segments: &SegmentSlice<'_>,
+    first: SegmentId,
+    link: SegmentId,
+    threshold: i64,
+) -> bool {
+    let pos = i64::from(segments[link].pos);
+    segments.of_edge(first).all(|segment| {
+        segment
+            .link
+            .is_none_or(|other| (pos - i64::from(segments[other].pos)).abs() < threshold)
+    })
 }
 
 /// Groups each segment with the nearest edge of like direction and close
@@ -169,27 +195,10 @@ fn compute_edges(
             if dist >= edge_distance_threshold || dist >= best {
                 continue;
             }
-            if let Some(link) = segment.link {
-                // The links of the edge's segments must all lie that close
-                // to the segment's own link.
-                let mut dist2 = 0;
-                let mut s1 = edge.first;
-                loop {
-                    if let Some(link1) = segments[s1].link {
-                        dist2 =
-                            (i64::from(segments[link].pos) - i64::from(segments[link1].pos)).abs();
-                        if dist2 >= edge_distance_threshold {
-                            break;
-                        }
-                    }
-                    s1 = segments[s1].edge_next.unwrap_or(edge.first);
-                    if s1 == edge.first {
-                        break;
-                    }
-                }
-                if dist2 >= edge_distance_threshold {
-                    continue;
-                }
+            if let Some(link) = segment.link
+                && !links_lie_near(&segments, edge.first, link, edge_distance_threshold)
+            {
+                continue;
             }
             best = dist;
             found = Some(e);

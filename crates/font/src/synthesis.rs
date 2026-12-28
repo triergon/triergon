@@ -69,17 +69,16 @@ impl Outline {
 
     /// Emboldens the outline by `strength` 26.6 units in total, half on each
     /// side of every contour, moving points along the bisectors of their
-    /// corners. Returns `false`, leaving the outline as it is, for an outline
-    /// of zero area ([`Orientation::None`]) and a strength of two units or
-    /// more either way (2 or more, or -2 or less), which FreeType refuses for
-    /// the positive strengths probed; between -1 and 1, every outline is left
-    /// as it is and the call succeeds (probes `orientation-contours`,
-    /// `emboldening-zero-strength`).
+    /// corners. A strength between -1 and 1 changes nothing and succeeds; at
+    /// any other, an outline of zero area ([`Orientation::None`]) is left as
+    /// it is and the call returns `false`.
     ///
     /// # Errors
     ///
     /// `Overflow` when a coordinate leaves `i32`.
     pub fn embolden(&mut self, strength: i32) -> Result<bool> {
+        // Observed for zero and positive strengths (`orientation-contours`,
+        // `emboldening-zero-strength`).
         let half = i64::from(strength) / 2;
         if half == 0 {
             return Ok(true);
