@@ -41,9 +41,10 @@ partition can use [`RiceReader::rice_in_partition`] and call [`RiceReader::past_
 once before accepting any of its values.
 
 [`LsbReader`] reads LSB-first fields, as Vorbis I packs them. A read of an
-incomplete field returns zero and sets [`LsbReader::overrun`].
-[`LsbWindow`] lends its next 32 bits to a run of short
-reads, such as consecutive codewords, which then cost a shift and a mask each.
+incomplete field returns zero and sets [`LsbReader::overrun`]; a field of more than 32
+bits that ends in its high word keeps its low one. [`LsbWindow`] lends its next 32 bits
+to a run of short reads, such as consecutive codewords, which then cost a shift and a
+mask each.
 Position and remaining-bit counts saturate at `usize::MAX`.
 
 `Reader::more_rbsp_data` looks for the stop bit within the reader's logical end,

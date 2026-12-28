@@ -106,7 +106,8 @@ impl<'a> LsbReader<'a> {
         self.read(1) != 0
     }
 
-    /// Reads an unsigned field of up to 64 bits.
+    /// Reads an unsigned field of up to 64 bits as two reads: one that ends in its high
+    /// word keeps the low 32 bits.
     pub fn read_u64(&mut self, width: u32) -> u64 {
         debug_assert!(width <= 64);
         if width <= 32 {
@@ -114,7 +115,7 @@ impl<'a> LsbReader<'a> {
         }
         let low = u64::from(self.read(32));
         let high = u64::from(self.read(width - 32));
-        if self.overrun { 0 } else { low | (high << 32) }
+        low | (high << 32)
     }
 
     /// True once a read went past the end of the slice.
@@ -249,10 +250,11 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_fields_return_zero_through_all_read_paths() {
+    fn incomplete_reads_return_zero() {
         let mut reader = LsbReader::new(&[0xff; 5]);
-        assert_eq!(reader.read_u64(41), 0);
+        assert_eq!(reader.read_u64(41), 0xffff_ffff);
         assert!(reader.overrun());
+        assert_eq!(reader.read_u64(41), 0);
 
         let mut reader = LsbReader::new(&[0xff; 5]);
         let mut window = LsbWindow::new(&mut reader);
