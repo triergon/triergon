@@ -99,22 +99,23 @@ pub fn bad_header_checksum_dictionary_truncation_and_limits(cx: &mut Context<'_>
         let result = invoke(cx, &encoded, DEFAULT_LIMITS)?;
         cx.check(result.code != 0, || format!("{what}: inflated"))?;
     }
+    // The output bound is the lower of the byte limit and the ratio of the 50-byte stream.
     for (limits, detail) in [
         (
             (100, 1024, 1 << 26),
-            "inflated output bytes or expansion ratio",
+            "capacity request 264 exceeds limit 100",
         ),
         (
             (1 << 20, 1, 1 << 26),
-            "inflated output bytes or expansion ratio",
+            "capacity request 264 exceeds limit 50",
         ),
-        ((1 << 20, 1024, 1), "inflate work"),
+        ((1 << 20, 1024, 1), "resource policy: inflate work"),
     ] {
         let result = invoke(cx, &data, limits)?;
         cx.same(result.code, 1, format!("{limits:?}: exit"))?;
         cx.same(
             stderr(&result),
-            format!("resource policy: {detail}\n"),
+            format!("{detail}\n"),
             format!("{limits:?}: diagnostic"),
         )?;
         cx.check(result.stdout.is_empty(), || {

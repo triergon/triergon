@@ -525,6 +525,8 @@ pub(crate) fn decode_pins(root: &Path, listing: &mut Value, record: bool) -> Res
     Ok(())
 }
 
+/// Whether the pin of `target` matches `packed`. A target the contract requires has a pin
+/// or a named exception; any other, such as a development host, compares the two forms alone.
 fn verify_pcm_pin(
     case: &Value,
     id: &str,
@@ -538,6 +540,12 @@ fn verify_pcm_pin(
         None if crate::generators::unpinned(contract, id)
             .iter()
             .any(|&(name, reason)| name == target && !reason.trim().is_empty()) =>
+        {
+            Ok(false)
+        }
+        None if !json::items(contract, "required_targets")
+            .iter()
+            .any(|required| required.as_str() == Some(target)) =>
         {
             Ok(false)
         }
@@ -584,9 +592,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_pcm_pin_requires_a_case_and_target_exception() {
+    fn a_missing_pcm_pin_of_a_required_target_needs_an_exception() {
         let contract = json::parse(
-            r#"{"unpinned_targets":[{"id":"packed","targets":["arm"],"reason":"PCM not recorded"}]}"#,
+            r#"{"required_targets":["aarch64","arm"],"unpinned_targets":[{"id":"packed","targets":["arm"],"reason":"PCM not recorded"}]}"#,
         )
         .unwrap();
         let case = json::parse(r#"{"decode_md5":{"aarch64":"abc"}}"#).unwrap();
@@ -594,6 +602,6 @@ mod tests {
         assert!(verify_pcm_pin(&case, "packed", "aarch64", "def", &contract).is_err());
         assert!(!verify_pcm_pin(&case, "packed", "arm", "abc", &contract).unwrap());
         assert!(verify_pcm_pin(&case, "other", "arm", "abc", &contract).is_err());
-        assert!(verify_pcm_pin(&case, "packed", "other", "abc", &contract).is_err());
+        assert!(!verify_pcm_pin(&case, "packed", "host", "abc", &contract).unwrap());
     }
 }

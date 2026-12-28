@@ -121,7 +121,7 @@ pub(crate) mod tests {
 
     use crate::files::hex;
 
-    pub(crate) fn pinned_inputs() -> [(Vec<u8>, Strategy); 7] {
+    pub(crate) fn pinned_inputs() -> [(Vec<u8>, Strategy); 9] {
         use Strategy::{Default, Fixed};
 
         let text = crate::corpus::zlib_payload();
@@ -129,7 +129,9 @@ pub(crate) mod tests {
             (text.clone(), Default),
             (text.clone(), Fixed),
             (text[4..].to_vec(), Default),
+            (text[4..].to_vec(), Fixed),
             (Vec::new(), Default),
+            (Vec::new(), Fixed),
             (b"abcd".to_vec(), Default),
             (b"\x11\x88\x56\xe5\x00".to_vec(), Default),
             (b"\0\xff\0\0\xff".to_vec(), Default),
