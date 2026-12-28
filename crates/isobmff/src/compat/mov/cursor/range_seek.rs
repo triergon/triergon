@@ -369,7 +369,7 @@ struct TrackSeek<'a> {
 impl<'a> TrackSeek<'a> {
     fn new(points: &[Checkpoint<'a>], target: i64) -> Result<Self> {
         let at = points.partition_point(|point| point.timestamp <= target);
-        let point = &points[at.saturating_sub(1)];
+        let point = points.get(at.saturating_sub(1)).ok_or(NO_POINT)?;
         Ok(Self {
             target,
             next: point.ordinal,
@@ -393,7 +393,7 @@ impl<'a> TrackSeek<'a> {
             // preceding sync may be in an earlier interval; restart there.
             self.restart_at(points, previous_sync)?;
         } else {
-            self.best = Some(points[0].try_clone()?);
+            self.best = Some(first_point(points)?.try_clone()?);
             self.fallback = true;
             self.search = Search::Ready;
         }
@@ -402,7 +402,10 @@ impl<'a> TrackSeek<'a> {
 
     fn restart_at(&mut self, points: &[Checkpoint<'a>], ordinal: u64) -> Result<()> {
         let at = points.partition_point(|point| point.ordinal <= ordinal);
-        let point = &points[at - 1];
+        let point = at
+            .checked_sub(1)
+            .and_then(|at| points.get(at))
+            .ok_or(NO_POINT)?;
         point.slot.try_clone_into(&mut self.cursor)?;
         self.next = point.ordinal;
         self.previous_sync = Some(ordinal);
@@ -566,10 +569,16 @@ impl<'a> RangeSeekJob<'a> {
             .tracks
             .as_slice()
             .iter()
-            .position(|track| track.points.as_slice()[0].slot.track.track_id == track_id)
+            .position(|track| {
+                track
+                    .points
+                    .as_slice()
+                    .first()
+                    .is_some_and(|point| point.slot.track.track_id == track_id)
+            })
             .filter(|&at| at != self.reference)
             .ok_or(Error::Invalid("missing secondary Opus track"))?;
-        let edit = self.index.tracks.as_slice()[at].points.as_slice()[0]
+        let edit = first_point(self.index.tracks.as_slice()[at].points.as_slice())?
             .slot
             .encoded_edit()
             .ok_or(Error::Unsupported("Opus recovery needs an Opus edit"))?;
@@ -607,7 +616,7 @@ impl<'a> RangeSeekJob<'a> {
                         }
                         *scan = Some(TrackSeek::new(
                             points,
-                            search_target(points, self.timestamp),
+                            search_target(first_point(points)?, self.timestamp),
                         )?);
                         continue;
                     };
@@ -661,7 +670,8 @@ impl<'a> RangeSeekJob<'a> {
                             continue;
                         }
                         let reference_base = self.slots.as_slice()[0].clock()?.demux_base;
-                        let target_base = points[0].slot.clock()?.demux_base;
+                        let first = first_point(points)?;
+                        let target_base = first.slot.clock()?.demux_base;
                         let (target, roll) = match self.opus {
                             Some(opus) if opus.at == *at => {
                                 let pts = landing
@@ -683,7 +693,7 @@ impl<'a> RangeSeekJob<'a> {
                                     target_base,
                                     Rounding::NearestAway,
                                 )?;
-                                let target = if let Some(edit) = points[0].slot.encoded_edit() {
+                                let target = if let Some(edit) = first.slot.encoded_edit() {
                                     edit.align_seek_timestamp(timestamp, target_base)?
                                 } else {
                                     timestamp
@@ -695,7 +705,7 @@ impl<'a> RangeSeekJob<'a> {
                             return Err(Error::Unsupported("seek timestamp is the null value"));
                         }
                         *scan = Some(TrackSearch {
-                            seek: TrackSeek::new(points, search_target(points, target))?,
+                            seek: TrackSeek::new(points, search_target(first, target))?,
                             roll,
                         });
                         continue;
@@ -822,12 +832,19 @@ fn opus_recovery<'a>(
     )
 }
 
-/// The decode time a track's search looks for after applying the edit offset and
+/// A finished recording holds a point at the first packet of every track.
+const NO_POINT: Error = Error::Internal("no restart point before the seek target");
+
+fn first_point<'p, 'a>(points: &'p [Checkpoint<'a>]) -> Result<&'p Checkpoint<'a>> {
+    points.first().ok_or(NO_POINT)
+}
+
+/// The decode time the search of the track with the restart point `first` looks for after applying the edit offset and
 /// composition shift used by the full index search.
 /// A query below the signed index range still lands at its first key; every
 /// checkpoint has a defined decode time above the null value.
-fn search_target(points: &[Checkpoint<'_>], target: i64) -> i64 {
-    let slot = &points[0].slot;
+fn search_target(first: &Checkpoint<'_>, target: i64) -> i64 {
+    let slot = &first.slot;
     // Binding an edit plan requires a source edit, which excludes the composition shift.
     let offset = if slot.track.edits.is_some() {
         slot.seek_offset()
