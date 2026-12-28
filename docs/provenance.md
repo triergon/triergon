@@ -33,18 +33,18 @@ Translated from FreeType 2.15.0:
 
 | Module | FreeType source |
 | --- | --- |
-| `cff/hint.rs`, `cff/path.rs` | the CFF hinter: `psaux/psblues.c`, `psaux/pshints.c` |
-| `cff/mod.rs`, `cff/charstring.rs`, `type2.rs` | `psaux/psfont.c`, `psaux/psft.c`, parts of `psaux/psintrp.c`; the variation handling of `cff/cffload.c` and `cff/cffobjs.c` |
+| `cff/hint/`, `cff/path.rs` | the CFF hinter: `psaux/psblues.c`, `psaux/pshints.c` |
+| `cff/mod.rs`, `cff/charset.rs`, `cff/charstring.rs`, `cff/select.rs`, `cff/variation.rs`, `type2.rs` | `psaux/psfont.c`, `psaux/psft.c`, parts of `psaux/psintrp.c`; the variation handling of `cff/cffload.c` and `cff/cffobjs.c` |
 | `cff/dict.rs`, `cff/number.rs` | `cff/cffparse.c`, `cff/cffload.c`, `cff/cfftoken.h` |
 | `cff/matrix.rs` | `FT_Matrix_Check` (`base/ftcalc.c`) |
-| `autofit/hints.rs` | `autofit/afhints.c` |
+| `autofit/hints/` | `autofit/afhints.c` |
 | `autofit/latin/` | `autofit/aflatin.c`, `autofit/afadjust.c` |
 | `autofit/cjk/` | `autofit/afcjk.c`, the CJK writing system. This translation is the sole exception made under the specification-first rule. |
 | `autofit/style.rs`, `autofit/mod.rs` | `autofit/afglobal.c`, `afshaper.c`, `afloader.c`, `afmodule.c`, `afdummy.c` |
 | `fixed.rs`, `fixed/wrap32.rs` | `base/ftcalc.c`, `base/fttrigon.c` |
 | `synthesis.rs` | `base/ftoutln.c`, `base/ftsynth.c` |
 | `postscript/mod.rs` | `psnames/psmodule.c` |
-| `sized.rs` | the load-flag handling of `FT_Load_Glyph` (`base/ftobjs.c`) |
+| `hinting.rs`, `sized.rs` | the load-flag handling of `FT_Load_Glyph` (`base/ftobjs.c`) |
 | `sfnt.rs` | the `fvar` header check of `sfnt/sfobjs.c` |
 
 Generated from FreeType 2.15.0's source files by `cargo xtask fonts tables`:
@@ -54,16 +54,16 @@ Generated from FreeType 2.15.0's source files by `cargo xtask fonts tables`:
 | `autofit/tables.rs` | `autofit/afscript.h`, `afstyles.h`, `afranges.c`, `afblue.h`, `afblue.c` (the latin and CJK blue strings), `afadjust.h`, `afadjust.c` |
 | `postscript/tables.rs` | `psnames/pstables.h`; the standard and expert charsets and encodings of `cff/cffload.c` |
 
-Following FreeType 2.15.0's reading of the font formats: `cmap.rs`, `glyf.rs`, `kern.rs`,
-`lib.rs`, `metrics.rs`, `name.rs`, `outline.rs` and the rest of `sfnt.rs`. They reproduce
-FreeType's reading of the tables, including its repairs of malformed data.
+Following FreeType 2.15.0's reading of the font formats: `cmap/`, `glyf.rs`, `kern.rs`,
+`lib.rs`, `load.rs`, `metrics.rs`, `name.rs`, `outline.rs` and the rest of `sfnt.rs`. They
+reproduce FreeType's reading of the tables, including its repairs of malformed data.
 
 Following libass 0.17.5: `compat/libass.rs` (the face metrics and size request, the text
 charmap selection and lookup, the choice and strength of synthetic styles, the decoration
 bands) and the face scoring of `compat/libass/matching.rs`.
 
 Following HarfBuzz 14.6.0: the binary search in `read.rs` and the variation sequence
-lookup in `cmap.rs`.
+lookup in `cmap/variations.rs`.
 
 ## triergon-shape
 
