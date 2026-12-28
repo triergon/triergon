@@ -20,10 +20,16 @@ struct Target {
 enum Phase {
     /// Taking the next target.
     Next,
-    /// Comparing the target with loaded element `lookup`; a loaded one is passed over.
-    Cache(Target),
-    /// Comparing it with the positions already visited; a repeated one is passed over.
-    Seen(Target),
+    /// Comparing the target with loaded element `next`; a loaded one is passed over.
+    Cache {
+        target: Target,
+        next: usize,
+    },
+    /// Comparing it with visited target `next`; a repeated one is passed over.
+    Seen {
+        target: Target,
+        next: usize,
+    },
     WaitSeen(Target),
     /// Reserving the slot that records the element as loaded.
     Reserve(Target),
@@ -32,6 +38,7 @@ enum Phase {
     Catalogue {
         target: Target,
         maximum: usize,
+        job: CataloguePrepareJob,
     },
     /// Requesting the range. `maximum` bounds the payload; `None` reads the header
     /// alone, of a Tracks element when the tracks are already known.
@@ -54,13 +61,9 @@ enum Phase {
 pub(super) struct Resolver {
     phase: Phase,
     at: usize,
-    lookup: usize,
-    seen_at: usize,
     // Indices into the stream's SeekHead targets, including header-only visits.
     // Native-width indices retain 204 of 215 trained media symbols.
     seen: CopyVec<u64>,
-    // The job the Catalogue phase steps; new whenever that phase is not running.
-    prepare: CataloguePrepareJob,
     scanned: u64,
 }
 impl Resolver {
@@ -72,10 +75,7 @@ impl Resolver {
         Self {
             phase: Phase::Next,
             at: 0,
-            lookup: 0,
-            seen_at: 0,
             seen: CopyVec::new(pool),
-            prepare: CataloguePrepareJob::new(),
             scanned: 0,
         }
     }
@@ -88,6 +88,11 @@ impl Resolver {
             Phase::Read { range, .. } => Some(range),
             _ => None,
         }
+    }
+    /// Goes on to the next target.
+    fn pass(&mut self) {
+        self.at += 1;
+        self.phase = Phase::Next;
     }
     #[inline]
     fn begin_range(
@@ -137,48 +142,46 @@ impl Resolver {
                         return Ok(Some(Step::Yield));
                     }
                     let (id, position) = stream.seek_targets.as_slice()[self.at];
-                    self.lookup = 0;
-                    self.seen_at = 0;
-                    self.phase = Phase::Cache(Target { id, position });
+                    self.phase = Phase::Cache {
+                        target: Target { id, position },
+                        next: 0,
+                    };
                 }
-                Phase::Cache(target) => {
-                    let target = *target;
-                    if self.lookup == stream.loaded.len() {
-                        self.phase = Phase::Seen(target);
+                Phase::Cache { target, next } => {
+                    let Some(&(position, id)) = stream.loaded.as_slice().get(*next) else {
+                        self.phase = Phase::Seen {
+                            target: *target,
+                            next: 0,
+                        };
                         continue;
-                    }
+                    };
                     if !work.try_charge(1) {
                         return Ok(Some(Step::Yield));
                     }
-                    let (old_position, old_id) = stream.loaded.as_slice()[self.lookup];
-                    self.lookup += 1;
-                    if old_position == target.position {
-                        if old_id != target.id {
+                    *next += 1;
+                    if position == target.position {
+                        if id != target.id {
                             return Err(Error::Invalid("SeekID disagrees with cached target"));
                         }
-                        self.at += 1;
-                        self.phase = Phase::Next;
+                        self.pass();
                     }
                 }
-                Phase::Seen(target) => {
-                    let target = *target;
-                    if self.seen_at == self.seen.len() {
+                Phase::Seen { target, next } => {
+                    let Some(&visited) = self.seen.as_slice().get(*next) else {
                         self.seen.push(self.at as u64)?;
-                        self.phase = Phase::WaitSeen(target);
+                        self.phase = Phase::WaitSeen(*target);
                         continue;
-                    }
+                    };
                     if !work.try_charge(1) {
                         return Ok(Some(Step::Yield));
                     }
-                    let visited = self.seen.as_slice()[self.seen_at] as usize;
-                    self.seen_at += 1;
-                    let (id, position) = stream.seek_targets.as_slice()[visited];
+                    *next += 1;
+                    let (id, position) = stream.seek_targets.as_slice()[visited as usize];
                     if position == target.position {
                         if id != target.id {
                             return Err(Error::Invalid("SeekID disagrees with visited target"));
                         }
-                        self.at += 1;
-                        self.phase = Phase::Next;
+                        self.pass();
                     }
                 }
                 Phase::WaitSeen(target) => {
@@ -187,8 +190,7 @@ impl Resolver {
                         ParseStep::Event(()) => {
                             // A stale entry past the Segment's end points at nothing.
                             if stream.segment_end.is_some_and(|end| target.position >= end) {
-                                self.at += 1;
-                                self.phase = Phase::Next;
+                                self.pass();
                                 continue;
                             }
                             self.phase = if target.id == TRACKS && !stream.tracks().is_empty() {
@@ -219,7 +221,11 @@ impl Resolver {
                             let maximum =
                                 leaf_allowance(&stream.limits, &stream.catalogue, target.id, left)?;
                             self.phase = if document(target.id) {
-                                Phase::Catalogue { target, maximum }
+                                Phase::Catalogue {
+                                    target,
+                                    maximum,
+                                    job: CataloguePrepareJob::new(),
+                                }
                             } else {
                                 Phase::Begin {
                                     target,
@@ -230,22 +236,19 @@ impl Resolver {
                         other => return other.waiting().map(Some),
                     }
                 }
-                Phase::Catalogue { target, maximum } => {
-                    match self
-                        .prepare
-                        .step(&mut stream.catalogue, stream.limits, work, cancel)?
-                    {
-                        ParseStep::Event(available) => {
-                            let (target, maximum) = (*target, (*maximum).min(available));
-                            self.prepare = CataloguePrepareJob::new();
-                            self.phase = Phase::Begin {
-                                target,
-                                maximum: Some(maximum),
-                            };
-                        }
-                        other => return other.waiting().map(Some),
+                Phase::Catalogue {
+                    target,
+                    maximum,
+                    job,
+                } => match job.step(&mut stream.catalogue, stream.limits, work, cancel)? {
+                    ParseStep::Event(available) => {
+                        self.phase = Phase::Begin {
+                            target: *target,
+                            maximum: Some((*maximum).min(available)),
+                        };
                     }
-                }
+                    other => return other.waiting().map(Some),
+                },
                 Phase::Begin { target, maximum } => {
                     if !work.try_charge(1) {
                         return Ok(Some(Step::Yield));
@@ -268,8 +271,7 @@ impl Resolver {
                         ParseStep::Event(leaf) => {
                             // The range job goes before the element's own job starts.
                             if *header_only {
-                                self.at += 1;
-                                self.phase = Phase::Next;
+                                self.pass();
                             } else {
                                 self.phase = Phase::Metadata;
                                 stream.start_leaf(leaf.header, leaf.data)?;
@@ -280,14 +282,12 @@ impl Resolver {
                 }
                 Phase::Metadata => {
                     if matches!(stream.state, State::Envelope) {
-                        self.at += 1;
-                        self.phase = Phase::Next;
+                        self.pass();
                         continue;
                     }
                     let step = stream.step_demux(work, cancel, None)?;
                     if matches!(stream.state, State::Envelope) {
-                        self.at += 1;
-                        self.phase = Phase::Next;
+                        self.pass();
                     }
                     return Ok(Some(step));
                 }
@@ -399,11 +399,11 @@ impl Stream {
     }
 }
 
-impl Storage for Resolver {
-    fn storage_slots(&self) -> Result<usize> {
-        crate::storage::usage::slots(&[&self.seen, &self.prepare, &self.range()])
-    }
-    fn storage_owner(&self, index: usize) -> Result<Option<crate::storage::usage::Owner>> {
-        crate::storage::usage::owner(&[&self.seen, &self.prepare, &self.range()], index)
-    }
-}
+crate::storage::usage::storage!(Resolver, |s| [
+    s.seen,
+    match &s.phase {
+        Phase::Catalogue { job, .. } => Some(job),
+        _ => None,
+    },
+    s.range()
+]);

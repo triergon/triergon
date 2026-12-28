@@ -63,7 +63,7 @@ pub(crate) const fn id_len(id: u32) -> usize {
 }
 
 /// The data size held by the `width` bytes at `at` in `raw`: the size field of
-/// a header that was decoded and bounds-checked before.
+/// a header that was decoded before and whose payload was found to lie in `raw`.
 #[inline(always)]
 pub(crate) fn size_at(raw: &[u8], at: usize, width: usize) -> usize {
     let mut size = usize::from(raw[at] & (0xff_u64 >> width) as u8);
@@ -203,10 +203,10 @@ impl ChildCursor {
         if self.at == self.end {
             return Ok(ChildStep::End);
         }
+        // For the header, at most twelve bytes; the payload is left to the caller.
         if !work.try_charge(1) {
             return Ok(ChildStep::Yield);
         }
-        // At most twelve VINT bytes.
         let header = self.at;
         let head = self::header(&raw[header..self.end])?;
         let Some(size) = head.size else {
