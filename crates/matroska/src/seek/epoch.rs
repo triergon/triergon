@@ -120,7 +120,7 @@ pub(crate) struct EpochRestoreJob {
 }
 impl EpochRestoreJob {
     pub(crate) fn new(
-        configuration: Configuration,
+        mut configuration: Configuration,
         target: EpochTarget,
         limits: Limits,
         pool: &Budget,
@@ -135,8 +135,7 @@ impl EpochRestoreJob {
             return Err(Error::Internal("state reference track"));
         }
         let remaining = target.remaining;
-        let configuration =
-            configuration.initial_rebind(configuration.generation(), configuration.revision());
+        configuration.initialize(configuration.generation());
         Ok(Self {
             target,
             configuration,
@@ -320,6 +319,75 @@ impl EpochRestoreJob {
             .and_then(|()| self.advance(reader, work, cancel));
         crate::step::finish_job_step!(self, ParseStep, result)
     }
+    /// Takes in one element between the anchor and the replay boundary.
+    fn visit(&mut self, reader: &ElementReader, event: ElementEvent) -> Result<()> {
+        match event {
+            ElementEvent::Start(header) => {
+                if self.target.whole_cluster
+                    && header.id == CLUSTER
+                    && header.start == self.boundary_offset()
+                {
+                    self.boundary = Some(self.configuration.clone());
+                    if let Some(reference) = self.target.reference.filter(|reference| {
+                        reference.unchanged_cluster_prefix == Some(header.start)
+                    }) {
+                        let end = header
+                            .size
+                            .map(|size| header.data.checked_add(size).ok_or(Error::Overflow))
+                            .transpose()?;
+                        if reference.block < header.data
+                            || end.is_some_and(|end| reference.block >= end)
+                        {
+                            return Err(Error::Internal("validated state prefix outside Cluster"));
+                        }
+                        self.check_reference_state(reference)?;
+                    }
+                    self.replay();
+                }
+            }
+            ElementEvent::Leaf { header, data } => {
+                if !self.target.whole_cluster && header.start == self.boundary_offset() {
+                    self.boundary = Some(self.configuration.clone());
+                    if self.replay() {
+                        return Ok(());
+                    }
+                }
+                match header.id {
+                    BLOCK_GROUP => {
+                        let job = GroupJob::new(
+                            data,
+                            Some(GroupLocation {
+                                source: reader.request().source,
+                                segment_data: self.target.segment_data,
+                                header: header.start,
+                                data: header.data,
+                            }),
+                            self.limits,
+                            &self.pool,
+                        )?;
+                        self.phase = Phase::Group { header, job };
+                    }
+                    // A SimpleBlock cannot carry CodecState. Its Track
+                    // membership still matters at the referenced RAP.
+                    SIMPLE_BLOCK
+                        if self
+                            .target
+                            .reference
+                            .is_some_and(|reference| reference.block == header.start) =>
+                    {
+                        self.phase = Phase::Block {
+                            header,
+                            source: Source::Simple(data),
+                            lookup: Lookup::Number,
+                        };
+                    }
+                    _ => (),
+                }
+            }
+            ElementEvent::End { .. } | ElementEvent::Skipped(_) => (),
+        }
+        Ok(())
+    }
     // Keep the epoch dispatcher outside the seek entry point.
     #[inline(never)]
     fn advance(
@@ -384,73 +452,7 @@ impl EpochRestoreJob {
                         EnvelopeProgress::Step(step) => step,
                     };
                     match step {
-                        ParseStep::Event(ElementEvent::Start(header)) => {
-                            if self.target.whole_cluster
-                                && header.id == CLUSTER
-                                && header.start == self.boundary_offset()
-                            {
-                                self.boundary = Some(self.configuration.clone());
-                                if let Some(reference) = self.target.reference.filter(|reference| {
-                                    reference.unchanged_cluster_prefix == Some(header.start)
-                                }) {
-                                    let end = header
-                                        .size
-                                        .map(|size| {
-                                            header.data.checked_add(size).ok_or(Error::Overflow)
-                                        })
-                                        .transpose()?;
-                                    if reference.block < header.data
-                                        || end.is_some_and(|end| reference.block >= end)
-                                    {
-                                        return Err(Error::Internal(
-                                            "validated state prefix outside Cluster",
-                                        ));
-                                    }
-                                    self.check_reference_state(reference)?;
-                                }
-                                self.replay();
-                            }
-                        }
-                        ParseStep::Event(ElementEvent::Leaf { header, data }) => {
-                            if !self.target.whole_cluster && header.start == self.boundary_offset()
-                            {
-                                self.boundary = Some(self.configuration.clone());
-                                if self.replay() {
-                                    continue;
-                                }
-                            }
-                            match header.id {
-                                BLOCK_GROUP => {
-                                    let job = GroupJob::new(
-                                        data,
-                                        Some(GroupLocation {
-                                            source: reader.request().source,
-                                            segment_data: self.target.segment_data,
-                                            header: header.start,
-                                            data: header.data,
-                                        }),
-                                        self.limits,
-                                        &self.pool,
-                                    )?;
-                                    self.phase = Phase::Group { header, job };
-                                }
-                                // A SimpleBlock cannot carry CodecState. Its Track
-                                // membership still matters at the referenced RAP.
-                                SIMPLE_BLOCK
-                                    if self.target.reference.is_some_and(|reference| {
-                                        reference.block == header.start
-                                    }) =>
-                                {
-                                    self.phase = Phase::Block {
-                                        header,
-                                        source: Source::Simple(data),
-                                        lookup: Lookup::Number,
-                                    };
-                                }
-                                _ => (),
-                            }
-                        }
-                        ParseStep::Event(ElementEvent::End { .. } | ElementEvent::Skipped(_)) => (),
+                        ParseStep::Event(event) => self.visit(reader, event)?,
                         ParseStep::Finished => {
                             return Err(Error::Invalid("state replay boundary absent from source"));
                         }

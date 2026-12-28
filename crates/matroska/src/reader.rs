@@ -965,6 +965,13 @@ impl Stream {
     fn generation(&self) -> u64 {
         self.envelope.generation()
     }
+    /// Puts every track of the configuration back into its initial CodecState.
+    fn initialize_codec_states(&mut self) {
+        let generation = self.generation();
+        if let Some(configuration) = &mut self.configuration {
+            configuration.initialize(generation);
+        }
+    }
     fn position(&self) -> u64 {
         self.envelope.position()
     }

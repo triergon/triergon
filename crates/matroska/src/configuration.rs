@@ -84,13 +84,10 @@ impl Configuration {
             states: self.states.clone(),
         }
     }
-    pub(crate) fn initial_rebind(&self, generation: u64, revision: u64) -> Self {
-        Self {
-            data: self.data.clone(),
-            generation,
-            revision,
-            states: None,
-        }
+    /// Binds this handle to `generation` with every track in its initial CodecState.
+    pub(crate) fn initialize(&mut self, generation: u64) {
+        self.generation = generation;
+        self.states = None;
     }
     pub(crate) fn has_codec_states(&self) -> bool {
         self.states.is_some()
