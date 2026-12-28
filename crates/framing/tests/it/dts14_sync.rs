@@ -224,6 +224,51 @@ fn all30_source_cases_preserve_bytes_offsets_boundaries_across_chunk_work_and_eo
 }
 
 #[test]
+fn a_frame_costs_the_same_work_however_the_work_is_divided() {
+    let mut frames_seen = 0;
+    for row in rows().into_iter().filter(|row| row[3] == "end") {
+        let raw = unhex(row[2]);
+        let order = if row[1] == "little" {
+            DtsWordOrder::LittleEndian
+        } else {
+            DtsWordOrder::BigEndian
+        };
+        for quantum in [1, 3, 4096] {
+            let pool = Budget::new(1_048_576).unwrap();
+            let mut job = reader(&pool, Some(raw.len() as u64), order, settings());
+            let mut spent = 0;
+            // Every source byte is paid for once, when it is read.
+            let mut expected = raw.len();
+            loop {
+                let mut work = WorkBudget::new(quantum);
+                let step = job.step(&mut work, &AtomicBool::new(false)).unwrap();
+                spent += work.spent();
+                match step {
+                    Step::Ready(frame) => {
+                        frames_seen += 1;
+                        let bytes = frame.source_bytes().len();
+                        // One check for each word after the 18 header bytes that has six
+                        // bytes of lookahead, the sync that ends the frame included.
+                        let checks = match frame.facts().boundary {
+                            DtsFrameBoundary::ExplicitSourceEnd => (bytes - 22) / 2,
+                            _ => (bytes - 16) / 2,
+                        };
+                        // Probe, reserve, freeze; then the unpacking: reserve, one unit
+                        // for each word, publish.
+                        expected += 3 + checks + 1 + bytes / 2 + 1;
+                    }
+                    Step::NeedInput(request) => feed(&mut job, &pool, &raw, request, 4096),
+                    Step::Yield => {}
+                    Step::End(_) => break,
+                }
+            }
+            assert_eq!(spent, expected as u64, "{} q{quantum}", row[0]);
+        }
+    }
+    assert!(frames_seen > 0);
+}
+
+#[test]
 fn entity_eof_is_explicit_and_fsize_does_not_publish_or_crop_a_starved_source() {
     let raw = unhex(case("unused-high-0")[2]);
     let pool = Budget::new(65536).unwrap();

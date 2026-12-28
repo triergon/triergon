@@ -313,6 +313,11 @@ impl Dts14CarrierReader {
     /// Reads on, as far as `work` allows. [`Step::Ready`] carries the next packet, and
     /// [`Step::End`] the end of the source once the last packet is returned.
     ///
+    /// One unit of work pays for each source byte read, packet buffer reserved, check for
+    /// a sync, move of at most six bytes already read into the packet, byte copied when
+    /// the packet outgrows its buffer, and packet completed. The unpacking costs what a
+    /// [`DtsPackedPayloadJob`] does.
+    ///
     /// [`Error::Backpressure`] and [`Error::Allocation`] leave the reader as it was:
     /// free pool storage and call again. Every other error is kept and returned by all
     /// later calls: [`Error::Cancelled`] when `cancel` is set, [`Error::Unsupported`]
