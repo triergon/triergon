@@ -1,7 +1,7 @@
 //! Slice segment header (clause 7.3.6, semantics 7.4.7).
 
 use crate::bits::BitCursor;
-use crate::ps::{Pps, ShortTermRps, Sps, parse_st_rps};
+use crate::ps::{Active, Pps, ShortTermRps, Sps, parse_st_rps};
 use crate::{DecodeError, Result};
 use triergon_framing::hevc;
 
@@ -41,11 +41,7 @@ pub(crate) struct PredWeightTable {
 
 #[derive(Clone, Debug)]
 pub(crate) struct SliceHeader {
-    pub(crate) nal_unit_type: u8,
-    pub(crate) temporal_id: u8,
-    pub(crate) first_slice_segment_in_pic: bool,
     pub(crate) no_output_of_prior_pics: bool,
-    pub(crate) pps_id: u8,
     pub(crate) dependent_slice_segment: bool,
     pub(crate) segment_address: u32,
     pub(crate) slice_type: SliceType,
@@ -55,7 +51,6 @@ pub(crate) struct SliceHeader {
     /// The num_long_term_sps + num_long_term_pics entries (at most 32).
     pub(crate) long_term: [LongTermEntry; 32],
     pub(crate) num_long_term: usize,
-    pub(crate) num_long_term_sps: u32,
     pub(crate) temporal_mvp: bool,
     pub(crate) sao_luma: bool,
     pub(crate) sao_chroma: bool,
@@ -171,23 +166,21 @@ fn parse_pwt(r: &mut BitCursor<'_>, sh: &SliceHeader) -> Result<PredWeightTable>
     Ok(t)
 }
 
-/// Parse a slice segment header. `prev` is the header of the preceding independent slice
-/// segment of the same picture (required for dependent slice segments).
+/// Parse a slice segment header with its picture's parameter sets. `prev` is the header
+/// of the preceding independent slice segment of the same picture (required for
+/// dependent slice segments).
 pub(crate) fn parse_slice_header(
     rbsp: &[u8],
     nal_unit_type: u8,
-    temporal_id: u8,
-    sps: &Sps,
-    pps: &Pps,
+    active: &Active,
     prev: Option<&SliceHeader>,
 ) -> Result<SliceHeader> {
+    let sps: &Sps = active.sps();
+    let pps: &Pps = active.pps();
     let mut r = BitCursor::new(rbsp);
     let first_slice_segment_in_pic = r.flag()?;
-    let mut no_output_of_prior_pics = false;
-    if hevc::is_irap(nal_unit_type) {
-        no_output_of_prior_pics = r.flag()?;
-    }
-    let pps_id = r.ue_max(63, "slice_pic_parameter_set_id")? as u8;
+    let no_output_of_prior_pics = hevc::is_irap(nal_unit_type) && r.flag()?;
+    r.ue_max(63, "slice_pic_parameter_set_id")?;
     let mut dependent = false;
     let mut segment_address = 0;
     if !first_slice_segment_in_pic {
@@ -204,20 +197,13 @@ pub(crate) fn parse_slice_header(
             "dependent slice segment without independent segment",
         ))?;
         let mut s = p.clone();
-        s.nal_unit_type = nal_unit_type;
-        s.temporal_id = temporal_id;
-        s.first_slice_segment_in_pic = false;
         s.no_output_of_prior_pics = no_output_of_prior_pics;
         s.dependent_slice_segment = true;
         s.segment_address = segment_address;
         s
     } else {
         SliceHeader {
-            nal_unit_type,
-            temporal_id,
-            first_slice_segment_in_pic,
             no_output_of_prior_pics,
-            pps_id,
             dependent_slice_segment: false,
             segment_address,
             slice_type: SliceType::I,
@@ -226,7 +212,6 @@ pub(crate) fn parse_slice_header(
             st_rps: ShortTermRps::default(),
             long_term: [LongTermEntry::default(); 32],
             num_long_term: 0,
-            num_long_term_sps: 0,
             temporal_mvp: false,
             sao_luma: false,
             sao_chroma: false,
@@ -249,7 +234,6 @@ pub(crate) fn parse_slice_header(
             slice_addr_rs: segment_address,
         }
     };
-    sh.pps_id = pps_id;
     if !dependent {
         r.skip(pps.num_extra_slice_header_bits as usize)?;
         let st = match r.ue_max(2, "slice_type")? {
@@ -266,7 +250,7 @@ pub(crate) fn parse_slice_header(
             let st_sps = r.flag()?;
             let num_st = sps.num_short_term_ref_pic_sets;
             if !st_sps {
-                let mdpb = sps.max_dec_pic_buffering[sps.max_sub_layers_minus1 as usize] - 1;
+                let mdpb = sps.max_dec_pic_buffering - 1;
                 sh.st_rps = parse_st_rps(&mut r, num_st, num_st, &sps.st_rps[..num_st], mdpb)?;
             } else {
                 if num_st == 0 {
@@ -357,7 +341,6 @@ fn parse_long_term_refs(r: &mut BitCursor<'_>, sps: &Sps, sh: &mut SliceHeader) 
         if num_lt_sps + num_lt_pics > 32 {
             return Err(DecodeError::Invalid("too many long-term pictures"));
         }
-        sh.num_long_term_sps = num_lt_sps;
         for i in 0..num_lt_sps + num_lt_pics {
             let mut e = LongTermEntry::default();
             if i < num_lt_sps {

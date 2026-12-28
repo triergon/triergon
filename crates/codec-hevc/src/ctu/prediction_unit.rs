@@ -408,7 +408,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         if td == 0 {
             return mv;
         }
-        // An ARMv7 table adds 14 instructions on an MPEG audio workload already 0.288192% above main.
+        // A reciprocal table measured 14 instructions more per call on ARMv7.
         let tx = (16384 + (td.abs() >> 1)) / td;
         let dsf = ((tb * tx + 32) >> 6).clamp(-4096, 4095);
         let s = |v: i16| {

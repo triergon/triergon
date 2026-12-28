@@ -481,10 +481,11 @@ impl<'a> Lookup<'a> {
         }
     }
 
-    /// The subtables of a known type, in order.
-    pub(crate) fn subtables(&self) -> impl Iterator<Item = (LookupType, Data<'a>)> + 'a {
+    /// Each subtable in order, `None` for one that is passed over. A font may
+    /// list any number of those, so callers charge them as they do the others.
+    pub(crate) fn subtables(&self) -> impl Iterator<Item = Option<(LookupType, Data<'a>)>> + 'a {
         let lookup = *self;
-        (0..self.count).filter_map(move |i| lookup.subtable(i))
+        (0..self.count).map(move |i| lookup.subtable(i))
     }
 
     /// Whether the lookup substitutes in reverse, as its first subtable says.

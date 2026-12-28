@@ -10,7 +10,7 @@ line breaking belong to the renderer.
 ## Usage
 
 ```rust,no_run
-use triergon_core::{Budget, Bytes};
+use triergon_core::{Budget, Bytes, WorkBudget};
 use triergon_font::{Font, Limits};
 use triergon_shape::{Buffer, Direction, Face, Feature, Language, OtMetrics, Plan, Scale, Script, Tag};
 
@@ -29,8 +29,10 @@ let features = [b"vert", b"vkna", b"kern", b"liga", b"clig"]
 let plan = Plan::new(&face, Direction::RightToLeft, Script::from_iso15924(*b"Arab"), &Language::new("ar"), &features, &pool)?;
 
 let text: Vec<char> = "مرحبا بالعالم".chars().collect();
-// HarfBuzz's default scale: font units.
-let metrics = OtMetrics::new(&font, Scale::units(font.units_per_em()));
+// HarfBuzz's default scale: font units. The work bounds the glyphs the font
+// functions read to place marks.
+let mut work = WorkBudget::new(1 << 24);
+let metrics = OtMetrics::new(&font, Scale::units(font.units_per_em()), &mut work);
 let mut buffer = Buffer::new(&pool); // reuse it for every run
 triergon_shape::shape(&face, &metrics, &plan, &text, 0..text.len(), &mut buffer)?;
 for (glyph, position) in buffer.glyphs() {
@@ -63,9 +65,10 @@ implementations come with the crate:
   subroutine calls, a moveto or flex with the wrong operands, a CFF charstring
   without `endchar` or a subroutine without `return`, more than 513 operands,
   its 200,000th operation, or an accented `endchar` naming a glyph the charset
-  lacks). CFF2 `blend` keeps the default values. Each font dictionary range
-  visited by a CFF extents lookup costs one unit of its work budget. A Font or
-  Private DICT scan in an extents lookup costs one unit per byte of its input.
+  lacks). CFF2 `blend` keeps the default values. CFF and CFF2 extents are read
+  within the caller's `WorkBudget`: a unit for each operator and operand of the
+  charstring, each font dictionary range visited and each byte of a Font or
+  Private DICT.
 - `compat::libass::SizedMetrics` answers as libass's FreeType-backed functions do over a face at
   a size (`triergon_font::SizedFont`): the character map libass selects, or with
   `SizedMetrics::with_charmap` the one a face has been left on, read as libass
@@ -198,14 +201,15 @@ every glyph edit, by default HarfBuzz's 4096 operations per character and at
 least 65536 (`work_per_char`, `minimum_work`); and its length from the initial input onward, by default
 HarfBuzz's 64 glyphs per character and at least 16384 (`glyphs_per_char`,
 `minimum_glyphs`). Running out of either, or nesting lookups deeper than
-HarfBuzz's 64 levels, is `Error::Policy`.
+HarfBuzz's 64 levels, is `Error::Policy`. The font functions spend a budget of
+their own, the one the caller makes them with.
 
-Bidi resolution and line reordering run under `bidi::Limits`: each paragraph a
-`Resolver` resolves and each line `reorder_line` reorders may spend
-`work_per_char` units per character (default 4096), and at least `minimum_work`
-(default 65536). A lookahead charges each character it examines, including
-formatting characters removed by the bidi rules. Running out is `Error::Policy`. Paragraphs are limited to 2³²
-characters.
+Bidi resolution runs under `bidi::Limits` (set with `Resolver::with_limits`): each
+paragraph may spend `work_per_char` units per character (default 4096), and at
+least `minimum_work` (default 65536). `reorder_line` gives each line the default
+limits. A lookahead charges each character it examines, including formatting
+characters removed by the bidi rules. Running out is `Error::Policy`. Paragraphs
+are limited to 2³² characters.
 
 ## Conformance
 

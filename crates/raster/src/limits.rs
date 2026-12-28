@@ -12,9 +12,9 @@ pub const MAX_BITMAP_BYTES: usize = i32::MAX as usize - crate::bitmap::ALIGNMENT
 /// [`Error::Policy`](triergon_core::Error::Policy).
 /// Storage is charged separately to the [`Budget`] a value is created with, and
 /// work to the [`WorkBudget`] the caller passes for a frame: one unit per
-/// subdivision step, emitted point, polyline segment and 16×16 tile filled,
-/// and per 16 pixels of every row a blur stage writes or a run's glyph
-/// bitmaps are summed into.
+/// subdivision step, emitted point, polyline segment, 16×16 tile filled and
+/// segment in each region the rasteriser splits or fills, and per 16 pixels of
+/// every row a blur stage writes or a run's glyph bitmaps are summed into.
 ///
 /// [`Budget`]: triergon_core::Budget
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

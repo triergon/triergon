@@ -195,8 +195,8 @@ impl PesAssembler {
     /// push.
     ///
     /// Refuses the payload, returned unchanged and unread, with `Invalid` while a pushed
-    /// payload is not drained, after [`Self::end_of_source`] or for bytes of another pool, with
-    /// `Overflow` when the payload's end offset does not fit in a `u64`, and with the sticky
+    /// payload is not drained or after [`Self::end_of_source`], with `ForeignPool` for bytes of
+    /// another pool, with `Overflow` when the payload's end offset does not fit in a `u64`, and with the sticky
     /// fault once assembly has failed.
     pub fn push(
         &mut self,
@@ -212,7 +212,7 @@ impl PesAssembler {
         } else if self.fault.is_some() {
             self.fault
         } else if !bytes.belongs_to(&self.budget) {
-            Some(Error::Invalid("foreign PES byte pool"))
+            Some(Error::ForeignPool)
         } else if offset.checked_add(bytes.len() as u64).is_none() || self.next_chunk == u64::MAX {
             Some(Error::Overflow)
         } else {
@@ -489,8 +489,7 @@ impl PesAssembler {
             return Ok(false);
         };
         let id = header.stream_id;
-        if !(id == stream_id::PRIVATE_STREAM_1
-            || (stream_id::AUDIO_FIRST..=stream_id::VIDEO_LAST).contains(&id))
+        if !stream_id::has_optional_header(id)
             || (total.is_none() && !(self.video && stream_id::VIDEO.contains(&id)))
         {
             return Ok(false);
@@ -696,9 +695,15 @@ impl PesAssembler {
                         let prefix = super::PacketPrefix::read(&self.raw_header.bytes)
                             .ok_or(Error::Invalid(START_CODE))?;
                         let id = prefix.stream_id();
-                        if !(id == stream_id::PRIVATE_STREAM_1
-                            || (stream_id::AUDIO_FIRST..=stream_id::VIDEO_LAST).contains(&id))
-                        {
+                        if id == stream_id::PADDING_STREAM {
+                            // Padding carries no elementary bytes: skip to the next start.
+                            self.active = false;
+                            self.raw_header.reset();
+                            self.header_ranges.clear();
+                            self.seen = 0;
+                            continue;
+                        }
+                        if !stream_id::has_optional_header(id) {
                             return Err(Error::Unsupported("PES stream-id syntax"));
                         }
                         if let Some(total) = prefix.optional_header_total(self.limits.pes_bytes)? {

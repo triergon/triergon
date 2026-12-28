@@ -419,9 +419,9 @@ impl Rasterizer {
         winding: [i32; 2],
         work: &mut WorkBudget,
     ) -> Result<()> {
-        charge(work, 1)?;
-        let len = self.lines[index].len();
-        let offs = len - counts[0] - counts[1];
+        let segments = counts[0] + counts[1];
+        charge(work, 1 + segments as u64)?;
+        let offs = self.lines[index].len() - segments;
         let all = &self.lines[index].as_slice()[offs..];
         let (group0, group1) = all.split_at(counts[0]);
         let fills = [Fill::of(group0, winding[0]), Fill::of(group1, winding[1])];

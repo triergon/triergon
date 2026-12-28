@@ -7,9 +7,6 @@ use crate::teletext::page::Page;
 use crate::teletext::presentation::Presentations;
 use triergon_core::{Budget, BudgetVec, Result};
 
-/// The subcode of a page without subpages that matches any subcode.
-const ANY_SUBCODE: Subcode = Subcode(0x3F7F);
-
 /// Copies are kept per page and subcode, replacing the oldest when full; a
 /// copy is as new as its last use, stored or built on. A page replaces the
 /// copy it built on; else a page without subpages (subcode 0000 or 3F7F)
@@ -148,12 +145,11 @@ impl PageMemory {
     pub(super) fn begin(&mut self, header: &Header) -> Result<()> {
         let control = header.control;
         let follows_dropped = self.last_dropped == Some(header.page);
-        let subtitle = control.subtitle && control.suppress_header && !control.newsflash;
-        let keeps_previous = !(control.erase || follows_dropped && subtitle);
+        let keeps_previous = !(control.erase || follows_dropped && control.marks_subtitle());
         if keeps_previous && let Some(index) = self.find((header.page, header.subcode)) {
             self.record(|memory| {
                 memory.clock += 1;
-                let copy = &mut memory.copies.as_mut_slice()[index];
+                let copy = &mut memory.copies[index];
                 Ok(Undo::Used(
                     index,
                     std::mem::replace(&mut copy.stored, memory.clock),
@@ -189,7 +185,7 @@ impl PageMemory {
             .then(|| self.find(page.key()))
             .flatten();
         if let Some(index) = previous {
-            let copy = &self.copies.as_slice()[index];
+            let copy = &self.copies[index];
             page.complete_from(&copy.page);
             presentations = presentations.or(copy.presentations);
         }
@@ -203,7 +199,7 @@ impl PageMemory {
         // The copy it built on, else for a page without subpages the newest
         // copy of its number, else the copy of its subcode.
         let replaced = previous.or_else(|| {
-            if subcode == Subcode(0) || subcode == ANY_SUBCODE {
+            if subcode == Subcode(0) || subcode == Subcode::ANY {
                 self.newest(number, |_| true)
             } else {
                 self.newest(number, |stored| stored == subcode)
@@ -218,7 +214,7 @@ impl PageMemory {
         self.record(|memory| {
             if let Some(index) = replaced {
                 reserve_one(&mut memory.replaced)?;
-                let copy = &mut memory.copies.as_mut_slice()[index];
+                let copy = &mut memory.copies[index];
                 let previous = std::mem::replace(copy, entry);
                 memory
                     .replaced
@@ -249,9 +245,9 @@ impl PageMemory {
     /// The copy a page sent without C4 builds on.
     fn find(&self, (number, subcode): (PageNumber, Subcode)) -> Option<usize> {
         self.newest(number, |stored| {
-            subcode == ANY_SUBCODE
+            subcode == Subcode::ANY
                 || stored == subcode
-                || (subcode == Subcode(0) && stored == ANY_SUBCODE)
+                || (subcode == Subcode(0) && stored == Subcode::ANY)
         })
     }
 }

@@ -256,7 +256,7 @@ pub(super) fn pause(
     face: &Face<'_>,
     buffer: &mut Buffer,
     font: &Scaled<'_>,
-) -> Result<bool> {
+) -> Result<()> {
     match step {
         Step::RecordStretching => {
             if plan.one_mask(b"stch") != 0 {
@@ -274,22 +274,18 @@ pub(super) fn pause(
                 }
                 buffer.scratch.arabic_stch |= stretched;
             }
-            Ok(false)
+            Ok(())
         }
         Step::Fallback if needs_fallback(plan) => {
-            super::arabic_fallback::shape(plan, face, buffer, font)?;
-            Ok(true)
+            super::arabic_fallback::shape(plan, face, buffer, font)
         }
-        Step::Fallback => Ok(false),
+        Step::Fallback => Ok(()),
     }
 }
 
-/// Repeats `stch` tiles to fill the width of the rest of their word.
-pub(super) fn postprocess_glyphs(
-    _plan: &Plan,
-    buffer: &mut Buffer,
-    _font: &Scaled<'_>,
-) -> Result<()> {
+/// Refuses text with `stch` tiles, which would repeat to fill the width of the
+/// rest of their word.
+pub(super) fn postprocess_glyphs(buffer: &Buffer) -> Result<()> {
     if buffer.scratch.arabic_stch && buffer.infos().iter().any(|i| Action::of(i).is_stch()) {
         return Err(Error::Unsupported("Arabic stch stretching"));
     }
@@ -339,4 +335,22 @@ pub(super) fn reorder_marks(buffer: &mut Buffer, mut start: usize, end: usize) -
         i = j;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reorder_marks;
+    use crate::shapers::testing::{contents, marks};
+    use triergon_core::Budget;
+
+    #[test]
+    fn modifier_marks_move_before_the_marks_of_lower_classes() {
+        let budget = Budget::new(1 << 16).unwrap();
+        // Shadda, hamza below and hamza above.
+        let mut buffer = marks(&budget, &[(0x0651, 28), (0x0655, 220), (0x0654, 230)]);
+        reorder_marks(&mut buffer, 0, 3).unwrap();
+        assert_eq!(contents(&buffer), [(0x0655, 0), (0x0654, 0), (0x0651, 0)]);
+        let classes: Vec<u8> = buffer.infos().iter().map(|i| i.combining_class()).collect();
+        assert_eq!(classes, [25, 26, 28]);
+    }
 }

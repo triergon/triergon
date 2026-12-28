@@ -41,7 +41,7 @@ pub(super) fn band_width(band: usize, lm: usize) -> usize {
     (EBANDS[band + 1] - EBANDS[band]) << lm
 }
 
-/// The largest useful allocation of each band (`init_caps`).
+/// The largest useful allocation of each band.
 pub(super) fn caps(lm: usize, channels: usize) -> [i32; BANDS] {
     let row = &CACHE_CAPS[BANDS * (2 * lm + channels - 1)..];
     core::array::from_fn(|band| {
@@ -180,7 +180,7 @@ const fn closest_pulse(start: usize, budget: i32) -> u8 {
     pulse as u8
 }
 
-/// The pulse index whose cost is closest to `bits` (`bits2pulses`).
+/// The pulse index whose cost is closest to `bits`.
 #[inline]
 pub(super) fn bits_to_pulses(band: usize, depth: SplitDepth, bits: i32) -> usize {
     let row = usize::from(PULSE_LOOKUP.rows[depth.band_index(band)]);
@@ -188,7 +188,7 @@ pub(super) fn bits_to_pulses(band: usize, depth: SplitDepth, bits: i32) -> usize
     usize::from(PULSE_LOOKUP.pulses[row][budget])
 }
 
-/// Bits used by pulse index `q` in `band` (`pulses2bits`).
+/// Bits used by pulse index `q` in `band`.
 #[inline]
 pub(super) fn pulses_to_bits(band: usize, depth: SplitDepth, q: usize) -> i32 {
     if q == 0 {
@@ -198,7 +198,7 @@ pub(super) fn pulses_to_bits(band: usize, depth: SplitDepth, q: usize) -> i32 {
     }
 }
 
-/// Pulses for pulse index `q` (`get_pulses`): exact up to 8, then 8 per octave.
+/// Pulses for pulse index `q`: exact up to 8, then 8 per octave.
 #[inline]
 pub(super) fn pulse_count(q: usize) -> usize {
     if q < 8 {
@@ -251,7 +251,7 @@ fn scan_allocation(
     total
 }
 
-/// Decode the band allocation (`compute_allocation`).
+/// Decode the band allocation.
 pub(super) fn allocate(rc: &mut RangeDecoder<'_>, request: &AllocationRequest<'_>) -> Allocation {
     let AllocationRequest {
         ref bands,
@@ -396,8 +396,7 @@ struct Reserves {
 }
 
 /// Interpolate between the bracketing vectors, decode skipping and the stereo
-/// parameters, and split each band's bits between fine energy and PVQ
-/// (`interp_bits2pulses`).
+/// parameters, and split each band's bits between fine energy and PVQ.
 fn interpolate(
     rc: &mut RangeDecoder<'_>,
     p: &Interpolation<'_>,

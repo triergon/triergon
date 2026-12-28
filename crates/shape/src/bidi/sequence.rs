@@ -19,6 +19,9 @@
 //! of the end of the depth. After a paragraph separator inside the paragraph
 //! they compare with level 0, and a sequence may continue past the separator
 //! (see `paragraph.rs`).
+//!
+//! Written with the Unicode Consortium's C reference implementation of UAX #9 as
+//! its model (see `THIRD-PARTY.md`).
 
 use super::class::{BidiClass, Bracket, Level};
 use super::explicit::{MAX_ISOLATE_DEPTH, Partner};

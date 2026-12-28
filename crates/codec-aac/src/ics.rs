@@ -82,7 +82,7 @@ impl BandType {
     }
 }
 
-/// Core audio object types (ISO/IEC 14496-3 Table 1.17).
+/// Core audio object types of ISO/IEC 14496-3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum ObjectType {
@@ -113,7 +113,7 @@ pub(crate) struct Ltp {
     pub(crate) long_used: [bool; MAX_LTP_LONG_SFB],
 }
 
-/// Window family of `ics_info()` (ISO/IEC 14496-3 4.6.11.3.2).
+/// Window family of `ics_info()`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum WindowShape {
@@ -123,8 +123,6 @@ pub(crate) enum WindowShape {
 }
 
 #[derive(Debug, Clone, Copy)]
-// Pinning the original 64-bit field order changed instruction counts by 0.000000%.
-#[cfg_attr(target_pointer_width = "64", repr(C))]
 #[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct IcsInfo {
     pub(crate) ltp: [Option<Ltp>; 2],
@@ -934,18 +932,17 @@ pub(crate) fn apply_ms(l: &mut ChannelData, r: &mut ChannelData, mask: &[bool]) 
     }
 }
 
-/// Intensity stereo (ISO/IEC 14496-3 4.6.8.2.3).
-pub(crate) fn apply_intensity(l: &ChannelData, r: &mut ChannelData, mask: &[bool]) {
+/// Perceptual noise substitution (ISO/IEC 14496-3 4.6.13) in a channel pair: a band coded as noise in both
+/// channels whose M/S flag is set takes the left channel's noise vector at the right
+/// channel's own energy, so the two channels are correlated.
+pub(crate) fn correlate_noise(l: &ChannelData, r: &mut ChannelData, mask: &[bool]) {
     for group in r.info.groups() {
         for band in group.bands() {
             let i = band.index;
-            let sign = match r.band_type[i] {
-                BandType::Intensity => 1.0,
-                BandType::IntensityInverted => -1.0,
-                _ => continue,
-            };
-            let sign = if mask[i] { -sign } else { sign };
-            let scale = sign * pow2_quarter(-r.sf[i]);
+            if !mask[i] || l.band_type[i] != BandType::Noise || r.band_type[i] != BandType::Noise {
+                continue;
+            }
+            let scale = pow2_quarter(r.sf[i] - l.sf[i]);
             for range in band.coefficients() {
                 for (right, &left) in r.coef[range.clone()].iter_mut().zip(&l.coef[range]) {
                     *right = left * scale;
@@ -955,7 +952,30 @@ pub(crate) fn apply_intensity(l: &ChannelData, r: &mut ChannelData, mask: &[bool
     }
 }
 
-/// TNS synthesis filtering (ISO/IEC 14496-3 4.6.9.3) of the channel spectrum.
+/// Intensity stereo (ISO/IEC 14496-3 4.6.8.2). `flags` holds the per-band M/S flags when
+/// the element codes them one by one; only then do they invert a band's sign.
+pub(crate) fn apply_intensity(l: &ChannelData, r: &mut ChannelData, flags: Option<&[bool]>) {
+    for group in r.info.groups() {
+        for band in group.bands() {
+            let i = band.index;
+            let inverted = match r.band_type[i] {
+                BandType::Intensity => false,
+                BandType::IntensityInverted => true,
+                _ => continue,
+            };
+            let flip = inverted != flags.is_some_and(|f| f[i]);
+            let scale = pow2_quarter(-r.sf[i]);
+            let scale = if flip { -scale } else { scale };
+            for range in band.coefficients() {
+                for (right, &left) in r.coef[range.clone()].iter_mut().zip(&l.coef[range]) {
+                    *right = left * scale;
+                }
+            }
+        }
+    }
+}
+
+/// TNS synthesis filtering (ISO/IEC 14496-3 4.6.9) of the channel spectrum.
 pub(crate) fn apply_tns(ch: &mut ChannelData, cfg: &CoreCfg) {
     if let Some(tns) = &ch.tns {
         tns_filter::<true>(tns, &ch.info, cfg, &mut ch.coef);

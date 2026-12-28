@@ -10,7 +10,7 @@ use crate::ctu::{RefEntry, RefLists, Scratch, SliceDecoder};
 use crate::nal::{self, NalHeader};
 use crate::output::OutInfo;
 use crate::picture::{AnyFrame, ColMotion, ColMv, Frame, FramePool, FrameRef, Pixel};
-use crate::ps::{self, Layout, Pps, Shared, Sps};
+use crate::ps::{self, Active, Layout, Pps, Shared, Sps};
 use crate::slice::{self, SliceHeader, SliceType};
 use crate::state::{PicState, SaoKind, SliceInfo};
 use crate::{DecodeError, Picture, Result};
@@ -80,9 +80,9 @@ struct DpbPic {
 struct CurPic {
     frame: AnyFrame,
     poc: i32,
-    sps: Shared<Sps>,
-    pps: Shared<Pps>,
-    layout: Arc<Layout>,
+    active: Active,
+    /// Where the last slice segment admitted starts, in tile scan order.
+    last_segment_ts: u32,
     output: bool,
     pts: Option<i64>,
     prev_sh: Option<SliceHeader>,
@@ -93,6 +93,52 @@ struct CurPic {
     info: Arc<OutInfo>,
     /// Collocated motion of this picture, filled when it is finished.
     col: ColMotion,
+}
+
+impl CurPic {
+    /// The header of a slice segment that continues this picture: it names the picture's
+    /// PPS (7.4.7.1), read with its parameter sets, and starts after the segments before it.
+    fn next_segment(&self, rbsp: &[u8], h: NalHeader, pps_id: u8) -> Result<SliceHeader> {
+        let active = &self.active;
+        if active.pps().id != pps_id {
+            return Err(DecodeError::Invalid("PPS changed within a picture"));
+        }
+        let prev = self.prev_sh.as_ref();
+        let sh = slice::parse_slice_header(rbsp, h.nal_unit_type, active, prev)?;
+        if active.layout().ctb_addr_rs_to_ts[sh.segment_address as usize] <= self.last_segment_ts {
+            return Err(DecodeError::Invalid("slice_segment_address"));
+        }
+        Ok(sh)
+    }
+
+    /// Admits the slice segment of `sh` to this picture: its reference picture lists
+    /// over `dpb` and its index in `slices`. A slice counts once its state is recorded,
+    /// so a refused one leaves nothing that later slices of the picture could reach.
+    fn admit(
+        &mut self,
+        sh: &SliceHeader,
+        dpb: &[View<'_, DpbPic>],
+        slices: &mut BudgetVec<SliceInfo>,
+    ) -> Result<([[Option<usize>; 16]; 2], u16)> {
+        let mut info = SliceInfo {
+            beta_offset_div2: sh.beta_offset_div2,
+            tc_offset_div2: sh.tc_offset_div2,
+            lf_across_slices: sh.loop_filter_across_slices,
+            // Only indices in an active reference list are read.
+            ref_poc: [[i32::MIN; 16]; 2],
+            ref_lt: [[false; 16]; 2],
+        };
+        let lists = ref_pic_lists(self, sh, dpb, &mut info)?;
+        let slice_idx = u16::try_from(slices.len())
+            .map_err(|_| DecodeError::Invalid("too many slice segments in a picture"))?;
+        // Cannot fail: `reserve_slice` made room before the picture state changed.
+        slices.try_push(info).map_err(|e| e.error)?;
+        if !sh.dependent_slice_segment {
+            self.prev_sh = Some(sh.clone());
+        }
+        self.last_segment_ts = self.active.layout().ctb_addr_rs_to_ts[sh.segment_address as usize];
+        Ok((lists, slice_idx))
+    }
 }
 
 /// Coded video sequence entry and the associated IRAP's NoRaslOutputFlag (8.1.3).
@@ -130,6 +176,13 @@ impl SequenceEntry {
                 skip_rasl: hevc::is_idr(nal_type) || hevc::is_bla(nal_type),
             },
         };
+    }
+
+    /// The IRAP picture observed starts a coded video sequence whatever its type.
+    fn begin_sequence(&mut self) {
+        if let Self::Running { skip_rasl } = self {
+            *skip_rasl = true;
+        }
     }
 
     fn end_sequence(&mut self) {
@@ -178,7 +231,10 @@ struct Context {
     pool: Arc<FramePool>,
     /// The pool every stream-sized buffer of this decoder is charged to.
     budget: Budget,
-    layout_cache: Option<(Shared<Sps>, Shared<Pps>, Arc<Layout>)>,
+    /// The parameter sets of the last picture started.
+    active: Option<Active>,
+    /// The SPS of the pictures decoded since the last discontinuity.
+    sequence_sps: Option<Shared<Sps>>,
     prev_tid0_poc: i32,
     entry: SequenceEntry,
 }
@@ -248,16 +304,28 @@ impl Decoder {
         self.ctx.out.pop_front()
     }
 
-    /// End of stream: complete the current picture and output every remaining one.
+    /// End of stream: complete the current picture and output every remaining one. The
+    /// decoder then stands as after [`Decoder::reset`], but for the pictures still to be
+    /// received: the next unit starts a new sequence and finds no earlier picture to
+    /// refer to, so decoding resumes at the next random access point.
     /// A picture that cannot be stored is discarded and the decoded picture buffer still drains.
     pub fn flush(&mut self) {
-        self.ctx.flush();
+        // Drain stored pictures even if storing the partial picture failed.
+        let _finish = self.ctx.finish_picture();
+        self.ctx.dpb.flush(output(&mut self.ctx.out));
+        // As after `reset`: the stream is joined again at its next IRAP.
+        self.ctx.sequence_sps = None;
+        self.ctx.entry = SequenceEntry::AwaitingIrap;
     }
 
     /// Discontinuity: drop the decoded picture buffer, the pictures not yet received and
     /// any partially decoded picture. Parameter sets are kept.
     pub fn reset(&mut self) {
-        self.ctx.reset();
+        self.ctx.cur = None;
+        self.ctx.dpb.discard(|_| {});
+        self.ctx.out.clear();
+        self.ctx.sequence_sps = None;
+        self.ctx.entry = SequenceEntry::AwaitingIrap;
     }
 
     fn decode_nal(&mut self, nalu: &[u8]) -> Result<()> {
@@ -269,12 +337,12 @@ impl Decoder {
         }
         match h.nal_unit_type {
             hevc::EOS | hevc::EOB => {
-                if self.ctx.cur.is_some() {
-                    self.ctx.finish_picture()?;
-                }
+                // The sequence ends even when its last picture cannot be stored.
+                let finished = self.ctx.finish_picture();
                 self.ctx.entry.end_sequence();
+                finished?;
             }
-            0..=9 | 16..=21 | hevc::VPS | hevc::SPS | hevc::PPS => {
+            t if hevc::is_slice(t) || matches!(t, hevc::VPS | hevc::SPS | hevc::PPS) => {
                 nal::unescape_rbsp(nalu, &mut self.rbsp)?;
                 self.ctx.decode_rbsp(&self.rbsp, h)?;
             }
@@ -289,7 +357,8 @@ impl Context {
         Context {
             sps: (0..ps::MAX_SPS).map(|_| None).collect(),
             pps: (0..ps::MAX_PPS).map(|_| None).collect(),
-            layout_cache: None,
+            active: None,
+            sequence_sps: None,
             dpb: DecodedPictures::new(budget),
             out: VecDeque::new(),
             held: None,
@@ -303,19 +372,6 @@ impl Context {
             entry: SequenceEntry::AwaitingIrap,
             pending_pts: None,
         }
-    }
-
-    fn flush(&mut self) {
-        // Drain stored pictures even if storing the partial picture failed.
-        let _finish = self.finish_picture();
-        self.dpb.flush(output(&mut self.out));
-    }
-
-    fn reset(&mut self) {
-        self.cur = None;
-        self.dpb.discard(|_| {});
-        self.out.clear();
-        self.entry = SequenceEntry::AwaitingIrap;
     }
 
     fn decode_rbsp(&mut self, rbsp: &[u8], h: NalHeader) -> Result<()> {
@@ -357,120 +413,89 @@ impl Context {
             // Continuation of a skipped (or lost) picture.
             return Ok(());
         }
-        let pps = self.pps[pps_id as usize]
-            .clone()
-            .ok_or(DecodeError::Invalid("PPS"))?;
-        let sps = self.sps[pps.sps_id as usize]
-            .clone()
-            .ok_or(DecodeError::Invalid("SPS"))?;
-        if !first
-            && let Some(cur) = &self.cur
-            && !Arc::ptr_eq(&cur.pps, &pps)
-            && cur.pps.id != pps.id
-        {
-            return Err(DecodeError::Invalid("PPS changed within a picture"));
-        }
-        let prev = self.cur.as_ref().and_then(|c| c.prev_sh.as_ref());
-        let sh = slice::parse_slice_header(
-            rbsp,
-            t,
-            h.temporal_id,
-            &sps,
-            &pps,
-            if first { None } else { prev },
-        )?;
-        if first {
-            self.start_picture(&sh, h, sps.clone(), pps.clone())?;
-        }
+        let sh = match &self.cur {
+            Some(cur) if !first => cur.next_segment(rbsp, h, pps_id)?,
+            _ => {
+                let active = self.activate(pps_id)?;
+                let sh = slice::parse_slice_header(rbsp, t, &active, None)?;
+                self.start_picture(&sh, h, active)?;
+                sh
+            }
+        };
         self.st.reserve_slice()?;
         let Some(cur) = self.cur.as_mut() else {
             return Ok(());
         };
-        let mut info = SliceInfo {
-            beta_offset_div2: sh.beta_offset_div2,
-            tc_offset_div2: sh.tc_offset_div2,
-            lf_across_slices: sh.loop_filter_across_slices,
-            // Only indices in an active reference list are read.
-            ref_poc: [[i32::MIN; 16]; 2],
-            ref_lt: [[false; 16]; 2],
-        };
         let dpb: Vec<View<'_, DpbPic>> = self.dpb.entries().collect();
-        let lists = ref_pic_lists(cur, &sh, &dpb, &mut info)?;
-        // A slice counts once its state is recorded, so a refused slice leaves nothing,
-        // neither an index nor a header, that later slices of the picture could reach.
-        let slice_idx = u16::try_from(self.st.slices.len())
-            .map_err(|_| DecodeError::Invalid("too many slice segments in a picture"))?;
-        // Cannot fail: `reserve_slice` made room before the picture state changed.
-        self.st.slices.try_push(info).map_err(|e| e.error)?;
-        if !sh.dependent_slice_segment {
-            cur.prev_sh = Some(sh.clone());
-        }
-        let layout = cur.layout.clone();
+        let (lists, slice_idx) = cur.admit(&sh, &dpb, &mut self.st.slices)?;
+        let active = &cur.active;
         let poc = cur.poc;
-
-        match &mut cur.frame {
-            AnyFrame::U8(f) => decode_slice_generic::<u8>(
-                &sps,
-                &pps,
-                &sh,
-                &layout,
-                f,
-                &mut self.st,
-                &dpb,
-                &lists,
-                &mut self.scratch8,
-                rbsp,
-                slice_idx,
-                poc,
-            ),
-            AnyFrame::U16(f) => decode_slice_generic::<u16>(
-                &sps,
-                &pps,
-                &sh,
-                &layout,
-                f,
-                &mut self.st,
-                &dpb,
-                &lists,
-                &mut self.scratch16,
-                rbsp,
-                slice_idx,
-                poc,
-            ),
+        macro_rules! decode {
+            ($frame:expr, $scratch:expr) => {
+                decode_slice_generic(
+                    active,
+                    &sh,
+                    $frame,
+                    &mut self.st,
+                    &dpb,
+                    &lists,
+                    $scratch,
+                    rbsp,
+                    slice_idx,
+                    poc,
+                )
+            };
         }
+        match &mut cur.frame {
+            AnyFrame::U8(f) => decode!(f, &mut self.scratch8),
+            AnyFrame::U16(f) => decode!(f, &mut self.scratch16),
+        }
+    }
+
+    /// PPS `pps_id` and the SPS it refers to as the parameter sets of a picture.
+    fn activate(&mut self, pps_id: u8) -> Result<Active> {
+        let pps = self.pps[pps_id as usize]
+            .as_ref()
+            .ok_or(DecodeError::Invalid("PPS"))?;
+        let sps = self.sps[pps.sps_id as usize]
+            .as_ref()
+            .ok_or(DecodeError::Invalid("SPS"))?;
+        if let Some(active) = &self.active
+            && Arc::ptr_eq(active.sps(), sps)
+            && Arc::ptr_eq(active.pps(), pps)
+        {
+            return Ok(active.clone());
+        }
+        let (sps, pps) = (sps.clone(), pps.clone());
+        // Release the previous layout before the new one is charged.
+        self.active = None;
+        let active = Active::new(sps, pps, &self.budget)?;
+        Ok(self.active.insert(active).clone())
     }
 
     /// Starts the picture whose first slice segment header is `sh`: its order count,
     /// reference marking, the output the buffer owes before it, its storage and its
     /// references. The order count state (prevTid0Pic, first picture, end of sequence)
     /// changes only once the picture has started.
-    fn start_picture(
-        &mut self,
-        sh: &SliceHeader,
-        h: NalHeader,
-        sps: Shared<Sps>,
-        pps: Shared<Pps>,
-    ) -> Result<()> {
+    fn start_picture(&mut self, sh: &SliceHeader, h: NalHeader, active: Active) -> Result<()> {
         let t = h.nal_unit_type;
         let irap = hevc::is_irap(t);
-        if let Some(tool) = pps.range_ext_tool
-            && sps.profile_idc >= 4
+        // Only an IRAP picture that starts a coded video sequence activates another SPS
+        // (7.4.2.4.2), so the stored pictures a picture refers to have its geometry. A CRA
+        // picture that does is handled as a BLA picture (HandleCraAsBlaFlag, 8.1.3).
+        let sps = active.sps();
+        if let Some(sequence) = &self.sequence_sps
+            && !Arc::ptr_eq(sequence, sps)
+            && ***sequence != ***sps
         {
-            return Err(DecodeError::Unsupported(tool));
-        }
-        if pps.scc_ext && sps.profile_idc >= 9 {
-            return Err(DecodeError::Unsupported("pps_scc_extension (SCC)"));
-        }
-        let layout = match &self.layout_cache {
-            Some((s, p, l)) if Arc::ptr_eq(s, &sps) && Arc::ptr_eq(p, &pps) => l.clone(),
-            _ => {
-                // Release the previous layout before the new one is charged.
-                self.layout_cache = None;
-                let l = Arc::new(Layout::new(&sps, &pps, &self.budget)?);
-                self.layout_cache = Some((sps.clone(), pps.clone(), l.clone()));
-                l
+            if !irap {
+                return Err(DecodeError::Invalid(
+                    "SPS changed within a coded video sequence",
+                ));
             }
-        };
+            self.entry.begin_sequence();
+        }
+        let irap_no_rasl_output = irap && self.entry.suppresses_rasl();
         let poc = self.picture_order_count(&sps, sh, irap)?;
         let max_lsb = 1i32 << sps.log2_max_poc_lsb;
         let rps = if hevc::is_idr(t) {
@@ -478,7 +503,6 @@ impl Context {
         } else {
             Rps::new(sh, poc, max_lsb)?
         };
-        let irap_no_rasl_output = irap && self.entry.suppresses_rasl();
         if irap_no_rasl_output {
             self.dpb.mark_unused();
         }
@@ -515,12 +539,12 @@ impl Context {
             self.prev_tid0_poc = poc;
         }
         self.entry.picture_started();
+        self.sequence_sps = Some(active.sps().clone());
         self.cur = Some(CurPic {
             frame,
             poc,
-            sps,
-            pps,
-            layout,
+            active,
+            last_segment_ts: 0,
             output: sh.pic_output_flag,
             pts: self.pending_pts.take(),
             prev_sh: None,
@@ -547,47 +571,28 @@ impl Context {
     /// entries of `rps.st_before`, `rps.st_after` and `rps.lt_curr` were found.
     fn mark_references(&mut self, rps: &Rps, max_lsb: i32) -> [Vec<bool>; 3] {
         let mut keep = vec![false; self.dpb.len()];
-        let find_lt = |dpb: &DecodedPictures<DpbPic>, &(p, msb): &(i32, bool)| {
-            position(dpb, |d| {
-                d.is_reference() && names_long_term(d, p, msb, max_lsb)
-            })
+        let long_term = |d: &View<'_, DpbPic>, &(p, msb): &(i32, bool)| {
+            d.is_reference() && names_long_term(d, p, msb, max_lsb)
         };
-        let lt_curr: Vec<Option<usize>> =
-            rps.lt_curr.iter().map(|e| find_lt(&self.dpb, e)).collect();
-        let lt_foll: Vec<Option<usize>> =
-            rps.lt_foll.iter().map(|e| find_lt(&self.dpb, e)).collect();
-        for &i in lt_curr.iter().chain(&lt_foll).flatten() {
-            keep[i] = true;
-        }
+        let lt_curr = keep_named(&self.dpb, &mut keep, &rps.lt_curr, long_term);
+        keep_named(&self.dpb, &mut keep, &rps.lt_foll, long_term);
         for (keep, mut d) in keep.iter().zip(self.dpb.entries_mut()) {
             if *keep {
                 d.set_marking(None, Marking::LongTerm);
             }
         }
-        let find_st = |dpb: &DecodedPictures<DpbPic>, &p: &i32| {
-            position(dpb, |d| {
-                d.marking(Parity::Top) == Marking::ShortTerm && d.poc() == p
-            })
+        let short_term = |d: &View<'_, DpbPic>, &p: &i32| {
+            d.marking(Parity::Top) == Marking::ShortTerm && d.poc() == p
         };
-        let st_before: Vec<Option<usize>> = rps
-            .st_before
-            .iter()
-            .map(|p| find_st(&self.dpb, p))
-            .collect();
-        let st_after: Vec<Option<usize>> =
-            rps.st_after.iter().map(|p| find_st(&self.dpb, p)).collect();
-        let st_foll: Vec<Option<usize>> =
-            rps.st_foll.iter().map(|p| find_st(&self.dpb, p)).collect();
-        for &i in st_before.iter().chain(&st_after).chain(&st_foll).flatten() {
-            keep[i] = true;
-        }
+        let st_before = keep_named(&self.dpb, &mut keep, &rps.st_before, short_term);
+        let st_after = keep_named(&self.dpb, &mut keep, &rps.st_after, short_term);
+        keep_named(&self.dpb, &mut keep, &rps.st_foll, short_term);
         for (keep, mut d) in keep.iter().zip(self.dpb.entries_mut()) {
             if !*keep {
                 d.set_marking(None, Marking::Unused);
             }
         }
-        let found = |v: Vec<Option<usize>>| v.iter().map(Option::is_some).collect();
-        [found(st_before), found(st_after), found(lt_curr)]
+        [st_before, st_after, lt_curr]
     }
 
     /// A frame for the current picture, from the pool or newly charged, with the SAO band
@@ -596,17 +601,13 @@ impl Context {
         let (w, h) = (sps.width as usize, sps.height as usize);
         let ctb = sps.ctb_size as usize;
         Ok(if sps.high_bit_depth() {
-            let frame = match self.pool.take(w, h) {
-                Some(f) => f,
-                None => Frame::try_new(&self.budget, w, h, 0)?,
-            };
+            let pooled = self.pool.take(w, h);
+            let frame = pooled.map_or_else(|| Frame::try_new(&self.budget, w, h, 0), Ok)?;
             prepare_band(&mut self.scratch16, w, ctb, &self.budget)?;
             AnyFrame::U16(frame)
         } else {
-            let frame = match self.pool.take(w, h) {
-                Some(f) => f,
-                None => Frame::try_new(&self.budget, w, h, 0)?,
-            };
+            let pooled = self.pool.take(w, h);
+            let frame = pooled.map_or_else(|| Frame::try_new(&self.budget, w, h, 0), Ok)?;
             prepare_band(&mut self.scratch8, w, ctb, &self.budget)?;
             AnyFrame::U8(frame)
         })
@@ -627,32 +628,25 @@ impl Context {
         let resolve = |dpb: &DecodedPictures<DpbPic>, p: i32| {
             position(dpb, |d| d.is_reference() && d.poc() == p)
         };
-        let mut st_before = Vec::new();
-        let mut st_after = Vec::new();
+        let mut short_term = |pocs: &[i32], found: &[bool]| {
+            let mut positions = Vec::new();
+            for (&p, &found) in pocs.iter().zip(found) {
+                positions.push(match resolve(&self.dpb, p) {
+                    Some(i) if found => i,
+                    _ => self.generate_missing(sps, p, Marking::ShortTerm, info.clone())?,
+                });
+            }
+            Ok::<_, DecodeError>(positions)
+        };
+        let st_before = short_term(&rps.st_before, st_before_found)?;
+        let st_after = short_term(&rps.st_after, st_after_found)?;
         let mut lt_curr = Vec::new();
-        for (&p, &found) in rps.st_before.iter().zip(st_before_found) {
-            let i = match resolve(&self.dpb, p) {
-                Some(i) if found => i,
-                _ => self.generate_missing(sps, p, Marking::ShortTerm, info.clone())?,
-            };
-            st_before.push(i);
-        }
-        for (&p, &found) in rps.st_after.iter().zip(st_after_found) {
-            let i = match resolve(&self.dpb, p) {
-                Some(i) if found => i,
-                _ => self.generate_missing(sps, p, Marking::ShortTerm, info.clone())?,
-            };
-            st_after.push(i);
-        }
         for (&(p, msb), &found) in rps.lt_curr.iter().zip(lt_curr_found) {
-            let stored = if found {
-                position(&self.dpb, |d| {
-                    d.marking(Parity::Top) == Marking::LongTerm
-                        && names_long_term(d, p, msb, max_lsb)
-                })
-            } else {
-                None
-            };
+            let stored = position(&self.dpb, |d| {
+                found
+                    && d.marking(Parity::Top) == Marking::LongTerm
+                    && names_long_term(d, p, msb, max_lsb)
+            });
             let i = match stored {
                 Some(i) => i,
                 None => self.generate_missing(sps, p, Marking::LongTerm, info.clone())?,
@@ -673,12 +667,8 @@ impl Context {
     ) -> Result<usize> {
         let (w, h) = (sps.width as usize, sps.height as usize);
         let frame = if sps.high_bit_depth() {
-            AnyFrame::U16(Frame::try_new(
-                &self.budget,
-                w,
-                h,
-                1u16 << (sps.bit_depth_luma - 1),
-            )?)
+            let grey = 1u16 << (sps.bit_depth_luma - 1);
+            AnyFrame::U16(Frame::try_new(&self.budget, w, h, grey)?)
         } else {
             AnyFrame::U8(Frame::try_new(&self.budget, w, h, 128u8)?)
         };
@@ -705,17 +695,17 @@ impl Context {
         let Some(mut cur) = self.cur.take() else {
             return Ok(());
         };
-        let sps = cur.sps.clone();
-        let pps = cur.pps.clone();
+        let active = &cur.active;
+        let (sps, pps, layout) = (active.sps(), active.pps(), active.layout());
         // In-loop filters (8.7) for the CTB rows not yet filtered during decoding.
         match &mut cur.frame {
             AnyFrame::U8(f) => {
                 let Scratch { band, saved, .. } = &mut self.scratch8;
-                filter_ready(f, &mut self.st, &sps, &pps, &cur.layout, band, saved, true);
+                filter_ready(f, &mut self.st, sps, pps, layout, band, saved, true);
             }
             AnyFrame::U16(f) => {
                 let Scratch { band, saved, .. } = &mut self.scratch16;
-                filter_ready(f, &mut self.st, &sps, &pps, &cur.layout, band, saved, true);
+                filter_ready(f, &mut self.st, sps, pps, layout, band, saved, true);
             }
         }
         // Collocated motion storage (16x16 granularity): the motion of each block's
@@ -753,13 +743,11 @@ impl Context {
                 }
             }
         }
-        let col = Arc::new(cur.col);
-
         // C.3.4 and C.5.2.3: marking, storage and additional bumping, in the room
         // `start_picture` reserved.
         let picture = DpbPic {
             frame: cur.frame.share(&self.pool),
-            col,
+            col: Arc::new(cur.col),
             pts: cur.pts,
             info: cur.info,
         };
@@ -878,23 +866,9 @@ fn ref_pic_lists(
         } else {
             (&cur.st_after, &cur.st_before)
         };
-        while temp.len() < n {
-            for &i in a {
-                if temp.len() < n {
-                    temp.push((i, false));
-                }
-            }
-            for &i in b {
-                if temp.len() < n {
-                    temp.push((i, false));
-                }
-            }
-            for &i in &cur.lt_curr {
-                if temp.len() < n {
-                    temp.push((i, true));
-                }
-            }
-        }
+        let short_term = a.iter().chain(b).map(|&i| (i, false));
+        let order = short_term.chain(cur.lt_curr.iter().map(|&i| (i, true)));
+        temp.extend(order.cycle().take(n));
         for r in 0..sh.num_ref_idx[l] as usize {
             let entry = sh.list_entry[l]
                 .as_ref()
@@ -910,11 +884,10 @@ fn ref_pic_lists(
 
 /// The output limits of the highest temporal sub-layer of `sps` (C.5.2.2).
 fn limits(sps: &Sps) -> HevcLimits {
-    let highest = sps.max_sub_layers_minus1 as usize;
     HevcLimits::from_sps(
-        sps.max_dec_pic_buffering[highest] - 1,
-        sps.max_num_reorder[highest],
-        sps.max_latency_increase_plus1[highest],
+        sps.max_dec_pic_buffering - 1,
+        sps.max_num_reorder,
+        sps.max_latency_increase_plus1,
     )
 }
 
@@ -928,6 +901,24 @@ fn output(out: &mut VecDeque<Picture>) -> impl FnMut(Leave<'_, DpbPic>) + '_ {
     }
 }
 
+/// Whether each of `entries` names a stored picture, by `names`; the first such picture
+/// is marked in `keep`.
+fn keep_named<E>(
+    dpb: &DecodedPictures<DpbPic>,
+    keep: &mut [bool],
+    entries: &[E],
+    names: impl Fn(&View<'_, DpbPic>, &E) -> bool,
+) -> Vec<bool> {
+    let mut find = |entry| {
+        let found = position(dpb, |d| names(d, entry));
+        if let Some(i) = found {
+            keep[i] = true;
+        }
+        found.is_some()
+    };
+    entries.iter().map(&mut find).collect()
+}
+
 /// The position of the first stored picture `found` accepts.
 fn position(
     dpb: &DecodedPictures<DpbPic>,
@@ -936,16 +927,17 @@ fn position(
     dpb.entries().position(|d| found(&d))
 }
 
-/// Deblocking (8.7.2) and SAO (8.7.3) in CTB-row bands, equivalent to the picture-level
-/// order of 8.7.1 because each band's deblocked samples are final once the next band's top
-/// horizontal edge has been filtered. SAO reads deblocked samples from a band buffer
-/// holding the band plus the (saved, pre-SAO) row above and the row below.
+/// Run the in-loop filters (8.7) on every CTB row that is ready, in order; `all`
+/// processes every remaining row (end of picture). Filtering a row soon after decoding
+/// keeps it in cache.
 ///
-/// Run the in-loop filters (8.7) on every CTB row that is ready, in order. Deblocking of
-/// band r needs bands r and r+1 decoded (band r+1 intra-predicts from unfiltered samples
-/// of band r); SAO of band r needs band r+1 deblocked (its first lines are SAO
-/// neighbours, and the edge at its top modifies band r). `all` processes every remaining
-/// row (end of picture). Filtering a row soon after decoding keeps it in cache.
+/// Deblocking (8.7.2) and SAO (8.7.3) run in CTB-row bands, equivalent to the
+/// picture-level order of 8.7.1 because each band's deblocked samples are final once the
+/// next band's top horizontal edge has been filtered. Deblocking of band r needs bands r
+/// and r+1 decoded (band r+1 intra-predicts from unfiltered samples of band r); SAO of
+/// band r needs band r+1 deblocked (its first lines are SAO neighbours, and the edge at
+/// its top modifies band r) and reads deblocked samples from a band buffer holding the
+/// band plus the (saved, pre-SAO) row above and the row below.
 pub(crate) fn filter_ready<P: Pixel>(
     f: &mut Frame<P>,
     st: &mut PicState,
@@ -1063,10 +1055,8 @@ fn prepare_band<P: Pixel>(
 }
 
 fn decode_slice_generic<P: Pixel>(
-    sps: &Sps,
-    pps: &Pps,
+    active: &Active,
     sh: &SliceHeader,
-    layout: &Layout,
     frame: &mut Frame<P>,
     st: &mut PicState,
     dpb: &[View<'_, DpbPic>],
@@ -1116,9 +1106,7 @@ fn decode_slice_generic<P: Pixel>(
             refs.col_poc = dpb[i].poc();
         }
     }
-    let mut dec = SliceDecoder::new(
-        sps, pps, sh, layout, frame, st, &refs, sc, rbsp, slice_idx, poc,
-    )?;
+    let mut dec = SliceDecoder::new(active, sh, frame, st, &refs, sc, rbsp, slice_idx, poc)?;
     dec.decode()
 }
 

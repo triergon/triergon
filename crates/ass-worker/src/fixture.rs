@@ -2,14 +2,17 @@
 //! split at LF; a final LF ends the last line.
 //!
 //! ```text
-//! ;@force OVERRIDE       a [Style.]Field=Value style override (at most 255)
-//! ;@extract-fonts        keep the fonts of [Fonts]
-//! ;@time MS...           the times events are walked at (at most 64)
+//! ;@force OVERRIDE         a [Style.]Field=Value style override (at most 255)
+//! ;@extract-fonts          keep the fonts of [Fonts]
+//! ;@time MS...             the times events are walked at (at most 64)
 //! ;@attach PATH            a font file a renderer is given (at most 64)
 //! ;@default-family NAME    the renderer's default font family
 //! ;@default-font PATH      the renderer's default font file
 //! ;@frames START STEP END  a whole script's frames, START to END milliseconds
 //! ```
+//!
+//! The first three belong to parsing. Rendering always extracts fonts, and
+//! refuses a fixture that names one of them.
 //!
 //! A stream fixture also holds commands, run in order on a new track:
 //!
@@ -28,6 +31,8 @@
 //! A block without `@end` runs to the end of the file. Numbers are an
 //! optional `-` and 1 to 18 digits after any spaces; `@chunk` without two
 //! of them is ignored, and leaves its next line to be read as a command.
+
+use triergon_ass::Script;
 
 use crate::byte_lines;
 
@@ -79,6 +84,28 @@ pub enum Command<'a> {
     Prune(i64),
     CheckReadOrder(bool),
     Frames(Frames),
+}
+
+impl Command<'_> {
+    /// Runs a command that changes the track; `@dump` and `@frames` read it
+    /// and are the caller's.
+    pub fn apply(&self, script: &mut Script) -> triergon_core::Result<()> {
+        match self {
+            Self::Private(text) => script.process_codec_private(text)?,
+            Self::Data(text) => script.process_data(text)?,
+            Self::Styles(text) => script.process_styles(text)?,
+            Self::Chunk {
+                start,
+                duration,
+                packet,
+            } => script.process_chunk(packet, *start, *duration)?,
+            Self::Flush => script.flush_events(),
+            Self::Prune(deadline) => script.prune_events(*deadline),
+            Self::CheckReadOrder(check) => script.set_check_read_order(*check),
+            Self::Dump | Self::Frames(_) => {}
+        }
+        Ok(())
+    }
 }
 
 /// A fixture's directives and, for a stream, its commands.
@@ -135,6 +162,11 @@ pub fn frames_error(data: &[u8], stream: bool) -> Option<&'static str> {
 }
 
 impl<'a> Fixture<'a> {
+    /// Whether it has a directive only parsing follows.
+    pub fn has_parsing_directives(&self) -> bool {
+        self.extract_fonts || !self.overrides.is_empty() || !self.times.is_empty()
+    }
+
     /// Reads the directives, and with `stream` the commands.
     pub fn read(data: &'a [u8], stream: bool) -> Self {
         let mut fixture = Fixture::default();
@@ -247,6 +279,10 @@ mod tests {
         assert!(frames_error(b"[Script Info]\n", false).is_some());
         assert!(frames_error(data, true).is_some(), "@frames 0 0 9");
         assert_eq!(fixture.overrides, [&b"A=B"[..]]);
+        assert!(fixture.has_parsing_directives());
+        assert!(
+            !Fixture::read(b";@frames 0 1 2\n;@attach a.ttf\n", false).has_parsing_directives()
+        );
         assert!(matches!(
             fixture.commands[..],
             [

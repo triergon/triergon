@@ -2,9 +2,10 @@
 //!
 //! Layout tables are read where a lookup needs them, without a separate parsing
 //! pass. A read beyond the data yields zero and an offset beyond it an empty
-//! view, so a damaged structure reads as the absent (all-zero) structure, the way
-//! HarfBuzz substitutes its null objects for rejected subtables. Counts are never
-//! trusted beyond the bytes that hold the records.
+//! view, which reads as the absent (all-zero) structure, the way HarfBuzz
+//! substitutes its null objects for rejected subtables. A count is cut to the
+//! records the data holds, so an array that runs past the end reads as a shorter
+//! one: a rule cut off that way matches the glyphs it still lists.
 //! Translated from HarfBuzz 14.6.0 (see `docs/provenance.md`).
 
 /// A view of layout data starting at one structure.

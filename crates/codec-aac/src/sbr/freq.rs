@@ -1,5 +1,5 @@
 //! SBR frequency band tables (ISO/IEC 14496-3 4.6.18.3.2), patch construction
-//! (4.6.18.6.3) and the limiter frequency band table.
+//! and the limiter frequency band table.
 
 use super::Header;
 use crate::error::{DecodeError, Result};
@@ -103,7 +103,7 @@ impl FreqTables {
     }
 }
 
-/// startMin / stopMin offset table (ISO/IEC 14496-3 Table 4.82) rows by fs_SBR.
+/// startMin / stopMin offset table (ISO/IEC 14496-3) rows by fs_SBR.
 const START_OFFSET: [[i32; 16]; 6] = [
     [-8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7],
     [-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 9, 11, 13],
@@ -127,7 +127,7 @@ fn push_widths(master: &mut Bands, widths: &[i64]) -> Result<()> {
     Ok(())
 }
 
-/// Geometrically spaced band widths sorted ascending (4.6.18.3.2.1).
+/// Geometrically spaced band widths sorted ascending.
 fn geometric_dk(start: usize, stop: usize, widths: &mut [i64]) {
     let start = start as f64;
     let ratio = stop as f64 / start;
@@ -262,7 +262,7 @@ fn derived_tables(h: &Header, master: &[usize], k2: usize) -> Result<FreqTables>
     }
     let high = Bands::from_slice(&master[h.xover_band as usize..])?;
     let n_high = high.len() - 1;
-    let n_low = (n_high >> 1) + (n_high - ((n_high >> 1) << 1));
+    let n_low = n_high.div_ceil(2);
     let odd = n_high & 1;
     let mut low = Bands::default();
     low.push(high[0])?;

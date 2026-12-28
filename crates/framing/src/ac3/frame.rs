@@ -86,7 +86,9 @@ pub enum Ac3FrameDetails {
         /// `fscod`, the sample rate code: 0 for 48 kHz, 1 for 44.1 kHz, 2 for
         /// 32 kHz, 3 for the halved rate that `fscod2` names.
         fscod: u8,
-        /// fscod2 when fscod == 3; otherwise the physically present numblkscod.
+        /// `fscod2` when `fscod` is 3: 0 for 24 kHz, 1 for 22.05 kHz, 2 for 16 kHz; such a
+        /// frame has six audio blocks. Otherwise `numblkscod`: 0, 1, 2 and 3 for one, two,
+        /// three and six audio blocks.
         rate_or_blocks_code: u8,
         /// `dialnorm`, 5 bits; 0 is reserved.
         dialnorm: u8,
@@ -101,15 +103,28 @@ pub enum Ac3FrameDetails {
     },
 }
 
-/// Bits: 1 reserved mix/surround value; 2 zero dialogue-normalization code;
-/// 4 reserved E-AC-3 stream type. No repair or decoder policy is applied.
+/// Which fields of a syncframe header hold reserved values. The header keeps them as coded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ac3HeaderIssues(u8);
 
 impl Ac3HeaderIssues {
-    /// The issue bits listed on the type; 0 when there is none.
+    /// `cmixlev`, `surmixlev` or `dsurmod` is the reserved code 3; AC-3 only.
+    pub const MIX_LEVEL: Self = Self(1);
+    /// `dialnorm` or `dialnorm2` is 0.
+    pub const DIALNORM: Self = Self(2);
+    /// `strmtyp` is the reserved type 3; E-AC-3 only.
+    pub const STREAM_TYPE: Self = Self(4);
+    /// The set as bits, one for each constant.
     pub const fn bits(self) -> u8 {
         self.0
+    }
+    /// Whether no reserved value was found.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+    /// Whether every issue of `issues` is in the set.
+    pub const fn contains(self, issues: Self) -> bool {
+        self.0 & issues.0 == issues.0
     }
 }
 
@@ -141,31 +156,6 @@ pub struct Ac3FrameHeader {
 }
 
 impl Ac3FrameHeader {
-    /// `fscod2` of an E-AC-3 frame whose `fscod` is 3: 0 for 24 kHz, 1 for
-    /// 22.05 kHz, 2 for 16 kHz. `None` for every other frame.
-    pub const fn eac3_fscod2(self) -> Option<u8> {
-        match self.details {
-            Ac3FrameDetails::Eac3 {
-                fscod: 3,
-                rate_or_blocks_code,
-                ..
-            } => Some(rate_or_blocks_code),
-            _ => None,
-        }
-    }
-    /// `numblkscod` of an E-AC-3 frame whose `fscod` is not 3: 0, 1, 2 and 3 for
-    /// one, two, three and six audio blocks. `None` for AC-3, and for an `fscod`
-    /// of 3, where the frame has six blocks and codes `fscod2` in its place.
-    pub const fn eac3_numblkscod(self) -> Option<u8> {
-        match self.details {
-            Ac3FrameDetails::Eac3 {
-                fscod,
-                rate_or_blocks_code,
-                ..
-            } if fscod != 3 => Some(rate_or_blocks_code),
-            _ => None,
-        }
-    }
     /// Samples per channel coded in the frame: 256 for each audio block.
     pub fn coded_samples(self) -> u16 {
         u16::from(self.blocks) * 256

@@ -76,6 +76,7 @@ impl<'a> Kern<'a> {
         let backward = ctx.direction.is_backward();
         let mut reversed = false;
         for (coverage, format, subtable) in self.subtables() {
+            ctx.buffer.charge(1)?;
             if coverage & HORIZONTAL == 0 {
                 continue;
             }
@@ -157,4 +158,22 @@ pub(crate) fn kern_machine(
         idx = j;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Kern;
+    use crate::shapers::testing::{charged, text_buffer};
+    use triergon_core::Budget;
+
+    #[test]
+    fn subtables_passed_over_are_charged() {
+        let budget = Budget::new(1 << 20).unwrap();
+        let mut buffer = text_buffer(&budget, &[0x41]);
+        // A hundred vertical subtables of a header each.
+        let mut table = vec![0, 0, 0, 100];
+        table.extend([0, 0, 0, 6, 0, 0].repeat(100));
+        let kern = Kern::new(Some(&table));
+        assert_eq!(charged(&mut buffer, |ctx| kern.apply(ctx, 1)), 100);
+    }
 }

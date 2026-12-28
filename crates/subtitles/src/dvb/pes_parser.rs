@@ -209,7 +209,8 @@ impl PesParser {
     /// Cuts the pending field, at one work unit per segment scanned and per
     /// byte copied to join a split segment. `Error::Cancelled` when `cancel`
     /// is set, which also [`reset`](Self::reset)s the parser; a pool error
-    /// keeps the field pending for the next step.
+    /// keeps the field pending for the next step and spends nothing on the
+    /// refused storage.
     // Inlining this step into the demuxer's PES loop adds 414–422 instructions on short H.264 transport streams.
     #[inline(never)]
     pub fn step(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<PesProgress> {
@@ -399,7 +400,7 @@ impl Scan {
         };
         let joined = match self.join.take_if(|_| end.complete != 0) {
             Some(join) => {
-                if !work.try_charge(1) {
+                if work.remaining() == 0 {
                     self.join = Some(join);
                     return Ok(Cut::Yield);
                 }
@@ -409,11 +410,14 @@ impl Scan {
                     copy,
                 } = join;
                 match copy.freeze() {
-                    Ok(bytes) => Some(Joined {
-                        bytes,
-                        prior_len,
-                        shared,
-                    }),
+                    Ok(bytes) => {
+                        work.take(1);
+                        Some(Joined {
+                            bytes,
+                            prior_len,
+                            shared,
+                        })
+                    }
                     Err(error) => {
                         self.join = Some(Join {
                             prior_len,
@@ -437,12 +441,13 @@ impl Join {
         let total = self.prior_len + body.len();
         let copy = &mut self.copy;
         if copy.capacity() < total {
-            if !work.try_charge(1) {
+            if work.remaining() == 0 {
                 return Ok(false);
             }
             // Grow at most logarithmically over a fragmented segment. Each
             // allocation stays within the parser's admitted group ceiling.
             copy.try_reserve_exact(total.next_power_of_two() - copy.len())?;
+            work.take(1);
         }
         if let Some(shared) = &self.shared {
             let offset = copy.len();

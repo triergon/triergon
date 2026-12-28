@@ -115,22 +115,23 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         depth: u32,
     ) -> Result<()> {
         let size = 1 << log2;
-        let split = if x0 + size <= self.width && y0 + size <= self.height && log2 > self.min_cb {
-            let mut inc = 0;
-            if self.avail(x0, y0, x0 as i32 - 1, y0 as i32)
-                && self.blk(x0 - 1, y0).depth as u32 > depth
-            {
-                inc += 1;
-            }
-            if self.avail(x0, y0, x0 as i32, y0 as i32 - 1)
-                && self.blk(x0, y0 - 1).depth as u32 > depth
-            {
-                inc += 1;
-            }
-            self.cabac.decision(&mut self.c[ctx::SPLIT_CU + inc]) != 0
-        } else {
-            log2 > self.min_cb
-        };
+        let split =
+            if x0 + size <= self.width && y0 + size <= self.height && log2 > self.log2_min_cb {
+                let mut inc = 0;
+                if self.avail(x0, y0, x0 as i32 - 1, y0 as i32)
+                    && self.blk(x0 - 1, y0).depth as u32 > depth
+                {
+                    inc += 1;
+                }
+                if self.avail(x0, y0, x0 as i32, y0 as i32 - 1)
+                    && self.blk(x0, y0 - 1).depth as u32 > depth
+                {
+                    inc += 1;
+                }
+                self.cabac.decision(&mut self.c[ctx::SPLIT_CU + inc]) != 0
+            } else {
+                log2 > self.log2_min_cb
+            };
         if log2 >= self.log2_min_qg {
             if self.pps.cu_qp_delta_enabled {
                 self.is_cu_qp_delta_coded = false;
@@ -242,7 +243,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
             };
             cu.intra = intra;
             // part_mode
-            if !intra || log2 == self.min_cb {
+            if !intra || log2 == self.log2_min_cb {
                 cu.part = self.parse_part_mode(intra, log2);
             }
             cu.intra_split = intra && cu.part == Partition::Quarters;
@@ -365,7 +366,7 @@ impl<P: Pixel> SliceDecoder<'_, P> {
         if intra {
             return Partition::Quarters;
         }
-        if log2 == self.min_cb {
+        if log2 == self.log2_min_cb {
             if self.cabac.decision(&mut self.c[ctx::PART_MODE + 1]) != 0 {
                 return Partition::Horizontal;
             }

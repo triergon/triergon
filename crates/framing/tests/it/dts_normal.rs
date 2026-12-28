@@ -8,9 +8,9 @@ use triergon_core::{
 use triergon_framing::BuildStep;
 use triergon_framing::dts::DtsWordOrder;
 use triergon_framing::dts::{
-    self, DtsCarrierTail, DtsCoreField as F, DtsExtentRelation,
-    DtsInspectionSourceStatus as Status, DtsNormalBoundary, DtsNormalLimits, DtsNormalSourceFrame,
-    DtsNormalSourceReader, DtsPackedLimits, DtsPackedPayload, DtsPackedPayloadJob, DtsPacking as P,
+    self, DtsCarrierTail, DtsCoreField as F, DtsExtentRelation, DtsFrameBoundary, DtsFraming,
+    DtsInspectionSourceStatus as Status, DtsPackedFrame, DtsPackedFrameLimits,
+    DtsPackedFrameReader, DtsPackedLimits, DtsPackedPayload, DtsPackedPayloadJob, DtsPacking as P,
     DtsSourceIdentity, FieldObservation,
 };
 
@@ -153,8 +153,8 @@ fn complete(job: &mut DtsPackedPayloadJob, quantum: u64) -> DtsPackedPayload {
     }
     panic!("bounded owned progress");
 }
-fn settings() -> DtsNormalLimits {
-    DtsNormalLimits {
+fn settings() -> DtsPackedFrameLimits {
+    DtsPackedFrameLimits {
         maximum_source_frame_bytes: 256,
         maximum_storage_bytes: 256,
         maximum_frames: 16,
@@ -165,22 +165,22 @@ fn reader(
     pool: &Budget,
     length: Option<u64>,
     packing: P,
-    limits: DtsNormalLimits,
-) -> DtsNormalSourceReader {
-    DtsNormalSourceReader::new(
+    limits: DtsPackedFrameLimits,
+) -> DtsPackedFrameReader {
+    DtsPackedFrameReader::new(
         pool,
         SOURCE,
         SourceCapabilities {
             length,
             random_access: true,
         },
-        packing,
+        DtsFraming::NextSync(packing),
         limits,
     )
     .unwrap()
 }
 fn feed(
-    job: &mut DtsNormalSourceReader,
+    job: &mut DtsPackedFrameReader,
     pool: &Budget,
     source: &[u8],
     request: InputRequest,
@@ -201,12 +201,12 @@ fn feed(
     }
 }
 fn next(
-    job: &mut DtsNormalSourceReader,
+    job: &mut DtsPackedFrameReader,
     pool: &Budget,
     source: &[u8],
     chunk: usize,
     quantum: u64,
-) -> Result<Option<DtsNormalSourceFrame>, Error> {
+) -> Result<Option<DtsPackedFrame>, Error> {
     for _ in 0..1000000 {
         match job.step(&mut WorkBudget::new(quantum), &AtomicBool::new(false))? {
             Step::Ready(value) => return Ok(Some(value)),
@@ -261,7 +261,7 @@ fn all448_payload_controls_keep_every_bit_all_tails_and_unused_high_values() {
                         assert_eq!(output.valid_bits(), bits.len());
                         assert_eq!(output.identity(), identity());
                         assert_eq!(
-                            usize::from(output.alignment_zero_bits()),
+                            output.storage_bytes().len() * 8 - output.valid_bits(),
                             (8 - bits.len() % 8) % 8
                         );
                         for (i, expected) in bits.iter().enumerate() {
@@ -487,9 +487,17 @@ fn all27_header_fields_follow_independently_authored_conditional_source_widths()
                 continue;
             }
             assert_eq!(header.value(field), Some(expected[i]));
+            let FieldObservation::Bits {
+                offset,
+                observed_bits,
+                ..
+            } = header.field(field)
+            else {
+                panic!("{field:?} has no bits")
+            };
             assert_eq!(
-                header.field(field).bit_range(),
-                Some(position..position + WIDTHS[i] as u16)
+                (offset, u16::from(observed_bits)),
+                (position, WIDTHS[i] as u16)
             );
             position += WIDTHS[i] as u16;
         }
@@ -499,7 +507,7 @@ fn all27_header_fields_follow_independently_authored_conditional_source_widths()
         );
         assert!(header.syntax_complete());
         assert_eq!(header.source_status(), Status::NormalHeader);
-        assert_eq!(header.issues(), 0);
+        assert!(header.issues().is_empty());
         let views = header.views();
         assert_eq!(views.core_rate_hz, Some(44100));
         assert_eq!(views.coded_window_samples, Some(1024));
@@ -560,7 +568,7 @@ fn seven_low14_words_do_not_turn_six_alignment_zeros_into_header_presence() {
         let output = complete(&mut job(&pool, &raw[..14], packing), 1);
         assert_eq!(output.valid_bits(), 98);
         assert_eq!(output.storage_bytes().len(), 13);
-        assert_eq!(output.alignment_zero_bits(), 6);
+        assert_eq!(output.storage_bytes().len() * 8 - output.valid_bits(), 6);
         let h =
             dts::inspect_header_bits(output.storage_bytes().as_ref(), output.valid_bits()).unwrap();
         assert_eq!(h.source_status(), Status::Truncated);
@@ -685,9 +693,9 @@ fn variable_intervals_all_four_packings_and_carrier_tails_survive_chunks_work_an
                             assert_eq!(
                                 f.boundary,
                                 if i == 6 {
-                                    DtsNormalBoundary::ExplicitSourceEnd
+                                    DtsFrameBoundary::ExplicitSourceEnd
                                 } else {
-                                    DtsNormalBoundary::FollowingNormalSync { offset }
+                                    DtsFrameBoundary::FollowingNormalSync { offset }
                                 }
                             );
                             retained.push(frame);
@@ -743,7 +751,7 @@ fn explicit_eof_reports_unmatched_extent_without_cropping_or_certifying_the_fram
     assert_eq!(frame.source_bytes().as_ref(), raw);
     assert_eq!(frame.facts().extent_relation, DtsExtentRelation::Neither);
     assert_eq!(frame.facts().carrier_tail, None);
-    assert_eq!(frame.facts().boundary, DtsNormalBoundary::ExplicitSourceEnd);
+    assert_eq!(frame.facts().boundary, DtsFrameBoundary::ExplicitSourceEnd);
 }
 
 #[test]
@@ -894,7 +902,7 @@ fn consecutive_termination_frames_keep_their_source_boundaries() {
             assert_eq!(frame.facts().identity.offset, start);
             assert_eq!(
                 frame.facts().boundary,
-                DtsNormalBoundary::FollowingTerminationSync {
+                DtsFrameBoundary::FollowingTerminationSync {
                     offset: next_offset
                 }
             );
@@ -940,7 +948,7 @@ fn odd_word_eof_limits_frame_count_and_foreign_pool_are_explicit_errors() {
     );
     let frame = next(&mut r, &pool, &raw, 1, 1).unwrap().unwrap();
     assert_eq!(frame.source_bytes().as_ref(), &raw[..110]);
-    assert_eq!(frame.facts().boundary, DtsNormalBoundary::ExplicitSourceEnd);
+    assert_eq!(frame.facts().boundary, DtsFrameBoundary::ExplicitSourceEnd);
     assert_eq!(
         next(&mut r, &pool, &raw, 1, 1).unwrap_err(),
         Error::Truncated
@@ -973,7 +981,7 @@ fn odd_word_eof_limits_frame_count_and_foreign_pool_are_explicit_errors() {
     assert!(next(&mut r, &pool, &source, 1, 1).unwrap().is_some());
     assert!(matches!(
         next(&mut r, &pool, &source, 1, 1),
-        Err(Error::Policy("DTS normal frame count"))
+        Err(Error::Policy("DTS packed frame count"))
     ));
     let other = Budget::new(4096).unwrap();
     let raw = Bytes::copy_from_slice(&other, &[0; 4]).unwrap();

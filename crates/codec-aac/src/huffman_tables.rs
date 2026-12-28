@@ -1,5 +1,5 @@
 //! Symbol-indexed (codeword, length) tables for AAC spectral coefficients and
-//! scale factors (ISO/IEC 14496-3 Annex 4.A) and SBR (Annex 4.A.6.1).
+//! scale factors and SBR (the Huffman books of ISO/IEC 14496-3 subpart 4).
 //! Parametric Stereo and SBR_F_ENVBAL30 use the tables in `huffman_probed.rs`.
 
 /// ISO/IEC 14496-3 Table 4.A.1 - scalefactor Huffman codebook (index = dpcm + 60).
@@ -1423,7 +1423,7 @@ const fn word_runs<const N: usize>(runs: &[WordRun]) -> [(u32, u8); N] {
     words
 }
 
-/// ISO/IEC 14496-3 SBR Huffman table t_huffman_env_1_5dB (Table 4.A.78).
+/// ISO/IEC 14496-3 SBR Huffman table t_huffman_env_1_5dB.
 pub(crate) static SBR_T_ENV15: [(u32, u8); 121] = word_runs(&[
     WordRun::new(0x3ffd6, 18, 6),
     WordRun::new(0x7ffb8, 19, 28),
@@ -1471,7 +1471,7 @@ pub(crate) static SBR_T_ENV15: [(u32, u8); 121] = word_runs(&[
     WordRun::new(0x7ffd4, 19, 44),
 ]);
 
-/// ISO/IEC 14496-3 SBR Huffman table f_huffman_env_1_5dB (Table 4.A.79).
+/// ISO/IEC 14496-3 SBR Huffman table f_huffman_env_1_5dB.
 pub(crate) static SBR_F_ENV15: [(u32, u8); 121] = word_runs(&[
     WordRun::new(0x7ffe7, 19, 2),
     WordRun::new(0xfffd2, 20, 7),
@@ -1552,7 +1552,7 @@ pub(crate) static SBR_F_ENV15: [(u32, u8); 121] = word_runs(&[
     WordRun::new(0xffff4, 20, 12),
 ]);
 
-/// ISO/IEC 14496-3 SBR Huffman table t_huffman_env_bal_1_5dB (Table 4.A.80).
+/// ISO/IEC 14496-3 SBR Huffman table t_huffman_env_bal_1_5dB.
 pub(crate) static SBR_T_ENVBAL15: [(u32, u8); 49] = word_runs(&[
     WordRun::new(0xffe4, 16, 17),
     WordRun::new(0xffe2, 16, 1),
@@ -1575,7 +1575,7 @@ pub(crate) static SBR_T_ENVBAL15: [(u32, u8); 49] = word_runs(&[
     WordRun::new(0x1fff6, 17, 10),
 ]);
 
-/// ISO/IEC 14496-3 SBR Huffman table f_huffman_env_bal_1_5dB (Table 4.A.81).
+/// ISO/IEC 14496-3 SBR Huffman table f_huffman_env_bal_1_5dB.
 pub(crate) static SBR_F_ENVBAL15: [(u32, u8); 49] = word_runs(&[
     WordRun::new(0x3ffe2, 18, 15),
     WordRun::new(0xfff7, 16, 1),
@@ -1600,7 +1600,7 @@ pub(crate) static SBR_F_ENVBAL15: [(u32, u8); 49] = word_runs(&[
     WordRun::new(0x7fffe, 19, 2),
 ]);
 
-/// ISO/IEC 14496-3 SBR Huffman table t_huffman_env_3_0dB (Table 4.A.82).
+/// ISO/IEC 14496-3 SBR Huffman table t_huffman_env_3_0dB.
 pub(crate) static SBR_T_ENV30: [(u32, u8); 63] = word_runs(&[
     WordRun::new(0x3ffed, 18, 2),
     WordRun::new(0x7ffde, 19, 15),
@@ -1634,7 +1634,7 @@ pub(crate) static SBR_T_ENV30: [(u32, u8); 63] = word_runs(&[
     WordRun::new(0x7ffed, 19, 19),
 ]);
 
-/// ISO/IEC 14496-3 SBR Huffman table f_huffman_env_3_0dB (Table 4.A.83).
+/// ISO/IEC 14496-3 SBR Huffman table f_huffman_env_3_0dB.
 pub(crate) static SBR_F_ENV30: [(u32, u8); 63] = word_runs(&[
     WordRun::new(0xffff0, 20, 7),
     WordRun::new(0x3fff3, 18, 1),
@@ -1683,7 +1683,7 @@ pub(crate) static SBR_F_ENV30: [(u32, u8); 63] = word_runs(&[
     WordRun::new(0xffffa, 20, 6),
 ]);
 
-/// ISO/IEC 14496-3 SBR Huffman table t_huffman_env_bal_3_0dB (Table 4.A.84).
+/// ISO/IEC 14496-3 SBR Huffman table t_huffman_env_bal_3_0dB.
 pub(crate) static SBR_T_ENVBAL30: [(u32, u8); 25] = word_runs(&[
     WordRun::new(0x1ff2, 13, 7),
     WordRun::new(0xff8, 12, 1),
@@ -1700,7 +1700,7 @@ pub(crate) static SBR_T_ENVBAL30: [(u32, u8); 25] = word_runs(&[
     WordRun::new(0x3ffe, 14, 2),
 ]);
 
-/// ISO/IEC 14496-3 SBR Huffman table t_huffman_noise_3_0dB (Table 4.A.86).
+/// ISO/IEC 14496-3 SBR Huffman table t_huffman_noise_3_0dB.
 pub(crate) static SBR_T_NOISE30: [(u32, u8); 63] = word_runs(&[
     WordRun::new(0x1fce, 13, 26),
     WordRun::new(0x7f2, 11, 1),
@@ -1720,7 +1720,7 @@ pub(crate) static SBR_T_NOISE30: [(u32, u8); 63] = word_runs(&[
     WordRun::new(0x3ffe, 14, 2),
 ]);
 
-/// ISO/IEC 14496-3 SBR Huffman table t_huffman_noise_bal_3_0dB (Table 4.A.87).
+/// ISO/IEC 14496-3 SBR Huffman table t_huffman_noise_bal_3_0dB.
 pub(crate) static SBR_T_NOISEBAL30: [(u32, u8); 25] = word_runs(&[
     WordRun::new(0xec, 8, 10),
     WordRun::new(0x1c, 5, 1),

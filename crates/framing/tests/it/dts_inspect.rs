@@ -93,15 +93,29 @@ fn inspect(raw: &[u8], quantum: u64) -> DtsInspection {
 #[test]
 fn canonical_cpf_absence_and_coded_zero_are_distinct() {
     let plain = inspect(&authored(false, &[]), 1);
-    assert!(plain.syntax_complete());
-    assert_eq!(plain.field(F::Hcrc), FieldObservation::NotInSyntax);
-    assert_eq!(plain.required_header_bits(), Some(104));
-    assert!(plain.issues().is_empty());
+    assert!(plain.header().syntax_complete());
+    assert_eq!(plain.header().field(F::Hcrc), FieldObservation::NotInSyntax);
+    assert_eq!(plain.header().required_header_bits(), Some(104));
+    assert!(plain.header().issues().is_empty());
     let crc = inspect(&authored(true, &[("hcrc", 0)]), 1);
-    assert_eq!(crc.field(F::Hcrc).value(), Some(0));
-    assert_eq!(crc.required_header_bits(), Some(120));
-    assert_eq!(crc.field(F::Hcrc).bit_range(), Some(88..104));
-    assert_eq!(crc.field(F::Version).bit_range(), Some(105..109));
+    assert_eq!(crc.header().field(F::Hcrc).value(), Some(0));
+    assert_eq!(crc.header().required_header_bits(), Some(120));
+    assert!(matches!(
+        crc.header().field(F::Hcrc),
+        FieldObservation::Bits {
+            offset: 88,
+            observed_bits: 16,
+            ..
+        }
+    ));
+    assert!(matches!(
+        crc.header().field(F::Version),
+        FieldObservation::Bits {
+            offset: 105,
+            observed_bits: 4,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -115,8 +129,8 @@ fn packed_inspection_stops_at_a_non_core_sync_word() {
         for field in F::ALL.into_iter().skip(1) {
             assert_eq!(packed.field(field), FieldObservation::NotReached);
         }
-        assert_eq!(packed.issues(), owned.issues().bits());
-        assert_eq!(packed.views(), owned.views());
+        assert_eq!(packed.issues(), owned.header().issues());
+        assert_eq!(packed.views(), owned.header().views());
         assert_eq!(packed.required_header_bits(), None);
     }
 }
@@ -131,20 +145,26 @@ fn all_prefix_lengths_preserve_missing_bits_without_zero_padding() {
         for length in 0..=raw.len() {
             let value = inspect(&raw[..length], 1);
             let packed = dts::inspect_header_bits(&raw, length * 8).unwrap();
-            assert_eq!(packed.views(), value.views());
-            assert_eq!(packed.issues(), value.issues().bits());
-            assert_eq!(packed.source_status(), value.source_status());
-            assert_eq!(packed.required_header_bits(), value.required_header_bits());
+            assert_eq!(packed.views(), value.header().views());
+            assert_eq!(packed.issues(), value.header().issues());
+            assert_eq!(packed.source_status(), value.header().source_status());
+            assert_eq!(
+                packed.required_header_bits(),
+                value.header().required_header_bits()
+            );
             assert_eq!(value.source_bytes().as_ref(), &raw[..length]);
-            assert_eq!(value.syntax_complete(), length == raw.len());
-            assert_eq!(value.issues().contains(I::TRUNCATED), length < raw.len());
+            assert_eq!(value.header().syntax_complete(), length == raw.len());
+            assert_eq!(
+                value.header().issues().contains(I::TRUNCATED),
+                length < raw.len()
+            );
             for field in F::ALL {
-                assert_eq!(packed.field(field), value.field(field));
+                assert_eq!(packed.field(field), value.header().field(field));
                 if let FieldObservation::Bits {
                     offset,
                     observed_bits,
                     ..
-                } = value.field(field)
+                } = value.header().field(field)
                 {
                     assert!(usize::from(offset) + usize::from(observed_bits) <= length * 8);
                 }
@@ -153,31 +173,34 @@ fn all_prefix_lengths_preserve_missing_bits_without_zero_padding() {
     }
     let raw = authored(false, &[]);
     let value = inspect(&raw[..9], 1);
-    assert_eq!(value.field(F::Rate).value(), None);
+    assert_eq!(value.header().field(F::Rate).value(), None);
     assert!(matches!(
-        value.field(F::Rate),
+        value.header().field(F::Rate),
         FieldObservation::Bits {
             observed_bits: 2,
             ..
         }
     ));
-    assert_eq!(value.field(F::Version), FieldObservation::NotReached);
+    assert_eq!(
+        value.header().field(F::Version),
+        FieldObservation::NotReached
+    );
 }
 
 #[test]
 fn all_codes_in_native_acceptance_disagreements_remain_explicit_source_facts() {
     for rate in [25, 26, 27, 28, 30, 31] {
         let value = inspect(&authored(false, &[("rate", rate)]), 1);
-        assert_eq!(value.field(F::Rate).value(), Some(rate));
-        assert!(value.issues().contains(I::BITRATE_CODE));
-        assert_eq!(value.views().nominal_bitrate, None);
+        assert_eq!(value.header().field(F::Rate).value(), Some(rate));
+        assert!(value.header().issues().contains(I::BITRATE_CODE));
+        assert_eq!(value.header().views().nominal_bitrate, None);
     }
     for sfreq in [14, 15] {
         let value = inspect(&authored(false, &[("sfreq", sfreq)]), 1);
-        assert_eq!(value.field(F::SampleRate).value(), Some(sfreq));
-        assert!(value.issues().contains(I::SAMPLE_RATE_CODE));
-        assert_eq!(value.views().core_rate_hz, None);
-        assert_eq!(value.views().normal_window, None);
+        assert_eq!(value.header().field(F::SampleRate).value(), Some(sfreq));
+        assert!(value.header().issues().contains(I::SAMPLE_RATE_CODE));
+        assert_eq!(value.header().views().core_rate_hz, None);
+        assert_eq!(value.header().views().normal_window, None);
     }
 }
 
@@ -186,12 +209,12 @@ fn all_channel_codes_preserve_known_and_user_defined_distinctions() {
     let known = [1, 2, 2, 2, 2, 3, 3, 4, 4, 5, 6, 6, 6, 7, 8, 8];
     for mode in 0..64 {
         let value = inspect(&authored(false, &[("amode", mode)]), 2);
-        assert_eq!(value.field(F::AudioMode).value(), Some(mode));
+        assert_eq!(value.header().field(F::AudioMode).value(), Some(mode));
         assert_eq!(
-            value.views().full_bandwidth_channels,
+            value.header().views().full_bandwidth_channels,
             known.get(mode as usize).copied()
         );
-        assert!(value.issues().is_empty());
+        assert!(value.header().issues().is_empty());
     }
 }
 
@@ -199,17 +222,20 @@ fn all_channel_codes_preserve_known_and_user_defined_distinctions() {
 fn future_versions_and_extension_descriptors_do_not_become_decoder_support() {
     for version in 8..16 {
         let value = inspect(&authored(false, &[("version", version)]), 3);
-        assert_eq!(value.field(F::Version).value(), Some(version));
-        assert!(value.issues().contains(I::FUTURE_VERSION));
-        assert_eq!(value.views().dialog_gain_db, None);
+        assert_eq!(value.header().field(F::Version).value(), Some(version));
+        assert!(value.header().issues().contains(I::FUTURE_VERSION));
+        assert_eq!(value.header().views().dialog_gain_db, None);
     }
     for extension_id in [1, 3, 4, 5, 7] {
         let value = inspect(
             &authored(false, &[("extension", 1), ("extension_id", extension_id)]),
             3,
         );
-        assert_eq!(value.field(F::ExtensionId).value(), Some(extension_id));
-        assert!(value.issues().contains(I::UNSUPPORTED_EXTENSION));
+        assert_eq!(
+            value.header().field(F::ExtensionId).value(),
+            Some(extension_id)
+        );
+        assert!(value.header().issues().contains(I::UNSUPPORTED_EXTENSION));
     }
 }
 
@@ -241,10 +267,10 @@ fn validation_collects_independent_issues_instead_of_hiding_later_codes() {
         I::PCM_RESOLUTION,
         I::FUTURE_VERSION,
     ] {
-        assert!(value.issues().contains(issue));
+        assert!(value.header().issues().contains(issue));
     }
-    assert_eq!(value.field(F::DialogWord).value(), Some(11));
-    assert_eq!(value.views().declared_frame_bytes, Some(1));
+    assert_eq!(value.header().field(F::DialogWord).value(), Some(11));
+    assert_eq!(value.header().views().declared_frame_bytes, Some(1));
 }
 
 #[test]
@@ -263,17 +289,17 @@ fn coded_and_normal_windows_follow_the_block_count_domain_in_both_inspectors() {
             let normal_count = matches!(count, 7 | 15 | 31 | 63 | 127);
             let owned = inspect(&raw, 1);
             let packed = dts::inspect_header_bits(&raw, raw.len() * 8).unwrap();
-            assert_eq!(owned.field(F::BlockCount).value(), Some(count));
+            assert_eq!(owned.header().field(F::BlockCount).value(), Some(count));
             assert_eq!(packed.value(F::BlockCount), Some(count));
-            assert_eq!(packed.views(), owned.views());
-            assert_eq!(packed.issues(), owned.issues().bits());
+            assert_eq!(packed.views(), owned.header().views());
+            assert_eq!(packed.issues(), owned.header().issues());
             assert_eq!(
-                owned.issues().contains(I::BLOCK_COUNT),
+                owned.header().issues().contains(I::BLOCK_COUNT),
                 count < 5 || (normal && !normal_count)
             );
-            assert_eq!(owned.views().coded_window_samples, samples);
+            assert_eq!(owned.header().views().coded_window_samples, samples);
             assert_eq!(
-                owned.views().normal_window,
+                owned.header().views().normal_window,
                 (normal && normal_count)
                     .then(|| { Time::new(i128::from(32 * (count + 1)), 48_000).unwrap() })
             );
@@ -282,7 +308,7 @@ fn coded_and_normal_windows_follow_the_block_count_domain_in_both_inspectors() {
             let partial = dts::inspect_header_bits(&raw, 45).unwrap();
             assert_eq!(partial.value(F::BlockCount), None);
             assert_eq!(partial.views().coded_window_samples, None);
-            assert_eq!(partial.issues() & I::BLOCK_COUNT, 0);
+            assert!(!partial.issues().contains(I::BLOCK_COUNT));
             let complete = dts::inspect_header_bits(&raw, 46).unwrap();
             assert_eq!(complete.value(F::BlockCount), Some(count));
             assert_eq!(complete.views().coded_window_samples, samples);
@@ -295,28 +321,28 @@ fn coded_and_normal_windows_follow_the_block_count_domain_in_both_inspectors() {
 fn normal_count_time_gain_and_open_bitrate_views_are_exact() {
     for (version, expected) in [(5, None), (6, Some(-27)), (7, Some(-11)), (8, None)] {
         let value = inspect(&authored(false, &[("version", version), ("rate", 29)]), 7);
-        assert_eq!(value.views().declared_frame_bytes, Some(96));
-        assert_eq!(value.views().coded_window_samples, Some(512));
+        assert_eq!(value.header().views().declared_frame_bytes, Some(96));
+        assert_eq!(value.header().views().coded_window_samples, Some(512));
         assert_eq!(
-            value.views().normal_window,
+            value.header().views().normal_window,
             if version <= 7 {
                 Some(Time::new(4, 375).unwrap())
             } else {
                 None
             }
         );
-        assert_eq!(value.views().open_bitrate, Some(true));
-        assert_eq!(value.views().nominal_bitrate, None);
-        assert_eq!(value.views().dialog_gain_db, expected);
+        assert_eq!(value.header().views().open_bitrate, Some(true));
+        assert_eq!(value.header().views().nominal_bitrate, None);
+        assert_eq!(value.header().views().dialog_gain_db, expected);
     }
 }
 
 #[test]
 fn termination_is_raw_metadata_with_no_guessed_presentation_duration() {
     let value = inspect(&authored(false, &[("normal", 0), ("short", 10)]), 1);
-    assert!(value.issues().contains(I::TERMINATION));
-    assert_eq!(value.field(F::Short).value(), Some(10));
-    assert_eq!(value.views().normal_window, None);
+    assert!(value.header().issues().contains(I::TERMINATION));
+    assert_eq!(value.header().field(F::Short).value(), Some(10));
+    assert_eq!(value.header().views().normal_window, None);
 }
 
 #[test]
@@ -324,10 +350,13 @@ fn noncanonical_sync_is_not_interpreted_as_a_canonical_header() {
     for sync in [0, 0x64582025, 0xffffffff] {
         let raw = authored(false, &[("sync", sync)]);
         let value = inspect(&raw, 1);
-        assert!(value.issues().contains(I::NONCANONICAL_SYNC));
-        assert_eq!(value.field(F::Sync).value(), Some(sync));
-        assert_eq!(value.field(F::Normal), FieldObservation::NotReached);
-        assert_eq!(value.views().declared_frame_bytes, None);
+        assert!(value.header().issues().contains(I::NONCANONICAL_SYNC));
+        assert_eq!(value.header().field(F::Sync).value(), Some(sync));
+        assert_eq!(
+            value.header().field(F::Normal),
+            FieldObservation::NotReached
+        );
+        assert_eq!(value.header().views().declared_frame_bytes, None);
         assert_eq!(value.source_bytes().as_ref(), raw);
     }
 }
@@ -359,10 +388,10 @@ fn arbitrary_work_quanta_and_zero_work_keep_the_same_source_facts() {
     for quantum in [2, 3, 7, 31, 1024] {
         let other = inspect(&raw, quantum);
         for field in F::ALL {
-            assert_eq!(other.field(field), expected.field(field));
+            assert_eq!(other.header().field(field), expected.header().field(field));
         }
-        assert_eq!(other.issues(), expected.issues());
-        assert_eq!(other.views(), expected.views());
+        assert_eq!(other.header().issues(), expected.header().issues());
+        assert_eq!(other.header().views(), expected.header().views());
     }
 }
 
@@ -526,11 +555,11 @@ fn all_frozen396_inputs_keep_every_independent_complete_raw_field() {
         let packed = dts::inspect_header_bits(&raw, raw.len() * 8).unwrap();
         assert_eq!(
             packed.source_status(),
-            value.source_status(),
+            value.header().source_status(),
             "{}",
             parts[0]
         );
-        let status = match value.source_status() {
+        let status = match value.header().source_status() {
             S::NormalHeader => "ok",
             S::Truncated => "truncated",
             S::Invalid => "invalid",
@@ -543,15 +572,15 @@ fn all_frozen396_inputs_keep_every_independent_complete_raw_field() {
             for (field, expected) in F::ALL.into_iter().zip(fields) {
                 assert_eq!(
                     packed.field(field),
-                    value.field(field),
+                    value.header().field(field),
                     "{} {field:?}",
                     parts[0]
                 );
                 if expected == "-" {
-                    assert_eq!(value.field(field), FieldObservation::NotInSyntax);
+                    assert_eq!(value.header().field(field), FieldObservation::NotInSyntax);
                 } else {
                     assert_eq!(
-                        value.field(field).value(),
+                        value.header().field(field).value(),
                         Some(expected.parse().unwrap()),
                         "{} {:?}",
                         parts[0],

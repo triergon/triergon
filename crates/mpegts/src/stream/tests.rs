@@ -13,6 +13,7 @@ use crate::transport::SYNC_BYTE;
 use crate::transport::carrier::TS188_BYTES;
 use crate::transport::framer::FramedCarrier;
 use crate::transport::{ContinuityOutcome, TransportPacket};
+use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{InputCursor, Step, WorkBudget};
 use triergon_core::{InputWindow, SourceCapabilities};
@@ -304,7 +305,7 @@ impl PayloadFeed {
         )
         .unwrap();
         // Enter the selected AVC route after program discovery.
-        stream.program = 1;
+        stream.program = NonZeroU16::new(1);
         stream.clock_continuity = Some(Continuity::new(PID).unwrap());
         let epochs = stream.source_epochs();
         let mut input = input_cursor(&pool, None);

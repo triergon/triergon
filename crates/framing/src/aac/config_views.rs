@@ -1,119 +1,13 @@
 //! An AudioSpecificConfig read at two extents, the caller's bit length and every
-//! byte of the buffer, and a decoder's view of a parsed configuration. Neither
-//! extent is derived from a parse that succeeds, a file name, padding or how the
-//! record was carried.
-use crate::retryable;
+//! byte of the buffer. Neither extent is derived from a parse that succeeds, a file
+//! name, padding or how the record was carried.
 use crate::{
     BuildStep,
-    aac::{
-        AacAscFacts, AacAscParser, AacAudioSpecificConfig, AacConfigLimits, AacExtensionSignal,
-        AacSource,
-    },
+    aac::{AacAscParser, AacAudioSpecificConfig, AacConfigLimits, AacSource},
+    retryable,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, Result, WorkBudget};
-
-/// Where the channel count of an [`AacDecoderChannelView`] comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AacDecoderChannelReason {
-    /// The configuration signals it ([`AacAscFacts::signalled_render_channels`]).
-    Signalled,
-    /// The core is mono, SBR is signalled present and the record carries no signal
-    /// for PS: the decoder outputs two channels.
-    SbrMonoDecoderChoice,
-}
-/// The channels a decoder outputs for a configuration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AacDecoderChannelView {
-    /// Channels the selected decoder policy would output for the parsed record.
-    pub channels: u16,
-    /// Whether the count is signalled or follows the mono SBR decoder rule.
-    pub reason: AacDecoderChannelReason,
-}
-/// What a decoder accepts, for [`decoder_configuration_view`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AacDecoderConfigPolicy {
-    /// Whether a core sampling frequency coded as a 24-bit value
-    /// (`samplingFrequencyIndex` 15) is accepted.
-    pub allow_explicit_core_frequency: bool,
-    /// Most output channels accepted. Zero is refused as [`Error::Invalid`].
-    pub maximum_channels: u16,
-}
-/// Why a configuration is outside an [`AacDecoderConfigPolicy`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AacDecoderConfigRefusal {
-    /// The core sampling frequency is coded as a 24-bit value and the policy does
-    /// not accept that.
-    ExplicitFrequency,
-    /// The decoder would output more channels than the policy accepts.
-    Channels {
-        /// Channels the decoder would output ([`decoder_channel_view`]).
-        declared: u16,
-        /// The policy's `maximum_channels`.
-        maximum: u16,
-    },
-}
-/// Whether a configuration is within an [`AacDecoderConfigPolicy`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AacDecoderConfigDecision {
-    /// The policy accepts the coded core frequency and derived channel count.
-    Eligible(AacDecoderChannelView),
-    /// The first policy rule that fails, with frequency checked before channels.
-    Refused(AacDecoderConfigRefusal),
-}
-/// Decides whether `config` is within `policy`: first its core frequency coding,
-/// then the channel count of [`decoder_channel_view`].
-///
-/// The decision applies the caller's statement of what a decoder supports to the
-/// parsed fields. It does not validate the record's syntax and does not promise
-/// that a decoder opens or decodes the audio.
-///
-/// Fails when `policy.maximum_channels` is zero.
-pub fn decoder_configuration_view(
-    config: &AacAudioSpecificConfig,
-    policy: AacDecoderConfigPolicy,
-) -> Result<AacDecoderConfigDecision> {
-    if policy.maximum_channels == 0 {
-        return Err(Error::Invalid("zero AAC decoder channel policy"));
-    }
-    let f = config.facts();
-    if !policy.allow_explicit_core_frequency && f.core_frequency.explicit_hz.is_some() {
-        return Ok(AacDecoderConfigDecision::Refused(
-            AacDecoderConfigRefusal::ExplicitFrequency,
-        ));
-    }
-    let channels = decoder_channel_view(f);
-    if channels.channels > policy.maximum_channels {
-        return Ok(AacDecoderConfigDecision::Refused(
-            AacDecoderConfigRefusal::Channels {
-                declared: channels.channels,
-                maximum: policy.maximum_channels,
-            },
-        ));
-    }
-    Ok(AacDecoderConfigDecision::Eligible(channels))
-}
-/// The channels a decoder outputs for `f`: two for a mono core with SBR signalled
-/// present and no signal for PS, otherwise
-/// [`AacAscFacts::signalled_render_channels`].
-///
-/// This is the decoder's choice, taken only when the caller asks for it; it changes
-/// nothing the record signals. PS coded as absent is a signal, unlike PS not coded:
-/// such a configuration stays mono.
-pub fn decoder_channel_view(f: AacAscFacts) -> AacDecoderChannelView {
-    if f.core_channels == 1 && f.sbr.is_present() && matches!(f.ps, AacExtensionSignal::Unsignalled)
-    {
-        AacDecoderChannelView {
-            channels: 2,
-            reason: AacDecoderChannelReason::SbrMonoDecoderChoice,
-        }
-    } else {
-        AacDecoderChannelView {
-            channels: f.signalled_render_channels(),
-            reason: AacDecoderChannelReason::Signalled,
-        }
-    }
-}
 
 /// The result of parsing an AudioSpecificConfig over one extent.
 #[derive(Debug)]
@@ -197,36 +91,25 @@ pub struct AacAscScopeParser {
     state: State,
 }
 
-/// Where a parse stands: the declared extent is parsed first, then every byte.
+/// Where the parses stand: the declared extent comes first, then every byte.
 #[derive(Debug)]
 #[expect(
     clippy::large_enum_variant,
     reason = "one parse per parser; boxing it would allocate outside the pool"
 )]
 enum State {
-    /// `declared` is `None` when the declared length covers every byte.
     Reading {
         raw: Bytes,
-        declared: Option<Extent>,
-        physical: Extent,
+        /// The parse of a declared extent that does not cover every byte, until it ends.
+        narrow: Option<AacAscParser>,
+        /// Its outcome.
+        declared: Option<AacAscScopeOutcome>,
+        physical: AacAscParser,
     },
+    /// Both outcomes, until a unit of work pays for handing them over.
+    Publish(AacAscScopeViews),
     Complete,
     Failed(Error),
-}
-
-#[derive(Debug)]
-enum Extent {
-    Parsing(AacAscParser),
-    Parsed(Option<AacAscScopeOutcome>),
-}
-
-impl Extent {
-    fn take_outcome(&mut self) -> Option<AacAscScopeOutcome> {
-        match self {
-            Self::Parsing(_) => None,
-            Self::Parsed(outcome) => outcome.take(),
-        }
-    }
 }
 
 impl AacAscScopeParser {
@@ -244,25 +127,23 @@ impl AacAscScopeParser {
         if bits > physical_bits {
             return Err(Error::Invalid("AAC bit extent exceeds physical record"));
         }
-        let declared = if bits == physical_bits {
+        let narrow = if bits == physical_bits {
             None
         } else {
-            Some(Extent::Parsing(AacAscParser::with_bit_length(
-                pool,
-                source,
-                raw.clone(),
-                bits,
-                limits,
-            )?))
+            let raw = raw.clone();
+            Some(AacAscParser::with_bit_length(
+                pool, source, raw, bits, limits,
+            )?)
         };
-        let physical = Extent::Parsing(AacAscParser::new(pool, source, raw.clone(), limits)?);
+        let physical = AacAscParser::new(pool, source, raw.clone(), limits)?;
         Ok(Self {
             pool: pool.clone(),
             source,
             bits,
             state: State::Reading {
                 raw,
-                declared,
+                narrow,
+                declared: None,
                 physical,
             },
         })
@@ -283,29 +164,27 @@ impl AacAscScopeParser {
         }
     }
     fn minimum_owned_storage(&self, requested: usize) -> Result<usize> {
-        let (raw, extents) = match &self.state {
-            State::Reading {
-                raw,
-                declared,
-                physical,
-            } => (Some(raw), [declared.as_ref(), Some(physical)]),
-            State::Complete | State::Failed(_) => (None, [None, None]),
-        };
-        let mut total = Budget::control_storage_bytes()
-            .checked_add(raw.map_or(0, Bytes::retained_storage_bytes))
-            .and_then(|v| v.checked_add(requested))
-            .ok_or(Error::Overflow)?;
-        for extent in extents.into_iter().flatten() {
-            let bytes = match extent {
-                Extent::Parsing(parser) => parser.descriptor_storage_bytes()?,
-                Extent::Parsed(Some(AacAscScopeOutcome::Parsed(c))) => {
-                    c.descriptor_storage_bytes()?
-                }
-                Extent::Parsed(Some(AacAscScopeOutcome::Refused(_)) | None) => 0,
-            };
-            total = total.checked_add(bytes).ok_or(Error::Overflow)?;
+        let mut parts = [Budget::control_storage_bytes(), requested, 0, 0, 0, 0];
+        if let State::Reading {
+            raw,
+            narrow,
+            declared,
+            physical,
+        } = &self.state
+        {
+            parts[2] = raw.retained_storage_bytes();
+            parts[3] = physical.descriptor_storage_bytes()?;
+            if let Some(parser) = narrow {
+                parts[4] = parser.descriptor_storage_bytes()?;
+            }
+            if let Some(AacAscScopeOutcome::Parsed(configuration)) = declared {
+                parts[5] = configuration.descriptor_storage_bytes()?;
+            }
         }
-        Ok(total)
+        parts
+            .into_iter()
+            .try_fold(0_usize, usize::checked_add)
+            .ok_or(Error::Overflow)
     }
     /// Parses for as long as `work` lasts, the declared extent first.
     ///
@@ -338,46 +217,58 @@ impl AacAscScopeParser {
         loop {
             let State::Reading {
                 raw,
+                narrow,
                 declared,
                 physical,
             } = &mut self.state
             else {
-                return match self.state {
-                    State::Failed(e) => Err(e),
-                    State::Reading { .. } | State::Complete => Ok(BuildStep::Complete),
-                };
+                return self.publish(work, cancel);
             };
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            let extent = match declared {
-                Some(extent @ Extent::Parsing(_)) => extent,
-                Some(Extent::Parsed(_)) | None => physical,
+            let parser = narrow.as_mut().unwrap_or(physical);
+            let outcome = match parser.poll(work, cancel) {
+                Ok(Some(configuration)) => AacAscScopeOutcome::Parsed(configuration),
+                Ok(None) => return Ok(BuildStep::Yield),
+                Err(error @ (Error::Invalid(_) | Error::Unsupported(_) | Error::Truncated)) => {
+                    AacAscScopeOutcome::Refused(error)
+                }
+                Err(error) => return Err(self.refusal(error)),
             };
-            if let Extent::Parsing(parser) = extent {
-                let outcome = match parser.poll(work, cancel) {
-                    Ok(Some(configuration)) => AacAscScopeOutcome::Parsed(configuration),
-                    Ok(None) => return Ok(BuildStep::Yield),
-                    Err(error @ (Error::Invalid(_) | Error::Unsupported(_) | Error::Truncated)) => {
-                        AacAscScopeOutcome::Refused(error)
-                    }
-                    Err(error) => return Err(self.refusal(error)),
-                };
-                *extent = Extent::Parsed(Some(outcome));
+            if narrow.take().is_some() {
+                *declared = Some(outcome);
                 continue;
+            }
+            self.state = State::Publish(AacAscScopeViews {
+                raw: raw.clone(),
+                source: self.source,
+                declared_bits: self.bits,
+                declared: declared.take(),
+                physical: outcome,
+            });
+        }
+    }
+    /// Hands the finished views over once, for one unit of work.
+    fn publish(
+        &mut self,
+        work: &mut WorkBudget,
+        cancel: &AtomicBool,
+    ) -> Result<BuildStep<AacAscScopeViews>> {
+        if let State::Failed(e) = self.state {
+            return Err(e);
+        }
+        if matches!(self.state, State::Publish(_)) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
             }
             if !work.try_charge(1) {
                 return Ok(BuildStep::Yield);
             }
-            let views = physical.take_outcome().map(|physical| AacAscScopeViews {
-                raw: raw.clone(),
-                source: self.source,
-                declared_bits: self.bits,
-                declared: declared.as_mut().and_then(Extent::take_outcome),
-                physical,
-            });
-            self.state = State::Complete;
-            return Ok(views.map_or(BuildStep::Complete, BuildStep::Ready));
+        }
+        match std::mem::replace(&mut self.state, State::Complete) {
+            State::Publish(views) => Ok(BuildStep::Ready(views)),
+            State::Reading { .. } | State::Complete | State::Failed(_) => Ok(BuildStep::Complete),
         }
     }
 }

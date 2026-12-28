@@ -20,8 +20,8 @@ use super::outlines::KeptOutline;
 use super::shaping::Shaped;
 use super::text::{Char, GlyphStyle, Text};
 use crate::{
-    BorderStyle, Colours, EventState, HAlign, Karaoke, Margins, Placement as EventPlacement, Rgba,
-    ScrollDirection, VAlign,
+    Alignment, BorderStyle, Colours, EventState, HAlign, Karaoke, Margins,
+    Placement as EventPlacement, Rgba, ScrollDirection, VAlign,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -96,20 +96,18 @@ impl Runs {
                 let colours = laid.karaoke.colours(style.colours);
                 let start = self.glyphs.len();
                 let fade = |colour| apply_fade(colour, c.fade);
-                self.runs
-                    .try_push(PlacedRun {
-                        colours: Colours {
-                            primary: fade(colours.primary),
-                            secondary: fade(colours.secondary),
-                            outline: fade(colours.outline),
-                            back: fade(colours.back),
-                        },
-                        effect: laid.karaoke.effect,
-                        effect_timing: laid.karaoke.timing,
-                        effects: effects(style, &colours, c.fade, laid.karaoke.effect),
-                        glyphs: start..start,
-                    })
-                    .map_err(|e| e.error)?;
+                self.runs.try_push(PlacedRun {
+                    colours: Colours {
+                        primary: fade(colours.primary),
+                        secondary: fade(colours.secondary),
+                        outline: fade(colours.outline),
+                        back: fade(colours.back),
+                    },
+                    effect: laid.karaoke.effect,
+                    effect_timing: laid.karaoke.timing,
+                    effects: effects(style, &colours, c.fade, laid.karaoke.effect),
+                    glyphs: start..start,
+                })?;
                 new_run = false;
             }
             if c.symbol == u32::from(b'\n') || c.symbol == 0 {
@@ -117,9 +115,7 @@ impl Runs {
             }
             for glyph in cluster.glyphs.clone() {
                 if layout.glyphs[glyph].outline.is_some() {
-                    self.glyphs
-                        .try_push(PlacedGlyph { char, glyph })
-                        .map_err(|e| e.error)?;
+                    self.glyphs.try_push(PlacedGlyph { char, glyph })?;
                 }
             }
             if let Some(run) = self.runs.as_mut_slice().last_mut() {
@@ -152,11 +148,7 @@ impl Anchor {
         let origin = if let Some((ox, oy)) = state.origin {
             (geometry.x_pos(ox), geometry.y_pos(oy))
         } else {
-            let (bx, by) = base_point(
-                &layout.text_box,
-                state.alignment.horizontal,
-                state.alignment.vertical,
-            );
+            let (bx, by) = base_point(&layout.text_box, state.alignment);
             (x + bx, y + by)
         };
         Self { x, y, origin }
@@ -176,14 +168,15 @@ impl Anchor {
     }
 }
 
-fn base_point(bbox: &TextBox, halign: HAlign, valign: VAlign) -> (f64, f64) {
-    let x = match halign {
+/// The point of the text box that `alignment` anchors.
+fn base_point(bbox: &TextBox, alignment: Alignment) -> (f64, f64) {
+    let x = match alignment.horizontal {
         HAlign::Left => bbox.x_min,
         HAlign::Center => (bbox.x_max + bbox.x_min) / 2.0,
         HAlign::Right => bbox.x_max,
         HAlign::None => 0.0,
     };
-    let y = match valign {
+    let y = match alignment.vertical {
         VAlign::Top => bbox.y_min,
         VAlign::Middle => (bbox.y_max + bbox.y_min) / 2.0,
         VAlign::Bottom => bbox.y_max,
@@ -204,7 +197,7 @@ fn position(
     let (mut x, mut y) = (0.0, 0.0);
     let positioned = match state.placement {
         EventPlacement::Positioned(px, py) => {
-            let (bx, by) = base_point(bbox, state.alignment.horizontal, state.alignment.vertical);
+            let (bx, by) = base_point(bbox, state.alignment);
             x = geometry.x_pos(px) - bx;
             y = geometry.y_pos(py) - by;
             true
@@ -271,7 +264,7 @@ pub(super) fn apply_fade(colour: Rgba, fade: i32) -> Rgba {
         return colour;
     }
     let a = u64::from(colour.0 & 0xff);
-    let fade = u64::from(fade.unsigned_abs());
+    let fade = u64::from(fade.cast_unsigned());
     // A fade above 255 takes more than `a`: add it before subtracting.
     let faded = a + fade - (a * fade + 0x7f) / 0xff;
     Rgba((colour.0 & 0xffff_ff00) | (faded as u32 & 0xff))

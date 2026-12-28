@@ -872,8 +872,14 @@ fn reduced_rate_field_presence_and_dependent_sample_span_are_source_facts() {
         ac3::probe_header(&unhex(row.split('\t').nth(1).unwrap())).unwrap()
     };
     let reduced = find("eac3-reduced-1");
-    assert_eq!(reduced.eac3_fscod2(), Some(1));
-    assert_eq!(reduced.eac3_numblkscod(), None);
+    assert!(matches!(
+        reduced.details,
+        Ac3FrameDetails::Eac3 {
+            fscod: 3,
+            rate_or_blocks_code: 1,
+            ..
+        }
+    ));
     assert_eq!(reduced.blocks, 6);
     assert_eq!(
         reduced.sample_span().unwrap(),
@@ -881,8 +887,14 @@ fn reduced_rate_field_presence_and_dependent_sample_span_are_source_facts() {
     );
     let independent = find("eac3-fs-0-blocks-3-stream-0");
     let dependent = find("eac3-fs-0-blocks-3-stream-1");
-    assert_eq!(dependent.eac3_fscod2(), None);
-    assert_eq!(dependent.eac3_numblkscod(), Some(3));
+    assert!(matches!(
+        dependent.details,
+        Ac3FrameDetails::Eac3 {
+            fscod: 0..=2,
+            rate_or_blocks_code: 3,
+            ..
+        }
+    ));
     assert_eq!(
         dependent.sample_span().unwrap(),
         independent.sample_span().unwrap()

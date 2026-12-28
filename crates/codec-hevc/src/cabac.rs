@@ -242,9 +242,11 @@ impl Bins for Cabac<'_> {
         if prefix <= 3 {
             (prefix << rice) + self.bypass_bits(rice)
         } else {
-            // A conforming stream's suffix is at most 32 bins.
+            // A conforming stream's suffix is at most 32 bins. A value past 32 bits is
+            // returned as the largest, which no level admits.
             let suf = self.bypass_bits((prefix - 3 + rice).min(32));
-            (((1u32 << (prefix - 3).min(31)) + 2) << rice).wrapping_add(suf)
+            let value = (((1u64 << (prefix - 3)) + 2) << rice) + u64::from(suf);
+            u32::try_from(value).unwrap_or(u32::MAX)
         }
     }
 
@@ -253,11 +255,11 @@ impl Bins for Cabac<'_> {
     fn exp_golomb(&mut self, mut k: u32) -> u32 {
         let mut v = 0u32;
         while k < 32 && self.bypass() == 1 {
-            v = v.wrapping_add(1 << k);
+            v = v.saturating_add(1 << k);
             k += 1;
         }
         if k > 0 {
-            v = v.wrapping_add(self.bypass_bits(k.min(31)));
+            v = v.saturating_add(self.bypass_bits(k.min(31)));
         }
         v
     }
@@ -287,14 +289,12 @@ impl Bins for Cabac<'_> {
         } else {
             1
         };
-        let value = if self.bypass() == 1 {
-            -i64::from(abs)
-        } else {
-            i64::from(abs)
-        };
-        i16::try_from(value)
-            .map(i32::from)
-            .map_err(|_| DecodeError::Invalid("MvdLX"))
+        let negative = self.bypass() == 1;
+        if abs > 32767 + u32::from(negative) {
+            return Err(DecodeError::Invalid("MvdLX"));
+        }
+        let value = abs as i32;
+        Ok(if negative { -value } else { value })
     }
 }
 
@@ -328,14 +328,43 @@ mod tests {
         data
     }
 
+    /// Data whose first `n` bypass bins are `bins` and the rest zero: with the range at
+    /// its initial 510, the bins are the quotient digits of the first 9 + n bits by 510.
+    fn bypass_data(bins: u64, n: u32) -> [u8; 24] {
+        let mut data = [0; 24];
+        let dividend = (u128::from(bins) * 510) << (128 - 9 - n);
+        data[..16].copy_from_slice(&dividend.to_be_bytes());
+        data
+    }
+
     #[test]
-    fn an_exp_golomb_prefix_stops_at_the_value_width() {
+    fn an_exp_golomb_value_past_32_bits_is_the_largest() {
         let data = ones();
-        // 32 - k prefix ones, then 31 suffix ones, summed modulo 2^32.
-        for (k, value) in [(0, 0x7fff_fffe), (1, 0x7fff_fffd)] {
+        for k in [0, 1] {
             let mut c = Cabac::new(&data, 0).unwrap();
-            assert_eq!(c.exp_golomb(k), value);
+            assert_eq!(c.exp_golomb(k), u32::MAX);
         }
+    }
+
+    /// 32 prefix ones and a 31-bit suffix of 1 sum to 2^32, and 31 prefix ones from
+    /// order 1 with a suffix of 2 likewise: neither is the small value it is modulo 2^32.
+    #[test]
+    fn a_qp_delta_or_vector_difference_past_32_bits_is_refused() {
+        let data = bypass_data((0xffff_ffff << 32) | 2, 64);
+        let mut c = Cabac::new(&data, 0).unwrap();
+        let refused = Err(DecodeError::Invalid("CuQpDeltaVal"));
+        assert_eq!(c.cu_qp_delta(5, 12), refused);
+        let data = bypass_data((0x7fff_ffff << 32) | 4, 63);
+        let mut c = Cabac::new(&data, 0).unwrap();
+        assert_eq!(c.mvd_component(true), Err(DecodeError::Invalid("MvdLX")));
+    }
+
+    /// A 32-bin prefix with cRiceParam 4 codes at least 2^33 + 32.
+    #[test]
+    fn a_remaining_level_past_32_bits_is_the_largest() {
+        let data = bypass_data(0xffff_ffff << 32, 64);
+        let mut c = Cabac::new(&data, 0).unwrap();
+        assert_eq!(c.level_remaining(4), u32::MAX);
     }
 
     #[test]

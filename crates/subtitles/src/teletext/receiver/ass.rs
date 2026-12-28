@@ -10,6 +10,10 @@ use super::settings::Palette;
 use crate::teletext::display::{Colour, ROWS};
 use triergon_core::Result;
 
+/// The row a subtitle at the bottom of the picture is counted up from; row 24
+/// below it holds navigation prompts.
+const LAST_TEXT_ROW: usize = ROWS - 2;
+
 /// Horizontal placement of a subtitle, kept from page to page; the decoder
 /// starts centred.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,7 +92,7 @@ pub(super) fn write_subtitle(
         out.str(" \\N")?;
     }
     if vertical == Vertical::Bottom {
-        blank_lines(23usize.saturating_sub(bottom) / 2, out)?;
+        blank_lines(LAST_TEXT_ROW.saturating_sub(bottom) / 2, out)?;
     }
     Ok(true)
 }
@@ -245,6 +249,7 @@ impl<'a> Pen<'a> {
             out.str("&}")?;
         }
         match position.symbol {
+            // The `text` format escapes a backslash and braces differently.
             Symbol::Char(c) if position.visible && position.symbol.is_ink() => match c {
                 '\\' => out.str("\\\\"),
                 '{' => out.str("\\{"),

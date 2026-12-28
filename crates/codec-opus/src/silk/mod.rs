@@ -289,7 +289,7 @@ impl SilkDecoder {
     /// channel (1 or 2), each [`SilkConfig::duration_48k`] samples, filled at 48 kHz with
     /// full scale 1.0 from the front. Returns the samples written per channel: the
     /// duration, except [`SilkConfig::start_latency`] fewer for the first frame after a
-    /// start (FFmpeg's resampler latency; see [`SilkDecoder::flush`]).
+    /// start (the resampler's latency; see [`SilkDecoder::flush`]).
     pub(crate) fn decode(
         &mut self,
         config: SilkConfig,

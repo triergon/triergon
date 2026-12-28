@@ -10,12 +10,12 @@ use crate::tables::{
 use crate::transform;
 use crate::{DecodeError, Result};
 
-/// baseLevel + coeff_abs_level_remaining when the sum is a TransCoeffLevel magnitude
-/// (at most 32768, 7.4.9.11); the remaining level is any 32-bit value before this check.
+/// baseLevel (1 to 3) + coeff_abs_level_remaining when the sum is a TransCoeffLevel
+/// magnitude (at most 32768, 7.4.9.11); the remaining level is any 32-bit value before
+/// this check.
 #[inline(always)]
 fn coeff_level(base: i32, remaining: u32) -> Option<i32> {
-    let level = i64::from(base) + i64::from(remaining);
-    (level <= 32768).then_some(level as i32)
+    (remaining <= 32768 - base as u32).then(|| base + remaining as i32)
 }
 
 impl<P: Pixel> SliceDecoder<'_, P> {

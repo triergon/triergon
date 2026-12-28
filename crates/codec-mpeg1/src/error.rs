@@ -24,7 +24,9 @@ pub enum EncodeError {
         actual: MacroblockGeometry,
     },
     /// Storage the encoder needs does not fit its budget: a limit when it is built,
-    /// backpressure before a picture is coded.
+    /// backpressure before a picture is coded. The picture size bound reports through
+    /// this variant too, as an overflow or a policy error; no accepted configuration
+    /// reaches either.
     Budget(triergon_core::Error),
 }
 

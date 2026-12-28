@@ -31,3 +31,9 @@ pub const DSMCC_STREAM: u8 = 0xf2;
 pub const H222_1_TYPE_E: u8 = 0xf8;
 /// Program stream directory.
 pub const PROGRAM_STREAM_DIRECTORY: u8 = 0xff;
+
+/// True for the stream IDs the assembler reads: private stream 1, audio and video, which
+/// all carry the optional PES header.
+pub(crate) fn has_optional_header(id: u8) -> bool {
+    id == PRIVATE_STREAM_1 || (AUDIO_FIRST..=VIDEO_LAST).contains(&id)
+}

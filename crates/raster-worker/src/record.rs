@@ -4,7 +4,7 @@
 use std::io;
 use triergon_harness_runner::records::{self, FNV_OFFSET, Sink, fnv};
 use triergon_raster::compat::libass::PlacedBitmap;
-use triergon_raster::{Bitmap, Outline, SegmentKind, Vector};
+use triergon_raster::{Bitmap, Outline, Vector};
 
 /// What a record reports, with the tag it folds under.
 #[derive(Clone, Copy, Debug)]
@@ -74,12 +74,7 @@ pub trait Values: Sink<Kind> {
             hash = fnv(hash, &p.y.to_le_bytes());
         }
         for s in outline.segments() {
-            let order = match s.kind {
-                SegmentKind::Line => 1,
-                SegmentKind::Quadratic => 2,
-                SegmentKind::Cubic => 3,
-            };
-            hash = fnv(hash, &[order | (u8::from(s.closes_contour) << 2)]);
+            hash = fnv(hash, &[s.kind as u8 | (u8::from(s.closes_contour) << 2)]);
         }
         self.count(0, outline.points().len());
         self.ints(&[

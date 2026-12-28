@@ -34,7 +34,8 @@ pub struct Syllable {
     /// How the syllable is sung.
     pub effect: Karaoke,
     /// The boundary between the primary (left) and secondary part in 26.6
-    /// fixed point: -10⁸ before the syllable starts, 10⁸ after it ends.
+    /// fixed point: -10⁸ before the syllable starts, 10⁸ after it ends, which
+    /// are positions like any other to [`Syllable::timing`].
     pub boundary: i32,
     /// The primary and secondary colours trade places: a filling syllable
     /// rotated between 90° and 270° fills right to left.

@@ -114,6 +114,43 @@ fn restart_disposes_prior_tail_and_allocation_pressure_preserves_the_pending_joi
 }
 
 #[test]
+fn a_join_the_pool_refuses_costs_its_work_once() {
+    let cancel = AtomicBool::new(false);
+    // The work of joining a split segment when all but `free` bytes of the
+    // pool are taken until the first refusal, and how many there were.
+    let join = |free: usize| {
+        let pool = Budget::new(4096).unwrap();
+        let mut parser = PesParser::new(&pool);
+        let first =
+            Bytes::copy_from_slice(&pool, &[0x20, 0, 0x0f, 0x13, 0, 1, 0, 3, 0xa1]).unwrap();
+        let next = Bytes::copy_from_slice(&pool, &[0xa2, 0xa3, 0xff]).unwrap();
+        project(&mut parser, &first, Some(7), 1);
+        let mut pressure = Some(pool.reserve(pool.available() - free).unwrap());
+        parser.provide(&next, None).unwrap();
+        let mut work = WorkBudget::new(100);
+        let mut refusals = 0;
+        loop {
+            match parser.step(&mut work, &cancel) {
+                Ok(PesProgress::Ready(packet)) => {
+                    assert_eq!(packet.codec().len(), 9);
+                    return (work.spent(), refusals);
+                }
+                Err(Error::Backpressure { .. }) => {
+                    refusals += 1;
+                    pressure = None;
+                }
+                other => panic!("{other:?} with {pressure:?}"),
+            }
+        }
+    };
+    let (paid, _) = join(2048);
+    // No room for the copy, then none to share it.
+    for free in [0, 16] {
+        assert_eq!(join(free), (paid, 1), "{free} bytes free");
+    }
+}
+
+#[test]
 fn pinned_parser_split_controls_cover_headers_bodies_and_timestamp_continuation() {
     let pes = include_bytes!("../../mpegts/tests/data/dvb/dvb2-literals-fields.pes-data");
     let end = pes.len() - 1;

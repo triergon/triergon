@@ -1,5 +1,10 @@
 //! The bidi properties of Unicode 14.0.0 and the Arabic presentation forms its
 //! UnicodeData.txt decomposes, looked up for [`crate::bidi`].
+//!
+//! Shaping reads its own tables, of Unicode 18.0.0 ([`crate::unicode`]). Each
+//! set is of the version the library it is compared with uses, FriBidi 1.0.17
+//! here and HarfBuzz 14.6.0 there, so mirroring and the presentation forms are
+//! in both and may differ.
 
 #[rustfmt::skip] // Laid out by the generator.
 mod tables;

@@ -1,12 +1,15 @@
 //! Original bit-string packing fixtures from ETSI TS102114 V1.2.1 §5.3 prose.
 
-use crate::support::dts_packing_limits as limits;
+use crate::support::dts_packed_limits as limits;
 use std::sync::atomic::{AtomicBool, Ordering};
 use triergon_core::{Budget, Bytes, Error, SourceId, WorkBudget};
 use triergon_framing::BuildStep;
 use triergon_framing::dts::{
-    Dts14BitPayload, Dts14BitUnpacker, DtsPackingLimits, DtsSourceIdentity, DtsWordOrder,
+    DtsPackedLimits, DtsPackedPayload, DtsPackedPayloadJob, DtsPacking, DtsSourceIdentity,
+    DtsWordOrder,
 };
+
+const BIG: DtsPacking = DtsPacking::Words14(DtsWordOrder::BigEndian);
 
 fn identity() -> DtsSourceIdentity {
     DtsSourceIdentity {
@@ -68,7 +71,7 @@ fn oracle(raw: &[u8], order: DtsWordOrder) -> (Vec<u8>, u8, u8) {
     )
 }
 
-fn finish(job: &mut Dts14BitUnpacker, quantum: u64) -> Result<Dts14BitPayload, Error> {
+fn finish(job: &mut DtsPackedPayloadJob, quantum: u64) -> Result<DtsPackedPayload, Error> {
     for _ in 0..10000 {
         match job.step(&mut WorkBudget::new(quantum), &AtomicBool::new(false))? {
             BuildStep::Ready(value) => return Ok(value),
@@ -78,12 +81,32 @@ fn finish(job: &mut Dts14BitUnpacker, quantum: u64) -> Result<Dts14BitPayload, E
     }
     panic!("no bounded progress");
 }
-fn run(pool: &Budget, raw: &[u8], order: DtsWordOrder, quantum: u64) -> Dts14BitPayload {
-    let mut job = Dts14BitUnpacker::new(
+/// The payload's whole bytes.
+fn whole(value: &DtsPackedPayload) -> &[u8] {
+    &value.storage_bytes().as_ref()[..value.valid_bits() / 8]
+}
+/// How many payload bits follow the whole bytes, and their value.
+fn residual(value: &DtsPackedPayload) -> (u8, u8) {
+    let count = (value.valid_bits() % 8) as u8;
+    let storage = value.storage_bytes().as_ref();
+    assert_eq!(
+        storage.len() * 8 - value.valid_bits(),
+        usize::from((8 - count) % 8)
+    );
+    assert_eq!(storage.len(), value.valid_bits().div_ceil(8));
+    if count == 0 {
+        return (0, 0);
+    }
+    let last = storage[storage.len() - 1];
+    assert_eq!(last & (0xff >> count), 0, "padding is zero");
+    (count, last >> (8 - count))
+}
+fn run(pool: &Budget, raw: &[u8], order: DtsWordOrder, quantum: u64) -> DtsPackedPayload {
+    let mut job = DtsPackedPayloadJob::new(
         pool,
         identity(),
         Bytes::copy_from_slice(pool, raw).unwrap(),
-        order,
+        DtsPacking::Words14(order),
         limits(),
     )
     .unwrap();
@@ -98,11 +121,11 @@ fn big_endian_low14_payload_recovers_a_bit_authored_canonical_sync() {
     ];
     let raw = pack(&source, DtsWordOrder::BigEndian);
     let value = run(&pool, &raw, DtsWordOrder::BigEndian, 1);
-    assert_eq!(&value.canonical_bytes().as_ref()[..source.len()], source);
+    assert_eq!(&whole(&value)[..source.len()], source);
     assert_eq!(value.source_bytes().as_ref(), raw);
-    assert_eq!(value.payload_bits(), 112);
-    assert_eq!(value.canonical_bytes().len(), 14);
-    assert_eq!(value.residual_bits(), 0);
+    assert_eq!(value.valid_bits(), 112);
+    assert_eq!(whole(&value).len(), 14);
+    assert_eq!(residual(&value).0, 0);
     assert_eq!(value.identity(), identity());
 }
 
@@ -114,12 +137,12 @@ fn declared_little_endian_words_have_identical_payload_and_keep_physical_bytes()
     let le = pack(&source, DtsWordOrder::LittleEndian);
     let left = run(&pool, &be, DtsWordOrder::BigEndian, 1);
     let right = run(&pool, &le, DtsWordOrder::LittleEndian, 3);
-    assert_eq!(
-        left.canonical_bytes().as_ref(),
-        right.canonical_bytes().as_ref()
-    );
+    assert_eq!(whole(&left), whole(&right));
     assert_eq!(right.source_bytes().as_ref(), le);
-    assert_eq!(right.word_order(), DtsWordOrder::LittleEndian);
+    assert_eq!(
+        right.packing(),
+        DtsPacking::Words14(DtsWordOrder::LittleEndian)
+    );
 }
 
 #[test]
@@ -129,19 +152,19 @@ fn unused_high_bits_are_source_facts_and_never_guessed_as_sign_extension() {
     for high in 0..4_u16 {
         let word = 0x1234 | high << 14;
         let value = run(&pool, &word.to_be_bytes(), DtsWordOrder::BigEndian, 1);
-        assert_eq!(value.unused_high_bits(0).unwrap(), high as u8);
+        assert_eq!(value.unused_word_high_bits(0), Ok(Some(high as u8)));
         let observed = (
-            value.canonical_bytes().as_ref().to_vec(),
-            value.residual_bits(),
-            value.residual_value(),
+            whole(&value).to_vec(),
+            residual(&value).0,
+            residual(&value).1,
         );
         if let Some(expected) = &canonical {
             assert_eq!(&observed, expected);
         } else {
             canonical = Some(observed);
         }
-        assert!(value.unused_high_bits(1).is_err());
-        assert!(value.unused_high_bits(usize::MAX).is_err());
+        assert!(value.unused_word_high_bits(1).is_err());
+        assert!(value.unused_word_high_bits(usize::MAX).is_err());
     }
 }
 
@@ -154,14 +177,11 @@ fn all_word_alignment_residues_are_reported_without_tail_zero_fill_or_loss() {
             .collect();
         let expected = oracle(&raw, DtsWordOrder::BigEndian);
         let value = run(&pool, &raw, DtsWordOrder::BigEndian, 1);
-        assert_eq!(value.payload_bits(), words * 14);
-        assert_eq!(value.canonical_bytes().as_ref(), expected.0);
+        assert_eq!(value.valid_bits(), words * 14);
+        assert_eq!(whole(&value), expected.0);
+        assert_eq!(residual(&value), (expected.1, expected.2));
         assert_eq!(
-            (value.residual_bits(), value.residual_value()),
-            (expected.1, expected.2)
-        );
-        assert_eq!(
-            value.canonical_bytes().len() * 8 + usize::from(value.residual_bits()),
+            whole(&value).len() * 8 + usize::from(residual(&value).0),
             words * 14
         );
     }
@@ -190,12 +210,7 @@ fn every_frozen396_source_prefix_roundtrips_without_changing_old_inputs() {
         for order in [DtsWordOrder::BigEndian, DtsWordOrder::LittleEndian] {
             let raw = pack(&bytes, order);
             let value = run(&pool, &raw, order, 7);
-            assert_eq!(
-                &value.canonical_bytes().as_ref()[..bytes.len()],
-                bytes,
-                "{}",
-                parts[0]
-            );
+            assert_eq!(&whole(&value)[..bytes.len()], bytes, "{}", parts[0]);
             assert_eq!(value.source_bytes().as_ref(), raw);
         }
         count += 1;
@@ -209,9 +224,7 @@ fn zero_work_does_not_allocate_and_quantum_one_always_finishes() {
     let raw = pack(&[0xa5; 37], DtsWordOrder::BigEndian);
     let source = Bytes::copy_from_slice(&pool, &raw).unwrap();
     let baseline = pool.used();
-    let mut job =
-        Dts14BitUnpacker::new(&pool, identity(), source, DtsWordOrder::BigEndian, limits())
-            .unwrap();
+    let mut job = DtsPackedPayloadJob::new(&pool, identity(), source, BIG, limits()).unwrap();
     assert!(matches!(
         job.step(&mut WorkBudget::new(0), &AtomicBool::new(false))
             .unwrap(),
@@ -221,11 +234,8 @@ fn zero_work_does_not_allocate_and_quantum_one_always_finishes() {
     let first = finish(&mut job, 1).unwrap();
     for quantum in [2, 3, 7, 16, 1024] {
         let other = run(&pool, &raw, DtsWordOrder::BigEndian, quantum);
-        assert_eq!(
-            other.canonical_bytes().as_ref(),
-            first.canonical_bytes().as_ref()
-        );
-        assert_eq!(other.residual_value(), first.residual_value());
+        assert_eq!(whole(&other), whole(&first));
+        assert_eq!(residual(&other), residual(&first));
     }
 }
 
@@ -233,9 +243,7 @@ fn zero_work_does_not_allocate_and_quantum_one_always_finishes() {
 fn reserve_backpressure_retries_with_the_exact_original_source() {
     let pool = Budget::new(65536).unwrap();
     let source = Bytes::copy_from_slice(&pool, &[0x1f, 0xff, 0xe8, 0]).unwrap();
-    let mut job =
-        Dts14BitUnpacker::new(&pool, identity(), source, DtsWordOrder::BigEndian, limits())
-            .unwrap();
+    let mut job = DtsPackedPayloadJob::new(&pool, identity(), source, BIG, limits()).unwrap();
     let blocker = pool.reserve(pool.available()).unwrap();
     assert!(matches!(
         finish(&mut job, 1),
@@ -252,9 +260,7 @@ fn reserve_backpressure_retries_with_the_exact_original_source() {
 fn freeze_backpressure_retains_materialized_bytes_for_retry() {
     let pool = Budget::new(65536).unwrap();
     let source = Bytes::copy_from_slice(&pool, &[0x1f, 0xff, 0xe8, 0]).unwrap();
-    let mut job =
-        Dts14BitUnpacker::new(&pool, identity(), source, DtsWordOrder::BigEndian, limits())
-            .unwrap();
+    let mut job = DtsPackedPayloadJob::new(&pool, identity(), source, BIG, limits()).unwrap();
     assert!(matches!(
         job.step(&mut WorkBudget::new(1), &AtomicBool::new(false))
             .unwrap(),
@@ -267,8 +273,8 @@ fn freeze_backpressure_retains_materialized_bytes_for_retry() {
     ));
     drop(blocker);
     let value = finish(&mut job, 1).unwrap();
-    assert_eq!(value.canonical_bytes().as_ref(), [0x7f, 0xfe, 0x80]);
-    assert_eq!((value.residual_bits(), value.residual_value()), (4, 0));
+    assert_eq!(whole(&value), [0x7f, 0xfe, 0x80]);
+    assert_eq!(residual(&value), (4, 0));
 }
 
 #[test]
@@ -277,9 +283,7 @@ fn cancellation_releases_each_construction_stage_and_is_sticky() {
         let pool = Budget::new(65536).unwrap();
         let baseline = pool.used();
         let source = Bytes::copy_from_slice(&pool, &[0x1f, 0xff, 0xe8, 0]).unwrap();
-        let mut job =
-            Dts14BitUnpacker::new(&pool, identity(), source, DtsWordOrder::BigEndian, limits())
-                .unwrap();
+        let mut job = DtsPackedPayloadJob::new(&pool, identity(), source, BIG, limits()).unwrap();
         drop(
             job.step(&mut WorkBudget::new(quantum), &AtomicBool::new(false))
                 .unwrap(),
@@ -306,10 +310,10 @@ fn retained_packed_and_canonical_owners_release_independently() {
     assert!(
         !value
             .source_bytes()
-            .shares_storage_with(value.canonical_bytes())
+            .shares_storage_with(value.storage_bytes())
     );
     let packed = value.source_bytes().slice(0..1).unwrap();
-    let canonical = value.canonical_bytes().slice(0..1).unwrap();
+    let canonical = value.storage_bytes().slice(0..1).unwrap();
     let both = pool.used();
     drop(value);
     assert_eq!(pool.used(), both);
@@ -324,49 +328,49 @@ fn odd_sizes_foreign_pool_limits_offsets_and_impossible_owner_capacity_fail_expl
     let pool = Budget::new(65536).unwrap();
     let foreign = Budget::new(65536).unwrap();
     assert!(matches!(
-        Dts14BitUnpacker::new(
+        DtsPackedPayloadJob::new(
             &pool,
             identity(),
             Bytes::copy_from_slice(&foreign, &[0, 0]).unwrap(),
-            DtsWordOrder::BigEndian,
+            BIG,
             limits()
         ),
         Err(Error::ForeignPool)
     ));
     assert!(matches!(
-        Dts14BitUnpacker::new(
+        DtsPackedPayloadJob::new(
             &pool,
             identity(),
             Bytes::copy_from_slice(&pool, &[0]).unwrap(),
-            DtsWordOrder::BigEndian,
+            BIG,
             limits()
         ),
         Err(Error::Truncated)
     ));
-    let small = DtsPackingLimits {
+    let small = DtsPackedLimits {
         maximum_source_bytes: 1,
         ..limits()
     };
     assert!(matches!(
-        Dts14BitUnpacker::new(
+        DtsPackedPayloadJob::new(
             &pool,
             identity(),
             Bytes::copy_from_slice(&pool, &[0, 0]).unwrap(),
-            DtsWordOrder::BigEndian,
+            BIG,
             small
         ),
         Err(Error::Limit { .. })
     ));
-    let small = DtsPackingLimits {
-        maximum_output_bytes: 0,
+    let small = DtsPackedLimits {
+        maximum_storage_bytes: 0,
         ..limits()
     };
     assert!(matches!(
-        Dts14BitUnpacker::new(
+        DtsPackedPayloadJob::new(
             &pool,
             identity(),
             Bytes::copy_from_slice(&pool, &[0, 0]).unwrap(),
-            DtsWordOrder::BigEndian,
+            BIG,
             small
         ),
         Err(Error::Limit { .. })
@@ -376,11 +380,11 @@ fn odd_sizes_foreign_pool_limits_offsets_and_impossible_owner_capacity_fail_expl
         ..identity()
     };
     assert!(matches!(
-        Dts14BitUnpacker::new(
+        DtsPackedPayloadJob::new(
             &pool,
             overflowing,
             Bytes::copy_from_slice(&pool, &[0, 0]).unwrap(),
-            DtsWordOrder::BigEndian,
+            BIG,
             limits()
         ),
         Err(Error::Overflow)
@@ -388,11 +392,11 @@ fn odd_sizes_foreign_pool_limits_offsets_and_impossible_owner_capacity_fail_expl
     let tiny =
         Budget::new(Budget::control_storage_bytes() + Bytes::owner_overhead_bytes() + 2).unwrap();
     assert!(matches!(
-        Dts14BitUnpacker::new(
+        DtsPackedPayloadJob::new(
             &tiny,
             identity(),
             Bytes::copy_from_slice(&tiny, &[0, 0]).unwrap(),
-            DtsWordOrder::BigEndian,
+            BIG,
             limits()
         ),
         Err(Error::Limit { .. })
@@ -403,12 +407,10 @@ fn odd_sizes_foreign_pool_limits_offsets_and_impossible_owner_capacity_fail_expl
 fn empty_word_record_publishes_once_then_completes() {
     let pool = Budget::new(65536).unwrap();
     let source = Bytes::copy_from_slice(&pool, &[]).unwrap();
-    let mut job =
-        Dts14BitUnpacker::new(&pool, identity(), source, DtsWordOrder::BigEndian, limits())
-            .unwrap();
+    let mut job = DtsPackedPayloadJob::new(&pool, identity(), source, BIG, limits()).unwrap();
     let value = finish(&mut job, 1).unwrap();
-    assert!(value.canonical_bytes().is_empty());
-    assert_eq!(value.payload_bits(), 0);
+    assert!(whole(&value).is_empty());
+    assert_eq!(value.valid_bits(), 0);
     assert!(matches!(
         job.step(&mut WorkBudget::new(1), &AtomicBool::new(false))
             .unwrap(),
@@ -428,21 +430,20 @@ fn payload_bit_locations_name_the_exact_original_physical_bit_in_both_orders() {
             })
             .collect();
         let value = run(&pool, &raw, order, 1);
-        for bit in 0..value.payload_bits() {
-            let location = value.payload_bit_source(bit).unwrap();
+        for bit in 0..value.valid_bits() {
+            let location = value.source_bit(bit).unwrap();
             assert_eq!(location.source, identity().source);
             assert_eq!(location.generation, identity().generation);
             let index = usize::try_from(location.offset - identity().offset).unwrap();
             let physical = (raw[index] >> (7 - location.msb0_bit)) & 1;
-            let full = value.canonical_bytes().len() * 8;
+            let full = whole(&value).len() * 8;
             let logical = if bit < full {
-                (value.canonical_bytes().as_ref()[bit / 8] >> (7 - bit % 8)) & 1
+                (whole(&value)[bit / 8] >> (7 - bit % 8)) & 1
             } else {
-                (value.residual_value() >> (usize::from(value.residual_bits()) - 1 - (bit - full)))
-                    & 1
+                (residual(&value).1 >> (usize::from(residual(&value).0) - 1 - (bit - full))) & 1
             };
             assert_eq!(physical, logical);
         }
-        assert!(value.payload_bit_source(value.payload_bits()).is_err());
+        assert!(value.source_bit(value.valid_bits()).is_err());
     }
 }

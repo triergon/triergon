@@ -220,7 +220,11 @@ fn prefix_policy_refuses_invalid_headers_and_unproved_segment_boundaries() {
             Error::Invalid("DVB subtitle data field wrapper"),
         ),
         (
-            &[0x20, 0, 0xff],
+            &[0x20, 0, 0x0e],
+            Error::Invalid("DVB subtitle segment or end marker"),
+        ),
+        (
+            &[0x20, 0, 0xff, 0xff],
             Error::Invalid("DVB subtitle segment or end marker"),
         ),
         (&[0x20, 0, 0x0f, 0x80, 0, 1, 0, 1], Error::Truncated),
@@ -334,4 +338,28 @@ fn cancellation_after_a_dvb_source_event_releases_pending_storage() {
     );
     assert_eq!(work.spent(), 0);
     assert_eq!(drive.pool.used(), Budget::control_storage_bytes());
+}
+
+#[test]
+fn a_dvb_pes_with_no_segment_before_its_end_marker_publishes_nothing() {
+    let mut ts = transport();
+    subtitle_pes(&mut ts, &[0x20, 0, 0xff], Some(90_000), 0xbd, true);
+    subtitle_pes(&mut ts, COMPLETE, Some(180_000), 0xbd, true);
+    let mut drive = Drive::new(&ts.bytes, audio_eof_limits(), 1, 1);
+    let mut packets = Vec::new();
+    while let Some(event) = drive.next().unwrap() {
+        match event {
+            Event::Packet(packet) => packets.push(packet),
+            Event::Other(
+                ReaderEvent::Source(_) | ReaderEvent::Transport(_) | ReaderEvent::Continuity { .. },
+            ) => (),
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    let [packet] = packets.as_slice() else {
+        panic!("expected the one PES with segments");
+    };
+    assert_eq!(packet.pts(), Some(180_000));
+    assert_eq!(packet.elementary_range().start, 3 + 2);
+    assert_eq!(packet.payload(), &COMPLETE[2..COMPLETE.len() - 1]);
 }

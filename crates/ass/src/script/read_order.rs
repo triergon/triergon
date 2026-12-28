@@ -13,7 +13,8 @@ pub(crate) struct ReadOrder {
     budget: Budget,
 }
 
-/// The largest identifier plus one that the bitmap holds (10 MiB of bits).
+/// The largest identifier plus one that the bitmap holds: 10 MiB of bits. The
+/// bitmap grows to twice what an identifier needs, so to 20 MiB at most.
 const CAPACITY: i32 = 10 * 1024 * 1024 * 8;
 
 impl ReadOrder {

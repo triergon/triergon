@@ -241,7 +241,7 @@ impl Layout {
             for glyph in shaped.glyphs(cluster) {
                 let face = usize::from(cluster.face);
                 let laid = measure_glyph(input, c, face, glyph, &mut sources, room, work)?;
-                self.glyphs.try_push(laid).map_err(|e| e.error)?;
+                self.glyphs.try_push(laid)?;
             }
         }
         Ok(())
@@ -261,7 +261,7 @@ impl Layout {
             } else {
                 cluster.advance
             };
-            self.advances.try_push(advance).map_err(|e| e.error)?;
+            self.advances.try_push(advance)?;
         }
         let advances = self.advances.as_mut_slice();
         for i in 0..chars.len() {
@@ -283,7 +283,7 @@ impl Layout {
         self.pens.try_reserve_exact(chars.len())?;
         let mut pen: i32 = 0;
         for advance in self.advances.iter() {
-            self.pens.try_push(pen).map_err(|e| e.error)?;
+            self.pens.try_push(pen)?;
             pen = pen.wrapping_add(advance.x);
         }
         Ok(())
@@ -300,18 +300,16 @@ impl Layout {
         for line in self.lines.lines.iter() {
             for i in line.chars.clone() {
                 let c = &chars[i];
-                self.karaoke
-                    .try_push(KaraokeGlyph {
-                        starts_new_run: c.starts_run
-                            || line.shown.start == i
-                            || previous_shown == Some(i),
-                        mark: c.karaoke,
-                        skip: !(shaped.clusters[i].visible && line.shown.contains(&i)),
-                        x: self.pens[i],
-                        advance: self.glyphs[shaped.clusters[i].glyphs.start].advance.x,
-                        rotate_z: text.style(c).rotation[2],
-                    })
-                    .map_err(|e| e.error)?;
+                self.karaoke.try_push(KaraokeGlyph {
+                    starts_new_run: c.starts_run
+                        || line.shown.start == i
+                        || previous_shown == Some(i),
+                    mark: c.karaoke,
+                    skip: !(shaped.clusters[i].visible && line.shown.contains(&i)),
+                    x: self.pens[i],
+                    advance: self.glyphs[shaped.clusters[i].glyphs.start].advance.x,
+                    rotate_z: text.style(c).rotation[2],
+                })?;
             }
             previous_shown = Some(line.shown.start);
         }
@@ -335,13 +333,11 @@ impl Layout {
             } else {
                 Shows::Drawn
             };
-            self.chars
-                .try_push(LaidChar {
-                    shows,
-                    starts_run: k.starts_new_run,
-                    karaoke,
-                })
-                .map_err(|e| e.error)?;
+            self.chars.try_push(LaidChar {
+                shows,
+                starts_run: k.starts_new_run,
+                karaoke,
+            })?;
         }
         Ok(())
     }
@@ -440,6 +436,7 @@ impl Layout {
     /// The shown characters' extent, and the lines'.
     fn measure_text_box(&self, shaped: &Shaped) -> TextBox {
         let y_min = -self.lines.lines[0].asc;
+        // The start values remain where no character is shown, as in libass.
         let (mut x_min, mut x_max) = (32000.0_f64, -32000.0_f64);
         for ((laid, cluster), advance) in self
             .chars
@@ -571,7 +568,7 @@ fn measure_glyph(
         let Some(value) = sources.outlines.drawing(&drawing, sources.limits, work)? else {
             return Ok(unmeasured);
         };
-        let w = drawing.pixel_scale();
+        let w = crate::drawing_scale(drawing.scale);
         let scale = [
             style.scale[0] * w * room.scales.screen[0] / room.geometry.par,
             style.scale[1] * w * room.scales.screen[1],

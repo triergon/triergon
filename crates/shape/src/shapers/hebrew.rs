@@ -60,3 +60,18 @@ pub(super) fn reorder_marks(buffer: &mut Buffer, start: usize, end: usize) -> Re
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::reorder_marks;
+    use crate::shapers::testing::{contents, marks};
+    use triergon_core::Budget;
+
+    #[test]
+    fn meteg_goes_before_the_hiriq_that_follows_patah() {
+        let budget = Budget::new(1 << 16).unwrap();
+        let mut buffer = marks(&budget, &[(0x05B7, 20), (0x05B4, 22), (0x05BD, 25)]);
+        reorder_marks(&mut buffer, 0, 3).unwrap();
+        assert_eq!(contents(&buffer), [(0x05B7, 0), (0x05BD, 1), (0x05B4, 1)]);
+    }
+}

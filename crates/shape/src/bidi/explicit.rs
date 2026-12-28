@@ -1,5 +1,7 @@
 //! Rules BD9, P2 and P3, and X1 to X9: matching isolates, the paragraph level
 //! and the explicit embedding levels.
+//! Written with the Unicode Consortium's C reference implementation of UAX #9 as
+//! its model (see `THIRD-PARTY.md`).
 
 use super::charge;
 use super::class::{BidiClass, Level};
