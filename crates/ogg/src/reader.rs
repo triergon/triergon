@@ -309,7 +309,11 @@ impl Reader {
                     };
                     match self.pages.probe(&mut self.input, work, cancel, probe.end) {
                         Ok(Step::Ready(page)) => {
-                            bisection.page(probe, &page, self.input.position());
+                            let member = self.tracks.iter().any(|track| {
+                                track.link as usize == self.link
+                                    && track.serial == page.header.serial
+                            });
+                            bisection.page(probe, &page, member, self.input.position());
                             continue;
                         }
                         Ok(Step::End(_)) | Err(CAPTURE_SCAN_LIMIT | SEEK_PROBE_LIMIT) => {

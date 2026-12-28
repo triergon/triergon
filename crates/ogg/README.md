@@ -108,15 +108,19 @@ seek lands in the link holding it, on the track at the requested track's positio
 that link, following into links reading has not reached yet. Seekable sources of known
 length are bisected by granule position within that link, each probe reading at most
 `Limits::seek_probe_bytes`. A page must fit entirely inside the probe to guide the
-search. A zero limit skips bisection. Before reading has reached the next link, a
-search can probe past the end of its own. A later link with other serial numbers is
-always recognised. One that reuses them, against RFC 3533, is recognised by its first
-pages, its header pages, or a page sequence number or granule position that falls: the
-search reads the first 64 KiB of media and then steps at most twice as far into it, so
-that one of them falls, unless the later link packs both more pages and more time into
-each byte or the stream's pages lie further apart than a probe reads. Once reading has
-reached the next link, a search never leaves its own. A Theora target between keyframes triggers a
-second search for its keyframe. Other sources are read again from the start
+search. A zero limit skips bisection.
+
+Before reading has reached the next link, a search can probe past the end of its own. A
+page whose serial number no stream of the link has shows that. A later link that reuses
+the serial numbers, against RFC 3533, shows by its first pages, its header pages, or a
+page sequence number or granule position that falls. To make one fall, the search reads
+the first 64 KiB of media and then steps at most twice as far into it. Neither falls when
+the later link packs more pages and about as much time or more into each byte, and the
+search cannot look when the stream's pages lie further apart than a probe reads. Once
+reading has reached the next link, a search never leaves its own.
+
+A Theora target between keyframes triggers a second search for its keyframe. Other
+sources are read again from the start
 (`SeekMethod::Restart`). The receipt sets `replays_from_start` when delivery
 starts at the first media packet. Blocking seeks preserve format events for
 `next_event`, reject a packet before the receipt and report an end before the receipt

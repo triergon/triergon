@@ -20,14 +20,16 @@
 //! keyframe bisects again for the keyframe its page's granule positions name (Theora I
 //! appendix A.2.3). Otherwise it reads the source again from its start.
 //!
-//! Until reading has reached the next link, a probe may find a page of a later link that
-//! reuses the serial number. Such a link shows by a first page, by the granule position 0
-//! of its header pages, or by a page sequence number or granule position that falls. The
+//! Until reading has reached the next link, a probe may find a page of a later link. It
+//! shows by a serial number no stream of this link has. Where the later link reuses the
+//! serial number, it shows by a first page, by the granule position 0 of its header pages,
+//! or by a page sequence number or granule position that falls. The
 //! search therefore reads the first pages of media one after the other, and then steps no
 //! further past the last page it found than that page lies past the start of the media. A
 //! page of a later link is then nearer to the start of its link than the page before it is
-//! to the start of its own, and one of the two falls unless the later link packs both more
-//! pages and more time into the same bytes.
+//! to the start of its own, and one of the two falls unless the later link packs more pages
+//! and about as much time or more into the same bytes. A false alarm costs only reading: the
+//! seek then reads forward from the last page it trusts.
 use super::{Phase, Reader, Stream};
 use crate::compat::clock::ReferenceClock;
 use crate::headers::Headers;
@@ -74,7 +76,6 @@ enum Step {
     /// They hold no other link: go as far past the last page found as it lies past the
     /// start of the media.
     Reach,
-    /// Halve the span.
     Halve,
 }
 
@@ -140,13 +141,14 @@ impl Bisection {
         self.probe
     }
 
-    /// A page read while probing, which starts after the link's headers.
-    pub(super) fn page(&mut self, probe: ProbeWindow, page: &Page, position: u64) {
+    /// A page read while probing, which starts after the link's headers. `member` says a
+    /// stream of the link has its serial number.
+    pub(super) fn page(&mut self, probe: ProbeWindow, page: &Page, member: bool, position: u64) {
         let header = &page.header;
         let walk = self.step == Step::Walk;
         let granule = header.granule_position();
         // Every first page of a link comes before its other pages (RFC 3533 section 4).
-        if page.offset >= self.hi || header.begin_of_stream() {
+        if page.offset >= self.hi || header.begin_of_stream() || !member {
             self.hi = probe.start;
         } else if walk && page.offset - probe.start >= LINEAR {
             self.step = Step::Reach;
@@ -196,7 +198,6 @@ impl Bisection {
     }
 }
 
-/// Delivery output.
 pub(super) type Output = Event<Packet, crate::ReaderEvent>;
 
 /// Skips packets until the landing of a seek and then announces it.
@@ -236,7 +237,6 @@ pub(super) enum Approach {
 /// What offering a packet did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Offer {
-    /// The packet is not needed.
     Skipped,
     /// The seek has landed: the receipt and the packets from the landing are queued.
     Landed,
@@ -246,7 +246,6 @@ pub(super) enum Offer {
 }
 
 impl Landing {
-    /// A landing on track `index` for `requested`.
     pub(super) fn new(
         index: usize,
         track: &Track,

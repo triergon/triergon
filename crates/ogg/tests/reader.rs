@@ -1239,11 +1239,11 @@ fn pages_after_a_header_that_runs_past_the_end_are_read() {
 }
 
 #[test]
-fn a_seek_stays_in_its_link_when_the_next_reuses_the_serial() {
-    // The media of both links is coded at one rate; the second's comment header and page
-    // lengths vary.
-    let link = |packets: usize, per_page: usize, comment: usize, out: &mut Vec<u8>| {
-        let mut muxer = Muxer::new(7);
+fn a_seek_stays_in_its_link_before_the_next_is_known() {
+    // Both links start at granule position 0 and code their media at one rate; the
+    // second's comment header and page lengths vary.
+    let link = |serial, packets: usize, per_page: usize, comment: usize, out: &mut Vec<u8>| {
+        let mut muxer = Muxer::new(serial);
         muxer.packet(&opus_head(312), 0, out);
         muxer.flush(false, out);
         let mut tags = b"OpusTags\0\0\0\0\0\0\0\0".to_vec();
@@ -1257,7 +1257,7 @@ fn a_seek_stays_in_its_link_when_the_next_reuses_the_serial() {
             }
         }
     };
-    for (first, second, per_page, comment) in [
+    let cases = [
         (1000, 1000, 5, 0),
         // The second link is shorter.
         (1000, 400, 5, 0),
@@ -1273,10 +1273,16 @@ fn a_seek_stays_in_its_link_when_the_next_reuses_the_serial() {
         (223, 1000, 1, 0),
         // Probes land among its header pages, which state no granule position or 0.
         (400, 1000, 5, 300_000),
-    ] {
+    ];
+    // The next link reuses the serial number 7, or has its own.
+    let serials = [7, 8];
+    for (serial, (first, second, per_page, comment)) in serials
+        .into_iter()
+        .flat_map(|serial| cases.map(|case| (serial, case)))
+    {
         let mut file = Vec::new();
-        link(first, 5, 0, &mut file);
-        link(second, per_page, comment, &mut file);
+        link(7, first, 5, 0, &mut file);
+        link(serial, second, per_page, comment, &mut file);
         let (_, linear, _) = read_with(&file, 1 << 16, 1 << 20, true, Limits::default());
         let linear = summary(&linear);
         for at in [3, first / 3, first / 2, first - 7, first - 1] {
@@ -1289,7 +1295,7 @@ fn a_seek_stays_in_its_link_when_the_next_reuses_the_serial() {
                 Time::new(i128::from(target), 48_000).unwrap(),
                 SeekPolicy::PreviousRandomAccess,
             );
-            let case = format!("{first} {second} {per_page} {comment} {at}");
+            let case = format!("{serial} {first} {second} {per_page} {comment} {at}");
             assert_eq!(packets.len(), linear.len() - at, "{case}");
             assert_eq!(packets[0], linear[at], "{case}");
             assert_eq!(receipt.method, SeekMethod::BoundedScan, "{case}");
