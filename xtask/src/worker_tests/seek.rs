@@ -61,7 +61,7 @@ pub fn codec_delay_audio_is_retained_without_repeating_initial_trim(
                         .first()
                         .ok_or("no packets")?
                         .clone();
-                    let at = |key: &str| first.get(key).cloned().unwrap_or(Value::Null);
+                    let at = |key: &str| crate::json::or_null(&first, key);
                     cx.equal(&at("track"), &Value::int(1), "track")?;
                     cx.equal(&at("pts_ns"), &Value::int(first_ns), "pts_ns")?;
                     cx.equal(

@@ -43,7 +43,7 @@ struct Cursor {
 
 // On 64-bit targets, the pair loop loads its state at immediate offsets
 // before the 4.8 KiB of screens.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[cfg_attr(target_pointer_width = "64", repr(C))]
 pub(super) struct Memory {
     shown: usize,

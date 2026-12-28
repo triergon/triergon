@@ -129,13 +129,10 @@ pub(super) fn measurement_parity(
     inputs: &Path,
     manifest: &Value,
 ) -> Result<Option<MeasurementParity>, String> {
-    let cases = manifest
-        .get("workloads")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let cases = json::items(manifest, "workloads");
     if !cases.iter().any(|case| {
         matches!(
-            case.get("operation").and_then(Value::as_str),
+            json::string_field(case, "operation"),
             Some(OPERATION | COMPAT_OPERATION)
         )
     }) {

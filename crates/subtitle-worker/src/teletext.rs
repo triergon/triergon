@@ -14,7 +14,7 @@
 //! change text output.
 
 use crate::container::{self, Result, Track};
-use crate::sink::{EventHead, RectHead, RectKind, Sink};
+use crate::sink::{EventHead, RectHead, Sink};
 use crate::{Args, At, Prepared};
 use std::path::Path;
 use triergon::CodecId;
@@ -53,17 +53,9 @@ pub fn prepare(file: &Path, args: &Args) -> Result<Box<dyn Prepared>> {
     ])?;
     let options = options(args)?;
     let track = container::read_file_track(file, CodecId::DvbTeletext, args.stream)?;
-    let pts = track
-        .packets
-        .iter()
-        .map(|p| {
-            p.pts
-                .and_then(|pts| container::microseconds(pts, track.time_base))
-        })
-        .collect();
     Ok(Box::new(Teletext {
+        pts: track.pts_microseconds(),
         track,
-        pts,
         options,
         pool: Budget::new(POOL_BYTES)?,
     }))
@@ -138,16 +130,7 @@ impl Prepared for Teletext {
                 rects: u32::from(subtitle.ass.is_some()),
             })?;
             if let Some(ass) = subtitle.ass {
-                let head = RectHead {
-                    kind: RectKind::Ass,
-                    x: 0,
-                    y: 0,
-                    w: 0,
-                    h: 0,
-                    colors: 0,
-                    flags: 0,
-                };
-                sink.rect(head, None, None, Some(ass.as_bytes()))?;
+                sink.rect(RectHead::ASS, None, None, Some(ass.as_bytes()))?;
             }
             sink.end()?;
         }
@@ -158,8 +141,8 @@ impl Prepared for Teletext {
         &self.pool
     }
 
-    fn input(&self) -> Option<&Track> {
-        Some(&self.track)
+    fn input(&self) -> &Track {
+        &self.track
     }
 }
 

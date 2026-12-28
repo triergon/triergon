@@ -81,10 +81,8 @@ pub(crate) enum PictureType {
     Intra,
     Predictive,
     Bidirectional,
-    /// DC intra-coded (MPEG-1).
-    DcIntra,
-    /// A forbidden or reserved value.
-    Reserved(u8),
+    /// DC intra-coded (MPEG-1), or a forbidden or reserved value.
+    Other,
 }
 
 impl PictureType {
@@ -96,8 +94,7 @@ impl PictureType {
             1 => Self::Intra,
             2 => Self::Predictive,
             3 => Self::Bidirectional,
-            4 => Self::DcIntra,
-            other => Self::Reserved(other),
+            _ => Self::Other,
         })
     }
 

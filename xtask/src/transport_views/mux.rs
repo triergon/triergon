@@ -1,5 +1,3 @@
-use std::fs;
-
 use crate::corpus::Paths;
 
 const SEED: &str = "harness/features/ts-mux-readback/capture-pictures.hex";
@@ -7,8 +5,7 @@ const PICTURE_HEADER: usize = 21;
 
 pub(super) fn fixtures(paths: &Paths) -> Result<(), String> {
     let seed = paths.root.join(SEED);
-    let encoded =
-        fs::read_to_string(&seed).map_err(|error| format!("{}: {error}", seed.display()))?;
+    let encoded = crate::files::read_text(&seed)?;
     let dir = paths.fixtures("mux-views")?;
     let mut pictures = Vec::new();
     let mut continuation = Vec::new();

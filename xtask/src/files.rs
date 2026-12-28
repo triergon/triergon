@@ -5,13 +5,27 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The bytes of the file at `path`.
-pub fn read(path: &Path) -> Result<Vec<u8>, String> {
+pub fn read(path: impl AsRef<Path>) -> Result<Vec<u8>, String> {
+    let path = path.as_ref();
     fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The UTF-8 text of the file at `path`.
+pub fn read_text(path: impl AsRef<Path>) -> Result<String, String> {
+    let path = path.as_ref();
+    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Writes `data` to `path`, replacing the file.
-pub fn write(path: &Path, data: &[u8]) -> Result<(), String> {
+pub fn write(path: impl AsRef<Path>, data: impl AsRef<[u8]>) -> Result<(), String> {
+    let path = path.as_ref();
     fs::write(path, data).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Makes the directory `path` and every missing parent.
+pub fn make_directory(path: impl AsRef<Path>) -> Result<(), String> {
+    let path = path.as_ref();
+    fs::create_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// An exclusive lock that releases the OS lock even after another process has
@@ -69,6 +83,19 @@ pub fn write_if_changed(path: &Path, data: &[u8]) -> Result<String, String> {
         pending.publish(path)?;
     }
     Ok(crate::sha256::hex(data))
+}
+
+/// Whether `path` stays below the directory it is joined to: every component is a
+/// plain name, none is a root, a prefix, `.` or `..`. The empty path has none.
+pub fn plain(path: impl AsRef<Path>) -> bool {
+    path.as_ref()
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+}
+
+/// Lowercase hexadecimal of `bytes`, two digits each.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Decodes hexadecimal bytes in pairs.
@@ -168,4 +195,17 @@ pub fn scratch(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch directory");
     dir
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_plain_path_has_only_names() {
+        for path in ["a", "a/b.bin", ""] {
+            assert!(super::plain(path), "{path}");
+        }
+        for path in ["/a", "../a", "a/../b", "./a", "a/.."] {
+            assert!(!super::plain(path), "{path}");
+        }
+    }
 }

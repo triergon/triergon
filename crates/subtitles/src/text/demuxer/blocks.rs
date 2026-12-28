@@ -12,7 +12,7 @@ use triergon_core::WorkBudget;
 pub(super) enum Block {
     /// The bytes of one block, as a range of the document.
     Text(Span),
-    /// Returned after the last block, the empty one, and every later call.
+    /// The document has no more blocks; every later call returns this too.
     End,
 }
 

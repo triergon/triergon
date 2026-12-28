@@ -638,7 +638,7 @@ fn inputs() -> Vec<(String, String)> {
 /// Writes the generated input files that differ from what is on disk.
 pub fn write_inputs(root: &Path) -> R<()> {
     let directory = root.join(DIRECTORY).join(INPUTS);
-    std::fs::create_dir_all(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+    crate::files::make_directory(&directory)?;
     for (name, contents) in inputs() {
         let path = directory.join(format!("{name}.txt"));
         if std::fs::read(&path).ok().as_deref() != Some(contents.as_bytes()) {
@@ -760,7 +760,7 @@ mod tests {
         let rows = glyph_rows(root, false, 8).unwrap();
         let mut profiles: Vec<&str> = rows
             .iter()
-            .filter_map(|r| r.get("profile").and_then(Value::as_str))
+            .filter_map(|r| crate::json::string_field(r, "profile"))
             .collect();
         profiles.sort_unstable();
         profiles.dedup();

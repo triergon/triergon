@@ -710,7 +710,7 @@
     },
     {
       "policy": "An explicit SBR extension that ends before sbrPresentFlag is an incomplete configuration",
-      "undecided": "ISO/IEC 14496-3 clause 1.6.2.1 (AudioSpecificConfig syncExtensionType, extensionAudioObjectType and SBR/PS presence flags), as documented by AacAscParser: with 16 bits left the reader takes syncExtensionType 0x2b7 and extension object type 5, and sbrPresentFlag follows",
+      "undecided": "ISO/IEC 14496-3 clause 1.6.2.1 (AudioSpecificConfig syncExtensionType, extensionAudioObjectType and SBR/PS presence flags): with 16 bits left the reader takes syncExtensionType 0x2b7 and extension object type 5, and sbrPresentFlag follows",
       "rule": "refuses the 32-bit configuration, whose last 16 bits are the extension type and object type",
       "documented": "crates/framing/README.md#behaviour-and-limits",
       "reference_rule": "opens one channel",
@@ -725,7 +725,7 @@
     {
       "feature": "The AAC-LC configuration reader implements no other audio object type",
       "documented": "crates/framing/README.md#behaviour-and-limits",
-      "clause": "ISO/IEC 14496-3 clause 1.6.2.1 (AudioSpecificConfig) and 4.4.1 (GASpecificConfig), as documented by AacAscParser (audioObjectType and the object-specific grammar); audio object types 1 (Main), 3 (SSR), 4 (LTP), 17 (ER LC) and 23 (ER LD) are defined there, so the inputs are valid",
+      "clause": "ISO/IEC 14496-3 clause 1.6.2.1 (AudioSpecificConfig) and 4.4.1 (GASpecificConfig) (audioObjectType and the object-specific grammar); audio object types 1 (Main), 3 (SSR), 4 (LTP), 17 (ER LC) and 23 (ER LD) are defined there, so the inputs are valid",
       "candidate": "refuses the non-LC object type in both scopes",
       "reference": "opens AAC Main, SSR, LTP, ER LC and ER LD and publishes two channels each",
       "cases": [

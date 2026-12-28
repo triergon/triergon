@@ -32,15 +32,15 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cause": "Paired runtime, peak live heap and total RSS need isolated AArch64 and ARMv7 gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cause": "Paired runtime, peak live heap and total RSS need isolated AArch64 and ARMv7 gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cause": "Paired runtime, peak live heap and total RSS need isolated AArch64 and ARMv7 gate hosts."
+      "cause": "Not collected on the gate hosts."
     }
   ]
 }

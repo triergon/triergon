@@ -1,9 +1,8 @@
-use std::ffi::OsString;
-use std::io::Write;
+use std::str;
 
 use triergon_bitstream::cabac::{Engine, FullRegister, RegisterLayout, WithHeadroom, init_state};
-
-use super::{Operation, Totals, number, text};
+use triergon_harness_runner::Operation;
+use views_worker::{Result, Rows, number, require, view, words};
 
 #[derive(Clone, Copy)]
 enum Call {
@@ -22,33 +21,25 @@ enum Call {
     Data,
 }
 
-fn call(line: &str, length: usize) -> Result<Call, String> {
-    let mut fields = line.split_ascii_whitespace();
-    let operation = fields.next().ok_or("missing CABAC operation")?;
-    let call = match operation {
-        "new" => Call::New(number(fields.next())?),
-        "restart" => Call::Restart(number(fields.next())?),
-        "init" => Call::Init(
-            number(fields.next())?,
-            number(fields.next())?,
-            number(fields.next())?,
-            number(fields.next())?,
-        ),
-        "state" => Call::State(number(fields.next())?, number(fields.next())?),
-        "decision" | "unfilled" => Call::Decision(number(fields.next())?, operation == "decision"),
-        "refill" => Call::Refill,
-        "bypass" => Call::Bypass,
-        "bits" => Call::Bits(number(fields.next())?),
-        "peek" => Call::Peek(number(fields.next())?),
-        "consume" => Call::Consume(number(fields.next())?),
-        "unary" => Call::Unary(number(fields.next())?),
-        "terminate" => Call::Terminate,
-        "data" => Call::Data,
-        _ => return Err(format!("unknown CABAC operation {operation}")),
+fn call(line: &str, length: usize) -> Result<Call> {
+    let fields: Vec<_> = line.split_ascii_whitespace().collect();
+    let call = match fields.as_slice() {
+        ["new", start] => Call::New(number(start)?),
+        ["restart", start] => Call::Restart(number(start)?),
+        ["init", slot, m, n, qp] => Call::Init(number(slot)?, number(m)?, number(n)?, number(qp)?),
+        ["state", slot, state] => Call::State(number(slot)?, number(state)?),
+        ["decision", slot] => Call::Decision(number(slot)?, true),
+        ["unfilled", slot] => Call::Decision(number(slot)?, false),
+        ["refill"] => Call::Refill,
+        ["bypass"] => Call::Bypass,
+        ["bits", count] => Call::Bits(number(count)?),
+        ["peek", count] => Call::Peek(number(count)?),
+        ["consume", count] => Call::Consume(number(count)?),
+        ["unary", max] => Call::Unary(number(max)?),
+        ["terminate"] => Call::Terminate,
+        ["data"] => Call::Data,
+        _ => return Err(format!("invalid CABAC operation: {line}").into()),
     };
-    if fields.next().is_some() {
-        return Err(format!("too many operands for {operation}"));
-    }
     match call {
         Call::New(start) | Call::Restart(start) if start > length + 8 => {
             Err("CABAC start exceeds the scripted padding limit".into())
@@ -63,36 +54,26 @@ fn call(line: &str, length: usize) -> Result<Call, String> {
     }
 }
 
-pub(super) fn prepare<'a>(input: &[u8], arguments: &[OsString]) -> Result<Operation<'a>, String> {
-    let mut lines = text(input)?.lines();
+pub(crate) fn prepare<'a>(input: &'a [u8], arguments: &[&str]) -> Result<Operation<'a>> {
+    let mut lines = str::from_utf8(input)?.lines();
     let hex = lines.next().ok_or("missing CABAC bytes")?;
-    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) || !hex.len().is_multiple_of(2) {
-        return Err("expected a complete hexadecimal byte string".into());
-    }
+    require(
+        hex.bytes().all(|byte| byte.is_ascii_hexdigit()) && hex.len().is_multiple_of(2),
+        "expected a complete hexadecimal byte string",
+    )?;
     let data = triergon_harness_protocol::unhex(hex);
     let calls = lines
         .map(|line| call(line, data.len()))
-        .collect::<Result<Vec<_>, _>>()?;
-    let [layout] = arguments else {
-        return Err("expected CABAC layout plain or headroom".into());
+        .collect::<Result<Vec<_>>>()?;
+    let execute = match arguments {
+        ["plain"] => run::<FullRegister>,
+        ["headroom"] => run::<WithHeadroom>,
+        _ => return Err("expected CABAC layout plain or headroom".into()),
     };
-    let execute = match layout.to_str() {
-        Some("plain") => run::<FullRegister>,
-        Some("headroom") => run::<WithHeadroom>,
-        _ => return Err("unknown CABAC layout".into()),
-    };
-    Ok(Operation {
-        name: "cabac-engine",
-        run: Box::new(move |work, trace| execute(&data, &calls, work, trace)),
-    })
+    view("cabac-engine", move |rows| execute(&data, &calls, rows))
 }
 
-fn run<L: RegisterLayout>(
-    data: &[u8],
-    calls: &[Call],
-    work: &mut Totals,
-    mut trace: Option<&mut dyn Write>,
-) -> Result<(), String> {
+fn run<L: RegisterLayout>(data: &[u8], calls: &[Call], rows: &mut Rows<'_>) -> Result {
     let mut engine = None;
     let mut contexts = [0; 128];
     let mut last_peek = None;
@@ -145,9 +126,7 @@ fn run<L: RegisterLayout>(
                     }
                     Call::Consume(count) => {
                         let (peeked, bins) = last_peek.take().ok_or("consume without peek")?;
-                        if count > peeked {
-                            return Err("consume exceeds peek".into());
-                        }
+                        require(count <= peeked, "consume exceeds peek")?;
                         current.consume_bypass(count, bins >> (peeked - count));
                     }
                     Call::Unary(max) => words.push(u64::from(current.bypass_unary(max))),
@@ -161,13 +140,13 @@ fn run<L: RegisterLayout>(
             }
         }
         if let Some(current) = &engine {
-            words.extend([
-                current.bits_read() as u64,
-                current.aligned_byte_position() as u64,
-                current.next_byte() as u64,
+            words.extend(words![
+                current.bits_read(),
+                current.aligned_byte_position(),
+                current.next_byte()
             ]);
         }
-        work.record_trace(&mut trace, kind, &words, bytes)?;
+        rows.row_with(kind, &words, bytes)?;
     }
     Ok(())
 }

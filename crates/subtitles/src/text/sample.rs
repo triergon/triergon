@@ -73,7 +73,7 @@ impl Boxes {
     }
 
     /// Reads the boxes up to the end of the sample; `false` when `work` runs
-    /// out first. One unit per header byte and one per box.
+    /// out first. One unit per header byte and one per box kept.
     pub(super) fn poll(
         &mut self,
         bytes: &[u8],
@@ -104,28 +104,22 @@ impl Boxes {
                 self.header_length = 16;
                 continue;
             }
-            if !work.try_charge(1) {
+            if work.remaining() == 0 {
                 return Ok(false);
             }
             let (wire, extension) = super::box_header::Header::buffered(self.header);
-            let size = match wire.short_size {
-                0 if self.iso_boxes => bytes.len() - self.at,
-                1 if self.iso_boxes => {
-                    usize::try_from(wire.size(extension)).map_err(|_| Error::Overflow)?
+            match wire.short_size {
+                0 if !self.iso_boxes => {
+                    return Err(Error::Unsupported("tx3g box-to-end size"));
                 }
-                0 => return Err(Error::Unsupported("tx3g box-to-end size")),
-                1 => return Err(Error::Unsupported("tx3g extended box size")),
-                value => usize::try_from(value).map_err(|_| Error::Overflow)?,
-            };
+                1 if !self.iso_boxes => {
+                    return Err(Error::Unsupported("tx3g extended box size"));
+                }
+                _ => {}
+            }
             let uuid = self.iso_boxes && wire.kind == *b"uuid";
-            let minimum = self.header_length + if uuid { 16 } else { 0 };
-            if size < minimum {
-                return Err(Error::Invalid("tx3g modifier box smaller than header"));
-            }
-            let end = self.at.checked_add(size).ok_or(Error::Overflow)?;
-            if end > bytes.len() {
-                return Err(Error::Truncated);
-            }
+            let header = self.header_length + if uuid { 16 } else { 0 };
+            let end = wire.end(extension, self.at, header, bytes.len())?;
             if self.modifiers.len() >= limits.max_modifiers {
                 return Err(Error::Policy("tx3g sample modifier box count"));
             }
@@ -134,10 +128,9 @@ impl Boxes {
                 range: self.at..end,
             };
             // On pressure the exact completed header remains pending. A retry
-            // never rereads the prefix or increments the modifier count twice.
-            self.modifiers
-                .try_push(modifier)
-                .map_err(|failure| failure.error)?;
+            // never rereads the prefix or pays for the box twice.
+            self.modifiers.try_push(modifier)?;
+            work.take(1);
             self.at = end;
             self.header_read = 0;
             self.header_length = 8;

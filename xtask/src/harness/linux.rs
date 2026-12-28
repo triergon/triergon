@@ -760,7 +760,7 @@ pub fn library_identity(data: &Value) -> Value {
             "first_LOAD_vaddr",
             "needed_closure",
         ]
-        .map(|k| (k, inspection.get(k).cloned().unwrap_or(Value::Null)));
+        .map(|k| (k, json::or_null(inspection, k)));
         fields.push(("inspected_main_ELF".into(), Value::object(main)));
     }
     Value::Object(fields)
@@ -774,14 +774,11 @@ pub fn linked_hashes(linked: &Value) -> Value {
         roles
             .iter()
             .map(|(name, data)| {
-                let rows = data
-                    .get("libraries")
-                    .and_then(Value::as_array)
-                    .unwrap_or_default();
+                let rows = json::items(data, "libraries");
                 let map = rows.iter().map(|r| {
                     (
                         s(r, "realpath").unwrap_or_default().to_owned(),
-                        r.get("sha256").cloned().unwrap_or(Value::Null),
+                        json::or_null(r, "sha256"),
                     )
                 });
                 (name.clone(), Value::Object(map.collect()))
@@ -1005,7 +1002,7 @@ pub fn closure_facts(linked: &Value) -> R<Value> {
         }
         for row in data.list("libraries")? {
             let path = s(row, "realpath").ok_or("'realpath'")?;
-            let content = row.get("sha256").and_then(Value::as_str);
+            let content = json::string_field(row, "sha256");
             let sealed = content.is_some_and(|c| {
                 c.len() == 64
                     && c.bytes()
@@ -1565,20 +1562,13 @@ impl Admission {
 ///   could resolve against a library loaded with `dlopen` before it, which the
 ///   guard only refuses inside the window.
 pub fn conditional_coverage(parsed: &Value, owner: &Value, admission: Option<&Admission>) -> Value {
-    let uncovered: BTreeSet<String> = parsed
-        .get("uncovered")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    let uncovered: BTreeSet<String> = json::items(parsed, "uncovered")
         .iter()
         .filter_map(|v| v.as_str().map(str::to_owned))
         .collect();
     let mut covered: BTreeMap<String, Value> = BTreeMap::new();
     if let Some(admission) = admission {
-        let sha = admission
-            .certificate
-            .get("certificate_sha256")
-            .cloned()
-            .unwrap_or(Value::Null);
+        let sha = json::or_null(&admission.certificate, "certificate_sha256");
         let listing = s(parsed, "raw_listing").unwrap_or_default();
         let versions = symbol_versions(listing).unwrap_or_default();
         let method = |name: &str| {
@@ -1592,10 +1582,7 @@ pub fn conditional_coverage(parsed: &Value, owner: &Value, admission: Option<&Ad
         }
         let (libc, libc_sha) = &admission.libc;
         if s(owner, "realpath") == libc.as_deref() && owner.get("sha256") == libc_sha.as_ref() {
-            let raw: BTreeSet<&str> = parsed
-                .get("raw_undefined_symbols")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
+            let raw: BTreeSet<&str> = json::items(parsed, "raw_undefined_symbols")
                 .iter()
                 .filter_map(Value::as_str)
                 .collect();
@@ -1835,10 +1822,7 @@ pub fn load_kernel_profile(root: &Path, observer_sha: &str, probe_sha: &str) -> 
     let path = s(pin, "proof_path").ok_or("'proof_path'")?;
     let profile = Value::object([
         ("proof_path", Value::str(path)),
-        (
-            "proof_sha256",
-            pin.get("proof_sha256").cloned().unwrap_or(Value::Null),
-        ),
+        ("proof_sha256", json::or_null(pin, "proof_sha256")),
         ("proof", json::read(&root.join(path))?),
     ]);
     if !kernel_profile_current(root, &profile, Some(observer_sha), Some(probe_sha)) {
@@ -2033,15 +2017,11 @@ pub fn certificate_current(root: &Path, certificate: &Value) -> bool {
         .get("linked_library_hashes")
         .is_some_and(|h| equal(h, &linked_hashes(&linked)));
     let files_same = roles.iter().all(|(_, data)| {
-        data.get("libraries")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-            .iter()
-            .all(|row| {
-                let real = s(row, "realpath").unwrap_or_default();
-                canonical(s(row, "path").unwrap_or_default()) == real
-                    && crate::files::sha256(Path::new(real)).ok().as_deref() == s(row, "sha256")
-            })
+        json::items(data, "libraries").iter().all(|row| {
+            let real = s(row, "realpath").unwrap_or_default();
+            canonical(s(row, "path").unwrap_or_default()) == real
+                && crate::files::sha256(Path::new(real)).ok().as_deref() == s(row, "sha256")
+        })
     });
     environment_same && hashes_same && files_same
 }

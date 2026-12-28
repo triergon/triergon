@@ -28,7 +28,7 @@
   "open_deviations": [
     {
       "reading": "The declared-layout reader returns every declared array; the reference converts the record and refuses array types its definition does not allow",
-      "clause": "ISO/IEC 14496-15 HEVCDecoderConfigurationRecord array fields, as documented by DeclaredConfigParser; ITU-T H.265 Table 7-1; the record's NAL_unit_type is restricted to VPS, SPS, PPS and SEI, which the reference's conversion enforces, while the declared-layout reader answers another question: the ranges the record declares",
+      "clause": "ISO/IEC 14496-15 HEVCDecoderConfigurationRecord array fields; ITU-T H.265 Table 7-1; the record's NAL_unit_type is restricted to VPS, SPS, PPS and SEI, which the reference's conversion enforces, while the declared-layout reader answers another question: the ranges the record declares",
       "candidate": "retains the record and all declared ranges, including an unknown empty array",
       "reference": "retains the record but refuses conversion at an unknown array declaration",
       "cases": [
@@ -38,7 +38,7 @@
     },
     {
       "reading": "The AVC SPS extension remains visible",
-      "clause": "ISO/IEC 14496-15 AVCDecoderConfigurationRecord FRExt syntax, as documented by AvcConfigParser and DeclaredConfigParser",
+      "clause": "ISO/IEC 14496-15 AVCDecoderConfigurationRecord FRExt syntax",
       "candidate": "writes the type-13 SPS extension in order",
       "reference": "omits the SPS extension",
       "cases": [
@@ -161,7 +161,7 @@
         "declared-invalid-range",
         "declared-opaque-arrays"
       ],
-      "cause": "awaiting isolated AArch64 and ARMv7 gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "runtime",
@@ -296,7 +296,7 @@
         "declared-invalid-range",
         "declared-opaque-arrays"
       ],
-      "cause": "awaiting isolated AArch64 and ARMv7 gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
@@ -431,7 +431,7 @@
         "declared-invalid-range",
         "declared-opaque-arrays"
       ],
-      "cause": "awaiting isolated AArch64 and ARMv7 gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",

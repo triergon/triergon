@@ -1,16 +1,16 @@
 //! Compare clocked session publication with the coded input and unclocked canvas.
 
-use std::{collections::BTreeMap, ffi::OsString, io::Write, sync::Arc};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use triergon::framing::nal::Codec;
 use triergon::{Budget, Error};
-use triergon_harness_protocol::digest::signed;
+use triergon_harness_runner::Operation;
 use triergon_session::{
     Canvas, OnRefusal, QueueLimits, SessionState, VideoCodec, VideoSession, video_decoder,
     video_decoder_in,
 };
-
-use triergon_harness_runner::{Operation, Totals};
+use views_worker::{Result, Rows, number, require, view, words};
 
 const START: i64 = -4_000_000;
 const PERIOD: i64 = 3_000_000;
@@ -20,11 +20,11 @@ fn data<'a>(
     input: &'a [u8],
     codec: Codec,
     positions: &BTreeMap<u64, i64>,
-) -> Result<Vec<(i64, &'a [u8])>, String> {
+) -> Result<Vec<(i64, &'a [u8])>> {
     let mut data = Vec::new();
     if let Some(error) = super::units(input, codec, |unit| {
-        let start = usize::try_from(unit.range.start).map_err(|e| e.to_string())?;
-        let end = usize::try_from(unit.range.end).map_err(|e| e.to_string())?;
+        let start = usize::try_from(unit.range.start)?;
+        let end = usize::try_from(unit.range.end)?;
         let pts = *positions
             .get(&unit.range.start)
             .ok_or_else(|| format!("unmapped access unit at {start}"))?;
@@ -34,11 +34,12 @@ fn data<'a>(
         ));
         Ok(())
     })? {
-        return Err(error.to_string());
+        return Err(error.into());
     }
-    if data.len() != positions.len() {
-        return Err("picture positions do not describe the entire source".into());
-    }
+    require(
+        data.len() == positions.len(),
+        "picture positions do not describe the entire source",
+    )?;
     Ok(data)
 }
 
@@ -47,25 +48,23 @@ fn enqueue(
     units: &[(i64, &[u8])],
     reset: i64,
     bounded: bool,
-) -> Result<(), String> {
+) -> Result {
     for (pts, data) in units {
-        session
-            .feed(data, Some(pts + reset))
-            .map_err(|e| e.to_string())?;
+        session.feed(data, Some(pts + reset))?;
     }
-    if bounded
-        && !matches!(
-            session.feed(units[0].1, Some(units[0].0)),
-            Err(Error::Backpressure(_))
-        )
-    {
-        return Err("a full video queue accepted another access unit".into());
-    }
-    session.end_of_stream();
-    if session.feed(units[0].1, Some(units[0].0)) != Err(Error::Invalid("decode lane has ended")) {
-        return Err("new input entered after end of stream".into());
-    }
-    Ok(())
+    require(
+        !bounded
+            || matches!(
+                session.feed(units[0].1, Some(units[0].0)),
+                Err(Error::Backpressure(_))
+            ),
+        "a full video queue accepted another access unit",
+    )?;
+    session.finish();
+    require(
+        session.feed(units[0].1, Some(units[0].0)) == Err(Error::Invalid("decode lane has ended")),
+        "new input entered after end of stream",
+    )
 }
 
 fn produce(
@@ -73,9 +72,8 @@ fn produce(
     coding: (Codec, VideoCodec),
     canvas: Canvas,
     positions: &BTreeMap<u64, i64>,
-    work: &mut Totals,
-    mut trace: Option<&mut dyn Write>,
-) -> Result<(), String> {
+    rows: &mut Rows<'_>,
+) -> Result {
     let (codec, video) = coding;
     let units = data(input, codec, positions)?;
     let mut plain = VideoSession::with_canvas(QueueLimits::VIDEO, canvas);
@@ -86,24 +84,27 @@ fn produce(
         let picture = plain
             .latest()
             .ok_or("unclocked session did not publish a picture")?;
-        if picture.rgba.len() != canvas.bytes() {
-            return Err("unclocked session published the wrong canvas".into());
-        }
+        require(
+            picture.rgba.len() == canvas.bytes(),
+            "unclocked session published the wrong canvas",
+        )?;
         canvases.push((picture.pts, picture.rgba.clone()));
     }
-    if plain.state() != SessionState::Ended || canvases.len() != units.len() {
-        return Err("unclocked session did not publish all pictures".into());
-    }
+    require(
+        plain.state() == SessionState::Ended && canvases.len() == units.len(),
+        "unclocked session did not publish all pictures",
+    )?;
 
-    let pool = Budget::new(64 << 20).map_err(|e| e.to_string())?;
+    let pool = Budget::new(64 << 20)?;
     let limits = QueueLimits {
         units: units.len(),
         ..QueueLimits::VIDEO
     };
     let mut clocked = VideoSession::with_canvas(limits, canvas);
-    if clocked.state() != SessionState::Idle || clocked.feed(&[0], None) != Err(Error::Closed) {
-        return Err("an unloaded lane accepted a packet".into());
-    }
+    require(
+        clocked.state() == SessionState::Idle && clocked.feed(&[0], None) == Err(Error::Closed),
+        "an unloaded lane accepted a packet",
+    )?;
     clocked.load(Some(video_decoder_in(video, &pool)));
     enqueue(&mut clocked, &units, 0, true)?;
 
@@ -115,87 +116,65 @@ fn produce(
             || clocked.state() != SessionState::Running
             || !clocked.step(Some(pts))
         {
-            return Err(format!(
-                "picture {index} did not respect its publication clock"
-            ));
+            return Err(format!("picture {index} did not respect its publication clock").into());
         }
         let picture = clocked.latest().ok_or("no released picture")?;
         if picture.rgba.len() != clocked.canvas().bytes()
             || picture.rgba.as_ref() != baseline.as_ref()
         {
-            return Err(format!("clocked picture {index} changed its canvas"));
+            return Err(format!("clocked picture {index} changed its canvas").into());
         }
-        work.record_trace(
-            &mut trace,
+        let pts = picture.pts.ok_or("clocked picture PTS absent")?;
+        let (width, height) = (clocked.canvas().width(), clocked.canvas().height());
+        rows.row(
             1,
-            &[
-                picture.sequence,
-                picture.generation,
-                signed(picture.pts.ok_or("clocked picture PTS absent")?),
-                clocked.canvas().width() as u64,
-                clocked.canvas().height() as u64,
-            ],
-            &[],
+            &words![picture.sequence, picture.generation, pts, width, height],
         )?;
     }
-    if clocked.step(None)
-        || clocked.state() != SessionState::Ended
-        || clocked.refusals() != 0
-        || clocked.last_refusal().is_some()
-    {
-        return Err("the clocked lane did not finish cleanly".into());
-    }
+    require(
+        !clocked.step(None)
+            && clocked.state() == SessionState::Ended
+            && clocked.refusals() == 0
+            && clocked.last_refusal().is_none(),
+        "the clocked lane did not finish cleanly",
+    )?;
 
     let old = clocked
         .latest()
         .ok_or("latest picture missing at EOF")?
         .clone();
-    clocked.flush();
-    if clocked.state() != SessionState::Starved
-        || !clocked
-            .latest()
-            .is_some_and(|picture| Arc::ptr_eq(&old.rgba, &picture.rgba))
-    {
-        return Err("flush discarded the on-screen picture".into());
-    }
+    clocked.reset();
+    require(
+        clocked.state() == SessionState::Starved
+            && clocked
+                .latest()
+                .is_some_and(|picture| Arc::ptr_eq(&old.rgba, &picture.rgba)),
+        "flush discarded the on-screen picture",
+    )?;
     enqueue(&mut clocked, &units, RESTART, true)?;
     let next = START + RESTART;
-    if clocked.step(Some(next - 1)) || !clocked.step(Some(next)) {
-        return Err("the restarted lane ignored the new clock".into());
-    }
+    require(
+        !clocked.step(Some(next - 1)) && clocked.step(Some(next)),
+        "the restarted lane ignored the new clock",
+    )?;
     let picture = clocked
         .latest()
         .ok_or("restart did not publish a picture")?;
-    if picture.rgba.as_ref() != canvases[0].1.as_ref() {
-        return Err("the restarted lane changed the first picture".into());
-    }
-    work.record_trace(
-        &mut trace,
-        2,
-        &[
-            picture.sequence,
-            picture.generation,
-            signed(picture.pts.ok_or("restart picture PTS absent")?),
-        ],
-        &[],
+    require(
+        picture.rgba.as_ref() == canvases[0].1.as_ref(),
+        "the restarted lane changed the first picture",
     )?;
+    let pts = picture.pts.ok_or("restart picture PTS absent")?;
+    rows.row(2, &words![picture.sequence, picture.generation, pts])?;
     clocked.load(None);
-    if clocked.state() != SessionState::Idle
-        || clocked.latest().is_some()
-        || clocked.feed(units[0].1, Some(next)) != Err(Error::Closed)
-    {
-        return Err("stop kept the previous timeline or picture".into());
-    }
-    work.record_trace(&mut trace, 3, &[clocked.generation()], &[])?;
-    refusal(
-        video,
-        codec,
-        &units,
-        canvas,
-        canvases[0].1.as_ref(),
-        work,
-        &mut trace,
-    )
+    require(
+        clocked.state() == SessionState::Idle
+            && clocked.latest().is_none()
+            && clocked.feed(units[0].1, Some(next)) == Err(Error::Closed),
+        "stop kept the previous timeline or picture",
+    )?;
+    rows.row(3, &[clocked.generation()])?;
+    refusal(video, codec, &units, canvas, canvases[0].1.as_ref(), rows)
 }
 
 fn refusal(
@@ -204,85 +183,75 @@ fn refusal(
     units: &[(i64, &[u8])],
     canvas: Canvas,
     first_rgba: &[u8],
-    work: &mut Totals,
-    trace: &mut Option<&mut dyn Write>,
-) -> Result<(), String> {
+    rows: &mut Rows<'_>,
+) -> Result {
     let invalid = match codec {
         Codec::Avc => &[0, 0, 1, 0xe5, 0x80][..],
         Codec::Hevc => &[0, 0, 1, 0x26, 1, 0xa0][..],
     };
     let mut failed = VideoSession::new(QueueLimits::VIDEO);
     failed.load(Some(video_decoder(video)));
-    if failed.canvas() != Canvas::default()
-        || failed.feed(&[], None) != Err(Error::Invalid("empty access unit"))
-    {
-        return Err("invalid default canvas or empty access-unit admission".into());
-    }
-    failed.feed(invalid, None).map_err(|e| e.to_string())?;
-    if failed.step(None) || failed.refusals() != 1 || failed.latest().is_some() {
-        return Err("a malformed NAL entered the visible timeline".into());
-    }
+    require(
+        failed.canvas() == Canvas::default()
+            && failed.feed(&[], None) == Err(Error::Invalid("empty access unit")),
+        "invalid default canvas or empty access-unit admission",
+    )?;
+    failed.feed(invalid, None)?;
+    require(
+        !failed.step(None) && failed.refusals() == 1 && failed.latest().is_none(),
+        "a malformed NAL entered the visible timeline",
+    )?;
     let SessionState::Failed(error @ Error::Invalid(_)) = failed.state() else {
-        return Err(format!("malformed NAL returned {:?}", failed.state()));
+        return Err(format!("malformed NAL returned {:?}", failed.state()).into());
     };
-    if failed.last_refusal() != Some(error) {
-        return Err("fail policy lost the typed decoder error".into());
-    }
-    work.record_trace(trace, 4, &[failed.refusals()], &[])?;
+    require(
+        failed.last_refusal() == Some(error),
+        "fail policy lost the typed decoder error",
+    )?;
+    rows.row(4, &[failed.refusals()])?;
 
     let mut skipping =
         VideoSession::with_canvas(QueueLimits::VIDEO, canvas).on_refusal(OnRefusal::Skip);
     skipping.load(Some(video_decoder(video)));
-    skipping.feed(invalid, None).map_err(|e| e.to_string())?;
+    skipping.feed(invalid, None)?;
     enqueue(&mut skipping, units, 0, false)?;
-    if !skipping.step(Some(START))
-        || skipping.refusals() != 1
-        || skipping.last_refusal() != Some(error)
-        || skipping
-            .latest()
-            .is_none_or(|picture| picture.rgba.as_slice() != first_rgba)
-    {
-        return Err("skip policy did not preserve the first valid picture or refusal".into());
-    }
-    work.record_trace(trace, 5, &[skipping.refusals()], &[])
+    require(
+        skipping.step(Some(START))
+            && skipping.refusals() == 1
+            && skipping.last_refusal() == Some(error)
+            && skipping
+                .latest()
+                .is_some_and(|picture| picture.rgba.as_slice() == first_rgba),
+        "skip policy did not preserve the first valid picture or refusal",
+    )?;
+    rows.row(5, &[skipping.refusals()])
 }
 
-pub(super) fn prepare<'a>(input: &'a [u8], args: &[OsString]) -> Result<Operation<'a>, String> {
-    let [codec, width, height, positions] = args else {
+pub(crate) fn prepare<'a>(input: &'a [u8], arguments: &[&str]) -> Result<Operation<'a>> {
+    let [codec, width, height, positions] = arguments else {
         return Err("expected AVC|HEVC WIDTH HEIGHT PICTURE_POSITIONS".into());
     };
-    let coding = match codec.to_str() {
-        Some("avc") => (Codec::Avc, VideoCodec::H264),
-        Some("hevc") => (Codec::Hevc, VideoCodec::Hevc),
+    let coding = match *codec {
+        "avc" => (Codec::Avc, VideoCodec::H264),
+        "hevc" => (Codec::Hevc, VideoCodec::Hevc),
         _ => return Err("unknown session codec".into()),
-    };
-    let number = |value: &OsString| {
-        value
-            .to_str()
-            .and_then(|s| s.parse().ok())
-            .ok_or("invalid canvas size")
     };
     let canvas = Canvas::new(number(width)?, number(height)?).ok_or("invalid canvas geometry")?;
     let positions = positions
-        .to_str()
-        .ok_or("invalid picture positions")?
         .split(',')
         .enumerate()
         .map(|(index, value)| {
-            let position = value.parse::<u64>().map_err(|e| e.to_string())?;
-            let index = i64::try_from(index).map_err(|e| e.to_string())?;
+            let position = number(value)?;
+            let index = i64::try_from(index)?;
             let pts = index
                 .checked_mul(PERIOD)
                 .and_then(|ticks| ticks.checked_add(START))
                 .ok_or("picture timestamp overflow")?;
             Ok((position, pts))
         })
-        .collect::<Result<BTreeMap<_, _>, String>>()?;
-    if positions.is_empty() {
-        return Err("empty picture position list".into());
-    }
-    Ok(Operation {
-        name: "video-session-clock",
-        run: Box::new(move |work, trace| produce(input, coding, canvas, &positions, work, trace)),
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    require(!positions.is_empty(), "empty picture position list")?;
+    view("video-session-clock", move |rows| {
+        produce(input, coding, canvas, &positions, rows)
     })
 }

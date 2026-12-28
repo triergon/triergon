@@ -753,7 +753,7 @@
         "lp-hevc-width3-65536-w7",
         "lp-hevc-width3-65536-w4096"
       ],
-      "cause": "awaiting isolated AArch64 and ARMv7 gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "runtime",
@@ -1524,7 +1524,7 @@
         "lp-hevc-width3-65536-w7",
         "lp-hevc-width3-65536-w4096"
       ],
-      "cause": "awaiting isolated AArch64 and ARMv7 gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
@@ -2295,7 +2295,7 @@
         "lp-hevc-width3-65536-w7",
         "lp-hevc-width3-65536-w4096"
       ],
-      "cause": "awaiting isolated AArch64 and ARMv7 gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
@@ -2343,7 +2343,7 @@
   "open_policies": [
     {
       "policy": "A sample NAL length cannot be zero",
-      "undecided": "ISO/IEC 14496-15 NAL-unit sample carriage, as documented by NalReader; ITU-T H.264 clause 7.3.1 defines the mandatory one-byte NAL header",
+      "undecided": "ISO/IEC 14496-15 NAL-unit sample carriage; ITU-T H.264 clause 7.3.1 defines the mandatory one-byte NAL header",
       "rule": "emits any complete units up to the zero length and refuses the empty declared unit",
       "documented": "crates/framing/README.md#behaviour-and-limits",
       "reference_rule": "skips the zero-length AVC unit and reports clean end",

@@ -89,13 +89,13 @@ fn edit(source: &str) -> R<String> {
 /// include path.
 pub fn observed_sources(root: &Path) -> R<PathBuf> {
     let path = root.join(SOURCE);
-    let source = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let source = crate::files::read_text(&path)?;
     let directory = root.join(DIRECTORY);
-    std::fs::create_dir_all(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+    crate::files::make_directory(&directory)?;
     let target = directory.join(FILE);
     let text = edit(&source)?;
     if std::fs::read_to_string(&target).ok().as_deref() != Some(text.as_str()) {
-        std::fs::write(&target, text).map_err(|e| format!("{}: {e}", target.display()))?;
+        crate::files::write(&target, text)?;
     }
     Ok(directory)
 }

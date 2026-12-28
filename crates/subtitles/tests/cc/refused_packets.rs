@@ -1,8 +1,6 @@
 //! A packet the caption extractor refuses leaves it as it was: the frames
 //! afterwards are those of a stream without that packet.
 
-mod nal_streams;
-
 use triergon_core::{Budget, TimeBase, WorkBudget};
 use triergon_subtitles::cc::video::nal::{Codec, Framing};
 use triergon_subtitles::compat::cc::{CaptionExtractor, InputProgress, VideoCoding, VideoPacket};
@@ -44,6 +42,7 @@ fn extract(
             } else {
                 assert!(outcome.is_err());
             }
+            assert_eq!(work.spent(), 0);
             collect(&mut extractor);
         }
         assert_eq!(
@@ -144,7 +143,7 @@ fn h264_access_unit(messages: &[(u8, Vec<u8>)], slice: &[u8]) -> Vec<u8> {
 /// A reference picture with `frame_num` `n` (order count type 2): an IDR
 /// picture after its parameter sets for 0, a P picture otherwise.
 fn h264_slice(n: u8) -> Vec<u8> {
-    use nal_streams::{AvcSlice, AvcSps, annex_b, avc_pps, avc_slice, avc_sps};
+    use crate::nal_streams::{AvcSlice, AvcSps, annex_b, avc_pps, avc_slice, avc_sps};
     let slice = AvcSlice {
         idr: n == 0,
         reference: true,
@@ -224,7 +223,7 @@ fn a_refused_access_unit_leaves_the_extractor_as_it_was() {
 
 #[test]
 fn a_refused_hevc_access_unit_leaves_the_extractor_as_it_was() {
-    use nal_streams::{annex_b, caption_sei, hevc_pps, hevc_slice, hevc_sps};
+    use crate::nal_streams::{annex_b, caption_sei, hevc_pps, hevc_slice, hevc_sps};
     // IDR0, then trailing pictures 1 to 19 in order, each referring to the
     // one before; then an IDR picture with no_output_of_prior_pics_flag that
     // repeats the SPS unchanged, and trailing pictures 21 to 29 after it.

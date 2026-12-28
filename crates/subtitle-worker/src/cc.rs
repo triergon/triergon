@@ -6,15 +6,14 @@
 //! H.264 and HEVC from MPEG-TS, Matroska or MP4. A raw stream and MPEG-TS are
 //! fed to the extractor as they are read ([`ts::for_each_packet`]); Matroska
 //! and MP4 tracks are read through [`container::read_file_video_track`]. Each
-//! output frame carrying
-//! caption data becomes one packet, in FFmpeg's output order and with its
-//! times, from a [`CaptionExtractor`] fed packet by packet.
+//! output frame carrying caption data becomes one packet, in FFmpeg's output
+//! order and with its times, from a [`CaptionExtractor`] fed packet by packet.
 
 use crate::container::{self, Packet, Result, Selection, Track, ts};
-use crate::sink::{EventHead, RectHead, RectKind, Sink};
+use crate::sink::{EventHead, RectHead, Sink};
 use crate::{Args, At, Prepared};
 use std::fs::File;
-use std::io::{Read, Seek};
+use std::io::Read;
 use std::path::Path;
 use triergon::{Budget, CodecId, TimeBase, WorkBudget};
 use triergon_mpegts::PacketFormat;
@@ -73,9 +72,9 @@ fn scc_track(bytes: &[u8]) -> Result<Track> {
     let packets = scc
         .iter()
         .map(|p| Packet {
-            pts: Some(p.pts),
-            dts: Some(p.pts),
-            duration: Some(p.duration),
+            pts: Some(p.pts_ms),
+            dts: Some(p.pts_ms),
+            duration: Some(p.duration_ms),
             data: p.data.to_vec(),
         })
         .collect();
@@ -90,22 +89,10 @@ fn scc_track(bytes: &[u8]) -> Result<Track> {
 /// stream and a transport stream are fed to the extractor as they are read,
 /// so preparation never holds the whole video stream.
 fn video_track(file: &Path, ordinal: usize) -> Result<Track> {
-    let mut input = File::open(file)?;
-    let mut prefix = [0; 1024];
-    let mut rest = &mut prefix[..];
-    while !rest.is_empty() {
-        match input.read(rest) {
-            Ok(0) => break,
-            Ok(read) => rest = &mut rest[read..],
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    let read = 1024 - rest.len();
-    let head = &prefix[..read];
+    let head = container::head(file)?;
     if head.starts_with(&[0, 0, 1, 0xb3]) {
         let mut extraction = Extraction::new(VideoCoding::Mpeg2Raw, TimeBase::HZ_90000)?;
-        input.rewind()?;
+        let mut input = File::open(file)?;
         let mut chunk = vec![0; 32 * 1024];
         loop {
             let got = input.read(&mut chunk)?;
@@ -120,8 +107,7 @@ fn video_track(file: &Path, ordinal: usize) -> Result<Track> {
             })?;
         }
     }
-    drop(input);
-    if let Some(format) = PacketFormat::detect(head) {
+    if let Some(format) = PacketFormat::detect(&head) {
         let start = |stream: &ts::Stream| {
             Extraction::new(
                 coding(stream.codec, &stream.configuration)?,
@@ -149,7 +135,7 @@ fn video_track(file: &Path, ordinal: usize) -> Result<Track> {
         .finish();
     }
     let (mut track, codec) = container::read_file_video_track(file, ordinal)?;
-    if !head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+    if !head.starts_with(&container::EBML) {
         let shift = mp4_edit_shift(&std::fs::read(file)?, ordinal).unwrap_or(0);
         for packet in &mut track.packets {
             packet.pts = packet.pts.map(|pts| pts.saturating_sub(shift));
@@ -214,12 +200,15 @@ impl Extraction {
 
     fn push(&mut self, packet: VideoPacket<'_>) -> Result<()> {
         match self.extractor.push(packet, &mut self.work)? {
-            InputProgress::Accepted => self.collect(),
+            InputProgress::Accepted => {
+                self.collect();
+                Ok(())
+            }
             InputProgress::Yield => Err("caption extraction work exhausted".into()),
         }
     }
 
-    fn collect(&mut self) -> Result<()> {
+    fn collect(&mut self) {
         while let Some(frame) = self.extractor.pop() {
             self.frames.push(Packet {
                 pts: frame.pts,
@@ -228,12 +217,11 @@ impl Extraction {
                 data: frame.data.to_vec(),
             });
         }
-        Ok(())
     }
 
     fn finish(mut self) -> Result<Track> {
         self.extractor.finish()?;
-        self.collect()?;
+        self.collect();
         let (num, den) = self.extractor.time_base();
         Ok(Track {
             configuration: Vec::new(),
@@ -363,8 +351,8 @@ impl Prepared for Captions {
         &self.pool
     }
 
-    fn input(&self) -> Option<&Track> {
-        Some(&self.track)
+    fn input(&self) -> &Track {
+        &self.track
     }
 }
 
@@ -384,16 +372,7 @@ fn emit(sink: &mut Sink<'_>, packet: usize, subtitle: &Subtitle) -> Result<()> {
         rects: subtitle.lines().len() as u32,
     })?;
     for line in subtitle.lines() {
-        let head = RectHead {
-            kind: RectKind::Ass,
-            x: 0,
-            y: 0,
-            w: 0,
-            h: 0,
-            colors: 0,
-            flags: 0,
-        };
-        sink.rect(head, None, None, Some(line))?;
+        sink.rect(RectHead::ASS, None, None, Some(line))?;
     }
     sink.end()?;
     Ok(())

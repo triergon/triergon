@@ -971,10 +971,7 @@ fn fate_inventory(args: &[String]) -> Task {
     );
     let mut report = fate::inventory(&source)?;
     if let Some(list) = configured {
-        fate::annotate(
-            &mut report,
-            &std::fs::read(&list).map_err(|e| format!("{}: {e}", list.display()))?,
-        )?;
+        fate::annotate(&mut report, &files::read(&list)?)?;
     }
     json::write(&output, &report)?;
     let count = report
@@ -1151,7 +1148,7 @@ fn fixture(root: &Path, args: &[String]) -> Task {
         }
         _ => return Err(FIXTURE_USAGE.to_owned()),
     };
-    std::fs::write(&output, data).map_err(|e| format!("{}: {e}", output.display()))
+    files::write(&output, data)
 }
 
 fn cargo(root: &Path, toolchain: Option<&str>, args: &[&str]) -> Task {
@@ -1564,32 +1561,26 @@ fn check_features(root: &Path, (index, count): (usize, usize)) -> Task {
             output.display()
         ));
     }
-    let passed = contracts
+    let mut unresolved = Vec::new();
+    for contract in contracts
         .iter()
         .filter(|contract| !configured_aac(contract) && !dsp(contract))
-        .all(|contract| {
-            json::read(&output.join(&contract.id).join("report.json"))
-                .ok()
-                .and_then(|report| {
-                    report
-                        .get("cases")
-                        .and_then(json::Value::as_array)
-                        .map(|cases| {
-                            !cases.is_empty()
-                                && cases.iter().all(harness::acceptance::parity_passes)
-                        })
-                })
-                == Some(true)
-        });
-    if passed {
-        std::fs::remove_dir_all(&output)
-            .map_err(|error| format!("{}: {error}", output.display()))?;
-    } else {
-        println!(
-            "Feature reports with unresolved parity in {}",
-            output.display()
-        );
+    {
+        let report = json::read(&output.join(&contract.id).join("report.json"))?;
+        let open = harness::acceptance::unresolved_parity(&contract.document, &report)
+            .map_err(|error| format!("{}: {error}", contract.id))?;
+        if !open.is_empty() {
+            unresolved.push(format!("{}: {}", contract.id, open.join(", ")));
+        }
     }
+    if !unresolved.is_empty() {
+        return Err(format!(
+            "unresolved parity, reports in {}:\n{}",
+            output.display(),
+            unresolved.join("\n")
+        ));
+    }
+    std::fs::remove_dir_all(&output).map_err(|error| format!("{}: {error}", output.display()))?;
     if index == 0 {
         for generator in generators::GENERATORS {
             smoke_campaigns(root, generator.smoke.iter().copied())?;
@@ -1668,8 +1659,7 @@ fn link_order(root: &Path, args: &[String]) -> Task {
         Some(_) => {
             let trained = match option("--trained")? {
                 Some(path) => {
-                    let text = std::fs::read_to_string(path)
-                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                    let text = files::read_text(path)?;
                     harness::link_order::parse_trained(&text)
                         .map_err(|error| format!("{}: {error}", path.display()))?
                 }
@@ -1866,7 +1856,17 @@ fn evidence_index_tests(root: &Path) -> Task {
     let mut args = vec!["test", "-p", "xtask", "--bin", "xtask", "--locked"];
     args.extend(["--", "--exact"]);
     args.extend(gate::INDEX_TESTS);
-    cargo_for_workers(root, None, &args)
+    let target = harness::gate_build::target_args()?;
+    let mut command = Command::new("cargo");
+    command
+        .args(with_target(&args, &target))
+        .env("CARGO_INCREMENTAL", "0")
+        .current_dir(root);
+    let shown = shown_on_reference_path(&mut command)?;
+    match test_skips::run_exact(&mut command, &gate::INDEX_TESTS)? {
+        0 => Ok(()),
+        code => Err(format!("{shown}: exit status {code}")),
+    }
 }
 
 /// Every step of `check`, or those of one part.

@@ -28,15 +28,15 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cause": "Paired runtime, heap and total RSS collection remains due on the gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cause": "Paired runtime, heap and total RSS collection remains due on the gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cause": "Paired runtime, heap and total RSS collection remains due on the gate hosts."
+      "cause": "Not collected on the gate hosts."
     }
   ],
   "open_deviations": [

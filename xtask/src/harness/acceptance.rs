@@ -450,6 +450,51 @@ pub(crate) fn parity_passes(row: &Value) -> bool {
     })
 }
 
+/// The cases of `report`, a comparison of `contract` that exited 0, whose parity it
+/// leaves open. A case is resolved when it passes, its source timing included where
+/// the comparison has one; when it differs as the registry lists it; when it lacks an
+/// input only the gate image holds; or when it has no pin for this target because the
+/// target is not a gate target or the contract says why. A report without cases
+/// resolves nothing.
+pub(crate) fn unresolved_parity(contract: &Value, report: &Value) -> Result<Vec<String>, String> {
+    let target = s(report, "target").ok_or("the report names no target")?;
+    let cases = report
+        .get("cases")
+        .and_then(Value::as_array)
+        .filter(|cases| !cases.is_empty())
+        .ok_or("the report holds no case")?;
+    let oracle = contract.get("oracle").is_some();
+    let resolved = |case: &&Value| {
+        let status = case.get("parity").and_then(|proof| s(proof, "status"));
+        match status {
+            // An oracle comparison has no source timing.
+            Some("pass") => oracle || parity_passes(case),
+            Some(super::report::LISTED | super::report::LISTED_UNPINNED | "skipped") => true,
+            Some("unpinned") => {
+                !crate::gate::TARGETS.contains(&target)
+                    || s(case, "id").is_some_and(|id| {
+                        crate::generators::unpinned(contract, id)
+                            .iter()
+                            .any(|(unpinned, _)| *unpinned == target)
+                    })
+            }
+            _ => false,
+        }
+    };
+    Ok(cases
+        .iter()
+        .filter(|case| !resolved(case))
+        .map(|case| {
+            let status = case.get("parity").and_then(|proof| s(proof, "status"));
+            format!(
+                "{} ({})",
+                s(case, "id").unwrap_or("a case without an id"),
+                status.unwrap_or("no parity")
+            )
+        })
+        .collect())
+}
+
 struct Refusal<'a> {
     profile: &'a str,
     sha256: &'a str,
@@ -557,10 +602,7 @@ pub fn acceptance(
 
 /// The declared profiles absent from the supplied case set.
 pub(super) fn missing_profiles(contract: &Value, present: &BTreeSet<String>) -> Vec<String> {
-    let mut missing: Vec<String> = contract
-        .get("required_profiles")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    let mut missing: Vec<String> = crate::json::items(contract, "required_profiles")
         .iter()
         .filter_map(Value::as_str)
         .filter(|profile| !present.contains(*profile))
@@ -699,11 +741,7 @@ pub(crate) fn acceptance_iter(
         reasons.push(format!("missing required profiles: {}", missing.join(", ")));
     }
     // Required intact external vectors pass the same gates as authored cases.
-    for spec in contract
-        .get("required_additional_vectors")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for spec in crate::json::items(contract, "required_additional_vectors") {
         let file = s(spec, "file").unwrap_or_default();
         let matches: Vec<&Value> = additional
             .iter()
@@ -728,11 +766,7 @@ pub(crate) fn acceptance_iter(
             coverage,
             &[],
         );
-        for reason in extra
-            .get("slice_reasons")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
+        for reason in crate::json::items(&extra, "slice_reasons") {
             reasons.push(format!(
                 "additional {file}: {}",
                 reason.as_str().unwrap_or_default()
@@ -753,10 +787,7 @@ pub(crate) fn acceptance_iter(
         ),
         Err(error) => reasons.push(format!("gate build unknown: {error}")),
     }
-    let targets: Vec<&str> = contract
-        .get("required_targets")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    let targets: Vec<&str> = crate::json::items(contract, "required_targets")
         .iter()
         .filter_map(Value::as_str)
         .collect();
@@ -796,3 +827,6 @@ mod refusal_tests;
 
 #[cfg(test)]
 mod policy_tests;
+
+#[cfg(test)]
+mod parity_tests;

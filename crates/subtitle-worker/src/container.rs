@@ -40,22 +40,40 @@ pub struct Track {
     pub packets: Vec<Packet>,
 }
 
+impl Track {
+    /// Each packet's PTS in microseconds.
+    pub fn pts_microseconds(&self) -> Vec<Option<i64>> {
+        self.packets
+            .iter()
+            .map(|packet| microseconds(packet.pts?, self.time_base))
+            .collect()
+    }
+}
+
 /// The largest window handed to a reader at once: small enough that the
 /// window and its copy reuse the same heap pages from request to request.
 const WINDOW: usize = 64 * 1024;
 
-/// Fills `buffer` from `offset`, stopping at the end of the file.
-fn read_at(file: &mut File, offset: u64, buffer: &mut [u8]) -> Result<usize> {
-    file.seek(SeekFrom::Start(offset))?;
+/// Reads into `buffer` until it is full or the input ends.
+pub fn fill(input: &mut impl Read, buffer: &mut [u8]) -> Result<usize> {
     let mut filled = 0;
     while filled < buffer.len() {
-        match file.read(&mut buffer[filled..])? {
+        match input.read(&mut buffer[filled..])? {
             0 => break,
             n => filled += n,
         }
     }
     Ok(filled)
 }
+
+/// Fills `buffer` from `offset`, stopping at the end of the file.
+fn read_at(file: &mut File, offset: u64, buffer: &mut [u8]) -> Result<usize> {
+    file.seek(SeekFrom::Start(offset))?;
+    fill(file, buffer)
+}
+
+/// What a Matroska file starts with: the identifier of its EBML header.
+pub const EBML: [u8; 4] = [0x1a, 0x45, 0xdf, 0xa3];
 
 /// The first bytes of `file`, enough to tell its format.
 pub fn head(file: &Path) -> Result<Vec<u8>> {
@@ -72,13 +90,9 @@ pub fn head(file: &Path) -> Result<Vec<u8>> {
 pub fn read_file_track(file: &Path, codec: CodecId, ordinal: usize) -> Result<Track> {
     let selection = Selection::Codec(codec);
     if let Some(format) = PacketFormat::detect(&head(file)?) {
-        return Ok(ts::read(file, format, selection, ordinal)?.0);
+        return ts::read(file, format, selection, ordinal);
     }
-    let (track, scale, _) = read(File::open(file)?, selection, ordinal)?;
-    match scale {
-        Some(scale) => matroska_clock(track, scale),
-        None => Ok(track),
-    }
+    Ok(read(File::open(file)?, selection, ordinal)?.0)
 }
 
 /// The `ordinal`th video track (from 0, whatever its codec) of a Matroska or
@@ -87,12 +101,7 @@ pub fn read_file_track(file: &Path, codec: CodecId, ordinal: usize) -> Result<Tr
 /// HEVC. A transport stream's video is read packet by packet with
 /// [`ts::for_each_packet`].
 pub fn read_file_video_track(file: &Path, ordinal: usize) -> Result<(Track, Option<CodecId>)> {
-    let (track, scale, codec) = read(File::open(file)?, Selection::Video, ordinal)?;
-    let track = match scale {
-        Some(scale) => matroska_clock(track, scale)?,
-        None => track,
-    };
-    Ok((track, codec))
+    read(File::open(file)?, Selection::Video, ordinal)
 }
 
 /// Which tracks a reader counts.
@@ -102,13 +111,9 @@ pub enum Selection {
     Video,
 }
 
-/// The track, for Matroska the segment's TimestampScale, and the track's codec
-/// when it is H.264 or HEVC.
-fn read(
-    mut input: File,
-    selection: Selection,
-    ordinal: usize,
-) -> Result<(Track, Option<u64>, Option<CodecId>)> {
+/// The track on the reference demuxer's clock, and its codec when it is H.264
+/// or HEVC.
+fn read(mut input: File, selection: Selection, ordinal: usize) -> Result<(Track, Option<CodecId>)> {
     let pool = Budget::new(1 << 30)?;
     let length = input.metadata().map_or(0, |metadata| metadata.len());
     let capabilities = SourceCapabilities {
@@ -166,33 +171,29 @@ fn read(
         .find(|t| t.id() == id)
         .ok_or("no such track")?;
     let configuration = track.configuration().to_vec();
+    let kind = track.kind();
     let codec = match track.codec() {
         CodecId::H264 => Some(CodecId::H264),
         CodecId::Hevc => Some(CodecId::Hevc),
         _ => None,
     };
-    // The reader's variants depend on the facade's features in the build.
-    let timestamp_scale = if let AnyReader::Matroska(m) = &reader {
-        Some(m.timestamp_scale_ns())
-    } else {
-        None
-    };
-    if let AnyReader::Isobmff(mp4) = &reader
-        && track.kind() == MediaKind::Subtitle
-        && let Some(edited) = edited_packets(mp4, id, &mut input)?
-    {
-        let track = Track {
-            configuration,
-            ..edited
-        };
-        return Ok((track, None, codec));
-    }
-    let track = Track {
+    let mut track = Track {
         configuration,
         time_base: time_base.unwrap_or(TimeBase::NANOSECONDS),
         packets,
     };
-    Ok((track, timestamp_scale, codec))
+    match &reader {
+        AnyReader::Matroska(mkv) => matroska_clock(&mut track, mkv.timestamp_scale_ns())?,
+        AnyReader::Isobmff(mp4) if kind == MediaKind::Subtitle => {
+            if let Some((time_base, packets)) = edited_packets(mp4, id, &mut input)? {
+                track.time_base = time_base;
+                track.packets = packets;
+            }
+        }
+        // The reader's variants depend on the facade's features in the build.
+        _ => {}
+    }
+    Ok((track, codec))
 }
 
 /// The id of the `ordinal`th track the selection counts.
@@ -209,13 +210,13 @@ fn select(reader: &AnyReader, selection: Selection, ordinal: usize) -> Result<Tr
 }
 
 /// The packets of an ISO BMFF track with an edit list, repeated, trimmed and
-/// shifted as FFmpeg's MOV demuxer emits them, on the track's media clock;
-/// `None` without an edit list.
+/// shifted as FFmpeg's MOV demuxer emits them, with the track's media clock
+/// they are on; `None` without an edit list.
 fn edited_packets(
     reader: &triergon::isobmff::Reader,
     id: TrackId,
     input: &mut File,
-) -> Result<Option<Track>> {
+) -> Result<Option<(TimeBase, Vec<Packet>)>> {
     let track = reader
         .tracks()
         .iter()
@@ -251,29 +252,25 @@ fn edited_packets(
             }
         }
     }
-    Ok(Some(Track {
-        configuration: Vec::new(),
-        time_base: media,
-        packets,
-    }))
+    Ok(Some((media, packets)))
 }
 
-/// Matroska packets on the reference's clock: ticks of the segment's
+/// Puts Matroska packets on the reference's clock: ticks of the segment's
 /// TimestampScale (`scale` nanoseconds) rather than nanoseconds, the DTS equal
 /// to the PTS and durations in ticks.
-fn matroska_clock(mut track: Track, scale: u64) -> Result<Track> {
+fn matroska_clock(track: &mut Track, scale: u64) -> Result<()> {
     if track.time_base != TimeBase::NANOSECONDS {
         return Err("unexpected Matroska packet clock".into());
     }
-    let scale = i64::try_from(scale)?;
-    let ticks = |ns: i64| ns.div_euclid(scale);
+    let nanoseconds = i64::try_from(scale)?;
+    let ticks = |ns: i64| ns.div_euclid(nanoseconds);
     for packet in &mut track.packets {
         packet.pts = packet.pts.map(ticks);
         packet.dts = packet.pts;
         packet.duration = packet.duration.map(ticks);
     }
-    track.time_base = TimeBase::new(1, 1_000_000_000 / u64::try_from(scale)?)?;
-    Ok(track)
+    track.time_base = TimeBase::new(scale, 1_000_000_000)?;
+    Ok(())
 }
 
 /// `value` in `base` units as microseconds, rounded to nearest with ties away
@@ -341,7 +338,38 @@ pub fn write_input(out: &mut impl std::io::Write, track: &Track) -> std::io::Res
 
 #[cfg(test)]
 mod tests {
-    use super::{TimeBase, rounded, wide_rounded};
+    use super::{Packet, TimeBase, Track, matroska_clock, rounded, wide_rounded};
+
+    /// A TimestampScale that does not divide a second keeps its exact length:
+    /// 1001 ticks of 3 ms are 3.003 s.
+    #[test]
+    fn matroska_ticks_last_the_timestamp_scale() {
+        for (scale, time_base) in [
+            (1_000_000, (1, 1000)),
+            (3_000_000, (3, 1000)),
+            (2_000_000_000, (2, 1)),
+        ] {
+            let mut track = Track {
+                configuration: Vec::new(),
+                time_base: TimeBase::NANOSECONDS,
+                packets: vec![Packet {
+                    pts: Some(1001 * scale),
+                    dts: None,
+                    duration: Some(2 * scale),
+                    data: Vec::new(),
+                }],
+            };
+            matroska_clock(&mut track, scale.cast_unsigned()).unwrap();
+            assert_eq!(
+                track.time_base,
+                TimeBase::new(time_base.0, time_base.1).unwrap()
+            );
+            assert_eq!(track.packets[0].pts, Some(1001));
+            assert_eq!(track.packets[0].dts, Some(1001));
+            assert_eq!(track.packets[0].duration, Some(2));
+            assert_eq!(track.pts_microseconds(), [Some(1001 * scale / 1000)]);
+        }
+    }
 
     #[test]
     fn rounding_in_64_bits_gives_the_128_bit_result() {

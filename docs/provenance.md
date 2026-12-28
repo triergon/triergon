@@ -98,7 +98,7 @@ Translated from libass 0.17.5, module by module:
 | Module | libass |
 | --- | --- |
 | `script/`, `scan.rs`, `strings.rs` | the track reader: `ass_read_memory`, `ass_process_data`, `ass_process_chunk`, `process_style`, `process_event_tail`, `process_info_line`, `process_fonts_line`, `ass_process_force_style` |
-| `tags.rs`, `evaluate.rs`, `effect.rs` | `ass_parse_tags`, the render context (`ass_reset_render_context`, `ass_update_font`), `ass_apply_transition_effects` |
+| `tags.rs`, `evaluate.rs`, `evaluate/`, `effect.rs` | `ass_parse_tags`, the render context (`ass_reset_render_context`, `ass_update_font`), `ass_apply_transition_effects` |
 | `text.rs`, `number.rs`, `c_long.rs` | `ass_utf8_get_char`, `ass_get_next_char`, `ass_strtod`, `mystrtoi32`, `parse_int_header` |
 | `drawing.rs` | `ass_drawing.c` |
 | `karaoke.rs` | `ass_process_karaoke_effects` |

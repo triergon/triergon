@@ -12,14 +12,12 @@
 mod fixtures;
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::harness::worker::Finished;
 use crate::harness::{provenance, report, reuse};
 use crate::isobmff_bench::{
-    self as bench, Build, Case, Collection, ITERATIONS, Options, SuiteKind, field, integer, number,
-    strings, text,
+    self as bench, Build, Case, Collection, ITERATIONS, Options, SuiteKind, field, integer, strings,
 };
 use crate::json::{self, Value};
 
@@ -74,34 +72,34 @@ fn is_range_plan(case: &Case) -> bool {
 /// One registered case, checked against the suite's rules.
 fn parse(value: &Value, index: usize) -> R<Case> {
     let invalid = |what: &str| format!("case {index}: {what}");
-    if number(value, "index")? != index as i128 {
+    if value.integer("index")? != index as i128 {
         return Err("case indices must be complete and ordered".into());
     }
     let input = value.get("input").ok_or_else(|| invalid("missing input"))?;
-    let refusal = match text(value, "outcome")? {
+    let refusal = match value.text("outcome")? {
         "output" => false,
         "refusal" => true,
         _ => return Err(invalid("unknown outcome")),
     };
-    if number(value, "reference_exit_code_in_trace")? != i128::from(refusal) {
+    if value.integer("reference_exit_code_in_trace")? != i128::from(refusal) {
         return Err(invalid("inconsistent refusal exit code"));
     }
-    let directory = match text(input, "directory")? {
+    let directory = match input.text("directory")? {
         FIXTURES => FIXTURES,
         OPEN_INDEX_FIXTURES => OPEN_INDEX_FIXTURES,
         _ => return Err(invalid("input outside the suite's fixture directories")),
     };
     let candidate_options = strings(value, "candidate_leading_arguments")?;
-    let range_plan = match text(value, "request")? {
+    let range_plan = match value.text("request")? {
         "seek" => false,
         "range-plan" => true,
         _ => return Err(invalid("unknown request")),
     };
     let case = Case {
         index,
-        label: text(value, "case")?.into(),
-        schedule: text(value, "schedule")?.into(),
-        mode: text(value, "mode")?.into(),
+        label: value.text("case")?.into(),
+        schedule: value.text("schedule")?.into(),
+        mode: value.text("mode")?.into(),
         operation_name: "isobmff-seek",
         view: if range_plan {
             "range-plan-source-packets"
@@ -109,21 +107,15 @@ fn parse(value: &Value, index: usize) -> R<Case> {
             "ordered-trace-and-packet-fold"
         },
         directory,
-        input: text(input, "path")?.into(),
-        input_sha: text(input, "sha256")?.into(),
-        input_bytes: usize::try_from(number(input, "bytes")?).map_err(|e| e.to_string())?,
+        input: input.text("path")?.into(),
+        input_sha: input.text("sha256")?.into(),
+        input_bytes: usize::try_from(input.integer("bytes")?).map_err(|e| e.to_string())?,
         refusal,
         arguments: strings(value, "arguments")?,
         candidate_options,
         alias: None,
-        time_outputs: value
-            .get("expected_time_outputs")
-            .cloned()
-            .unwrap_or(Value::Null),
-        memory_outputs: value
-            .get("expected_memory_outputs")
-            .cloned()
-            .unwrap_or(Value::Null),
+        time_outputs: json::or_null(value, "expected_time_outputs"),
+        memory_outputs: json::or_null(value, "expected_memory_outputs"),
     };
     if value.get("alias_of") != Some(&Value::Null) {
         return Err(invalid("seek cases have no aliases"));
@@ -183,29 +175,27 @@ fn check_work(case: &Case) -> R<()> {
         }
         let mut expected = Case::projected_work(&reference)?;
         if is_range_plan(case) {
-            field(
-                &mut expected,
-                "digest",
-                candidate.get("digest").cloned().unwrap_or(Value::Null),
-            );
+            field(&mut expected, "digest", json::or_null(&candidate, "digest"));
         }
         if candidate != expected {
             return Err("invalid candidate work projection".into());
         }
         for key in ["packets", "bytes", "digest"] {
-            u64::try_from(number(&candidate, key)?).map_err(|e| e.to_string())?;
+            u64::try_from(candidate.integer(key)?).map_err(|e| e.to_string())?;
         }
     }
     for role in [true, false] {
         let one =
-            u64::try_from(number(&case.work(role, false), "digest")?).map_err(|e| e.to_string())?;
+            u64::try_from(case.work(role, false).integer("digest")?).map_err(|e| e.to_string())?;
         let digest =
             (0..ITERATIONS).fold(0u64, |total, _| total.wrapping_mul(31).wrapping_add(one));
         let timed = case.work(role, true);
-        if number(&timed, "digest")? != i128::from(digest)
+        if timed.integer("digest")? != i128::from(digest)
             || ["packets", "bytes"].iter().any(|key| {
-                number(&timed, key).ok()
-                    != number(&case.work(role, false), key)
+                timed.integer(key).ok()
+                    != case
+                        .work(role, false)
+                        .integer(key)
                         .ok()
                         .map(|v| v * i128::from(ITERATIONS))
             })
@@ -377,18 +367,12 @@ fn range_plan_matches(case: &Case, candidate: &Finished, reference: &Finished) -
     };
     let track = case.arguments[0].parse::<i128>().ok();
     let count = case.arguments[2].parse::<usize>().ok();
-    let packets = |trace: &Value| {
-        trace
-            .get("packets")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-            .to_vec()
-    };
+    let packets = |trace: &Value| json::items(trace, "packets").to_vec();
     let (planned, delivered) = (packets(&plan), packets(&seek));
-    plan.get("operation").and_then(Value::as_str) == Some("range-plan")
-        && plan.get("status").and_then(Value::as_str) == Some("Planned")
+    json::string_field(&plan, "operation") == Some("range-plan")
+        && json::string_field(&plan, "status") == Some("Planned")
         && plan.get("plan_complete") == Some(&Value::Bool(true))
-        && seek.get("operation").and_then(Value::as_str) == Some("mov-seek")
+        && json::string_field(&seek, "operation") == Some("mov-seek")
         && seek.get("seek_result").and_then(integer) == Some(0)
         && seek.get("delivery_limit_reached") == Some(&Value::Bool(true))
         && work(&plan, true)
@@ -396,12 +380,12 @@ fn range_plan_matches(case: &Case, candidate: &Finished, reference: &Finished) -
         && Some(planned.len()) == count
         && planned.len() == delivered.len()
         && planned.iter().zip(&delivered).all(|(p, d)| {
-            let payload = p.get("payload").and_then(Value::as_str);
+            let payload = json::string_field(p, "payload");
             d.get("pid").and_then(integer) == track
                 && p.get("position").and_then(integer).is_some()
                 && p.get("position").and_then(integer) == d.get("position").and_then(integer)
                 && payload.is_some()
-                && payload == d.get("payload").and_then(Value::as_str)
+                && payload == json::string_field(d, "payload")
                 && p.get("size").and_then(integer) == payload.map(|hex| hex.len() as i128 / 2)
         })
 }
@@ -423,7 +407,7 @@ fn build(root: &Path) -> R<Build> {
         .ok_or("missing ISO BMFF harness bindings")?;
     for path in source_inputs(root)? {
         let (name, digest) = provenance::file_identity(root, Path::new(&path))?;
-        if bindings.get(&name).and_then(Value::as_str) != Some(digest.as_str()) {
+        if json::string_field(bindings, &name) != Some(digest.as_str()) {
             return Err(format!(
                 "ISO BMFF seek input is not bound to the build: {name}; rebuild workers"
             ));
@@ -445,10 +429,10 @@ pub fn main(root: &Path, args: &[String]) -> R<i32> {
             return Err(USAGE.into());
         }
         let out = root.join(out);
-        fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        crate::files::make_directory(&out)?;
         for (name, bytes) in fixtures::all() {
             let path = out.join(name);
-            fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::files::write(&path, &bytes)?;
             println!("{} {name}", crate::sha256::hex(&bytes));
         }
         return Ok(0);
@@ -491,6 +475,7 @@ fn compare(root: &Path, options: &Options, suite: &Suite, build: &Build, policy:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))

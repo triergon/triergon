@@ -1,9 +1,59 @@
 //! Lexical resolution of receivers named in qualified API citations.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 type Name = Vec<String>;
+
+/// The public names of the workspace's crates, each crate read when first asked for.
+pub(super) struct Apis {
+    /// The `src` directory of each crate, by its library's name (its package name
+    /// with `_` for `-`).
+    sources: BTreeMap<String, PathBuf>,
+    read: BTreeMap<String, Api>,
+}
+
+impl Apis {
+    pub(super) fn new(root: &Path) -> Self {
+        let sources = std::fs::read_dir(root.join("crates"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let text = std::fs::read_to_string(entry.path().join("Cargo.toml")).ok()?;
+                let manifest = crate::toml::parse(&text).ok()?;
+                let name = manifest.get("package")?.get("name")?.as_str()?;
+                Some((name.replace('-', "_"), entry.path().join("src")))
+            })
+            .collect();
+        Self {
+            sources,
+            read: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn source(&self, package: &str) -> Option<&Path> {
+        self.sources.get(package).map(PathBuf::as_path)
+    }
+
+    pub(super) fn get(&mut self, package: &str) -> Option<&Api> {
+        let source = self.sources.get(package)?;
+        Some(
+            self.read
+                .entry(package.to_owned())
+                .or_insert_with(|| Api::read(source)),
+        )
+    }
+
+    /// Whether some crate has a public item whose path ends in `path`, as in
+    /// `ReaderConfig::format` for `triergon_mpegts::ReaderConfig::format`.
+    pub(super) fn any_ends_in(&mut self, path: &str) -> bool {
+        let packages: Vec<String> = self.sources.keys().cloned().collect();
+        packages
+            .iter()
+            .any(|package| self.get(package).is_some_and(|api| api.ends_in(path)))
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Api {
@@ -61,6 +111,24 @@ impl Api {
             }
             _ => false,
         }
+    }
+
+    /// Whether a public item's path ends in `path`, an owner and its item.
+    fn ends_in(&self, path: &str) -> bool {
+        let Some((owner, item)) = path.rsplit_once("::") else {
+            return false;
+        };
+        let owner: Vec<&str> = owner.split("::").collect();
+        self.public_names
+            .iter()
+            .filter(|name| {
+                name.len() >= owner.len()
+                    && name[name.len() - owner.len()..]
+                        .iter()
+                        .map(String::as_str)
+                        .eq(owner.iter().copied())
+            })
+            .any(|name| self.associated(&name.join("::"), item))
     }
 
     fn public_binding(&self, scope: &[String], item: &str) -> bool {
@@ -151,12 +219,23 @@ impl Api {
                     });
                 }
                 ("impl", header) => {
+                    // The items of a trait's implementation have the trait's visibility.
+                    let implementor = header
+                        .windows(2)
+                        .rposition(|pair| pair[0] == "for" && pair[1] != "<");
+                    let (header, of_trait) = match implementor {
+                        Some(at) => (&header[at + 1..], true),
+                        None => (header, false),
+                    };
                     if let (Some(receiver), Some(body)) = (receiver(header), body) {
                         let members = declarations(body)
                             .filter(|(decl, _)| !unresolved_declaration(decl))
                             .filter_map(|(decl, _)| {
                                 let (public, decl) = visibility(decl);
-                                public.then(|| method(decl)).flatten().map(str::to_owned)
+                                (public || of_trait)
+                                    .then(|| method(decl))
+                                    .flatten()
+                                    .map(str::to_owned)
                             })
                             .collect();
                         self.implementations

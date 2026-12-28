@@ -487,11 +487,7 @@ fn the_index_lists_every_archived_file_once() {
         let name = s(set, "name").unwrap();
         canonical(&set_path(name).unwrap(), set);
         if s(set, "retention") == Some(Retention::Kept.label()) {
-            for result in set
-                .get("results")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
-            {
+            for result in json::items(set, "results") {
                 let key = s(result, "key").unwrap();
                 if let Some(other) = kept_results.insert(key.to_owned(), name.to_owned()) {
                     // Reuse takes a key's result from the one kept set that lists it.

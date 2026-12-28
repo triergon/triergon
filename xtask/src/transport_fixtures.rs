@@ -95,9 +95,7 @@ fn cases(v: &Value) -> R<&[Value]> {
 }
 
 fn entities(row: &Value) -> &[Value] {
-    row.get("entities")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    json::items(row, "entities")
 }
 
 fn checked_input(root: &Path, record: &Value) -> R<String> {
@@ -239,7 +237,7 @@ impl Transport {
 
 /// Convert a TS188 fixture with 100 microseconds between packet arrivals.
 pub fn program_m2ts(source: &Path, target: &Path) -> R<()> {
-    let bytes = fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?;
+    let bytes = crate::files::read(source)?;
     if bytes.is_empty() || !bytes.len().is_multiple_of(188) {
         return Err("input is not whole TS188 packets".into());
     }
@@ -247,7 +245,7 @@ pub fn program_m2ts(source: &Path, target: &Path) -> R<()> {
         return Err(format!("packet {index} has no sync byte"));
     }
     let output = wrap_m2ts(&bytes, |index| index.wrapping_mul(2700) & 0x3fff_ffff);
-    fs::write(target, output).map_err(|e| format!("{}: {e}", target.display()))
+    crate::files::write(target, output)
 }
 
 struct Codec {
@@ -459,7 +457,7 @@ fn audio(root: &Path, ac3: bool) -> R<Codec> {
         let tracks = trace.list("tracks")?;
         if !tracks
             .iter()
-            .any(|t| t.get("private").and_then(Value::as_str) == Some("118856e500"))
+            .any(|t| json::string_field(t, "private") == Some("118856e500"))
         {
             return Err("AAC source is no longer LC/48kHz/mono".into());
         }
@@ -472,8 +470,8 @@ fn audio(root: &Path, ac3: bool) -> R<Codec> {
                     .find(|packet| packet.get("track") == Some(&Value::int(1)))
             })
             .ok_or("missing source AAC packet")?;
-        let payload: String = body.iter().map(|byte| format!("{byte:02x}")).collect();
-        if packet.get("payload").and_then(Value::as_str) != Some(payload.as_str()) {
+        let payload = crate::files::hex(&body);
+        if json::string_field(packet, "payload") != Some(payload.as_str()) {
             return Err("AAC raw bytes differ from the recorded LC source".into());
         }
         let length = body.len() + 7;
@@ -597,7 +595,7 @@ fn interleaved_audio_case(ac3: &Codec, aac: &Codec, second_ac3: bool) -> R<Case>
 fn coded_input<'a>(cases: &'a [Case], id: &str) -> R<&'a [u8]> {
     cases
         .iter()
-        .find(|case| case.row.get("id").and_then(Value::as_str) == Some(id))
+        .find(|case| json::string_field(&case.row, "id") == Some(id))
         .and_then(|case| case.bytes.as_deref())
         .ok_or_else(|| format!("missing coded input {id}"))
 }
@@ -1141,19 +1139,13 @@ fn save_reference_result(
 
 // Bind completion/refusal facts and work, excluding raw logs and timing data.
 fn observation_hash(observation: &Value) -> String {
-    let mut data = observation.get("data").cloned().unwrap_or(Value::Null);
+    let mut data = json::or_null(observation, "data");
     if let Value::Object(fields) = &mut data {
         fields.retain(|(key, _)| key != "elapsed_ns");
     }
     let stable = Value::object([
-        (
-            "status",
-            observation.get("status").cloned().unwrap_or(Value::Null),
-        ),
-        (
-            "exit",
-            observation.get("exit").cloned().unwrap_or(Value::Null),
-        ),
+        ("status", json::or_null(observation, "status")),
+        ("exit", json::or_null(observation, "exit")),
         ("data", data),
     ]);
     sha256::hex(json::canonical(&stable).as_bytes())
@@ -1166,7 +1158,7 @@ fn expected(observation: &Value) -> Value {
     let Some(data) = observation.get("data") else {
         return Value::Null;
     };
-    if data.get("operation").and_then(Value::as_str) != Some(OPERATION)
+    if json::string_field(data, "operation") != Some(OPERATION)
         || data.get("iterations") != Some(&Value::int(1))
         || data.get("eof") != Some(&Value::Bool(true))
     {

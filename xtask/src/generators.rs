@@ -68,7 +68,7 @@ pub fn no_checks(_root: &Path) -> Vec<String> {
 
 /// The generator selected by a registered feature's candidate worker.
 pub fn for_contract(contract: &Value) -> Option<&'static Generator> {
-    let candidate = contract.get("candidate").and_then(Value::as_str)?;
+    let candidate = json::string_field(contract, "candidate")?;
     GENERATORS
         .into_iter()
         .find(|generator| generator.candidate == candidate)
@@ -106,9 +106,7 @@ fn required_gate(root: &Path, id: &str) -> R<Gate> {
 }
 
 fn reference_name<'a>(document: &'a Value, feature: &str) -> R<&'a str> {
-    document
-        .get("reference")
-        .and_then(Value::as_str)
+    json::string_field(document, "reference")
         .ok_or_else(|| format!("{feature}: no reference worker"))
 }
 
@@ -130,7 +128,7 @@ fn pins(root: &Path, id: &str) -> R<Vec<(String, Value)>> {
     let path = pins_path(root, id);
     let document = json::read(&path)?;
     let contract = contract(root, id)?;
-    if document.get("reference").and_then(Value::as_str) != Some(reference_name(&contract, id)?) {
+    if json::string_field(&document, "reference") != Some(reference_name(&contract, id)?) {
         return Err(format!(
             "{}: pin reference differs from the feature contract",
             path.display()
@@ -242,7 +240,7 @@ impl Generator {
         }
         let mut cases = Vec::new();
         for (row, (pin, work)) in rows.into_iter().zip(pinned) {
-            let case = row.get("id").and_then(Value::as_str).unwrap_or_default();
+            let case = json::string_field(&row, "id").unwrap_or_default();
             if case != pin {
                 return Err(format!(
                     "{id}: case {case} is pinned as {pin}; re-record them"
@@ -274,7 +272,7 @@ impl Generator {
         candidates: Vec<(String, Value)>,
     ) -> Value {
         let (original_reference, original_note) = self.pin_note;
-        let note = match document.get("pin_note").and_then(Value::as_str) {
+        let note = match json::string_field(document, "pin_note") {
             Some(note) => note.to_owned(),
             None if reference == original_reference => original_note.to_owned(),
             None => format!(
@@ -395,14 +393,12 @@ impl Generator {
             },
             |name| {
                 let reference = crate::harness::comparison::reference_named(&identity, name)?;
-                let path = reference
-                    .get("path")
-                    .and_then(Value::as_str)
+                let path = json::string_field(&reference, "path")
                     .ok_or_else(|| format!("{name}: no built reference path"))?;
                 let worker = root.join(path);
                 let built = crate::sha256::file_hex(&worker)
                     .map_err(|e| format!("{}: {e}", worker.display()))?;
-                if reference.get("sha256").and_then(Value::as_str) != Some(built.as_str()) {
+                if json::string_field(&reference, "sha256") != Some(built.as_str()) {
                     return Err(format!(
                         "the {name} reference changed since build-workers; rebuild"
                     ));
@@ -448,9 +444,7 @@ impl Generator {
         for (id, contract, per_target, worker) in selected {
             let feature = id.as_str();
             let reference = reference_name(&contract, feature)?;
-            let prefix = contract
-                .get("worker_operation")
-                .and_then(Value::as_str)
+            let prefix = json::string_field(&contract, "worker_operation")
                 .map(str::to_owned)
                 .ok_or_else(|| format!("{feature}: no worker_operation"))?;
             let rows = (self.rows)(root, feature)?;
@@ -461,7 +455,7 @@ impl Generator {
             let listed: Vec<Value> = rows
                 .iter()
                 .filter(|row| {
-                    let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
+                    let id = json::string_field(row, "id").unwrap_or_default();
                     open.iter().any(|open| open == id)
                 })
                 .cloned()
@@ -486,7 +480,7 @@ impl Generator {
             };
             let mut pinned = Vec::new();
             for (row, fold) in rows.iter().zip(folds) {
-                let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
+                let id = json::string_field(row, "id").unwrap_or_default();
                 if !per_target {
                     pinned.push((id.to_owned(), fold));
                     continue;
@@ -572,9 +566,7 @@ impl Generator {
         let listed: Vec<Value> = rows
             .into_iter()
             .filter(|row| {
-                row.get("id")
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| open.iter().any(|case| case == id))
+                json::string_field(row, "id").is_some_and(|id| open.iter().any(|case| case == id))
             })
             .collect();
         let prefix = contract.text("worker_operation")?;
@@ -741,7 +733,7 @@ pub(crate) fn built_candidate(root: &Path, identity: &Value, name: &str) -> R<Pa
         .join(crate::harness::gate_build::release_dir()?)
         .join(name);
     let built = crate::files::sha256(&path)?;
-    if record.get("sha256").and_then(Value::as_str) != Some(built.as_str()) {
+    if json::string_field(record, "sha256") != Some(built.as_str()) {
         return Err(format!("{name} changed since build-workers; rebuild"));
     }
     Ok(path)
@@ -758,12 +750,7 @@ fn candidate_folds(
     (listed, observed, ran): (&[Value], &[Value], bool),
     earlier: Vec<(String, Value)>,
 ) -> R<Vec<(String, Value)>> {
-    let id = |row: &Value| {
-        row.get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    };
+    let id = |row: &Value| json::string_field(row, "id").unwrap_or_default().to_owned();
     let mut candidates = Vec::new();
     for row in rows {
         let case = id(row);
@@ -875,11 +862,8 @@ fn fold_all(worker: &Path, mode: &str, directory: &Path, rows: &[Value]) -> R<Ve
 }
 
 fn fold(worker: &Path, mode: &str, directory: &Path, row: &Value) -> R<Value> {
-    let file = row.get("file").and_then(Value::as_str).unwrap_or_default();
-    let arguments = row
-        .get("arguments")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    let file = json::string_field(row, "file").unwrap_or_default();
+    let arguments = json::items(row, "arguments")
         .iter()
         .filter_map(Value::as_str);
     let mut command = vec![
@@ -888,7 +872,7 @@ fn fold(worker: &Path, mode: &str, directory: &Path, row: &Value) -> R<Value> {
         directory.join(file).into(),
     ];
     command.extend(arguments.map(std::ffi::OsString::from));
-    let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
+    let id = json::string_field(row, "id").unwrap_or_default();
     let data = crate::harness::record::observation(
         &command,
         None,
@@ -896,7 +880,7 @@ fn fold(worker: &Path, mode: &str, directory: &Path, row: &Value) -> R<Value> {
     )
     .map_err(|error| format!("{id}: {error}"))?;
     let mut pin: Vec<(&str, Value)> = ["packets", "bytes", "digest"]
-        .map(|key| (key, data.get(key).cloned().unwrap_or(Value::Null)))
+        .map(|key| (key, json::or_null(&data, key)))
         .into();
     if host_dependent(&data) {
         pin.push((HOST_DEPENDENT, Value::Bool(true)));
@@ -924,10 +908,7 @@ pub fn pinned_per_target(contract: &Value) -> bool {
 
 /// The target triples a contract lists under `key`.
 fn targets<'a>(contract: &'a Value, key: &str) -> Vec<&'a str> {
-    contract
-        .get(key)
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    json::items(contract, key)
         .iter()
         .filter_map(Value::as_str)
         .collect()
@@ -936,18 +917,12 @@ fn targets<'a>(contract: &'a Value, key: &str) -> Vec<&'a str> {
 /// The targets case `id` is not pinned for, each with its contract's reason
 /// (`unpinned_targets`).
 pub fn unpinned<'a>(contract: &'a Value, id: &str) -> Vec<(&'a str, &'a str)> {
-    let entries = contract
-        .get("unpinned_targets")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let entries = json::items(contract, "unpinned_targets");
     entries
         .iter()
-        .filter(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+        .filter(|entry| json::string_field(entry, "id") == Some(id))
         .flat_map(|entry| {
-            let reason = entry
-                .get("reason")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let reason = json::string_field(entry, "reason").unwrap_or_default();
             targets(entry, "targets")
                 .into_iter()
                 .map(move |t| (t, reason))
@@ -973,20 +948,13 @@ fn target_pins(root: &Path, feature: &str) -> Vec<String> {
             "{feature}: unpinned_targets needs pinned_per_target"
         ));
     }
-    for entry in document
-        .get("unpinned_targets")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
-        let id = entry.get("id").and_then(Value::as_str).unwrap_or_default();
+    for entry in json::items(&document, "unpinned_targets") {
+        let id = json::string_field(entry, "id").unwrap_or_default();
         let listed = targets(entry, "targets");
         if !pinned.iter().any(|(case, _)| case == id)
             || listed.is_empty()
             || listed.iter().any(|t| !required.contains(t))
-            || entry
-                .get("reason")
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
+            || json::string_field(entry, "reason").is_none_or(str::is_empty)
         {
             errors.push(format!(
                 "{feature}: unpinned_targets: {id} needs a case, required targets and a reason"
@@ -995,15 +963,11 @@ fn target_pins(root: &Path, feature: &str) -> Vec<String> {
     }
     // An open case scoped to targets is compared there: it names some of the
     // required targets, and in a feature pinned per target, ones it has pins for.
-    for entry in document
-        .get("open_cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for entry in json::items(&document, "open_cases") {
         let Some(listed) = entry.get("targets") else {
             continue;
         };
-        let id = entry.get("id").and_then(Value::as_str).unwrap_or_default();
+        let id = json::string_field(entry, "id").unwrap_or_default();
         let scope = targets(entry, "targets");
         let skipped = unpinned(&document, id);
         let compared = |t: &&str| required.contains(t) && !skipped.iter().any(|(u, _)| u == t);

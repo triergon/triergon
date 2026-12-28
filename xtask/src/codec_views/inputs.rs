@@ -76,6 +76,6 @@ fn flac(directory: &Path, file: &str, pin: &str) -> Result<(), String> {
         "triergon-required-test-vectors",
     )?;
     let parent = path.parent().ok_or("FLAC test file without a directory")?;
-    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    crate::files::make_directory(parent)?;
     fetch::publish(&path, &bytes)
 }

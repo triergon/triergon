@@ -53,7 +53,8 @@ jobs:
       part: parity
 
   # Each shard compares a disjoint share of the required contracts using the
-  # workers from the same build.
+  # workers from the same build, on x86_64. A result the contract's registry does not
+  # settle fails its shard. The gate runs the same comparisons on 32-bit ARMv7.
   parity:
     name: Parity ${{ matrix.shard }}/${{ strategy.job-total }}
     needs: parity-build
@@ -106,9 +107,10 @@ jobs:
           SHARDS: ${{ strategy.job-total }}
         run: target/checked/xtask check parity --shard "$SHARD/$SHARDS"
 
-  # The tests of the crates whose budget arithmetic tests pin storage sizes, on the
-  # 32-bit ARMv7 gate target under user-mode QEMU, where pointers and every owner
-  # and descriptor layout are smaller than on the 64-bit runner.
+  # The 32-bit ARMv7 gate target, where pointers and every owner and descriptor layout
+  # are smaller than on the 64-bit runner: every library and binary is checked, which
+  # evaluates the compile-time size bounds, and the crates whose budget arithmetic
+  # tests pin storage sizes run their tests under user-mode QEMU.
   armv7:
     name: armv7 tests
     needs: scope
@@ -129,6 +131,10 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustup target add thumbv7neon-unknown-linux-gnueabihf
           rustc -vV
+      - name: Check every library and binary for the 32-bit ARMv7 gate target
+        run: >-
+          cargo check --workspace --lib --bins
+          --target thumbv7neon-unknown-linux-gnueabihf
       # The checked profile keeps every overflow check and debug assertion and runs
       # the tests several times faster under emulation than a debug build.
       - name: Test on the 32-bit ARMv7 gate target

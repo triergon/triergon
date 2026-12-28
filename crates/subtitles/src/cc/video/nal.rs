@@ -64,7 +64,8 @@ pub(crate) fn is_sei(codec: Codec, nal_type: u8) -> bool {
     }
 }
 
-/// VUI timing: a clock tick is `num_units_in_tick / time_scale` seconds.
+/// VUI timing: a clock tick is `num_units_in_tick / time_scale` seconds. The
+/// parameter set readers state none when either is zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Timing {
     pub num_units_in_tick: u32,

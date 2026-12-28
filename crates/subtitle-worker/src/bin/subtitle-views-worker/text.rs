@@ -1,14 +1,15 @@
+use super::context;
 use std::ffi::OsString;
 use std::io::{Cursor, Write};
 use std::sync::atomic::AtomicBool;
 use triergon::{
-    AnyPacket, AnyReader, Budget, Bytes, ContainerReader, Error, PacketInfo, SourceId, Time,
-    TimeBase, WorkBudget,
+    AnyPacket, AnyReader, Budget, Bytes, CodecId, ContainerReader, Error, PacketInfo, SourceId,
+    Time, TimeBase, TrackId, WorkBudget,
 };
+use triergon_subtitles::PacketClock;
 use triergon_subtitles::text::{
     Addition, Cue, Encoding, Extractor, Format, Input, Limits, RawClock, Status, Timing,
 };
-use triergon_subtitles::{PacketClock, context};
 
 use triergon_harness_runner::{Operation, Totals};
 
@@ -56,30 +57,7 @@ pub(super) fn operation<'a>(
     arguments: &[OsString],
 ) -> Result<Operation<'a>, String> {
     if prefix == "renderer-context-" && arguments.is_empty() {
-        return Ok(Operation {
-            name: "renderer-context",
-            run: Box::new(move |work, trace| {
-                let mut records = Records { work, trace };
-                let Ok(context) = renderer_context(input) else {
-                    return records.refused();
-                };
-                let header = context
-                    .header()
-                    .codec_private
-                    .as_deref()
-                    .unwrap_or_default();
-                records.row(2, &[0, header.len() as u64], header)?;
-                for font in context
-                    .attachments()
-                    .iter()
-                    .filter(|file| is_font(&file.media_type))
-                {
-                    records.row(2, &[1, font.name.len() as u64], &font.name)?;
-                    records.row(2, &[2, font.data.len() as u64], &font.data)?;
-                }
-                records.row(7, &[], &[])
-            }),
-        });
+        return Ok(context::operation(input));
     }
     let [mode, format, rest @ ..] = arguments else {
         return Err(format!("usage: {prefix} raw|mkv|mov FORMAT [SOURCE FACTS]"));
@@ -95,46 +73,7 @@ pub(super) fn operation<'a>(
     let pool = Budget::new(128 * 1024 * 1024).map_err(|error| error.to_string())?;
     let run: triergon_harness_runner::Action<'a> = match mode {
         "raw" => {
-            let [start, duration, clock, limit, addition] = rest else {
-                return Err("expected raw timing, clock, limit and addition".into());
-            };
-            let mut sample = packet_input(
-                Bytes::copy_from_slice(&pool, input).map_err(|error| error.to_string())?,
-                format,
-            );
-            sample.timing = match clock.to_str().ok_or("bad source clock")? {
-                "-" => Timing::exact(time(start)?, time(duration)?),
-                value => {
-                    let fields: Vec<_> = value.split(':').collect();
-                    let [num, den, pts, dts, dur] = fields.as_slice() else {
-                        return Err("bad source clock".into());
-                    };
-                    Timing::from_ticks(RawClock {
-                        numerator: num.parse::<u64>().map_err(|error| error.to_string())?,
-                        denominator: den.parse::<u64>().map_err(|error| error.to_string())?,
-                        pts_ticks: optional_tick(pts)?,
-                        dts_ticks: optional_tick(dts)?,
-                        duration_ticks: optional_tick(dur)?,
-                    })
-                    .map_err(|error| error.to_string())?
-                }
-            };
-            let limits = Limits {
-                max_input_bytes: limit
-                    .to_str()
-                    .and_then(|text| text.parse().ok())
-                    .unwrap_or(Limits::default().max_input_bytes),
-                ..Limits::default()
-            };
-            if let Some((id, data)) = addition.to_str().and_then(|s| s.split_once(':')) {
-                let id = id.parse::<u64>().map_err(|error| error.to_string())?;
-                let bytes = decode_hex(data)?;
-                sample.addition = Some(Addition {
-                    id,
-                    bytes: Bytes::copy_from_slice(&pool, &bytes)
-                        .map_err(|error| error.to_string())?,
-                });
-            }
+            let (sample, limits) = raw_sample(&pool, input, format, rest)?;
             Box::new(move |work, trace| {
                 let mut records = Records { work, trace };
                 match extract(&pool, sample.clone(), limits) {
@@ -153,6 +92,56 @@ pub(super) fn operation<'a>(
         name: "text-extraction",
         run,
     })
+}
+
+/// A packet with the timing, clock, input limit and block addition that
+/// `facts` state.
+fn raw_sample(
+    pool: &Budget,
+    input: &[u8],
+    format: Format,
+    facts: &[OsString],
+) -> Result<(Input, Limits), String> {
+    let [start, duration, clock, limit, addition] = facts else {
+        return Err("expected raw timing, clock, limit and addition".into());
+    };
+    let mut sample = packet_input(
+        Bytes::copy_from_slice(pool, input).map_err(|error| error.to_string())?,
+        format,
+    );
+    sample.timing = match clock.to_str().ok_or("bad source clock")? {
+        "-" => Timing::exact(time(start)?, time(duration)?),
+        value => {
+            let fields: Vec<_> = value.split(':').collect();
+            let [num, den, pts, dts, dur] = fields.as_slice() else {
+                return Err("bad source clock".into());
+            };
+            Timing::from_ticks(RawClock {
+                numerator: num.parse::<u64>().map_err(|error| error.to_string())?,
+                denominator: den.parse::<u64>().map_err(|error| error.to_string())?,
+                pts_ticks: optional_tick(pts)?,
+                dts_ticks: optional_tick(dts)?,
+                duration_ticks: optional_tick(dur)?,
+            })
+            .map_err(|error| error.to_string())?
+        }
+    };
+    let limits = Limits {
+        max_input_bytes: limit
+            .to_str()
+            .and_then(|text| text.parse().ok())
+            .unwrap_or(Limits::default().max_input_bytes),
+        ..Limits::default()
+    };
+    if let Some((id, data)) = addition.to_str().and_then(|s| s.split_once(':')) {
+        let id = id.parse::<u64>().map_err(|error| error.to_string())?;
+        let bytes = decode_hex(data)?;
+        sample.addition = Some(Addition {
+            id,
+            bytes: Bytes::copy_from_slice(pool, &bytes).map_err(|error| error.to_string())?,
+        });
+    }
+    Ok((sample, limits))
 }
 
 fn optional_tick(value: &str) -> Result<Option<i128>, String> {
@@ -305,6 +294,20 @@ pub(super) fn packet_timing(clock: PacketClock<i64, TimeBase>) -> triergon::Resu
     })
 }
 
+/// The first track whose codec carries `format`.
+fn first_track(reader: &AnyReader, format: Format) -> Option<TrackId> {
+    let codecs: &[CodecId] = match format {
+        Format::OpaqueAss => &[CodecId::Ass, CodecId::Ssa],
+        Format::Utf8Packet => &[CodecId::Utf8Text],
+        Format::MatroskaWebVtt => &[CodecId::WebVtt],
+        Format::Tx3g => &[CodecId::Tx3g],
+    };
+    (0..reader.track_count())
+        .filter_map(|index| reader.track(index))
+        .find(|track| codecs.contains(&track.codec()))
+        .map(|track| track.id())
+}
+
 fn demux_extract(
     records: &mut Records<'_, '_>,
     input: &[u8],
@@ -325,19 +328,10 @@ fn demux_extract(
         let track = if let Some(id) = selected {
             id
         } else {
-            let desired = match format {
-                Format::OpaqueAss => [triergon::CodecId::Ass, triergon::CodecId::Ssa],
-                Format::Utf8Packet => [triergon::CodecId::Utf8Text; 2],
-                Format::MatroskaWebVtt => [triergon::CodecId::WebVtt; 2],
-                Format::Tx3g => [triergon::CodecId::Tx3g; 2],
-            };
-            let Some(track) = (0..reader.reader().track_count())
-                .filter_map(|i| reader.reader().track(i))
-                .find(|track| desired.contains(&track.codec()))
-            else {
+            let Some(id) = first_track(reader.reader(), format) else {
                 return records.refused();
             };
-            *selected.insert(track.id())
+            *selected.insert(id)
         };
         if packet.track() != track {
             continue;
@@ -396,107 +390,4 @@ fn demux_extract(
         ordinal += 1;
     }
     records.row(7, &[], &[])
-}
-
-fn is_font(mime: &[u8]) -> bool {
-    matches!(
-        mime,
-        b"application/x-truetype-font"
-            | b"application/x-font-ttf"
-            | b"application/x-font-otf"
-            | b"application/x-font-opentype"
-            | b"application/vnd.ms-opentype"
-            | b"font/ttf"
-            | b"font/otf"
-            | b"font/collection"
-    )
-}
-
-fn renderer_context(input: &[u8]) -> triergon::Result<context::Context> {
-    let pool = Budget::new(128 * 1024 * 1024)?;
-    let mut reader = triergon::open_seekable(Cursor::new(input), &pool)?;
-    let _ = reader.next_packet()?;
-    let AnyReader::Matroska(reader) = reader.reader() else {
-        return Err(Error::Invalid("renderer context requires Matroska"));
-    };
-    let track = reader
-        .tracks()
-        .iter()
-        .find(|track| {
-            track.kind == 17
-                && matches!(
-                    &*track.codec,
-                    "S_TEXT/ASS" | "S_TEXT/SSA" | "S_ASS" | "S_SSA"
-                )
-        })
-        .ok_or(Error::Invalid("no ASS track"))?;
-    let copy = |data: &[u8]| Bytes::copy_from_slice(&pool, data);
-    let mut builder = context::Builder::new(&pool, context::Limits::default());
-    builder.provide_header(&mut Some(context::Header {
-        identity: context::Identity {
-            source: reader.source(),
-            generation: reader.generation(),
-            configuration_epoch: 0,
-            track_number: track.number,
-            track_uid: track.uid,
-        },
-        codec_id: copy(track.codec.as_bytes())?,
-        codec_private: track
-            .has_codec_private()
-            .then(|| copy(&track.codec_private))
-            .transpose()?,
-        name: (!track.name.is_empty())
-            .then(|| copy(track.name.as_bytes()))
-            .transpose()?,
-        language: Some(copy(track.language.as_bytes())?),
-        language_bcp47: track
-            .language_bcp47
-            .as_ref()
-            .map(|s| copy(s.as_bytes()))
-            .transpose()?,
-        charset_hint: None,
-        position: None,
-    }))?;
-    let cancel = AtomicBool::new(false);
-    for item in reader.attachments() {
-        builder.provide_attachment(&mut Some(context::Attachment {
-            uid: item.uid()?,
-            name: copy(item.filename()?.as_bytes())?,
-            media_type: copy(item.media_type()?.as_bytes())?,
-            description: item
-                .description()?
-                .map(|s| copy(s.as_bytes()))
-                .transpose()?,
-            data: copy(item.data()?)?,
-            position: None,
-        }))?;
-        builder.poll(&mut WorkBudget::new(4), &cancel)?;
-    }
-    for tag in reader
-        .catalogue()
-        .iter()
-        .flat_map(|document| document.tags())
-    {
-        if let Some(targets) = tag.targets() {
-            let tracks = targets.uids(0x63c5).collect::<triergon::Result<Vec<_>>>()?;
-            if !tracks.is_empty() && !tracks.contains(&track.uid) {
-                continue;
-            }
-        }
-        for item in tag.values() {
-            if let Some(value) = item.text()? {
-                builder.provide_metadata(&mut Some(context::Metadata {
-                    key: copy(item.name()?.as_bytes())?,
-                    value: copy(value.as_bytes())?,
-                    position: None,
-                }))?;
-                builder.poll(&mut WorkBudget::new(4), &cancel)?;
-            }
-        }
-    }
-    builder.finish()?;
-    builder.poll(&mut WorkBudget::new(4), &cancel)?;
-    builder
-        .take_output()
-        .ok_or(Error::Invalid("no renderer context"))
 }

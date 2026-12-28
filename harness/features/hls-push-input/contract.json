@@ -46,15 +46,15 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cause": "awaiting native gate-host measurement"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cause": "awaiting native gate-host measurement"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cause": "awaiting native gate-host measurement"
+      "cause": "Not collected on the gate hosts."
     }
   ]
 }

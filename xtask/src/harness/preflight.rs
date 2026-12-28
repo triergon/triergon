@@ -333,7 +333,9 @@ impl Options {
 /// A reference the build identity holds and that is on disk with its hash: a
 /// profile `build-workers` skipped, because it was not prepared, has none.
 fn built_reference(root: &Path, identity: &Value, name: &str) -> R<String> {
-    let record = validation::field(validation::field(identity, "comparison_references")?, name)
+    let record = identity
+        .field("comparison_references")?
+        .field(name)
         .map_err(|_| "not built: prepare its reference and rebuild the workers".to_owned())?;
     let path = root.join(validation::text(record, "path")?);
     if crate::files::sha256(&path)? != validation::hash(record, "sha256")? {
@@ -353,11 +355,11 @@ fn workers(root: &Path, identity: &Value) -> R<String> {
         return Err(format!("not the gate build: {}", refusals.join("; ")));
     }
     validation::current_workers(root, identity)?;
-    let candidates = validation::members(validation::field(identity, "additional_candidates")?)?;
+    let candidates = validation::members(identity.field("additional_candidates")?)?;
     for (name, _) in candidates {
         validation::candidate_worker(root, identity, name)?;
     }
-    let references = validation::members(validation::field(identity, "comparison_references")?)?;
+    let references = validation::members(identity.field("comparison_references")?)?;
     Ok(format!(
         "{} candidates and {} references current",
         candidates.len() + 1,
@@ -372,14 +374,11 @@ fn feature(root: &Path, identity: &Value, id: &str, options: &Options) -> R<Stri
     let manifest_path = options.manifest(root, id);
     let (manifest, _) = super::manifest::read(root, &manifest_path)?;
     let corpus = options.corpus(root, id, &manifest);
-    let prefix = contract.get("worker_operation").and_then(Value::as_str);
-    let cases = manifest
-        .get("cases")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let prefix = json::string_field(&contract, "worker_operation");
+    let cases = json::items(&manifest, "cases");
     let mut problems = Vec::new();
     for case in cases {
-        let name = case.get("id").and_then(Value::as_str).unwrap_or_default();
+        let name = json::string_field(case, "id").unwrap_or_default();
         if let Err(error) = validation::selected_operation(case, &contract, identity) {
             problems.push(format!("{name}: {error}"));
             continue;
@@ -409,12 +408,10 @@ fn feature(root: &Path, identity: &Value, id: &str, options: &Options) -> R<Stri
 /// Each workload of a list: its id, and its input's repository-relative path and
 /// pinned hash, or none when it lacks either.
 fn workloads(list: &Value) -> Vec<(&str, Option<(&str, &str)>)> {
-    list.get("workloads")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
+    json::items(list, "workloads")
         .iter()
         .map(|workload| {
-            let text = |key| workload.get(key).and_then(Value::as_str);
+            let text = |key| json::string_field(workload, key);
             (
                 text("id").unwrap_or_default(),
                 text("path").zip(text("sha256")),
@@ -499,7 +496,7 @@ fn variant_files(root: &Path, manifest: &str, lane: &str) -> R<Vec<(PathBuf, Opt
     let vectors = doc.list("vectors")?;
     for vector in vectors
         .iter()
-        .filter(|v| v.get("lane").and_then(Value::as_str) == Some(lane))
+        .filter(|v| json::string_field(v, "lane") == Some(lane))
     {
         vector_files(root, manifest, lane, vector, &mut files)?;
     }
@@ -517,9 +514,7 @@ fn vector_files(
     files: &mut Vec<(PathBuf, Option<String>)>,
 ) -> R<()> {
     let field = |key| {
-        vector
-            .get(key)
-            .and_then(Value::as_str)
+        json::string_field(vector, key)
             .ok_or_else(|| format!("{manifest}: {lane} vector without {key}"))
     };
     let (path, pin) = if vector.get("source").is_some() {
@@ -551,12 +546,7 @@ fn aac_access_unit_files(root: &Path) -> R<Vec<(PathBuf, Option<String>)>> {
         (sources, None),
     ]);
     for source in manifest.list("vectors")? {
-        let field = |key| {
-            source
-                .get(key)
-                .and_then(Value::as_str)
-                .ok_or("AAC source lacks name or SHA-256")
-        };
+        let field = |key| json::string_field(source, key).ok_or("AAC source lacks name or SHA-256");
         files.push((
             feature.join("inputs").join(field("name")?),
             Some(field("sha256")?.to_owned()),
@@ -570,14 +560,11 @@ fn aac_access_unit_files(root: &Path) -> R<Vec<(PathBuf, Option<String>)>> {
 fn lane_files(root: &Path, manifest: &str, lanes: &[&str]) -> R<Vec<(PathBuf, Option<String>)>> {
     let mut files = vec![(root.join(manifest), None)];
     let listed = json::read(&root.join(manifest))?;
-    let vectors = listed
-        .get("vectors")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let vectors = json::items(&listed, "vectors");
     for lane in lanes {
         let before = files.len();
         for vector in vectors {
-            let text = |key| vector.get(key).and_then(Value::as_str);
+            let text = |key| json::string_field(vector, key);
             if text("lane") != Some(*lane) {
                 continue;
             }
@@ -616,17 +603,14 @@ const VECTOR_CONTRACT: &str = "harness/features/matroska-segment-metadata/contra
 /// The mandatory external vectors: each path in the sample cache with its pin.
 fn external_vectors(root: &Path) -> R<Vec<(PathBuf, String)>> {
     let contract = json::read(&root.join(VECTOR_CONTRACT))?;
-    let specs = contract
-        .get("required_additional_vectors")
-        .and_then(Value::as_array)
-        .unwrap_or_default();
+    let specs = json::items(&contract, "required_additional_vectors");
     if specs.is_empty() {
         return Err("the contract names no external vector".into());
     }
     specs
         .iter()
         .map(|spec| {
-            let text = |key| spec.get(key).and_then(Value::as_str);
+            let text = |key| json::string_field(spec, key);
             let file = text("file").ok_or("vector without a file")?;
             let pin = text("sha256").ok_or("vector without a hash")?;
             Ok((
@@ -676,17 +660,13 @@ pub fn inputs(root: &Path, args: &[String], manifest: &dyn Fn(&Path) -> R<Value>
         let document = manifest(&path).map_err(|e| format!("feature {id}: {e}"))?;
         let corpus = options.corpus(root, id, &document);
         add(path, None);
-        for case in document
-            .get("cases")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
+        for case in json::items(&document, "cases") {
             // The pins in the order `case_files` lists the files: the input, then
             // its ordered entities, then its companions.
-            let mut pins = vec![case.get("sha256").and_then(Value::as_str)];
+            let mut pins = vec![json::string_field(case, "sha256")];
             for key in ["entities", "companions"] {
-                for input in case.get(key).and_then(Value::as_array).unwrap_or_default() {
-                    pins.push(input.get("sha256").and_then(Value::as_str));
+                for input in json::items(case, key) {
+                    pins.push(json::string_field(input, "sha256"));
                 }
             }
             let files = super::report::case_files(&corpus, case)
@@ -797,7 +777,7 @@ fn module_review(root: &Path, review: &Path) -> R<String> {
     }
     let document = json::read(review)?;
     let source = crate::files::sha256(&root.join("harness/rss-bound/triergon_rss_bound.c"))?;
-    let text = |key: &str| document.get(key).and_then(Value::as_str);
+    let text = |key: &str| json::string_field(&document, key);
     if text("module_source_sha256") != Some(source.as_str()) {
         return Err(format!("does not cover module source {}", &source[..12]));
     }
@@ -814,7 +794,7 @@ fn module_review(root: &Path, review: &Path) -> R<String> {
 /// Timing needs the module absent.
 fn module_absent() -> R<String> {
     let state = super::timing::timing_module_state();
-    match state.get("status").and_then(Value::as_str) {
+    match json::string_field(&state, "status") {
         Some(status @ ("module-absent" | "not-applicable")) => Ok(status.to_owned()),
         status => Err(format!(
             "{}: unload it before timing",
@@ -826,7 +806,7 @@ fn module_absent() -> R<String> {
 /// Kernel-bound memory needs the module loaded under a current proof.
 fn kernel_proof(root: &Path) -> R<String> {
     let identity = json::read(&root.join("target/harness/identity.json"))?;
-    let instrumentation = validation::field(&identity, "instrumentation")?;
+    let instrumentation = identity.field("instrumentation")?;
     let profile = linux::load_kernel_profile(
         root,
         validation::text(instrumentation, "observer_sha256")?,
@@ -917,8 +897,7 @@ mod tests {
                 .file_name()
                 .to_string_lossy()
                 .starts_with(&source[..12])
-                && review.get("module_source_sha256").and_then(Value::as_str)
-                    == Some(source.as_str())
+                && json::string_field(&review, "module_source_sha256") == Some(source.as_str())
         });
         assert!(
             reviewed,

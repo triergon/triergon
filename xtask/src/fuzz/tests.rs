@@ -335,7 +335,7 @@ fn a_campaign_keeps_raw_streams_and_flags_input_tampering() {
     assert_eq!(code, 0);
     assert_eq!(report.get("cases"), Some(&Value::int(4)));
     assert_eq!(
-        report.get("collection_status").and_then(Value::as_str),
+        json::string_field(&report, "collection_status"),
         Some("complete")
     );
     assert!(
@@ -345,7 +345,7 @@ fn a_campaign_keeps_raw_streams_and_flags_input_tampering() {
     let (code, report) = run("tamper", &tamper);
     assert_eq!(code, 1);
     assert_eq!(
-        report.get("collection_status").and_then(Value::as_str),
+        json::string_field(&report, "collection_status"),
         Some("input-identity-failed")
     );
     let outside = Campaign {

@@ -166,7 +166,7 @@
         "mp4-bad-stts-count-mismatch",
         "mp4-timing-policy-bad-stts-count-mismatch"
       ],
-      "cause": "collect on isolated AArch64 and ARMv7 gate hosts after parity triage"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
@@ -299,7 +299,7 @@
         "mp4-bad-stts-count-mismatch",
         "mp4-timing-policy-bad-stts-count-mismatch"
       ],
-      "cause": "collect on isolated AArch64 and ARMv7 gate hosts after parity triage"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
@@ -432,7 +432,7 @@
         "mp4-bad-stts-count-mismatch",
         "mp4-timing-policy-bad-stts-count-mismatch"
       ],
-      "cause": "collect on isolated AArch64 and ARMv7 gate hosts after parity triage"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "runtime",

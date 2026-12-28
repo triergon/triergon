@@ -39,17 +39,9 @@ pub fn prepare(file: &Path, args: &Args) -> Result<Box<dyn Prepared>> {
     args.only(&["compute_edt", "compute_clut", "dvb_substream"])?;
     let options = options(args)?;
     let track = container::read_file_track(file, CodecId::DvbSubtitle, args.stream)?;
-    let pts = track
-        .packets
-        .iter()
-        .map(|p| {
-            p.pts
-                .and_then(|pts| container::microseconds(pts, track.time_base))
-        })
-        .collect();
     Ok(Box::new(Dvb {
+        pts: track.pts_microseconds(),
         track,
-        pts,
         options,
         pool: Budget::new(POOL_BYTES)?,
     }))
@@ -153,7 +145,7 @@ impl Prepared for Dvb {
         &self.pool
     }
 
-    fn input(&self) -> Option<&Track> {
-        Some(&self.track)
+    fn input(&self) -> &Track {
+        &self.track
     }
 }

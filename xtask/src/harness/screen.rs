@@ -54,11 +54,7 @@ fn case_changes(report: &Value) -> Vec<(String, Result<f64, String>)> {
     cases
         .iter()
         .map(|case| {
-            let name = case
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("case")
-                .to_owned();
+            let name = json::string_field(case, "id").unwrap_or("case").to_owned();
             let timing = case
                 .get("timing")
                 .or_else(|| report.get("case")?.get("timing"));

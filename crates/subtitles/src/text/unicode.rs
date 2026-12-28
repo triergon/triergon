@@ -50,7 +50,7 @@ pub(crate) enum Resolved {
 impl Resolved {
     pub(super) const UTF8: Self = Self::Unicode(Units::Utf8);
     pub(super) const UTF16_BE: Self = Self::Unicode(Units::Utf16Be);
-    const UTF16_LE: Self = Self::Unicode(Units::Utf16Le);
+    pub(super) const UTF16_LE: Self = Self::Unicode(Units::Utf16Le);
 }
 
 impl From<Resolved> for Encoding {
@@ -305,45 +305,45 @@ impl Cursor {
     }
 }
 
-/// The encoding a text's leading bytes select: a byte-order mark for
-/// [`Encoding::Utf16Bom`] and [`Encoding::Tx3gInBand`], nothing for the
-/// others. It reads at most two bytes, one unit each; the [`Cursor`] that
-/// follows validates the text.
+/// What a [`Probe`] makes of a text's first two bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Selector {
+    /// UTF-16 in the byte order of its byte-order mark, which is required.
+    Utf16Bom,
+    /// tx3g (TS 26.245 5.1): big-endian UTF-16 after a byte-order mark,
+    /// UTF-8 without one.
+    Tx3g,
+}
+
+/// Reads the byte-order mark that selects a text's encoding: at most two
+/// bytes, one unit each. The [`Cursor`] that follows validates the text.
 #[derive(Debug)]
 pub(crate) struct Probe {
     range: Range<usize>,
-    requested: Encoding,
+    selector: Selector,
     bytes: [u8; 2],
     read: usize,
 }
 
 impl Probe {
-    pub(super) fn new(range: Range<usize>, requested: Encoding) -> Self {
+    pub(super) fn new(range: Range<usize>, selector: Selector) -> Self {
         Self {
             range,
-            requested,
+            selector,
             bytes: [0; 2],
             read: 0,
         }
     }
+
+    /// The encoding and the text without its mark; `None` when `work` runs
+    /// out first.
     pub(super) fn poll(
         &mut self,
         bytes: &[u8],
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<(Resolved, Range<usize>)>> {
-        let require_bom = match self.requested {
-            Encoding::Utf8 => return Ok(Some((Resolved::UTF8, self.range.clone()))),
-            Encoding::Utf16Be => return Ok(Some((Resolved::UTF16_BE, self.range.clone()))),
-            Encoding::Utf16Le => return Ok(Some((Resolved::UTF16_LE, self.range.clone()))),
-            Encoding::Multibyte(profile) => {
-                return Ok(Some((Resolved::Multibyte(profile), self.range.clone())));
-            }
-            Encoding::Opaque => return Err(Error::Unsupported("declared charset conversion")),
-            Encoding::Utf16Bom => true,
-            Encoding::Tx3gInBand => false,
-        };
-        let maximum = (self.range.end - self.range.start).min(2);
+        let maximum = self.range.len().min(2);
         while self.read < maximum {
             cancelled(cancel)?;
             if !work.try_charge(1) {
@@ -354,16 +354,17 @@ impl Probe {
                 .ok_or(Error::Invalid("encoding selector range"))?;
             self.read += 1;
         }
-        let resolved = match (require_bom, self.read, self.bytes) {
-            (_, 2, [0xfe, 0xff]) => (Resolved::UTF16_BE, self.range.start + 2..self.range.end),
-            (true, 2, [0xff, 0xfe]) => (Resolved::UTF16_LE, self.range.start + 2..self.range.end),
-            (true, _, _) => return Err(Error::Invalid("UTF-16 BOM required")),
+        // Fewer than two bytes leave zeros, which are no mark.
+        let encoding = match (self.bytes, self.selector) {
+            ([0xfe, 0xff], _) => Resolved::UTF16_BE,
+            ([0xff, 0xfe], Selector::Utf16Bom) => Resolved::UTF16_LE,
+            (_, Selector::Utf16Bom) => return Err(Error::Invalid("UTF-16 BOM required")),
             // TS 26.245 5.1: a terminal need not read byte-reversed UTF-16.
-            (false, 2, [0xff, 0xfe]) => {
+            ([0xff, 0xfe], Selector::Tx3g) => {
                 return Err(Error::Unsupported("byte-reversed UTF-16"));
             }
-            (false, _, _) => (Resolved::UTF8, self.range.clone()),
+            (_, Selector::Tx3g) => return Ok(Some((Resolved::UTF8, self.range.clone()))),
         };
-        Ok(Some(resolved))
+        Ok(Some((encoding, self.range.start + 2..self.range.end)))
     }
 }

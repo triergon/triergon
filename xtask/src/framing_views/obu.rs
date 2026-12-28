@@ -3,11 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::{
-    corpus::Paths,
-    fetch,
-    json::{self, Value},
-};
+use crate::{corpus::Paths, fetch, json};
 
 use super::{Result, StreamCorpus};
 
@@ -121,12 +117,8 @@ pub(super) fn encoded(root: &Path, corpus: &mut StreamCorpus, prepare: bool) -> 
     let recipes = json::read(&root.join(SOURCES))?;
     let rows = recipes.list("sources")?;
     for entry in rows {
-        let text = |key| {
-            entry
-                .get(key)
-                .and_then(Value::as_str)
-                .ok_or_else(|| format!("{SOURCES}: missing {key}"))
-        };
+        let text =
+            |key| json::string_field(entry, key).ok_or_else(|| format!("{SOURCES}: missing {key}"));
         let name = text("id")?;
         let file = format!("{name}.ivf");
         let pin = text("sha256")?;
@@ -140,7 +132,7 @@ pub(super) fn encoded(root: &Path, corpus: &mut StreamCorpus, prepare: bool) -> 
                 let temporary = stage.0.join(&file);
                 let mut ffmpeg = Command::new(root.join(super::DECODER));
                 ffmpeg.args(["-nostdin", "-v", "error", "-y"]);
-                if let Some(format) = entry.get("format").and_then(Value::as_str) {
+                if let Some(format) = json::string_field(entry, "format") {
                     ffmpeg.args(["-f", format]);
                 }
                 crate::process::run(

@@ -340,7 +340,7 @@
         "regular-front-1800-t1-end-eof-seek-ordinary",
         "regular-front-1800-t1-between-one-seek-ordinary"
       ],
-      "cause": "Equivalent container seek runtime, peak live heap and total RSS need paired gate-host collection."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
@@ -631,7 +631,7 @@
         "regular-front-1800-t1-end-eof-seek-ordinary",
         "regular-front-1800-t1-between-one-seek-ordinary"
       ],
-      "cause": "Equivalent container seek runtime, peak live heap and total RSS need paired gate-host collection."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
@@ -922,7 +922,7 @@
         "regular-front-1800-t1-end-eof-seek-ordinary",
         "regular-front-1800-t1-between-one-seek-ordinary"
       ],
-      "cause": "Equivalent container seek runtime, peak live heap and total RSS need paired gate-host collection."
+      "cause": "Not collected on the gate hosts."
     }
   ],
   "open_cases": [],

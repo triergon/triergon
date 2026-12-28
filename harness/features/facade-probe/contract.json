@@ -29,15 +29,15 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cause": "collect on isolated AArch64 and ARMv7 gate hosts after parity triage"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cause": "collect on isolated AArch64 and ARMv7 gate hosts after parity triage"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cause": "collect on isolated AArch64 and ARMv7 gate hosts after parity triage"
+      "cause": "Not collected on the gate hosts."
     }
   ],
   "open_deviations": [
@@ -1714,7 +1714,7 @@
     {
       "feature": "A source without random access is read forward only: media that precedes the movie box lies behind the reader once the movie box names its samples",
       "documented": "crates/isobmff/README.md#container-reader",
-      "clause": "ISO/IEC 14496-12:2015 §6.2.3 leaves the order of moov and mdat free, so the input is valid; crates/isobmff/README.md (Container reader) states the limit",
+      "clause": "ISO/IEC 14496-12:2015 §6.2.3 leaves the order of moov and mdat free, so the input is valid",
       "candidate": "Refuses the source as unsupported: progressive MP4 needs front metadata",
       "reference": "Reads the source",
       "detail": "progressive MP4 needs front metadata",
@@ -1737,7 +1737,7 @@
     {
       "feature": "A source without random access is read forward only: a fragment whose samples lie before samples already read needs a range request",
       "documented": "crates/isobmff/README.md#container-reader",
-      "clause": "ISO/IEC 14496-12:2015 §8.8.8.1 lets the data of a track run lie anywhere in the file, so the input is valid; crates/isobmff/README.md (Container reader) states the limit",
+      "clause": "ISO/IEC 14496-12:2015 §8.8.8.1 lets the data of a track run lie anywhere in the file, so the input is valid",
       "candidate": "Refuses the source as unsupported: sample before the read position needs random access",
       "reference": "Reads the source",
       "detail": "sample before the read position needs random access",

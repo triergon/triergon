@@ -144,8 +144,7 @@ impl Decoder {
         let Some((text, paid)) = self.check.as_mut() else {
             return Ok(Status::NeedInput);
         };
-        *paid +=
-            usize::try_from(work.take((text.len() - *paid) as u64)).map_err(|_| Error::Overflow)?;
+        *paid += work.take((text.len() - *paid) as u64) as usize;
         if *paid < text.len() {
             return Ok(Status::Yield);
         }
@@ -157,7 +156,7 @@ impl Decoder {
             .iter()
             .position(|&byte| byte == 0)
             .unwrap_or(text.len());
-        let valid = super::is_ass_utf8!(&text.as_ref()[..end]);
+        let valid = super::is_ass_utf8(&text.as_ref()[..end]);
         Ok(Status::Ready(if valid {
             crate::bound_bytes(end, self.limits.max_decoded_bytes)?;
             Some(Subtitle::at(

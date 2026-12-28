@@ -254,7 +254,7 @@ impl Description {
     pub(super) fn borrow_parts(&mut self, fonts: &std::path::Path) -> Result<(), String> {
         for (file, parts) in std::mem::take(&mut self.borrowed) {
             let path = fonts.join(&file);
-            let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let data = crate::files::read(&path)?;
             let table = |tag: &[u8; 4]| {
                 sfnt_table(&data, tag)
                     .ok_or_else(|| format!("{file}: no {}", String::from_utf8_lossy(tag)))

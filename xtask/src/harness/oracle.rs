@@ -120,10 +120,7 @@ fn invoke(root: &Path, kind: Kind, file: Option<&Path>) -> Result<Result<Value, 
     let text = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
     let result = json::parse(&text).map_err(|e| format!("{} oracle output: {e}", kind.name()))?;
     Ok(
-        match (
-            result.get("data"),
-            result.get("error").and_then(Value::as_str),
-        ) {
+        match (result.get("data"), json::string_field(&result, "error")) {
             (Some(data), _) => Ok(data.clone()),
             (_, Some(error)) => Err(error.to_owned()),
             _ => {

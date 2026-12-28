@@ -329,10 +329,7 @@ impl VideoException<'_> {
             && text(output.get("status")) == Some(self.output)
             && planar
             && counts(output, ["pictures_ours", "pictures_ref", "pictures_equal"])
-            && decoder
-                .get("ours_errors")
-                .and_then(Value::as_array)
-                .unwrap_or_default()
+            && json::items(decoder, "ours_errors")
                 .iter()
                 .filter_map(|row| text(row.get("error")))
                 .any(|error| error.contains(self.error))
@@ -413,10 +410,7 @@ fn classify(row: &Value, lane: &str) -> String {
     let os_none = matches!(os, None | Some(Value::Null));
     if is(ds, "ffmpeg-refused") && (is(os, "reference-produced-nothing") || os_none) {
         // ours_frames counts every non-error JSON line, the example's summary included.
-        let typed = decoder
-            .get("ours_errors")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        let typed = json::items(decoder, "ours_errors")
             .iter()
             .any(|e| json::to_python(e, None).contains("nsupported"));
         let frames = decoder
@@ -488,10 +482,7 @@ fn manifest_of(lane: &str) -> &'static str {
 
 fn deviation_cases(document: &Value) -> impl Iterator<Item = (&Value, &str)> {
     super::correctness::deviations(document).flat_map(|(_, deviation)| {
-        deviation
-            .get("cases")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
+        json::items(deviation, "cases")
             .iter()
             .filter_map(move |case| Some((deviation, case.as_str()?)))
     })
@@ -511,7 +502,7 @@ fn listing_of<'a>(
         // A deviation's reading, or what a policy difference leaves undecided.
         return ["reading", "policy"]
             .iter()
-            .find_map(|key| deviation.get(key).and_then(Value::as_str))
+            .find_map(|key| json::string_field(deviation, key))
             .map(|reading| Some(Listed { reading }))
             .ok_or_else(|| format!("{path}: {name} needs a deviation reading"));
     }
@@ -604,7 +595,7 @@ fn summarize_with(
     let video_refusals = video_refusals(&video_manifest)?;
     for row in &rows {
         let lane = text(row.get("lane")).ok_or("row without lane")?.to_owned();
-        let name = row.get("name").cloned().unwrap_or(Value::Null);
+        let name = json::or_null(row, "name");
         let empty = empty();
         let decoder = row.get("decoder").unwrap_or(&empty);
         let output = row.get("output").unwrap_or(&empty);
@@ -706,7 +697,7 @@ fn summarize_with(
             Some(slot) => slot.1 += 1,
             None => counts.push((class, 1)),
         }
-        let status = |v: &Value| v.get("status").cloned().unwrap_or(Value::Null);
+        let status = |v: &Value| json::or_null(v, "status");
         if c == "FAIL" || c == "open" {
             let disposition = expected
                 .map(|expected| expected.reason)
@@ -769,7 +760,7 @@ fn summarize_with(
         let mut listed_row = vec![
             ("lane", Value::str(lane.as_str())),
             ("name", name),
-            ("sha256", row.get("sha256").cloned().unwrap_or(Value::Null)),
+            ("sha256", json::or_null(row, "sha256")),
             ("classification", Value::str(c)),
             ("decoder", status(decoder)),
             ("output", status(output)),
@@ -799,13 +790,12 @@ fn summarize_with(
         ("failures", Value::Array(failures.clone())),
         ("rows", Value::Array(listed)),
     ]);
-    fs::write(out, json::to_python(&summary, Some(1)) + "\n")
-        .map_err(|e| format!("{}: {e}", out.display()))?;
+    crate::files::write(out, json::to_python(&summary, Some(1)) + "\n")?;
     for (lane, c) in &per_lane {
         println!("{lane} {}", python::repr(&counts(c)));
     }
     for f in &failures {
-        let numbers = f.get("output_numbers").cloned().unwrap_or(Value::Null);
+        let numbers = json::or_null(f, "output_numbers");
         let worst = numbers
             .get("max_abs")
             .or_else(|| numbers.get("max_abs_lsb"))

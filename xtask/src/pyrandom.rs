@@ -183,10 +183,7 @@ mod tests {
         // python3 -c "import random; r=random.Random(1951); print(bytes(r.randrange(256) for _ in range(8)).hex())"
         let mut r = PyRandom::new(1951);
         let bytes: Vec<u8> = (0..8).map(|_| r.byte()).collect();
-        assert_eq!(
-            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-            PYTHON_1951
-        );
+        assert_eq!(crate::files::hex(&bytes), PYTHON_1951);
     }
 
     const PYTHON_1951: &str = "47f4b2da9c2f343f";
@@ -209,10 +206,7 @@ mod tests {
     fn bytes_match_python() {
         // python3 -c "import random; print(random.Random(7).randbytes(10).hex())"
         let bytes = PyRandom::new(7).bytes(10);
-        assert_eq!(
-            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-            "38b4e652e44da7f29e26"
-        );
+        assert_eq!(crate::files::hex(&bytes), "38b4e652e44da7f29e26");
     }
 
     #[test]

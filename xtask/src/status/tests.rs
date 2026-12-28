@@ -407,3 +407,58 @@ fn writing_status_counts_feature_corpora_and_generated_pins() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_parity_cell_takes_its_counts_from_the_registry() {
+    let cases = (0..1200).map(|_| "{}").collect::<Vec<_>>().join(",");
+    let data = vec![
+        (
+            "harness/features/f/contract.json".to_owned(),
+            json::parse(&format!(
+                r#"{{"open_deviations": [{{"cases": ["a", "b"], "targets": ["{T}"]}}],
+                    "open_policies": [{{"cases": ["b"]}}], "open_refusals": [{{"cases": ["c"]}}]}}"#
+            ))
+            .unwrap(),
+        ),
+        (
+            "harness/features/f/corpus.json".to_owned(),
+            json::parse(&format!(r#"{{"cases": [{cases}]}}"#)).unwrap(),
+        ),
+    ];
+    let cell = |written: &str, target: &str| parity_cell(&data, Some("f"), written, target);
+    // A case with two causes counts under both and once as differing.
+    assert_eq!(
+        cell("{matches}. Clocks too.", T).unwrap(),
+        "1,197 of 1,200 cases match, with 2 departures, 1 policy difference and 1 refusal. \
+         Clocks too."
+    );
+    let other = crate::gate::TARGETS
+        .into_iter()
+        .find(|target| *target != T)
+        .unwrap();
+    assert_eq!(
+        cell("Lists {listed}.", other).unwrap(),
+        "Lists 1 policy difference and 1 refusal."
+    );
+    assert_eq!(cell("Not yet run.", T).unwrap(), "Not yet run.");
+    assert!(cell("Lists 3 listed refusals.", T).is_err());
+    assert!(cell("{refused}", T).is_err());
+    assert!(parity_cell(&data, Some("g"), "{matches}", T).is_err());
+}
+
+#[test]
+fn the_memory_cell_does_not_repeat_the_causes_of_the_runtime_cell() {
+    let causes = |texts: &[&str]| texts.iter().map(|text| (*text).to_owned()).collect();
+    let owed = causes(&["Not collected."]);
+    assert_eq!(
+        cells_of_causes("parity only", &owed, &owed),
+        ("parity only (Not collected)".into(), "parity only".into())
+    );
+    assert_eq!(
+        cells_of_causes("parity only", &owed, &causes(&["No heap.", "No RSS."])),
+        (
+            "parity only (Not collected)".into(),
+            "parity only (No heap; No RSS)".into()
+        )
+    );
+}

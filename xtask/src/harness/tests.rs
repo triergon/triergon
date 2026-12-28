@@ -499,8 +499,7 @@ fn declared_work_fields_are_required_in_timing_warmups_samples_and_memory() {
                     .to_vec();
                 for value in &mut values {
                     if collection == "warmups" {
-                        if role_set.contains(&value.get("worker").and_then(Value::as_str).unwrap())
-                        {
+                        if role_set.contains(&crate::json::string_field(value, "worker").unwrap()) {
                             let mut data =
                                 value.get("result").unwrap().get("data").unwrap().clone();
                             remove(&mut data, "digest_b");
@@ -944,7 +943,7 @@ fn mixed_case() -> Value {
         .and_then(Value::as_array)
         .unwrap()
         .iter()
-        .find(|c| c.get("id").and_then(Value::as_str) == Some("zlib-mixed"))
+        .find(|c| crate::json::string_field(c, "id") == Some("zlib-mixed"))
         .cloned()
         .unwrap()
 }
@@ -1080,7 +1079,7 @@ fn shared_operation_selection_covers_every_registered_corpus_case() {
             assert_eq!(selected.candidate_worker, candidate, "{id}");
             assert_eq!(selected.reference_worker, reference, "{id}");
             assert_eq!(
-                selected.reference.get("id").and_then(Value::as_str),
+                crate::json::string_field(&selected.reference, "id"),
                 Some(if id == "zlib-mixed" {
                     "ffmpeg-combined-native"
                 } else {
@@ -1511,10 +1510,7 @@ fn same_difference_paths_do_not_allow_changed_native_values() {
     );
     let status = |native: &Value| {
         let (_, disposition, _) = review_native_difference(&source, native, &rule);
-        disposition
-            .get("status")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
+        crate::json::string_field(&disposition, "status").map(str::to_owned)
     };
     let native = v(r#"{"packets": [{"payload": "01"}]}"#);
     assert_eq!(status(&native).as_deref(), Some("reviewed"));

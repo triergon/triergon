@@ -67,23 +67,23 @@ pub(crate) fn check<D>(
         probes,
         ..
     } = options;
-    fs::create_dir_all(output).map_err(|e| format!("{}: {e}", output.display()))?;
+    crate::files::make_directory(output)?;
     let mut failed = Vec::new();
     for probe in probes {
         let name = probe
             .file_stem()
             .and_then(|s| s.to_str())
             .ok_or_else(|| format!("{}: not a probe name", probe.display()))?;
-        let text = fs::read_to_string(probe).map_err(|e| format!("{}: {e}", probe.display()))?;
+        let text = crate::files::read_text(probe)?;
         let (description, bytes) = assemble(&text).map_err(|e| format!("{name}: {e}"))?;
         let font = output.join(format!("{name}.{extension}"));
-        fs::write(&font, bytes).map_err(|e| format!("{}: {e}", font.display()))?;
+        crate::files::write(&font, bytes)?;
         let mut reference = dump(worker, &font, &description)?;
         let path = probe.with_extension("dump");
         let mut differences = Vec::new();
         let mut note = "";
         if *record {
-            fs::write(&path, &reference).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::files::write(&path, &reference)?;
         } else {
             match fs::read_to_string(&path) {
                 Ok(recorded) => {

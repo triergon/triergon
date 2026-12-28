@@ -12,73 +12,63 @@ mod oracles;
 mod readers;
 mod video;
 
-use triergon_harness_runner::{Prepare, smoke};
+use readers::{flac_integer, metadata, packets};
+use views_worker::{Command, View, Worker};
 
-const OPERATIONS: &[(&str, Prepare)] = &[
-    ("views-smoke-", smoke),
-    ("media-probe-", readers::operation),
-    ("elementary-metadata-", readers::operation),
-    ("flac-integer-", readers::operation),
-    ("ogg-tracks-", readers::operation),
-    ("ogg-pages-", readers::operation),
-    ("picture-props-", video::operation),
-    ("h264-inspect-", video::operation),
-    ("video-session-clock-", video::operation),
-    (
-        "audio-session-lifecycle-",
-        audio_session_lifecycle::operation,
-    ),
-    ("hevc-access-units-", video::operation),
-    ("video-nal-", video::operation),
-    ("adts-sync-", audio::operation),
-    ("ac3-header-", audio::operation),
-    ("ac3-frame-info-", audio::operation),
-    ("ac3-features-", audio::operation),
-    ("layouts-", audio::operation),
-    ("crc-", blocks::operation),
-    ("rescale-", blocks::operation),
-    ("bits-", oracles::operation),
-    ("cabac-", oracles::operation),
-    ("palette-", oracles::operation),
-    ("rotations-", oracles::operation),
-    ("rbsp-", oracles::operation),
-    ("windows-", oracles::operation),
-    ("divide-", oracles::operation),
-    ("budget-", oracles::operation),
-    ("core-reader-protocol-", core_reader_protocol::operation),
-    ("mpeg1-budget-", mpeg1_budget::operation),
-    ("opus-range-", oracles::operation),
-];
+struct CodecViews;
 
-// Codec lane commands keep their reader and decode protocols.
-type Command = fn(&str, &[std::ffi::OsString]) -> Result<(), String>;
+impl Worker for CodecViews {
+    const VIEWS: &'static [(&'static str, View)] = &[
+        ("media-probe-", readers::media_probe),
+        ("elementary-metadata-", readers::elementary_metadata),
+        ("flac-integer-", flac_integer::prepare),
+        ("ogg-tracks-", metadata::ogg_tracks),
+        ("ogg-pages-", readers::ogg_pages),
+        ("picture-props-", video::picture_properties),
+        ("h264-inspect-", video::inspect),
+        ("video-session-clock-", video::session_clock::prepare),
+        ("audio-session-lifecycle-", audio_session_lifecycle::prepare),
+        ("hevc-access-units-", video::access_units),
+        ("video-nal-", video::nal_input),
+        ("adts-sync-", audio::adts_sync),
+        ("ac3-header-", audio::ac3_header),
+        ("ac3-frame-info-", audio::ac3_frame_info),
+        ("ac3-features-", audio::ac3_features),
+        ("layouts-", audio::layouts),
+        ("crc-", blocks::crc),
+        ("rescale-", blocks::rescale),
+        ("bits-", oracles::bits::prepare),
+        ("cabac-", oracles::cabac::prepare),
+        ("palette-", oracles::palette::prepare),
+        ("rotations-", oracles::rotations::prepare),
+        ("rbsp-", oracles::rbsp),
+        ("windows-", oracles::windows),
+        ("divide-", oracles::division),
+        ("budget-", oracles::storage::prepare),
+        ("core-reader-protocol-", core_reader_protocol::prepare),
+        ("mpeg1-budget-", mpeg1_budget::prepare),
+        ("opus-range-", oracles::opus),
+    ];
 
-fn command(name: &str) -> Option<Command> {
-    match name {
-        "packets-push" | "packets-stream" | "seek" => Some(readers::command),
-        "dsp-raw" => Some(oracles::command),
-        name => match name.rsplit_once('-') {
-            Some(("video-h264" | "video-hevc", "fold" | "raw" | "bench" | "memory")) => {
-                Some(video::command)
-            }
-            Some((
-                "audio-aac" | "audio-ac3" | "audio-eac3",
-                "fold" | "raw" | "bench" | "memory",
-            )) => Some(readers::command),
-            Some((
-                "audio-dts" | "audio-flac" | "audio-mp3" | "audio-vorbis" | "audio-opus",
-                "fold" | "raw" | "bench" | "memory",
-            )) => Some(|command, _| Err(format!("usage: {command} operation is unavailable"))),
-            _ => None,
-        },
+    fn command(name: &str) -> Option<Command> {
+        match name {
+            "packets-push" => Some(packets::push),
+            "packets-stream" => Some(packets::stream),
+            "seek" => Some(packets::seek),
+            "dsp-raw" => Some(oracles::dsp),
+            name => match name.rsplit_once('-')? {
+                (_, "trace") => None,
+                ("video-h264" | "video-hevc", _) => Some(video::command),
+                ("audio-aac" | "audio-ac3" | "audio-eac3", _) => Some(readers::decode::command),
+                _ => None,
+            },
+        }
     }
 }
 
 #[cfg_attr(test, allow(dead_code))]
 fn worker_main() -> std::process::ExitCode {
-    views_worker::run(OPERATIONS, |name, args| {
-        command(name).map(|run| run(name, args))
-    })
+    views_worker::run::<CodecViews>()
 }
 
 /// C's entry point, the worker's one exception to `deny(unsafe_code)`.

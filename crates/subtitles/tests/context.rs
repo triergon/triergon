@@ -2,7 +2,7 @@
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Error, SourceId, SourceLocation, Time, WorkBudget};
 use triergon_subtitles::context::{
-    Attachment, Builder, Context, Header, Identity, Limits, Metadata, Status,
+    Attachment, Builder, Context, Header, Identity, Limits, Metadata, Record, Status,
 };
 use triergon_subtitles::text::{Encoding, Format, Input, Timing};
 #[path = "context-fixtures/oracles.rs"]
@@ -54,7 +54,7 @@ fn metadata(pool: &Budget, value: &[u8]) -> Metadata {
 }
 fn begin(pool: &Budget, limits: Limits) -> Builder {
     let mut builder = Builder::new(pool, limits);
-    builder.provide_header(&mut Some(header(pool))).unwrap();
+    builder.provide_header(header(pool)).unwrap();
     builder
 }
 fn accept(builder: &mut Builder, quantum: u64) {
@@ -113,11 +113,11 @@ fn complete_source_context_is_identical_at_work_one_seven_and_4096() {
         let original = header(&pool);
         let font = attachment(&pool);
         let mut builder = Builder::new(&pool, Limits::default());
-        builder.provide_header(&mut Some(original.clone())).unwrap();
-        builder.provide_attachment(&mut Some(font.clone())).unwrap();
+        builder.provide_header(original.clone()).unwrap();
+        builder.provide_attachment(font.clone()).unwrap();
         accept(&mut builder, quantum);
         builder
-            .provide_metadata(&mut Some(metadata(&pool, b"Original title")))
+            .provide_metadata(metadata(&pool, b"Original title"))
             .unwrap();
         let result = complete(&mut builder, quantum);
         let out = result.header();
@@ -171,7 +171,7 @@ fn absent_and_present_empty_configuration_and_hints_remain_distinct() {
         h.language_bcp47 = empty.clone();
         h.charset_hint = empty;
         let mut builder = Builder::new(&pool, Limits::default());
-        builder.provide_header(&mut Some(h)).unwrap();
+        builder.provide_header(h).unwrap();
         let out = complete(&mut builder, 1);
         for value in [
             &out.header().codec_private,
@@ -192,7 +192,7 @@ fn both_language_sources_are_carried_without_selection_or_default_synthesis() {
     h.language = None;
     h.language_bcp47 = None;
     let mut builder = Builder::new(&pool, Limits::default());
-    builder.provide_header(&mut Some(h)).unwrap();
+    builder.provide_header(h).unwrap();
     let out = complete(&mut builder, 7);
     assert!(out.header().language.is_none());
     assert!(out.header().language_bcp47.is_none());
@@ -202,9 +202,7 @@ fn metadata_duplicate_keys_empty_values_and_order_survive() {
     let pool = Budget::new(1 << 20).unwrap();
     let mut builder = begin(&pool, Limits::default());
     for value in [&b"first"[..], b"", b"second"] {
-        builder
-            .provide_metadata(&mut Some(metadata(&pool, value)))
-            .unwrap();
+        builder.provide_metadata(metadata(&pool, value)).unwrap();
         accept(&mut builder, 1);
     }
     let out = complete(&mut builder, 7);
@@ -220,14 +218,14 @@ fn unknown_attachment_and_raw_mime_are_preserved_in_source_order() {
     let mut builder = begin(&pool, Limits::default());
     let mut first = attachment(&pool);
     first.media_type = bytes(&pool, b"Font/TTF; source spelling");
-    builder.provide_attachment(&mut Some(first)).unwrap();
+    builder.provide_attachment(first).unwrap();
     accept(&mut builder, 1);
     let mut second = attachment(&pool);
     second.uid = 3;
     second.name = bytes(&pool, b"opaque.data");
     second.data = bytes(&pool, oracles::UNKNOWN);
     second.media_type = bytes(&pool, b"application/x-unknown");
-    builder.provide_attachment(&mut Some(second)).unwrap();
+    builder.provide_attachment(second).unwrap();
     let out = complete(&mut builder, 1);
     assert_eq!(out.attachments().len(), 2);
     assert_eq!(
@@ -245,7 +243,7 @@ fn zero_copy_tiny_views_keep_their_complete_backing_charge() {
     let capacity = root.retained_storage_bytes();
     let mut font = attachment(&pool);
     font.data = root.slice(31..32).unwrap();
-    builder.provide_attachment(&mut Some(font)).unwrap();
+    builder.provide_attachment(font).unwrap();
     let out = complete(&mut builder, 1);
     drop(root);
     let data = &out.attachments()[0].data;
@@ -258,9 +256,7 @@ fn attachment_and_config_alone_survive_every_original_root_and_context_drop() {
     let pool = Budget::new(1 << 20).unwrap();
     let baseline = pool.used();
     let mut builder = begin(&pool, Limits::default());
-    builder
-        .provide_attachment(&mut Some(attachment(&pool)))
-        .unwrap();
+    builder.provide_attachment(attachment(&pool)).unwrap();
     let out = complete(&mut builder, 1);
     let font = out.attachments()[0].data.clone();
     let config = out.header().codec_private.clone().unwrap();
@@ -336,14 +332,13 @@ fn binding_rejects_other_track_number() {
 fn new_context_does_not_inherit_prior_attachments_or_metadata() {
     let pool = Budget::new(1 << 20).unwrap();
     let mut b = begin(&pool, Limits::default());
-    b.provide_attachment(&mut Some(attachment(&pool))).unwrap();
+    b.provide_attachment(attachment(&pool)).unwrap();
     accept(&mut b, 1);
-    b.provide_metadata(&mut Some(metadata(&pool, b"old")))
-        .unwrap();
+    b.provide_metadata(metadata(&pool, b"old")).unwrap();
     let old = complete(&mut b, 1);
     let mut next = header(&pool);
     next.identity.configuration_epoch = 12;
-    b.provide_header(&mut Some(next)).unwrap();
+    b.provide_header(next).unwrap();
     let new = complete(&mut b, 1);
     assert_eq!(old.attachments().len(), 1);
     assert_eq!(old.metadata().len(), 1);
@@ -361,8 +356,9 @@ fn no_header_or_unfinished_context_never_implies_end() {
             .unwrap(),
         Status::NeedInput
     );
-    assert!(b.finish().is_err());
-    b.provide_header(&mut Some(header(&pool))).unwrap();
+    let headless = Err(Error::Invalid("subtitle context has no header"));
+    assert_eq!(b.finish(), headless);
+    b.provide_header(header(&pool)).unwrap();
     assert_eq!(
         b.poll(&mut WorkBudget::new(9), &AtomicBool::new(false))
             .unwrap(),
@@ -374,7 +370,7 @@ fn no_header_or_unfinished_context_never_implies_end() {
 fn zero_work_does_not_accept_pending_record_or_publish_output() {
     let pool = Budget::new(1 << 20).unwrap();
     let mut b = begin(&pool, Limits::default());
-    b.provide_attachment(&mut Some(attachment(&pool))).unwrap();
+    b.provide_attachment(attachment(&pool)).unwrap();
     b.finish().unwrap();
     let before = pool.used();
     let mut work = WorkBudget::new(0);
@@ -387,7 +383,7 @@ fn zero_work_does_not_accept_pending_record_or_publish_output() {
     assert!(b.take_output().is_none());
     let recovered = b.recover();
     assert!(recovered.attachments.is_empty());
-    assert!(recovered.pending_attachment.is_some());
+    assert!(matches!(recovered.pending, Some(Record::Attachment(_))));
     assert!(recovered.header.is_some());
 }
 #[test]
@@ -396,7 +392,7 @@ fn one_unit_per_record_and_publication_does_not_scan_attachment_payload() {
     let mut b = begin(&pool, Limits::default());
     let mut a = attachment(&pool);
     a.data = bytes(&pool, &[0x31; 16384]);
-    b.provide_attachment(&mut Some(a)).unwrap();
+    b.provide_attachment(a).unwrap();
     b.finish().unwrap();
     let mut first = WorkBudget::new(1);
     assert_eq!(
@@ -417,10 +413,9 @@ fn cancellation_precedes_work_and_recovers_all_committed_and_pending_owners() {
     let pool = Budget::new(1 << 20).unwrap();
     let baseline = pool.used();
     let mut b = begin(&pool, Limits::default());
-    b.provide_metadata(&mut Some(metadata(&pool, b"kept")))
-        .unwrap();
+    b.provide_metadata(metadata(&pool, b"kept")).unwrap();
     accept(&mut b, 1);
-    b.provide_attachment(&mut Some(attachment(&pool))).unwrap();
+    b.provide_attachment(attachment(&pool)).unwrap();
     let mut work = WorkBudget::new(4096);
     assert_eq!(
         b.poll(&mut work, &AtomicBool::new(true)),
@@ -430,10 +425,10 @@ fn cancellation_precedes_work_and_recovers_all_committed_and_pending_owners() {
     let recovered = b.recover();
     assert!(recovered.header.is_some());
     assert_eq!(recovered.metadata.as_slice()[0].value.as_ref(), b"kept");
-    assert_eq!(
-        recovered.pending_attachment.as_ref().unwrap().data.as_ref(),
-        oracles::FONT
-    );
+    let Some(Record::Attachment(pending)) = &recovered.pending else {
+        panic!("the attachment is pending: {:?}", recovered.pending)
+    };
+    assert_eq!(pending.data.as_ref(), oracles::FONT);
     drop(recovered);
     assert_eq!(pool.used(), baseline);
 }
@@ -441,13 +436,17 @@ fn cancellation_precedes_work_and_recovers_all_committed_and_pending_owners() {
 fn allocation_pressure_retains_pending_record_and_retry_is_exact() {
     let pool = Budget::new(1 << 20).unwrap();
     let mut b = begin(&pool, Limits::default());
-    b.provide_attachment(&mut Some(attachment(&pool))).unwrap();
+    b.provide_attachment(attachment(&pool)).unwrap();
     b.finish().unwrap();
     let pressure = pool.reserve(pool.available()).unwrap();
-    assert!(matches!(
-        b.poll(&mut WorkBudget::new(7), &AtomicBool::new(false)),
-        Err(Error::Backpressure { .. })
-    ));
+    let mut work = WorkBudget::new(7);
+    for _ in 0..3 {
+        assert!(matches!(
+            b.poll(&mut work, &AtomicBool::new(false)),
+            Err(Error::Backpressure { .. })
+        ));
+    }
+    assert_eq!(work.spent(), 0);
     assert!(b.take_output().is_none());
     drop(pressure);
     let out = complete(&mut b, 1);
@@ -472,9 +471,12 @@ fn output_pressure_never_overwrites_or_spends_work() {
         );
         assert_eq!(work.spent(), 0);
     }
-    let mut offered = Some(header(&pool));
-    assert!(b.provide_header(&mut offered).is_err());
-    assert!(offered.is_some());
+    let refused = b.provide_header(header(&pool)).unwrap_err();
+    assert!(matches!(refused.error, Error::Invalid(_)));
+    assert_eq!(
+        b.finish(),
+        Err(Error::Invalid("subtitle context is already published"))
+    );
     assert_eq!(b.take_output().unwrap().header().identity.track_number, 5);
     assert_eq!(
         b.poll(&mut WorkBudget::new(0), &AtomicBool::new(false))
@@ -486,46 +488,51 @@ fn output_pressure_never_overwrites_or_spends_work() {
 fn pending_attachment_excludes_another_record_without_consuming_it() {
     let pool = Budget::new(1 << 20).unwrap();
     let mut b = begin(&pool, Limits::default());
-    b.provide_attachment(&mut Some(attachment(&pool))).unwrap();
-    let mut offered = Some(metadata(&pool, b"not taken"));
-    assert!(b.provide_metadata(&mut offered).is_err());
-    assert_eq!(offered.unwrap().value.as_ref(), b"not taken");
+    b.provide_attachment(attachment(&pool)).unwrap();
+    let refused = b
+        .provide_metadata(metadata(&pool, b"not taken"))
+        .unwrap_err();
+    assert_eq!(refused.value.value.as_ref(), b"not taken");
 }
 #[test]
 fn finish_disallows_further_offers_without_dropping_them() {
     let pool = Budget::new(1 << 20).unwrap();
     let mut b = begin(&pool, Limits::default());
     b.finish().unwrap();
-    let mut offered = Some(attachment(&pool));
-    assert!(b.provide_attachment(&mut offered).is_err());
-    assert!(offered.is_some());
+    let refused = b.provide_attachment(attachment(&pool)).unwrap_err();
+    assert!(matches!(refused.error, Error::Invalid(_)));
 }
 #[test]
 fn foreign_header_pool_is_rejected_before_owner_transfer() {
     let pool = Budget::new(1 << 20).unwrap();
     let other = Budget::new(1 << 20).unwrap();
     let mut b = Builder::new(&pool, Limits::default());
-    let mut offered = Some(header(&other));
-    assert_eq!(b.provide_header(&mut offered), Err(Error::ForeignPool));
-    assert!(offered.is_some());
+    assert_eq!(
+        b.provide_header(header(&other)).map_err(Error::from),
+        Err(Error::ForeignPool)
+    );
 }
 #[test]
 fn foreign_attachment_pool_is_rejected_before_owner_transfer() {
     let pool = Budget::new(1 << 20).unwrap();
     let other = Budget::new(1 << 20).unwrap();
     let mut b = begin(&pool, Limits::default());
-    let mut offered = Some(attachment(&other));
-    assert_eq!(b.provide_attachment(&mut offered), Err(Error::ForeignPool));
-    assert!(offered.is_some());
+    assert_eq!(
+        b.provide_attachment(attachment(&other))
+            .map_err(Error::from),
+        Err(Error::ForeignPool)
+    );
 }
 #[test]
 fn foreign_metadata_pool_is_rejected_before_owner_transfer() {
     let pool = Budget::new(1 << 20).unwrap();
     let other = Budget::new(1 << 20).unwrap();
     let mut b = begin(&pool, Limits::default());
-    let mut offered = Some(metadata(&other, b"foreign"));
-    assert_eq!(b.provide_metadata(&mut offered), Err(Error::ForeignPool));
-    assert!(offered.is_some());
+    assert_eq!(
+        b.provide_metadata(metadata(&other, b"foreign"))
+            .map_err(Error::from),
+        Err(Error::ForeignPool)
+    );
 }
 #[test]
 fn configuration_limit_rejects_before_header_transfer() {
@@ -535,15 +542,9 @@ fn configuration_limit_rejects_before_header_transfer() {
         ..Limits::default()
     };
     let mut b = Builder::new(&pool, limits);
-    let mut offered = Some(header(&pool));
-    assert!(matches!(
-        b.provide_header(&mut offered),
-        Err(Error::Limit { .. })
-    ));
-    assert_eq!(
-        offered.unwrap().codec_private.unwrap().as_ref(),
-        oracles::ASS
-    );
+    let refused = b.provide_header(header(&pool)).unwrap_err();
+    assert!(matches!(refused.error, Error::Limit { .. }));
+    assert_eq!(refused.value.codec_private.unwrap().as_ref(), oracles::ASS);
 }
 #[test]
 fn label_limit_rejects_before_header_transfer() {
@@ -553,12 +554,10 @@ fn label_limit_rejects_before_header_transfer() {
         ..Limits::default()
     };
     let mut b = Builder::new(&pool, limits);
-    let mut offered = Some(header(&pool));
     assert!(matches!(
-        b.provide_header(&mut offered),
+        b.provide_header(header(&pool)).map_err(Error::from),
         Err(Error::Limit { .. })
     ));
-    assert!(offered.is_some());
 }
 #[test]
 fn attachment_byte_limit_rejects_before_transfer() {
@@ -570,12 +569,10 @@ fn attachment_byte_limit_rejects_before_transfer() {
             ..Limits::default()
         },
     );
-    let mut offered = Some(attachment(&pool));
     assert!(matches!(
-        b.provide_attachment(&mut offered),
+        b.provide_attachment(attachment(&pool)).map_err(Error::from),
         Err(Error::Limit { .. })
     ));
-    assert!(offered.is_some());
 }
 #[test]
 fn total_visible_limit_rejects_a_record_without_losing_header() {
@@ -594,13 +591,12 @@ fn total_visible_limit_rejects_a_record_without_losing_header() {
             ..Limits::default()
         },
     );
-    b.provide_header(&mut Some(h)).unwrap();
-    let mut offered = Some(metadata(&pool, b"x"));
+    b.provide_header(h).unwrap();
     assert!(matches!(
-        b.provide_metadata(&mut offered),
+        b.provide_metadata(metadata(&pool, b"x"))
+            .map_err(Error::from),
         Err(Error::Limit { .. })
     ));
-    assert!(offered.is_some());
     assert_eq!(complete(&mut b, 1).visible_bytes(), n);
 }
 #[test]
@@ -613,12 +609,10 @@ fn attachment_count_limit_is_not_an_unsupported_format_skip() {
             ..Limits::default()
         },
     );
-    let mut offered = Some(attachment(&pool));
     assert_eq!(
-        b.provide_attachment(&mut offered),
+        b.provide_attachment(attachment(&pool)).map_err(Error::from),
         Err(Error::Policy("subtitle context attachment count"))
     );
-    assert!(offered.is_some());
 }
 #[test]
 fn metadata_count_limit_preserves_the_pending_offer() {
@@ -630,12 +624,11 @@ fn metadata_count_limit_preserves_the_pending_offer() {
             ..Limits::default()
         },
     );
-    let mut offered = Some(metadata(&pool, b"x"));
     assert_eq!(
-        b.provide_metadata(&mut offered),
+        b.provide_metadata(metadata(&pool, b"x"))
+            .map_err(Error::from),
         Err(Error::Policy("subtitle context metadata count"))
     );
-    assert!(offered.is_some());
 }
 #[test]
 fn zero_matroska_uid_and_track_number_are_rejected_without_transfer() {
@@ -647,23 +640,19 @@ fn zero_matroska_uid_and_track_number_are_rejected_without_transfer() {
         } else {
             h.identity.track_uid = 0;
         }
-        let mut offered = Some(h);
         let mut b = Builder::new(&pool, Limits::default());
         assert!(matches!(
-            b.provide_header(&mut offered),
+            b.provide_header(h).map_err(Error::from),
             Err(Error::Invalid(_))
         ));
-        assert!(offered.is_some());
     }
     let mut b = begin(&pool, Limits::default());
     let mut a = attachment(&pool);
     a.uid = 0;
-    let mut offered = Some(a);
     assert!(matches!(
-        b.provide_attachment(&mut offered),
+        b.provide_attachment(a).map_err(Error::from),
         Err(Error::Invalid(_))
     ));
-    assert!(offered.is_some());
 }
 #[test]
 fn source_locations_must_belong_to_the_context_source() {
@@ -673,22 +662,21 @@ fn source_locations_must_belong_to_the_context_source() {
         source: SourceId(54),
         offset: 1,
     });
-    let mut offered = Some(h);
     let mut b = Builder::new(&pool, Limits::default());
-    assert_eq!(b.provide_header(&mut offered), Err(Error::SourceMismatch));
-    assert!(offered.is_some());
-    b.provide_header(&mut Some(header(&pool))).unwrap();
+    assert_eq!(
+        b.provide_header(h).map_err(Error::from),
+        Err(Error::SourceMismatch)
+    );
+    b.provide_header(header(&pool)).unwrap();
     let mut a = attachment(&pool);
     a.position = Some(SourceLocation {
         source: SourceId(54),
         offset: 1,
     });
-    let mut offered = Some(a);
     assert_eq!(
-        b.provide_attachment(&mut offered),
+        b.provide_attachment(a).map_err(Error::from),
         Err(Error::SourceMismatch)
     );
-    assert!(offered.is_some());
 }
 #[test]
 fn opaque_bytes_are_never_recoded_trimmed_or_nul_terminated() {
@@ -696,7 +684,7 @@ fn opaque_bytes_are_never_recoded_trimmed_or_nul_terminated() {
     let mut h = header(&pool);
     h.charset_hint = Some(bytes(&pool, b"\xff\x00hint "));
     let mut b = Builder::new(&pool, Limits::default());
-    b.provide_header(&mut Some(h)).unwrap();
+    b.provide_header(h).unwrap();
     let out = complete(&mut b, 1);
     assert_eq!(
         out.header().charset_hint.as_ref().unwrap().as_ref(),

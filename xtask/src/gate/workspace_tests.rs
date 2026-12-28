@@ -7,7 +7,7 @@ use std::process::Command;
 use crate::json::Value;
 use crate::{sha256, test_skips};
 
-use super::{R, owned, status};
+use super::{R, owned};
 use crate::process::git;
 
 /// The test inputs outside the repository that crate tests read when present.
@@ -83,7 +83,7 @@ pub(super) fn test(root: &Path, output: &Path, profile: &str, full: bool) -> R<i
             code.max(1)
         })
     })?;
-    let read = status(cargo().args(&index))?;
+    let read = test_skips::run_exact(cargo().args(&index), &INDEX_TESTS)?;
     Ok(if reused != 0 { reused } else { read })
 }
 

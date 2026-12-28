@@ -207,7 +207,7 @@ fn functions(binary: &Path) -> Result<Vec<Function>, String> {
 /// program headers: the lowest start and the highest end of their file contents.
 fn executable_span(binary: &Path) -> Result<(u64, u64), String> {
     use super::linux::{u16le, u32le, u64le};
-    let image = std::fs::read(binary).map_err(|error| format!("{}: {error}", binary.display()))?;
+    let image = crate::files::read(binary)?;
     let malformed = |problem: &str| format!("{}: {problem}", binary.display());
     if image.get(0..4) != Some(b"\x7fELF") || image.get(5) != Some(&1) {
         return Err(malformed("not a little-endian ELF file"));
@@ -278,8 +278,7 @@ pub fn first_use(binary: &Path, logs: &[PathBuf]) -> Result<Vec<String>, String>
     let mut order = Vec::new();
     let mut seen = HashSet::new();
     for log in logs {
-        let text =
-            std::fs::read_to_string(log).map_err(|error| format!("{}: {error}", log.display()))?;
+        let text = crate::files::read_text(log)?;
         let (Some(code), Some(code_end)) = (
             logged_address(&text, "start_code"),
             logged_address(&text, "end_code"),

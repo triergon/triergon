@@ -45,7 +45,7 @@ pub fn streams(root: &Path) -> Result<Vec<Stream>, String> {
 /// Join the recipes and pins for one filename suffix, in recipe order.
 pub(crate) fn streams_matching(root: &Path, suffix: &str) -> Result<Vec<Stream>, String> {
     let recipes = json::read(&root.join(RECIPES))?;
-    if recipes.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
+    if json::string_field(&recipes, "schema") != Some(SCHEMA) {
         return Err(format!("{RECIPES}: not {SCHEMA}"));
     }
     let manifest = json::read(&root.join(MANIFEST))?;
@@ -54,18 +54,12 @@ pub(crate) fn streams_matching(root: &Path, suffix: &str) -> Result<Vec<Stream>,
         .and_then(Value::as_array)
         .ok_or_else(|| format!("{MANIFEST}: no vectors"))?;
     let text = |value: &Value, key: &str| -> Result<String, String> {
-        value
-            .get(key)
-            .and_then(Value::as_str)
+        json::string_field(value, key)
             .map(str::to_owned)
             .ok_or_else(|| format!("{RECIPES}: a stream without {key}"))
     };
     let mut streams: Vec<Stream> = Vec::new();
-    for recipe in recipes
-        .get("streams")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-    {
+    for recipe in json::items(&recipes, "streams") {
         let name = text(recipe, "name")?;
         if !name.ends_with(suffix) {
             continue;
@@ -74,10 +68,8 @@ pub(crate) fn streams_matching(root: &Path, suffix: &str) -> Result<Vec<Stream>,
             return Err(format!("{RECIPES}: {name} listed twice"));
         }
         let mut found = vectors.iter().filter(|v| {
-            v.get("name").and_then(Value::as_str) == Some(&name)
-                && v.get("path")
-                    .and_then(Value::as_str)
-                    .is_some_and(|p| p.starts_with(DIRECTORY))
+            json::string_field(v, "name") == Some(&name)
+                && json::string_field(v, "path").is_some_and(|p| p.starts_with(DIRECTORY))
         });
         let vector = found
             .next()
@@ -114,12 +106,8 @@ pub(crate) fn streams_matching(root: &Path, suffix: &str) -> Result<Vec<Stream>,
     }
     let unmade: Vec<&str> = vectors
         .iter()
-        .filter(|v| {
-            v.get("path")
-                .and_then(Value::as_str)
-                .is_some_and(|p| p.starts_with(DIRECTORY))
-        })
-        .filter_map(|v| v.get("name").and_then(Value::as_str))
+        .filter(|v| json::string_field(v, "path").is_some_and(|p| p.starts_with(DIRECTORY)))
+        .filter_map(|v| json::string_field(v, "name"))
         .filter(|name| name.ends_with(suffix) && !streams.iter().any(|s| s.name == *name))
         .collect();
     if !unmade.is_empty() {
@@ -161,7 +149,7 @@ pub(crate) fn make(root: &Path, ffmpeg: &Path, stream: &Stream) -> Result<bool, 
     let source = root.join(FATE).join(&stream.source);
     let out = root.join(&stream.path);
     let parent = out.parent().ok_or("a derived stream without a directory")?;
-    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    crate::files::make_directory(parent)?;
     let mut partial = out.clone().into_os_string();
     partial.push(format!(".{}.partial", std::process::id()));
     let partial = PathBuf::from(partial);

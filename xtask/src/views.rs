@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::corpus::Paths;
 use crate::harness::{features, manifest, oracle_compare, record, report};
-use crate::json::{self, Value};
+use crate::json;
 use crate::{
     codec_views, framing_views, isobmff_views, matroska_views, play_views, playback_views,
     subtitle_views, transport_views,
@@ -188,7 +188,7 @@ fn compare_inputs(
     }
     for path in contracts {
         let contract = json::read(&path)?;
-        if named.is_none() && contract.get("candidate").and_then(Value::as_str) != Some(candidate) {
+        if named.is_none() && json::string_field(&contract, "candidate") != Some(candidate) {
             return Err(format!("{} does not use {candidate}", path.display()));
         }
         let corpus_path = path.with_file_name("corpus.json");
@@ -199,7 +199,7 @@ fn compare_inputs(
                     return Err("selected recording needs a reference worker".into());
                 }
                 oracle_compare::record(root, &contract, &mut listing)?;
-                if contract.get("id").and_then(Value::as_str) == Some("dts-unpacking") {
+                if json::string_field(&contract, "id") == Some("dts-unpacking") {
                     framing_views::dts::decode_pins(root, &mut listing, true)?;
                 }
             } else {
@@ -221,7 +221,7 @@ fn compare_inputs(
                 if let Some(problem) = report::input_problem(
                     directory,
                     case,
-                    contract.get("worker_operation").and_then(Value::as_str),
+                    json::string_field(&contract, "worker_operation"),
                 )? {
                     return Err(format!("{}: {problem}", corpus_path.display()));
                 }

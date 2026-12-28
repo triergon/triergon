@@ -34,15 +34,15 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cause": "Native runtime, live heap and total RSS collection are pending for the access-unit filters."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cause": "Native runtime, live heap and total RSS collection are pending for the access-unit filters."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cause": "Native runtime, live heap and total RSS collection are pending for the access-unit filters."
+      "cause": "Not collected on the gate hosts."
     }
   ],
   "open_deviations": [

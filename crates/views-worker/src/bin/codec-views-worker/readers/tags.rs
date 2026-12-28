@@ -26,16 +26,14 @@ fn synchsafe(bytes: &[u8]) -> Option<usize> {
     })
 }
 
+/// Latin-1 text up to its terminating zero.
+fn latin(bytes: &[u8]) -> String {
+    let text = bytes.iter().take_while(|&&byte| byte != 0);
+    text.copied().map(char::from).collect()
+}
+
 fn text(bytes: &[u8]) -> Option<String> {
     let (&encoding, bytes) = bytes.split_first()?;
-    let latin = |bytes: &[u8]| {
-        bytes
-            .iter()
-            .copied()
-            .take_while(|&byte| byte != 0)
-            .map(char::from)
-            .collect::<String>()
-    };
     match encoding {
         0 => Some(latin(bytes)),
         1 | 2 => {
@@ -145,12 +143,7 @@ fn id3v1(input: &[u8], tags: &mut Tags) {
         (b"date", &input[93..97]),
         (b"comment", &input[97..if track { 125 } else { 127 }]),
     ] {
-        let value: String = bytes
-            .iter()
-            .copied()
-            .take_while(|&byte| byte != 0)
-            .map(char::from)
-            .collect();
+        let value = latin(bytes);
         let value = value.trim_end().as_bytes();
         if !value.is_empty() {
             tags.entry(name.to_vec()).or_insert_with(|| value.to_vec());

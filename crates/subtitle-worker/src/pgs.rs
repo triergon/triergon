@@ -43,7 +43,7 @@ pub fn prepare(file: &Path, args: &Args) -> Result<Box<dyn Prepared>> {
         Some(other) => return Err(format!("forced_subs_only={other}").into()),
     };
     let head = container::head(file)?;
-    let matroska = head.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]);
+    let matroska = head.starts_with(&container::EBML);
     let track = if matroska || PacketFormat::detect(&head).is_some() {
         container::read_file_track(file, CodecId::Pgs, args.stream)?
     } else {
@@ -146,30 +146,26 @@ impl Prepared for Pgs {
         &self.pool
     }
 
-    fn input(&self) -> Option<&Track> {
-        Some(self.input.get_or_init(|| {
-            Track {
-                configuration: self.configuration.clone(),
-                time_base: self.time_base,
-                packets: self
-                    .packets
-                    .iter()
-                    .map(|(data, clock)| Packet {
-                        pts: clock.pts,
-                        dts: clock.dts,
-                        duration: None,
-                        data: data.to_vec(),
-                    })
-                    .collect(),
-            }
-        }))
+    fn input(&self) -> &Track {
+        self.input.get_or_init(|| Track {
+            configuration: self.configuration.clone(),
+            time_base: self.time_base,
+            packets: self
+                .packets
+                .iter()
+                .map(|(data, clock)| Packet {
+                    pts: clock.pts,
+                    dts: clock.dts,
+                    duration: None,
+                    data: data.to_vec(),
+                })
+                .collect(),
+        })
     }
 
-    fn input_digest(&self) -> Option<u64> {
+    fn input_digest(&self) -> u64 {
         // The `input` view's clocks: each packet's PTS and no duration.
-        Some(crate::input_digest(
-            self.packets.iter().map(|(_, clock)| (clock.pts, None)),
-        ))
+        crate::input_digest(self.packets.iter().map(|(_, clock)| (clock.pts, None)))
     }
 }
 
@@ -195,7 +191,7 @@ fn report(sink: &mut Sink<'_>, rect: &Rect) -> Result<()> {
 
 /// `.sup` files as the reference's sup demuxer reads them.
 mod sup {
-    use crate::container::{Packet, Result, Track};
+    use crate::container::{Packet, Result, Track, fill};
     use std::io::Read;
     use triergon::TimeBase;
 
@@ -271,21 +267,9 @@ mod sup {
         }
         Ok(Track {
             configuration: Vec::new(),
-            time_base: TimeBase::new(1, 90_000)?,
+            time_base: TimeBase::HZ_90000,
             packets,
         })
-    }
-
-    /// Reads into `buffer` until it is full or the input ends.
-    fn fill(file: &mut impl Read, buffer: &mut [u8]) -> Result<usize> {
-        let mut read = 0;
-        while read < buffer.len() {
-            match file.read(&mut buffer[read..])? {
-                0 => break,
-                n => read += n,
-            }
-        }
-        Ok(read)
     }
 
     /// Whether a PCS body starts with a canvas size the reference accepts.

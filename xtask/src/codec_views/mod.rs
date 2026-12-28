@@ -50,7 +50,7 @@ fn finish(root: &Path, id: &str, directory: &str, rows: Rows, draft: bool) -> Re
         return view_corpus::verify(root, id, rows.manifest(directory));
     }
     let (listed, _) = manifest::read(root, &path)?;
-    if listed.get("directory").and_then(Value::as_str) != Some(directory) {
+    if crate::json::string_field(&listed, "directory") != Some(directory) {
         return Err(format!("{}: corpus directory changed", path.display()));
     }
     let contract = crate::json::read(&path.with_file_name("contract.json"))?;

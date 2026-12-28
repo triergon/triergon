@@ -230,9 +230,7 @@ impl Decoding {
         if self.stamps.len() == self.stamps.capacity() {
             self.stamps.try_reserve_exact(self.stamps.len().max(16))?;
         }
-        self.stamps
-            .try_push(Stamp { offset, pts })
-            .map_err(|rejected| rejected.error)
+        Ok(self.stamps.try_push(Stamp { offset, pts })?)
     }
 
     /// A sequence header and the sequence extension right after it.
@@ -255,18 +253,21 @@ impl Decoding {
         progress.after_sequence_header = false;
     }
 
-    /// One picture: from its start code to the next picture, GOP or sequence
-    /// header, starting at stream offset `offset`.
-    fn picture(&mut self, picture: &[u8], offset: u64, out: &mut FrameQueue) -> Result<()> {
-        self.progress.after_sequence_header = false;
-        // A PTS belongs to the first picture starting in its PES packet.
+    /// The PTS of the picture starting at `offset`: a PTS belongs to the first
+    /// picture starting in its PES packet.
+    fn take_stamp(&mut self, offset: u64) -> Option<i64> {
         let stamps = &self.stamps.as_slice()[self.progress.stamp_head..];
         let taken = stamps.iter().take_while(|s| s.offset <= offset).count();
-        let pts = stamps[..taken].last().and_then(|stamp| stamp.pts);
         self.progress.stamp_head += taken;
+        stamps[..taken].last()?.pts
+    }
+
+    /// A picture's type and coding, its caption user data added to those
+    /// pending; `None` without a picture type.
+    fn gather(&mut self, picture: &[u8]) -> Result<Option<(PictureType, PictureCoding)>> {
         let mut units = mpeg2::start_codes(picture);
         let Some(picture_type) = units.next().and_then(|u| PictureType::of_header(u.data)) else {
-            return Ok(());
+            return Ok(None);
         };
         let mut coding = PictureCoding::default();
         for unit in units.take_while(|u| !mpeg2::is_slice(u.code)) {
@@ -279,14 +280,26 @@ impl Decoding {
                 mpeg2::USER_DATA => {
                     // FFmpeg reads announced constructs up to the picture's end.
                     let available = &picture[unit.offset + 4..];
-                    let (top_field_first, pending) =
-                        (coding.top_field_first, self.progress.pending);
-                    self.captions
-                        .picture_user_data(available, top_field_first, pending)?;
+                    self.captions.picture_user_data(
+                        available,
+                        coding.top_field_first,
+                        self.progress.pending,
+                    )?;
                 }
                 _ => {}
             }
         }
+        Ok(Some((picture_type, coding)))
+    }
+
+    /// One picture: from its start code to the next picture, GOP or sequence
+    /// header, starting at stream offset `offset`.
+    fn picture(&mut self, picture: &[u8], offset: u64, out: &mut FrameQueue) -> Result<()> {
+        self.progress.after_sequence_header = false;
+        let pts = self.take_stamp(offset);
+        let Some((picture_type, coding)) = self.gather(picture)? else {
+            return Ok(());
+        };
         let time_base = self.time_base;
         let progress = &mut self.progress;
         // The second field of a frame passes its bytes on.
