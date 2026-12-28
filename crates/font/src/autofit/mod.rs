@@ -15,7 +15,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::fixed::wrap32::{pix_ceil, pix_round, to_i32, wrap};
 use crate::sized::linear_advance;
-use hints::{GlyphHints, HintScales, PixelPosition};
+use hints::{Edge, GlyphHints, HintScales, PixelPosition};
 use latin::Scope;
 use style::{Coverage, WritingSystem};
 use tables::{ADJUSTMENTS, STYLES};
@@ -189,6 +189,30 @@ struct PhantomPoints {
 }
 
 impl PhantomPoints {
+    /// The points whose side bearings follow the moves of the `first` and
+    /// `last` vertical edges, from an unhinted right point at `right`.
+    fn fitted(first: &Edge, last: &Edge, right: i64) -> Self {
+        let old_lsb = first.opos.bits();
+        let old_rsb = wrap(right - last.opos.bits());
+        let (first, last) = (first.pos.bits(), last.pos.bits());
+        // Prefer too much space to too little at very small sizes.
+        let left_room = if old_lsb < 24 { 8 } else { 0 };
+        let right_room = if old_rsb < 24 { 8 } else { 0 };
+        let mut left = pix_round(first - old_lsb - left_room);
+        let mut right = pix_round(last + old_rsb + right_room);
+        // Rounding must not eat a side bearing.
+        if left >= first && old_lsb > 0 {
+            left = wrap(left - 64);
+        }
+        if right <= last && old_rsb > 0 {
+            right = wrap(right + 64);
+        }
+        Self {
+            left: PixelPosition::from_bits(left),
+            right: PixelPosition::from_bits(right),
+        }
+    }
+
     const fn unshifted(advance: i64) -> Self {
         Self {
             left: PixelPosition::ZERO,
@@ -481,30 +505,7 @@ impl GlyphLoad<'_> {
         let [first, .., last] = edges else {
             return Ok(PhantomPoints::unshifted(pix_round(pp2x)));
         };
-        let old_rsb = wrap(pp2x - last.opos.bits());
-        let old_lsb = first.opos.bits();
-        let new_lsb = first.pos.bits();
-        let mut pp1x_unhinted = new_lsb - old_lsb;
-        let mut pp2x_unhinted = last.pos.bits() + old_rsb;
-        // Prefer too much space to too little at very small sizes.
-        if old_lsb < 24 {
-            pp1x_unhinted -= 8;
-        }
-        if old_rsb < 24 {
-            pp2x_unhinted += 8;
-        }
-        let mut pp1x = pix_round(pp1x_unhinted);
-        let mut pp2x = pix_round(pp2x_unhinted);
-        if pp1x >= new_lsb && old_lsb > 0 {
-            pp1x = wrap(pp1x - 64);
-        }
-        if pp2x <= last.pos.bits() && old_rsb > 0 {
-            pp2x = wrap(pp2x + 64);
-        }
-        Ok(PhantomPoints {
-            left: PixelPosition::from_bits(pp1x),
-            right: PixelPosition::from_bits(pp2x),
-        })
+        Ok(PhantomPoints::fitted(first, last, pp2x))
     }
 
     /// The advances of the hinted load, rounded to whole pixels, from the
