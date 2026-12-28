@@ -18,7 +18,7 @@ use std::{
     ops::Range,
     sync::atomic::{AtomicBool, Ordering},
 };
-use triergon_core::{Budget, BudgetVec, Error, Result, Rounding, TimeBase, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Error, Result, TimeBase, WorkBudget};
 
 /// A backward seek on every track as FFmpeg's MOV demuxer does it: seeks the
 /// reference track's checked index, then each other track to the selected
@@ -309,32 +309,14 @@ impl<'a> GlobalSeekJob<'a> {
                             *at = at.checked_add(1).ok_or(Error::Overflow)?;
                             continue;
                         }
-                        let selected = &reference.selected;
                         let recovering_opus = setup.opus_track == Some(*at);
                         let track = setup.tracks.as_slice()[*at];
-                        let base = MediaClock::from_source(track.media_base)?.demux_base;
-                        let timestamp = if recovering_opus {
-                            let pts = selected
-                                .occurrence
-                                .demux
-                                .pts
-                                .ok_or(Error::Invalid("missing video landing PTS"))?;
-                            setup.opus_edit(*at)?.opus_seek_timestamp(
-                                pts,
-                                setup.reference_base,
-                                base,
-                            )?
-                        } else {
-                            let timestamp = setup.reference_base.rescale(
-                                selected.timestamp,
-                                base,
-                                Rounding::NearestAway,
-                            )?;
-                            match setup.source.edits.and_then(|plans| plans[*at].as_ref()) {
-                                Some(edit) => edit.align_seek_timestamp(timestamp, base)?,
-                                None => timestamp,
-                            }
-                        };
+                        let timestamp = reference.secondary_target(
+                            setup.reference_base,
+                            MediaClock::from_source(track.media_base)?.demux_base,
+                            setup.source.edits.and_then(|plans| plans[*at].as_ref()),
+                            recovering_opus.then(|| setup.opus_edit(*at)).transpose()?,
+                        )?;
                         // If a secondary track has no preceding sync sample, replay
                         // its verified non-sync prefix from the beginning.
                         let mut child =

@@ -19,7 +19,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use triergon_core::{Budget, BudgetVec, Error, Reservation, Result, Rounding, WorkBudget};
+use triergon_core::{Budget, BudgetVec, Error, Reservation, Result, WorkBudget};
 
 const CHECKPOINT_INTERVAL: u64 = 8192;
 const SHORT_CHECKPOINT_INTERVAL: u64 = 32;
@@ -671,42 +671,22 @@ impl<'a> RangeSeekJob<'a> {
                         }
                         let reference_base = self.slots.as_slice()[0].clock()?.demux_base;
                         let first = first_point(points)?;
-                        let target_base = first.slot.clock()?.demux_base;
-                        let (target, roll) = match self.opus {
-                            Some(opus) if opus.at == *at => {
-                                let pts = landing
-                                    .selected
-                                    .occurrence
-                                    .demux
-                                    .pts
-                                    .ok_or(Error::Invalid("missing video landing PTS"))?;
-                                let target = opus.edit.opus_seek_timestamp(
-                                    pts,
-                                    reference_base,
-                                    target_base,
-                                )?;
-                                (target, Roll::Pending(opus.edit))
-                            }
-                            _ => {
-                                let timestamp = reference_base.rescale(
-                                    landing.selected.timestamp,
-                                    target_base,
-                                    Rounding::NearestAway,
-                                )?;
-                                let target = if let Some(edit) = first.slot.encoded_edit() {
-                                    edit.align_seek_timestamp(timestamp, target_base)?
-                                } else {
-                                    timestamp
-                                };
-                                (target, Roll::Unneeded)
-                            }
-                        };
+                        let opus = self
+                            .opus
+                            .filter(|opus| opus.at == *at)
+                            .map(|opus| opus.edit);
+                        let target = landing.secondary_target(
+                            reference_base,
+                            first.slot.clock()?.demux_base,
+                            first.slot.encoded_edit(),
+                            opus,
+                        )?;
                         if target == i64::MIN {
                             return Err(Error::Unsupported("seek timestamp is the null value"));
                         }
                         *scan = Some(TrackSearch {
                             seek: TrackSeek::new(points, search_target(first, target))?,
-                            roll,
+                            roll: opus.map_or(Roll::Unneeded, Roll::Pending),
                         });
                         continue;
                     };

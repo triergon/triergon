@@ -3,7 +3,8 @@
 //! select an entry for one track or all of them, and their plans replay the packets
 //! from there. Every entry carries its source sample and packet; the walks keep no
 //! per-sample array and read no payload.
-use crate::seek::OpusRecoveryLanding;
+use crate::{compat::mov::encoded_edits::EncodedEditPlan, seek::OpusRecoveryLanding};
+use triergon_core::{Error, Result, Rounding, TimeBase};
 
 mod entries;
 mod global_seek;
@@ -51,4 +52,29 @@ pub struct SeekLanding {
     pub used_first_fallback: bool,
     /// Decoder preroll when the caller requests source Opus recovery.
     pub opus_recovery: Option<OpusRecoveryLanding>,
+}
+impl SeekLanding {
+    /// The time a seek looks for on another track after this landing, in that track's demux
+    /// time base `base`: the landing's decode time, aligned to the track's `edit`. With
+    /// `opus`, the plan of a track whose decoder recovery point is sought too, it follows
+    /// from the landing's presentation time.
+    pub(super) fn secondary_target(
+        &self,
+        reference_base: TimeBase,
+        base: TimeBase,
+        edit: Option<&EncodedEditPlan>,
+        opus: Option<&EncodedEditPlan>,
+    ) -> Result<i64> {
+        if let Some(plan) = opus {
+            let pts = self.selected.occurrence.demux.pts;
+            let pts = pts.ok_or(Error::Invalid("missing video landing PTS"))?;
+            return plan.opus_seek_timestamp(pts, reference_base, base);
+        }
+        let timestamp =
+            reference_base.rescale(self.selected.timestamp, base, Rounding::NearestAway)?;
+        match edit {
+            Some(plan) => plan.align_seek_timestamp(timestamp, base),
+            None => Ok(timestamp),
+        }
+    }
 }
