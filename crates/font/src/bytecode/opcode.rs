@@ -255,7 +255,7 @@ pub(super) const fn arity(op: u8) -> usize {
 
 /// Opcodes the instruction set leaves undefined.
 pub(super) const fn is_undefined(op: u8) -> bool {
-    matches!(op, 0x28 | 0x7B | 0x83 | 0x84 | 0x8F | 0x90 | 0x91..=0xAF)
+    matches!(op, 0x28 | 0x7B | 0x83 | 0x84 | 0x8F..=0xAF)
 }
 
 /// What [`skip`] looks for.

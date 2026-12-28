@@ -123,22 +123,15 @@ pub(crate) fn header_and_records(
     let mut r = Reader::at(file, table.offset).map_err(short)?;
     let mut read = || -> Result<Hhea> {
         r.skip(4)?; // version
-        let ascender = r.i16()?;
-        let descender = r.i16()?;
-        let line_gap = r.i16()?;
-        let advance_max = r.u16()?;
-        r.skip(22)?; // minLeftSideBearing .. metricDataFormat
-        let metrics = if extended {
-            r.u32()?
-        } else {
-            u32::from(r.u16()?)
-        };
         Ok(Hhea {
-            ascender,
-            descender,
-            line_gap,
-            advance_max,
-            metrics,
+            ascender: r.i16()?,
+            descender: r.i16()?,
+            line_gap: r.i16()?,
+            advance_max: r.u16()?,
+            metrics: {
+                r.skip(22)?; // minLeftSideBearing .. metricDataFormat
+                if extended { r.u32()? } else { r.u16()?.into() }
+            },
         })
     };
     let header = read().map_err(short)?;
@@ -269,22 +262,19 @@ pub(crate) fn os2(data: &[u8]) -> Option<Os2> {
 /// The `post` underline position and thickness, both zero when the table is
 /// absent or shorter than its 32-byte header, as FreeType reports them.
 pub(crate) fn underline(data: Option<&[u8]>) -> (i16, i16) {
-    match data {
-        Some(post) if post.len() >= 32 => (
-            u16_at(post, 8).map_or(0, u16::cast_signed),
-            u16_at(post, 10).map_or(0, u16::cast_signed),
-        ),
-        _ => (0, 0),
-    }
+    let Some(post) = data.filter(|post| post.len() >= 32) else {
+        return (0, 0);
+    };
+    let at = |offset| u16_at(post, offset).map_or(0, u16::cast_signed);
+    (at(8), at(10))
 }
 
 /// Whether `post` declares the face fixed pitch (`isFixedPitch`); false when
 /// the table is absent or shorter than its 32-byte header.
 pub(crate) fn fixed_pitch(data: Option<&[u8]>) -> bool {
-    match data {
-        Some(post) if post.len() >= 32 => u32_at(post, 12).is_some_and(|v| v != 0),
-        _ => false,
-    }
+    data.filter(|post| post.len() >= 32)
+        .and_then(|post| u32_at(post, 12))
+        .is_some_and(|pitch| pitch != 0)
 }
 
 /// `hmtx` or `vmtx`: long records of an advance (width or height) and a side
