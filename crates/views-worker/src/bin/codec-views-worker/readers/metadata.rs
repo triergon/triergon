@@ -184,7 +184,7 @@ pub(crate) fn ogg_tracks<'a>(input: &'a [u8], arguments: &[&str]) -> Result<Oper
             }
             report_comments(&pairs, rows)?;
             if let Some(error) = track.header_error() {
-                rows.refusal(&words![track.serial()], error)?;
+                rows.reason(error);
             }
         }
         attachments.sort();
@@ -256,7 +256,7 @@ pub(super) fn elementary<F: Format>(input: &[u8], family: &str, rows: &mut Rows<
     if family == "mp3"
         && let Err(error) = read_to_end(&mut reader)
     {
-        rows.refusal(&[], error)?;
+        rows.reason(error);
     }
     let metadata = reader.reader();
     let mut pairs = flac_comments(metadata.stream().map_or(&[], TrackInfo::configuration))?;

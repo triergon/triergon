@@ -11,6 +11,7 @@ a view reads its case from the input file and the words after it, and reports to
 `Rows` of each run, which fold every row and print it in trace mode.
 
 Direct commands that load a whole file apply the same 256 MiB input bound as
-table commands. Numeric traces use one row per record. When the operation reports
-a library refusal with details, the kind 8 row folds the diagnostic and shows its
-bytes in hexadecimal after the numeric fields.
+table commands. Numeric traces use one row per record. A library refusal is a row of
+kind 8, which leaves its reason out because a reference cannot report the same words;
+trace mode names the reason on stderr. Only the facade's access-unit view folds the
+reason, which its pins hold.

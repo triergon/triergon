@@ -1,6 +1,6 @@
 //! The rows of one run of a view.
 
-use std::fmt::Debug;
+use std::fmt::Display;
 use std::io::Write;
 
 use triergon_harness_protocol::digest::fold;
@@ -113,18 +113,22 @@ impl<'r> Rows<'r> {
         Ok(())
     }
 
-    /// Report the library refusal `error` as a row of kind 8: `words`, then the error's
-    /// `Debug` form, which trace mode also shows on stderr.
+    /// Report the library refusal `error` as a row of kind 8 with `words`, which is all
+    /// that a reference can report of its own; the row leaves the [`Self::reason`] out.
     ///
     /// # Errors
     ///
     /// When the trace cannot be written.
-    pub fn refusal(&mut self, words: &[u64], error: impl Debug) -> Result {
-        let detail = format!("{error:?}");
+    pub fn refusal(&mut self, words: &[u64], error: impl Display) -> Result {
+        self.reason(error);
+        self.row(8, words)
+    }
+
+    /// Name in trace mode, on stderr, the library error that no row holds.
+    pub fn reason(&self, error: impl Display) {
         if self.tracing() {
-            eprintln!("{detail}");
+            eprintln!("{error}");
         }
-        self.row_with(8, words, detail.as_bytes())
     }
 }
 
@@ -156,11 +160,12 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_is_a_row_with_the_debug_form_of_its_error() {
-        let (refused, line) = traced(|rows| rows.refusal(&[9], "no"));
-        assert_eq!(line, "8 9 226e6f22\n");
-        let (row, _) = traced(|rows| rows.row_with(8, &[9], b"\"no\""));
-        assert_eq!(refused.digest, row.digest);
+    fn a_refusal_is_a_row_without_its_reason() {
+        let (refused, line) = traced(|rows| rows.refusal(&[], "no"));
+        assert_eq!(line, "8\n");
+        assert_eq!((refused.packets, refused.bytes, refused.digest), (1, 0, 8));
+        let (_, line) = traced(|rows| rows.refusal(&[9], "no"));
+        assert_eq!(line, "8 9\n");
     }
 
     #[test]

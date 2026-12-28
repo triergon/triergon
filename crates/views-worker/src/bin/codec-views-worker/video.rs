@@ -128,7 +128,7 @@ fn properties(picture: &Picture, codec: Codec) -> (u64, Vec<u64>) {
 }
 
 /// One row for each decoded picture, its kind and words from `describe` and its payload
-/// the digests of its planes, then the refusal that ended the stream.
+/// the digests of its planes. A refusal is a row only when no picture came before it.
 fn pictures(
     input: &[u8],
     codec: Codec,
@@ -153,7 +153,10 @@ fn pictures(
     if proof && let Error::Unsupported(detail) = error {
         rows.outcome.unsupported = Some(detail);
     }
-    rows.refusal(&[], error)
+    if rows.outcome.packets == 0 {
+        rows.row(8, &[])?;
+    }
+    Ok(())
 }
 
 fn units(

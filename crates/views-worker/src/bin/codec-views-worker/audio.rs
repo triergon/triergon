@@ -1,6 +1,6 @@
 //! Views of the audio codecs' frame headers, features and channel layouts.
 
-use std::fmt::Debug;
+use std::fmt::Display;
 use std::io::Read;
 use std::sync::atomic::AtomicBool;
 
@@ -171,21 +171,33 @@ fn dts_layouts(input: &[u8], rows: &mut Rows<'_>) -> Result {
     })
 }
 
-fn unit_layouts<E: Debug>(
+fn unit_layouts<E: Display>(
     input: &[u8],
     rows: &mut Rows<'_>,
     extent: impl Fn(&[u8]) -> Option<usize>,
     mut decode: impl FnMut(&[u8], &mut AudioFrame) -> std::result::Result<(), E>,
 ) -> Result {
     let mut frame = AudioFrame::default();
+    let mut refused = None;
     for unit in units(input, extent) {
         frame.clear();
         match decode(unit, &mut frame) {
             Ok(()) => layout(rows, &frame, None)?,
-            Err(error) => rows.refusal(&[], error)?,
+            Err(error) => {
+                refused.get_or_insert(error);
+            }
         }
     }
-    Ok(())
+    report_refused(refused, rows)
+}
+
+/// Report the first refusal of a stream that gave no layout. The layouts of a stream that
+/// gave some stand alone.
+fn report_refused(first: Option<impl Display>, rows: &mut Rows<'_>) -> Result {
+    match first {
+        Some(error) if rows.outcome.packets == 0 => rows.refusal(&[], error),
+        _ => Ok(()),
+    }
 }
 
 fn ac3_layouts(
@@ -195,12 +207,13 @@ fn ac3_layouts(
 ) -> Result {
     let mut decoder = ac3::Decoder::new();
     let mut frame = AudioFrame::default();
+    let mut refused = None;
     for unit in units(input, |rest| ac3::access_unit_len(rest).ok()) {
         frame.clear();
         let decoded = match decoder.decode(unit, &mut frame) {
             Ok(decoded) => decoded,
             Err(error) => {
-                rows.refusal(&[], error)?;
+                refused.get_or_insert(error);
                 continue;
             }
         };
@@ -211,7 +224,7 @@ fn ac3_layouts(
             downmix(rows, &mix)?;
         }
     }
-    Ok(())
+    report_refused(refused, rows)
 }
 
 /// The units of `input` whose length `extent` reads, skipping bytes that start none.
@@ -253,12 +266,13 @@ fn file_layouts(
     };
     let mut frame = AudioFrame::default();
     let mut decoder = None;
+    let mut refused = None;
     loop {
         let packet = match input.next_packet() {
             Ok(Some(packet)) => packet,
             Ok(None) => break,
             Err(error) => {
-                rows.refusal(&[], error)?;
+                refused.get_or_insert(error);
                 break;
             }
         };
@@ -279,7 +293,9 @@ fn file_layouts(
             frame.clear();
             match codec.decode(&packet, &mut frame) {
                 Ok(decoded) => layout(rows, &frame, decoded.downmix)?,
-                Err(error) => rows.refusal(&[], error)?,
+                Err(error) => {
+                    refused.get_or_insert(error);
+                }
             }
         }
     }
@@ -287,10 +303,12 @@ fn file_layouts(
         frame.clear();
         match decoder.flush(&mut frame) {
             Ok(()) => layout(rows, &frame, None)?,
-            Err(error) => rows.refusal(&[], error)?,
+            Err(error) => {
+                refused.get_or_insert(error);
+            }
         }
     }
-    Ok(())
+    report_refused(refused, rows)
 }
 
 fn frame_info(rows: &mut Rows<'_>, info: &FrameInfo, packet: &[u8]) -> Result {
