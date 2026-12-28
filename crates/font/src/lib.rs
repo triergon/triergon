@@ -28,6 +28,7 @@ mod cmap;
 mod fixed;
 mod fixed_list;
 mod glyf;
+mod hinting;
 mod kern;
 mod load;
 mod metrics;
@@ -59,6 +60,7 @@ pub static CFF_STANDARD_ENCODING: &[u16; 256] = &postscript::STANDARD_ENCODING;
 
 use cff::{Cff, Version};
 use glyf::Glyf;
+use hinting::TrueTypeHinting;
 use kern::Kern;
 use metrics::{Head, Hhea, LongMetrics};
 use name::Names;
@@ -152,7 +154,7 @@ fn first_name<'d>(
     reason = "one per face, read in place by every load"
 )]
 enum Outlines {
-    Glyf(Glyf, sized::TrueTypeHinting),
+    Glyf(Glyf, TrueTypeHinting),
     Cff(Box<Cff>),
 }
 
@@ -182,7 +184,7 @@ impl Outlines {
         )?;
         let program = |t: Option<sfnt::Table>| t.map(|t| t.bytes(bytes));
         let hinting =
-            sized::TrueTypeHinting::new(program(tables.fpgm), program(tables.prep), family, budget);
+            TrueTypeHinting::new(program(tables.fpgm), program(tables.prep), family, budget);
         Ok((Self::Glyf(glyf, hinting), count))
     }
 
