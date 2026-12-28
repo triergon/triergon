@@ -343,6 +343,30 @@ fn take_frame(
     }
 }
 
+/// Gives an inferred frame the samples of a new frame buffer: a picture that refers to
+/// it must not show the earlier picture of a reused buffer.
+fn blank_samples(
+    fs: &mut FrameStore,
+    sps: &Sps,
+    pool: &Arc<FramePool>,
+    budget: &Budget,
+) -> Result<(), Error> {
+    let mut frame = match fs.buf.take().map(SharedFrame::reclaim) {
+        Some(Ok(frame)) => frame,
+        Some(Err(_)) | None => take_frame(
+            pool,
+            sps.pic_width_in_mbs as usize * 16,
+            sps.frame_height_in_mbs() as usize * 16,
+            budget,
+        )?,
+    };
+    for (plane, value) in frame.planes.iter_mut().zip([0, 128, 128]) {
+        plane.data.fill(value);
+    }
+    fs.buf = Some(SharedFrame::new(frame, pool));
+    Ok(())
+}
+
 /// The frame store `target` decodes into: its own, or the stored first field's.
 fn target_store<'a>(
     dpb: &'a mut DecodedPictures<FrameStore>,
@@ -868,6 +892,7 @@ impl Decoder {
                 .dpb
                 .try_reserve(1)
                 .and_then(|()| fs.motion[0].alloc(mbs))
+                .and_then(|()| blank_samples(&mut fs, sps, &self.pool, &self.budget))
             {
                 self.free.push(fs);
                 return Err(error.into());
@@ -1018,8 +1043,13 @@ impl Decoder {
             dpb: &stores,
             no_samples: &self.no_samples,
         };
+        let decoded_before = pic.decoded_mbs;
         let mut dec = SliceDecoder::new(&ctx, pic, refs, &self.rbsp, len, &mut self.mb_samples);
-        dec.run().map_err(DecodeError::from)
+        let decoded = dec.run();
+        if decoded.is_err() {
+            dec.blank_unfinished(decoded_before);
+        }
+        decoded.map_err(DecodeError::from)
     }
 
     /// Finish the active picture: deblock, reference marking (8.2.5), then removal (C.4.4),
@@ -1028,6 +1058,14 @@ impl Decoder {
         let Some(mut a) = self.active.take() else {
             return;
         };
+        // A macroblock no slice began would show the earlier picture of a reused buffer.
+        if a.pic.decoded_mbs < a.pic.mbs.len() {
+            for addr in 0..a.pic.mbs.len() {
+                if a.pic.mbs[addr].slice.is_none() {
+                    a.pic.blank_mb(addr);
+                }
+            }
+        }
         // Filter the rows not yet filtered; undecoded macroblocks keep their samples.
         deblock::finish(&mut a.pic);
         let structure = a.sh.structure;
