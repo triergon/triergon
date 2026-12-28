@@ -1,103 +1,57 @@
-use std::ffi::{OsStr, OsString};
-use std::io::Write;
-use std::path::Path;
+//! Views of the H.264 and HEVC framers and decoders.
+
 use std::sync::atomic::AtomicBool;
 
 use triergon::framing::avc;
-use triergon::framing::nal::{self, RawAccessUnit, RawAnnexBLimits, RawAnnexBReader};
-use triergon::{Budget, Bytes, Error, InputWindow, SourceCapabilities, SourceId, Step, WorkBudget};
+use triergon::framing::compat::nal::AccessUnitSplitter;
+use triergon::framing::nal::{self, Codec, RawAccessUnit, RawAnnexBLimits, RawAnnexBReader};
+use triergon::{Budget, Error, SourceId, Step, WorkBudget};
 use triergon_codec_h264 as h264;
 use triergon_codec_hevc as hevc;
-use triergon_harness_protocol::{digest::signed, md5};
-use triergon_harness_runner::Invocation;
-
-use crate::decoded_output::Output;
+use triergon_harness_protocol::{digest::fold_bytes, md5};
+use triergon_harness_runner::Operation;
 use triergon_pixel::letterbox::{Canvas, Scaler};
 use triergon_pixel::{Picture, SampleAspectRatio};
+use views_worker::{Result, Rows, Word, input, no_arguments, view, words};
 
-use triergon::framing::compat::nal::AccessUnitSplitter;
-use triergon_harness_protocol::digest::fold_bytes;
+use crate::decoded_output;
 
-use triergon_harness_runner::{Operation, Totals};
+pub(super) mod session_clock;
 
-mod session_clock;
-
-pub(super) fn operation<'a>(
-    prefix: &str,
-    input: &'a [u8],
-    arguments: &[OsString],
-) -> Result<Operation<'a>, String> {
-    match prefix {
-        "hevc-access-units-" => access_units(input, arguments),
-        "h264-inspect-" => inspect(input, arguments),
-        "video-session-clock-" => session_clock::prepare(input, arguments),
-        "picture-props-" | "video-nal-" => decode_operation(prefix, input, arguments),
-        _ => Err(format!("usage: {prefix} operation is unavailable")),
-    }
-}
-
-fn access_units<'a>(input: &'a [u8], arguments: &[OsString]) -> Result<Operation<'a>, String> {
-    if !matches!(arguments, [window] if window == "4096" || window == "whole") {
+pub(super) fn access_units<'a>(input: &'a [u8], arguments: &[&str]) -> Result<Operation<'a>> {
+    let ["4096" | "whole"] = arguments else {
         return Err("usage: hevc-access-units FILE whole|4096".into());
-    }
-    Ok(Operation {
-        name: "hevc-access-units",
-        run: Box::new(move |work, mut trace| {
-            for unit in AccessUnitSplitter::new(nal::Codec::Hevc, input) {
-                work.record_custom(&mut trace, 1, &[unit.len() as u64], unit, |trace| {
-                    let mut digest = 0;
-                    fold_bytes(&mut digest, unit);
-                    writeln!(trace, "1 {} {digest}", unit.len())
-                })?;
-            }
-            Ok(())
-        }),
+    };
+    view("hevc-access-units", move |rows| {
+        for unit in AccessUnitSplitter::new(Codec::Hevc, input) {
+            rows.row_as(1, &words![unit.len()], unit, || {
+                let mut digest = 0;
+                fold_bytes(&mut digest, unit);
+                format!("1 {} {digest}", unit.len())
+            })?;
+        }
+        Ok(())
     })
 }
 
-pub(super) fn command(command: &str, arguments: &[OsString]) -> Result<(), String> {
-    let (operation, mode) = command.rsplit_once('-').ok_or("expected video operation")?;
-    let codec = match operation {
-        "video-h264" => nal::Codec::Avc,
-        "video-hevc" => nal::Codec::Hevc,
-        _ => return Err(format!("unknown operation {operation}")),
+/// `video-h264-MODE` and `video-hevc-MODE`: the letterboxed pictures of a stream.
+pub(super) fn command(command: &str, arguments: &[&str]) -> Result {
+    let (codec, mode) = match command
+        .strip_prefix("video-")
+        .and_then(|name| name.split_once('-'))
+    {
+        Some(("h264", mode)) => (Codec::Avc, mode),
+        Some(("hevc", mode)) => (Codec::Hevc, mode),
+        _ => return Err("expected a video operation".into()),
     };
-    let args: Vec<_> = arguments
-        .iter()
-        .map(|arg| arg.to_str().map(str::to_owned).ok_or("invalid argument"))
-        .collect::<Result<_, _>>()?;
-    let raw_mode = mode == "raw";
-    let invocation = Invocation::parse_mode(
-        if raw_mode { "fold" } else { mode },
-        &args,
-        None,
-        || "expected FILE [ITERATIONS|OUTPUT]",
-    )
-    .map_err(|error| error.to_string())?;
-    invocation
-        .check_iterations(|| "invalid iteration count")
-        .map_err(|error| error.to_string())?;
-    let raw = match invocation.arguments {
-        [output] if raw_mode => Some(Path::new(output)),
-        [] if !raw_mode => None,
-        _ => return Err("unexpected video workload arguments".into()),
-    };
-    let out = Output::start(raw).map_err(|error| error.to_string())?;
-    let input = triergon_harness_runner::read_input(OsStr::new(invocation.path))
-        .map_err(|error| error.to_string())?;
-    out.run(invocation.mode, invocation.iterations, |out| {
+    decoded_output::serve(mode, arguments, |input, out| {
         let mut scaler = Scaler::default();
         let mut rgba = vec![0; Canvas::default().bytes()];
-        let error = decode(&input, codec, Feed::Nal, |picture| {
-            scaler
-                .letterbox(&picture.view(), &mut rgba)
-                .map_err(|error| error.to_string())?;
-            out.write(&rgba).map_err(|error| error.to_string())
+        let error = decode(input, codec, Feed::Nal, |picture| {
+            scaler.letterbox(&picture.view(), &mut rgba)?;
+            Ok(out.write(&rgba)?)
         })?;
-        if let Some(error) = error {
-            return Err(error.to_string());
-        }
-        Ok(())
+        error.map_or(Ok(()), |error| Err(error.into()))
     })
 }
 
@@ -108,92 +62,124 @@ enum Feed {
     Split,
 }
 
-fn decode_operation<'a>(
-    prefix: &str,
-    input: &'a [u8],
-    args: &[OsString],
-) -> Result<Operation<'a>, String> {
-    let properties = prefix == "picture-props-";
-    let (proof, args) = match args.split_last() {
-        Some((last, args)) if last == "--report-refusal" => (true, args),
-        _ => (false, args),
-    };
-    let (codec, feed) = match args {
-        [codec] if properties => (codec, Feed::AccessUnit),
-        [codec, feed] if !properties && feed == "nal" => (codec, Feed::Nal),
-        [codec, feed] if !properties && codec == "h264" && feed == "nals-split" => {
-            (codec, Feed::Split)
-        }
-        _ => return Err("expected h264|hevc and, for NAL input, nal|nals-split".into()),
-    };
-    let codec = match codec.to_str() {
-        Some("h264") => nal::Codec::Avc,
-        Some("hevc") => nal::Codec::Hevc,
+pub(super) fn picture_properties<'a>(input: &'a [u8], arguments: &[&str]) -> Result<Operation<'a>> {
+    let (proof, arguments) = report_refusal(arguments);
+    let codec = match arguments {
+        ["h264"] => Codec::Avc,
+        ["hevc"] => Codec::Hevc,
         _ => return Err("expected h264 or hevc".into()),
     };
-    Ok(Operation {
-        name: if properties {
-            "picture-properties"
-        } else {
-            "video-nal-input"
-        },
-        run: Box::new(move |work, mut trace| {
-            let mut scratch = Vec::new();
-            let error = decode(input, codec, feed, |picture| {
-                output_picture(&picture, codec, properties, work, &mut trace, &mut scratch)
-            })?;
-            if proof && let Some(Error::Unsupported(detail)) = error {
-                work.unsupported = Some(detail);
-            }
-            if let Some(error) = error {
-                views_worker::refusal(work, &mut trace, &[], error)?;
-            }
-            Ok(())
-        }),
+    view("picture-properties", move |rows| {
+        pictures(input, codec, Feed::AccessUnit, proof, rows, properties)
     })
+}
+
+pub(super) fn nal_input<'a>(input: &'a [u8], arguments: &[&str]) -> Result<Operation<'a>> {
+    let (proof, arguments) = report_refusal(arguments);
+    let (codec, feed) = match arguments {
+        ["h264", "nal"] => (Codec::Avc, Feed::Nal),
+        ["h264", "nals-split"] => (Codec::Avc, Feed::Split),
+        ["hevc", "nal"] => (Codec::Hevc, Feed::Nal),
+        _ => return Err("expected h264|hevc and nal|nals-split".into()),
+    };
+    view("video-nal-input", move |rows| {
+        pictures(input, codec, feed, proof, rows, |picture, _| {
+            let mut fields = geometry(picture).to_vec();
+            if let Some(pts) = picture.pts {
+                fields.extend(words![1, pts]);
+            }
+            (1, fields)
+        })
+    })
+}
+
+/// Whether the words end with `--report-refusal`, which names an unsupported feature on
+/// the result line, and the words before it.
+fn report_refusal<'w, 'a>(arguments: &'w [&'a str]) -> (bool, &'w [&'a str]) {
+    match arguments {
+        [arguments @ .., "--report-refusal"] => (true, arguments),
+        _ => (false, arguments),
+    }
+}
+
+fn geometry(picture: &Picture) -> [u64; 4] {
+    words![
+        picture.width,
+        picture.height,
+        picture.bit_depth,
+        picture.planes.len()
+    ]
+}
+
+fn properties(picture: &Picture, codec: Codec) -> (u64, Vec<u64>) {
+    let colour = picture.colour;
+    let (num, den) = sar(picture.sar);
+    let mut fields = geometry(picture).to_vec();
+    fields.extend(words![
+        num,
+        den,
+        colour.primaries,
+        colour.transfer,
+        colour.matrix,
+        u64::from(codec == Codec::Hevc) + u64::from(colour.full_range),
+        picture.field_coded
+    ]);
+    (4, fields)
+}
+
+/// One row for each decoded picture, its kind and words from `describe` and its payload
+/// the digests of its planes, then the refusal that ended the stream.
+fn pictures(
+    input: &[u8],
+    codec: Codec,
+    feed: Feed,
+    proof: bool,
+    rows: &mut Rows<'_>,
+    describe: impl Fn(&Picture, Codec) -> (u64, Vec<u64>),
+) -> Result {
+    let mut scratch = Vec::new();
+    let error = decode(input, codec, feed, |picture| {
+        let hashes: [[u8; 16]; 3] = std::array::from_fn(|index| {
+            scratch.clear();
+            picture.planes[index].write_raw(&mut scratch);
+            md5::digest(&scratch)
+        });
+        let payload = hashes.as_flattened();
+        let (kind, mut fields) = describe(&picture, codec);
+        fields.push(payload.len() as u64);
+        rows.row_with(kind, &fields, payload)
+    })?;
+    let Some(error) = error else { return Ok(()) };
+    if proof && let Error::Unsupported(detail) = error {
+        rows.outcome.unsupported = Some(detail);
+    }
+    rows.refusal(&[], error)
 }
 
 fn units(
     input: &[u8],
-    codec: nal::Codec,
-    mut receive: impl FnMut(RawAccessUnit) -> Result<(), String>,
-) -> Result<Option<Error>, String> {
-    let source = SourceId(0);
-    let caps = SourceCapabilities {
-        length: Some(input.len() as u64),
-        random_access: false,
-    };
-    let pool = Budget::new(32 << 20).map_err(|error| error.to_string())?;
-    let mut reader = RawAnnexBReader::new(&pool, codec, source, caps, RawAnnexBLimits::default())
-        .map_err(|error| error.to_string())?;
+    codec: Codec,
+    mut receive: impl FnMut(RawAccessUnit) -> Result,
+) -> Result<Option<Error>> {
+    let caps = input::capabilities(input, false);
+    let pool = Budget::new(32 << 20)?;
+    let mut reader =
+        RawAnnexBReader::new(&pool, codec, SourceId(0), caps, RawAnnexBLimits::default())?;
     let mut work = WorkBudget::new(64 << 10);
     let cancel = AtomicBool::new(false);
     loop {
         match reader.step(&mut work, &cancel) {
             Ok(Step::Ready(unit)) => receive(unit)?,
             Ok(Step::NeedInput(request)) => {
-                let at = request.offset as usize;
-                if at >= input.len() {
-                    reader
-                        .finish(request.source, request.token)
-                        .map_err(|error| error.to_string())?;
-                    continue;
+                match input::window(&pool, input, &request, usize::MAX)? {
+                    Some(window) => reader.provide_owned(window)?,
+                    None => reader.finish(request.source, request.token)?,
                 }
-                let end = at + request.maximum.min(input.len() - at);
-                let bytes =
-                    Bytes::copy_from_slice(&pool, &input[at..end]).map_err(|e| e.to_string())?;
-                let window = InputWindow::new(request.source, request.token, request.offset, bytes)
-                    .map_err(|error| error.to_string())?;
-                reader
-                    .provide_owned(window)
-                    .map_err(|error| error.to_string())?;
             }
             Ok(Step::Yield) => work = WorkBudget::new(64 << 10),
             Ok(Step::End(_)) => return Ok(None),
             Ok(Step::Backpressure(never)) => match never {},
-            Err(error) if matches!(error, Error::Allocation | Error::Backpressure(_)) => {
-                return Err(error.to_string());
-            }
+            Err(error @ (Error::Allocation | Error::Backpressure(_))) => return Err(error.into()),
             Err(error) => {
                 eprintln!("framing: {error}");
                 return Ok(Some(error));
@@ -204,8 +190,8 @@ fn units(
 
 fn drain(
     mut receive: impl FnMut() -> Option<Picture>,
-    output: &mut impl FnMut(Picture) -> Result<(), String>,
-) -> Result<(), String> {
+    output: &mut impl FnMut(Picture) -> Result,
+) -> Result {
     while let Some(picture) = receive() {
         output(picture)?;
     }
@@ -229,7 +215,7 @@ fn send_avc_chunks(
     unit: &RawAccessUnit,
     ordinal: i64,
     seed: &mut u32,
-) -> Result<(), h264::DecodeError> {
+) -> std::result::Result<(), h264::DecodeError> {
     let mut start = unit.range.start as usize;
     let mut arrived = start;
     let end = unit.range.end as usize;
@@ -264,7 +250,10 @@ fn send_avc_chunks(
     Ok(())
 }
 
-fn record_first_error(first: &mut Option<Error>, result: Result<(), impl Into<Error>>) {
+fn record_first_error<E: Into<Error>>(
+    first: &mut Option<Error>,
+    result: std::result::Result<(), E>,
+) {
     if let Err(error) = result
         && first.is_none()
     {
@@ -274,13 +263,13 @@ fn record_first_error(first: &mut Option<Error>, result: Result<(), impl Into<Er
 
 fn decode(
     input: &[u8],
-    codec: nal::Codec,
+    codec: Codec,
     feed: Feed,
-    mut output: impl FnMut(Picture) -> Result<(), String>,
-) -> Result<Option<Error>, String> {
+    mut output: impl FnMut(Picture) -> Result,
+) -> Result<Option<Error>> {
     let mut error = None;
     let mut pts = 0_i64;
-    if codec == nal::Codec::Avc {
+    if codec == Codec::Avc {
         let mut decoder = h264::Decoder::new();
         let mut seed = 0x7769_6e64_u32;
         let framing = units(input, codec, |unit| {
@@ -313,7 +302,7 @@ fn decode(
     } else {
         let mut decoder = hevc::Decoder::new();
         if matches!(feed, Feed::AccessUnit) {
-            for unit in AccessUnitSplitter::new(nal::Codec::Hevc, input) {
+            for unit in AccessUnitSplitter::new(Codec::Hevc, input) {
                 record_first_error(&mut error, decoder.send(unit, Some(pts)));
                 pts += 1;
                 drain(|| decoder.receive(), &mut output)?;
@@ -347,141 +336,85 @@ fn sar(sar: Option<SampleAspectRatio>) -> (u64, u64) {
     }
 }
 
-fn output_picture(
-    picture: &Picture,
-    codec: nal::Codec,
-    properties: bool,
-    work: &mut Totals,
-    trace: &mut Option<&mut dyn Write>,
-    scratch: &mut Vec<u8>,
-) -> Result<(), String> {
-    let mut fields = [0; 12];
-    fields[..4].copy_from_slice(&[
-        picture.width as u64,
-        picture.height as u64,
-        u64::from(picture.bit_depth),
-        picture.planes.len() as u64,
-    ]);
-    let colour = picture.colour;
-    let (num, den) = sar(picture.sar);
-    let hevc = codec == nal::Codec::Hevc;
-    let hashes: [[u8; 16]; 3] = std::array::from_fn(|index| {
-        scratch.clear();
-        picture.planes[index].write_raw(scratch);
-        md5::digest(scratch)
-    });
-    let (kind, count) = if properties {
-        fields[4..11].copy_from_slice(&[
-            num,
-            den,
-            u64::from(colour.primaries),
-            u64::from(colour.transfer),
-            u64::from(colour.matrix),
-            u64::from(hevc) + u64::from(colour.full_range),
-            u64::from(picture.field_coded),
-        ]);
-        (4, 11)
-    } else if let Some(pts) = picture.pts {
-        fields[4] = 1;
-        fields[5] = signed(pts);
-        (1, 6)
-    } else {
-        (1, 5)
-    };
-    let payload = hashes.as_flattened();
-    fields[count] = payload.len() as u64;
-    work.record_trace(trace, kind, &fields[..=count], payload)
+/// Numbered sets of stream facts: a row with the size of the set, then one for each member.
+struct Facts<'r, 'o> {
+    rows: &'r mut Rows<'o>,
+    sets: u64,
 }
 
-fn inspect<'a>(data: &'a [u8], args: &[OsString]) -> Result<Operation<'a>, String> {
-    if !args.is_empty() {
-        return Err("H.264 inspection takes no arguments".into());
+impl Facts<'_, '_> {
+    fn pairs(&mut self, pairs: impl IntoIterator<Item = (impl Word, impl Word)>) -> Result {
+        let pairs: Vec<_> = pairs
+            .into_iter()
+            .map(|(first, second)| (first.word(), second.word()))
+            .collect();
+        self.rows.row(3, &words![self.sets, pairs.len()])?;
+        for (first, second) in pairs {
+            self.rows.row(3, &[self.sets, first, second])?;
+        }
+        self.sets += 1;
+        Ok(())
     }
-    Ok(Operation {
-        name: "h264-stream-inspection",
-        run: Box::new(move |work, mut trace| {
-            let features = h264::inspect::inspect(data);
-            let mut id = 0;
-            let mut emit = |values: Vec<(u64, u64)>| -> Result<(), String> {
-                let count = values.len() as u64;
-                work.record_trace(&mut trace, 3, &[id, count], &[])?;
-                for (a, b) in values {
-                    work.record_trace(&mut trace, 3, &[id, a, b], &[])?;
-                }
-                id += 1;
-                Ok(())
-            };
-            fn singles(values: impl IntoIterator<Item = impl Into<u64>>) -> Vec<(u64, u64)> {
-                values.into_iter().map(|value| (value.into(), 0)).collect()
+
+    fn values(&mut self, values: impl IntoIterator<Item = impl Word>) -> Result {
+        self.pairs(values.into_iter().map(|value| (value, false)))
+    }
+
+    /// A set of its own for each flag.
+    fn flags<const N: usize>(&mut self, flags: [bool; N]) -> Result {
+        flags.into_iter().try_for_each(|flag| self.values([flag]))
+    }
+}
+
+pub(super) fn inspect<'a>(input: &'a [u8], arguments: &[&str]) -> Result<Operation<'a>> {
+    no_arguments(arguments)?;
+    view("h264-stream-inspection", move |rows| {
+        let features = h264::inspect::inspect(input);
+        let mut facts = Facts { rows, sets: 0 };
+        facts.values(features.profiles)?;
+        facts.values(features.constraint_flags)?;
+        facts.values(features.chroma_format_idc)?;
+        facts.values(features.bit_depth)?;
+        facts.pairs(features.sizes)?;
+        facts.values(features.cabac)?;
+        facts.values(features.frame_mbs_only)?;
+        facts.flags([features.mbaff_sps, features.field_pics, features.mbaff_pics])?;
+        facts.values(features.slice_types.into_iter().map(|kind| match kind {
+            "B" => 0_u8,
+            "I" => 1,
+            "P" => 2,
+            "SI" => 3,
+            "SP" => 4,
+            _ => 255,
+        }))?;
+        facts.flags([
+            features.fmo,
+            features.redundant_pic_cnt_present,
+            features.redundant_slices,
+            features.weighted_explicit,
+            features.weighted_implicit,
+            features.transform_8x8,
+            features.scaling_matrices,
+        ])?;
+        facts.values(features.poc_types)?;
+        facts.flags([
+            features.constrained_intra_pred,
+            features.direct_spatial,
+            features.direct_temporal,
+            features.ref_list_mods,
+        ])?;
+        facts.values(features.mmco_ops)?;
+        facts.flags([features.long_term_idr, features.multi_slice])?;
+        facts.values(features.nal_types)?;
+        facts.flags([features.gaps_allowed, features.lossless, features.crop])?;
+        facts.values([features.max_slices_per_pic])?;
+        facts.pairs(features.bitstream_restriction)?;
+        facts.flags([!features.errors.is_empty()])?;
+        if rows.tracing() {
+            for error in &features.errors {
+                eprintln!("{error}");
             }
-            emit(singles(features.profiles))?;
-            emit(singles(features.constraint_flags))?;
-            emit(singles(features.chroma_format_idc))?;
-            emit(singles(features.bit_depth))?;
-            emit(
-                features
-                    .sizes
-                    .into_iter()
-                    .map(|(a, b)| (a.into(), b.into()))
-                    .collect(),
-            )?;
-            emit(singles(features.cabac))?;
-            emit(singles(features.frame_mbs_only))?;
-            for flag in [features.mbaff_sps, features.field_pics, features.mbaff_pics] {
-                emit(singles([flag]))?;
-            }
-            emit(singles(features.slice_types.into_iter().map(
-                |kind| match kind {
-                    "B" => 0_u8,
-                    "I" => 1,
-                    "P" => 2,
-                    "SI" => 3,
-                    "SP" => 4,
-                    _ => 255,
-                },
-            )))?;
-            for flag in [
-                features.fmo,
-                features.redundant_pic_cnt_present,
-                features.redundant_slices,
-                features.weighted_explicit,
-                features.weighted_implicit,
-                features.transform_8x8,
-                features.scaling_matrices,
-            ] {
-                emit(singles([flag]))?;
-            }
-            emit(singles(features.poc_types))?;
-            for flag in [
-                features.constrained_intra_pred,
-                features.direct_spatial,
-                features.direct_temporal,
-                features.ref_list_mods,
-            ] {
-                emit(singles([flag]))?;
-            }
-            emit(singles(features.mmco_ops))?;
-            emit(singles([features.long_term_idr]))?;
-            emit(singles([features.multi_slice]))?;
-            emit(singles(features.nal_types))?;
-            for flag in [features.gaps_allowed, features.lossless, features.crop] {
-                emit(singles([flag]))?;
-            }
-            emit(singles([features.max_slices_per_pic]))?;
-            emit(
-                features
-                    .bitstream_restriction
-                    .into_iter()
-                    .map(|(a, b)| (a.into(), b.into()))
-                    .collect(),
-            )?;
-            emit(singles([!features.errors.is_empty()]))?;
-            if trace.is_some() {
-                for error in &features.errors {
-                    eprintln!("{error}");
-                }
-            }
-            Ok(())
-        }),
+        }
+        Ok(())
     })
 }

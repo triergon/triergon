@@ -1,15 +1,15 @@
 //! Facade selection over a supplied prefix and through its input adapters.
 
 use std::cell::Cell;
-use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
+
 use triergon::isobmff::ReaderEvent;
 use triergon::{
     AnyOther, AnyPacket, AnyReader, Budget, Error, Event, PacketInfo, Probed, SourceFormat, open,
     open_seekable,
 };
-use triergon_harness_protocol::digest::signed;
-
-use triergon_harness_runner::{Operation, Outcome};
+use triergon_harness_runner::Operation;
+use views_worker::{Result, Rows, require, view, words};
 
 #[derive(Clone, Copy)]
 enum Mode {
@@ -18,7 +18,7 @@ enum Mode {
     Sequential,
 }
 
-pub(super) fn prepare<'a>(input: &'a [u8], arguments: &[&str]) -> Result<Operation<'a>, String> {
+pub(crate) fn prepare<'a>(input: &'a [u8], arguments: &[&str]) -> Result<Operation<'a>> {
     // With a trailing `--report-refusal`, a movie read the reader refuses as unsupported
     // names its detail on the result line.
     let (proof, arguments) = match arguments.split_last() {
@@ -40,28 +40,26 @@ pub(super) fn prepare<'a>(input: &'a [u8], arguments: &[&str]) -> Result<Operati
         parse(length, 256 << 20)?.min(input.len())
     };
     let window = parse(window, 65536)?;
-    let pool = Budget::new(16 << 20).map_err(|error| error.to_string())?;
+    let pool = Budget::new(16 << 20)?;
     let whole = length == input.len();
-    Ok(Operation {
-        name: "facade-probe",
-        run: Box::new(move |work, trace| {
-            let case = Case {
-                input: &input[..length],
-                whole,
-                window,
-                mode,
-                proof,
-            };
-            run(&case, &pool, work, trace)
-        }),
+    view("facade-probe", move |rows| {
+        let case = Case {
+            input: &input[..length],
+            whole,
+            window,
+            mode,
+            proof,
+        };
+        run(&case, &pool, rows)
     })
 }
 
-fn parse(text: &str, max: usize) -> Result<usize, String> {
-    text.parse::<usize>()
+fn parse(text: &str, max: usize) -> Result<usize> {
+    Ok(text
+        .parse::<usize>()
         .ok()
         .filter(|value| (1..=max).contains(value))
-        .ok_or_else(|| format!("expected an integer in 1..={max}"))
+        .ok_or_else(|| format!("expected an integer in 1..={max}"))?)
 }
 
 struct Case<'a> {
@@ -94,12 +92,7 @@ impl Seek for Reads<'_> {
     }
 }
 
-fn run(
-    case: &Case<'_>,
-    pool: &Budget,
-    work: &mut Outcome,
-    mut trace: Option<&mut dyn Write>,
-) -> Result<(), String> {
+fn run(case: &Case<'_>, pool: &Budget, rows: &mut Rows<'_>) -> Result {
     let &Case {
         input,
         whole,
@@ -130,47 +123,35 @@ fn run(
         Mode::Blocking => match open_seekable(source(), pool) {
             Ok(opened) => {
                 let verdict = reader_format(opened.reader());
-                check_replay(
-                    opened.into_inner(),
-                    input,
-                    high_water.get(),
-                    trace.is_some(),
-                )?;
+                check_replay(opened.into_inner(), input, high_water.get(), rows.tracing())?;
                 (verdict, 0, Some(input.len()))
             }
-            Err(error) => refusal(error, trace.is_some())?,
+            Err(error) => refusal(error, rows.tracing())?,
         },
         Mode::Sequential => match open(source(), pool) {
             Ok(opened) => {
                 let verdict = reader_format(opened.reader());
                 let consumed = high_water.get();
-                check_replay(
-                    opened.into_inner(),
-                    input,
-                    high_water.get(),
-                    trace.is_some(),
-                )?;
+                check_replay(opened.into_inner(), input, high_water.get(), rows.tracing())?;
                 high_water.set(0);
-                let mut replay = open(source(), pool)
-                    .map_err(|error| error.to_string())?
-                    .into_inner();
+                let mut replay = open(source(), pool)?.into_inner();
                 if consumed > 1 {
                     let mut byte = [0];
-                    replay
-                        .read_exact(&mut byte)
-                        .map_err(|error| error.to_string())?;
-                    if byte != input[..1] {
-                        return Err("partial replay changed the first source byte".into());
-                    }
+                    replay.read_exact(&mut byte)?;
+                    require(
+                        byte == input[..1],
+                        "partial replay changed the first source byte",
+                    )?;
                 }
                 let underlying = replay.into_inner();
-                if underlying.cursor.position() != consumed as u64 {
-                    return Err("detaching the replay moved its underlying source".into());
-                }
+                require(
+                    underlying.cursor.position() == consumed as u64,
+                    "detaching the replay moved its underlying source",
+                )?;
                 check_replay(underlying, &input[consumed..], 0, false)?;
                 (verdict, 0, Some(input.len()))
             }
-            Err(error) => refusal(error, trace.is_some())?,
+            Err(error) => refusal(error, rows.tracing())?,
         },
     };
     let words = [
@@ -181,13 +162,13 @@ fn run(
         replay.map_or(0, |length| length as u64),
     ];
     let words = &words[..if replay.is_some() { 4 } else { 3 }];
-    work.record_trace(&mut trace, 3, words, &[])?;
+    rows.row(3, words)?;
     if matches!(mode, Mode::Sequential)
         && verdict == 6
-        && let Some(Error::Unsupported(detail)) = read_movie(source(), pool, work, &mut trace)?
+        && let Some(Error::Unsupported(detail)) = read_movie(source(), pool, rows)?
         && proof
     {
-        work.unsupported = Some(detail);
+        rows.outcome.unsupported = Some(detail);
     }
     Ok(())
 }
@@ -197,27 +178,22 @@ fn run(
 /// (track, size, presentation and decode time, with the payload), and one of kind 6
 /// that is 0 where the source was read to its end and 1 where the read was refused or
 /// failed. Returns the error that ended the read.
-fn read_movie(
-    source: Reads<'_>,
-    pool: &Budget,
-    work: &mut Outcome,
-    trace: &mut Option<&mut dyn Write>,
-) -> Result<Option<Error>, String> {
-    let mut movie = open(source, pool).map_err(|error| error.to_string())?;
+fn read_movie(source: Reads<'_>, pool: &Budget, rows: &mut Rows<'_>) -> Result<Option<Error>> {
+    let mut movie = open(source, pool)?;
     let ended = loop {
         match movie.next_event() {
             Ok(Some(Event::Packet(packet))) => {
                 let AnyPacket::Isobmff(_) = &packet else {
                     return Err("the facade returned a packet of another format".into());
                 };
-                let words = [
+                let fields @ [track, len, pts, dts] = words![
                     packet.track().0,
-                    packet.payload().len() as u64,
-                    signed(packet.pts().unwrap_or(i64::MIN)),
-                    signed(packet.dts().unwrap_or(i64::MIN)),
+                    packet.payload().len(),
+                    packet.pts().unwrap_or(i64::MIN),
+                    packet.dts().unwrap_or(i64::MIN)
                 ];
-                work.record_custom(trace, 4, &words, packet.payload(), |mut out| {
-                    triergon_harness_runner::records::write_row(&mut out, 4, &words, &[])
+                rows.row_as(4, &fields, packet.payload(), || {
+                    format!("4 {track} {len} {pts} {dts}")
                 })?;
             }
             Ok(Some(Event::Other(AnyOther::Isobmff(ReaderEvent::Movie)))) => {
@@ -226,8 +202,7 @@ fn read_movie(
                 };
                 for track in reader.tracks() {
                     let header = track.header();
-                    let words = [u64::from(header.track_id), 1, u64::from(header.timescale)];
-                    work.record_trace(trace, 5, &words, &[])?;
+                    rows.row(5, &words![header.track_id, 1_u64, header.timescale])?;
                 }
             }
             Ok(Some(_)) => {}
@@ -235,9 +210,9 @@ fn read_movie(
             Err(error) => break Some(error),
         }
     };
-    work.record_trace(trace, 6, &[u64::from(ended.is_some())], &[])?;
-    if let Some(error) = ended
-        && trace.is_some()
+    rows.row(6, &words![ended.is_some()])?;
+    if let Some(error) = &ended
+        && rows.tracing()
     {
         eprintln!("{error:?}");
     }
@@ -249,32 +224,27 @@ fn check_replay(
     mut expected: &[u8],
     consumed: usize,
     trace: bool,
-) -> Result<(), String> {
+) -> Result {
     if trace {
         eprintln!("probe consumed {consumed} bytes before handoff");
     }
     let mut buffer = [0; 4096];
     while !expected.is_empty() {
         let count = expected.len().min(buffer.len());
-        source
-            .read_exact(&mut buffer[..count])
-            .map_err(|error| error.to_string())?;
-        if buffer[..count] != expected[..count] {
-            return Err("probe handoff changed the source prefix".into());
-        }
+        source.read_exact(&mut buffer[..count])?;
+        require(
+            buffer[..count] == expected[..count],
+            "probe handoff changed the source prefix",
+        )?;
         expected = &expected[count..];
     }
-    if source
-        .read(&mut buffer)
-        .map_err(|error| error.to_string())?
-        != 0
-    {
-        return Err("probe handoff extended the source prefix".into());
-    }
-    Ok(())
+    require(
+        source.read(&mut buffer)? == 0,
+        "probe handoff extended the source prefix",
+    )
 }
 
-fn refusal(error: Error, trace: bool) -> Result<(u64, u64, Option<usize>), String> {
+fn refusal(error: Error, trace: bool) -> Result<(u64, u64, Option<usize>)> {
     let supported = matches!(
         error,
         Error::Unsupported(_)
@@ -284,7 +254,7 @@ fn refusal(error: Error, trace: bool) -> Result<(u64, u64, Option<usize>), Strin
             | Error::Limit { .. }
     );
     if !supported {
-        return Err(error.to_string());
+        return Err(error.into());
     }
     if trace {
         if error == Error::Unsupported("source format not recognised") {

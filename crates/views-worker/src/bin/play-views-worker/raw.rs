@@ -1,4 +1,4 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -6,59 +6,88 @@ use std::path::Path;
 use triergon::mpegts::psi::DescriptorNamespace;
 use triergon::render::ass::{Change, Frame, ImageKind};
 use triergon::session::{Canvas, PcmBlock, Published};
-use triergon::{Budget, Bytes, Error, PacketInfo, RandomAccess, Result};
-use triergon_harness_protocol::digest::signed;
+use triergon::{Budget, Bytes, PacketInfo, RandomAccess};
 use triergon_harness_protocol::md5;
 
 use super::pipeline::{self, Observer, Options};
-use triergon_harness_runner::{Operation, Totals};
+use triergon_harness_runner::{Operation, read_input};
+use views_worker::{Result, Rows, number, require, view, words};
 
-fn options(arguments: &[OsString]) -> std::result::Result<Options, String> {
-    let parse_track = |value: &OsStr| {
+/// `[WxH [VIDEO_TRACK AUDIO_TRACK [atsc]]]`, a track `-` being the first that decodes.
+fn options(arguments: &[&str]) -> Result<Options> {
+    let track = |value: &str| -> Result<Option<usize>> {
         if value == "-" {
-            Ok(None)
-        } else {
-            value
-                .to_str()
-                .and_then(|text| text.parse::<usize>().ok())
-                .filter(|index| i32::try_from(*index).is_ok())
-                .map(Some)
-                .ok_or("invalid track index")
+            return Ok(None);
         }
+        Ok(Some(usize::try_from(number::<i32>(value)?)?))
     };
-    let (size, video, audio, atsc) = match arguments {
-        [] => ("1920x1080", None, None, false),
-        [size] => (size.to_str().ok_or("invalid canvas")?, None, None, false),
-        [size, video, audio, namespace @ ..]
-            if namespace.is_empty() || namespace == [OsStr::new("atsc")] =>
-        {
-            (
-                size.to_str().ok_or("invalid canvas")?,
-                parse_track(video)?,
-                parse_track(audio)?,
-                !namespace.is_empty(),
-            )
-        }
+    let (size, video, audio, namespace) = match arguments {
+        [] => ("1920x1080", None, None, DescriptorNamespace::Dvb),
+        [size] => (*size, None, None, DescriptorNamespace::Dvb),
+        [size, video, audio] => (
+            *size,
+            track(video)?,
+            track(audio)?,
+            DescriptorNamespace::Dvb,
+        ),
+        [size, video, audio, "atsc"] => (
+            *size,
+            track(video)?,
+            track(audio)?,
+            DescriptorNamespace::Atsc,
+        ),
         _ => return Err("expected [WxH [VIDEO_TRACK AUDIO_TRACK [atsc]]]".into()),
     };
     let (width, height) = size.split_once('x').ok_or("invalid canvas")?;
-    let width = width.parse::<usize>().map_err(|_| "invalid canvas")?;
-    let height = height.parse::<usize>().map_err(|_| "invalid canvas")?;
-    let canvas = Canvas::new(width, height)
+    let canvas = Canvas::new(number(width)?, number(height)?)
         .filter(|canvas| canvas.width().max(canvas.height()) <= 8192)
         .ok_or("invalid canvas")?;
     Ok(Options {
         canvas,
         video,
         audio,
-        namespace: if atsc {
-            DescriptorNamespace::Atsc
-        } else {
-            DescriptorNamespace::Dvb
-        },
+        namespace,
     })
 }
 
+/// Folds the packets, pictures and samples as rows of kind 1, 4 and 3.
+impl Observer for Rows<'_> {
+    fn packet(&mut self, index: usize, packet: &impl PacketInfo) -> Result {
+        let base = packet.time_base();
+        let data = packet.payload();
+        let fields = words![
+            index,
+            base.numerator(),
+            base.denominator(),
+            packet.pts().unwrap_or(i64::MIN),
+            packet.dts().unwrap_or(i64::MIN),
+            packet.duration().unwrap_or(i64::MIN),
+            packet.random_access() == RandomAccess::Sync,
+            data.len()
+        ];
+        self.outcome.record(1, &fields, data);
+        Ok(())
+    }
+
+    fn picture(&mut self, picture: &Published) -> Result {
+        let pts = words![picture.pts.unwrap_or(i64::MIN)];
+        self.row_as(4, &pts, &picture.rgba, || picture_line(picture))
+    }
+
+    fn pcm(&mut self, block: &PcmBlock) -> Result {
+        self.print(|| pcm_line(block))?;
+        let (samples, _) = block.samples.as_chunks::<2>();
+        for &[left, right] in samples {
+            let ([l0, l1], [r0, r1]) = (left.to_le_bytes(), right.to_le_bytes());
+            self.outcome
+                .record(3, &words![block.sample_rate], &[l0, l1, r0, r1]);
+        }
+        Ok(())
+    }
+}
+
+/// Writes the packets, pictures, samples and subtitle images to files, and a line for
+/// each picture and block to stdout.
 struct Raw {
     video: BufWriter<File>,
     audio: BufWriter<File>,
@@ -66,86 +95,48 @@ struct Raw {
     subtitles: Option<BufWriter<File>>,
 }
 
-struct Output<'w, 't> {
-    raw: Option<Raw>,
-    trace: Option<&'t mut dyn Write>,
-    work: &'w mut Totals,
+impl Raw {
+    fn flush(&mut self) -> io::Result<()> {
+        self.video.flush()?;
+        self.audio.flush()?;
+        self.packets.flush()?;
+        self.subtitles.as_mut().map_or(Ok(()), Write::flush)
+    }
 }
 
-impl Observer for Output<'_, '_> {
-    fn packet(&mut self, index: usize, packet: &impl PacketInfo) -> Result<()> {
+impl Observer for Raw {
+    fn packet(&mut self, index: usize, packet: &impl PacketInfo) -> Result {
         let base = packet.time_base();
-        let (pts, dts, duration) = (packet.pts(), packet.dts(), packet.duration());
-        let flags = u64::from(packet.random_access() == RandomAccess::Sync);
         let data = packet.payload();
-        if let Some(raw) = &mut self.raw {
-            writeln!(
-                raw.packets,
-                "{index} {}/{} {} {} {} {flags} {} {}",
-                base.numerator(),
-                base.denominator(),
-                tick(pts),
-                tick(dts),
-                tick(duration),
-                data.len(),
-                md5::hex_digest(data),
-            )?;
-        } else {
-            self.work.record(
-                1,
-                &[
-                    index as u64,
-                    base.numerator(),
-                    base.denominator(),
-                    word(pts),
-                    word(dts),
-                    word(duration),
-                    flags,
-                    data.len() as u64,
-                ],
-                data,
-            );
+        Ok(writeln!(
+            self.packets,
+            "{index} {}/{} {} {} {} {} {} {}",
+            base.numerator(),
+            base.denominator(),
+            tick(packet.pts()),
+            tick(packet.dts()),
+            tick(packet.duration()),
+            u8::from(packet.random_access() == RandomAccess::Sync),
+            data.len(),
+            md5::hex_digest(data),
+        )?)
+    }
+
+    fn picture(&mut self, picture: &Published) -> Result {
+        writeln!(io::stdout(), "{}", picture_line(picture))?;
+        Ok(self.video.write_all(&picture.rgba)?)
+    }
+
+    fn pcm(&mut self, block: &PcmBlock) -> Result {
+        writeln!(io::stdout(), "{}", pcm_line(block))?;
+        for sample in &block.samples {
+            self.audio.write_all(&sample.to_le_bytes())?;
         }
         Ok(())
     }
 
-    fn picture(&mut self, picture: &Published) -> Result<()> {
-        if let Some(trace) = &mut self.trace {
-            writeln!(trace, "v {}", tick(picture.pts))?;
-        }
-        if let Some(raw) = &mut self.raw {
-            raw.video.write_all(&picture.rgba)?;
-        } else {
-            self.work.record(4, &[word(picture.pts)], &picture.rgba);
-        }
-        Ok(())
-    }
-
-    fn pcm(&mut self, block: &PcmBlock) -> Result<()> {
-        if let Some(trace) = &mut self.trace {
-            writeln!(trace, "a {} {}", block.sample_rate, block.samples.len() / 2)?;
-        }
-        if let Some(raw) = &mut self.raw {
-            for sample in &block.samples {
-                raw.audio.write_all(&sample.to_le_bytes())?;
-            }
-        } else {
-            for stereo in block.samples.chunks_exact(2) {
-                let [l0, l1] = stereo[0].to_le_bytes();
-                let [r0, r1] = stereo[1].to_le_bytes();
-                self.work
-                    .record(3, &[u64::from(block.sample_rate)], &[l0, l1, r0, r1]);
-            }
-        }
-        Ok(())
-    }
-
-    fn subtitle(&mut self, now_ms: i64, frame: Frame<'_>) -> Result<()> {
-        let out = self
-            .raw
-            .as_mut()
-            .and_then(|raw| raw.subtitles.as_mut())
-            .ok_or(Error::Invalid("missing subtitle output"))?;
+    fn subtitle(&mut self, now_ms: i64, frame: Frame<'_>) -> Result {
+        let out = self.subtitles.as_mut().ok_or("missing subtitle output")?;
         let change = match frame.change {
             Change::None => 0,
             Change::Positions => 1,
@@ -178,109 +169,69 @@ impl Observer for Output<'_, '_> {
     }
 }
 
+fn picture_line(picture: &Published) -> String {
+    format!("v {}", tick(picture.pts))
+}
+
+fn pcm_line(block: &PcmBlock) -> String {
+    format!("a {} {}", block.sample_rate, block.samples.len() / 2)
+}
+
 fn tick(value: Option<i64>) -> String {
     value.map_or_else(|| "-".into(), |value| value.to_string())
 }
 
-fn word(value: Option<i64>) -> u64 {
-    signed(value.unwrap_or(i64::MIN))
-}
-
 const INPUT_POOL_BYTES: usize = 384 << 20;
 
-fn preload(input: &[u8]) -> std::result::Result<(Budget, Bytes), String> {
-    let pool = Budget::new(INPUT_POOL_BYTES).map_err(|error| error.to_string())?;
-    let bytes = Bytes::copy_from_slice(&pool, input).map_err(|error| error.to_string())?;
-    Ok((pool, bytes))
-}
-
-pub(super) fn operation<'a>(
-    _prefix: &str,
-    input: &'a [u8],
-    arguments: &[OsString],
-) -> std::result::Result<Operation<'a>, String> {
+pub(super) fn play<'a>(input: &'a [u8], arguments: &[&str]) -> Result<Operation<'a>> {
     let opts = options(arguments)?;
-    let (pool, bytes) = preload(input)?;
-    Ok(Operation {
-        name: "play",
-        run: Box::new(move |work, trace| {
-            pipeline::play_with(
-                &pool,
-                bytes.clone(),
-                opts,
-                &mut Output {
-                    raw: None,
-                    trace,
-                    work,
-                },
-            )
-            .map_err(|error| error.to_string())
-        }),
+    let pool = Budget::new(INPUT_POOL_BYTES)?;
+    let bytes = Bytes::copy_from_slice(&pool, input)?;
+    view("play", move |rows| {
+        pipeline::play_with(&pool, bytes.clone(), opts, rows)
     })
 }
 
-pub(super) fn command(arguments: &[OsString]) -> std::result::Result<(), String> {
+/// `play-raw`: play a file into one file per kind of output.
+pub(super) fn command(_: &str, arguments: &[&str]) -> Result {
     let [file, video, audio, packets, arguments @ ..] = arguments else {
         return Err("usage: play-raw FILE VIDEO AUDIO PACKETS [WxH [VIDEO_TRACK AUDIO_TRACK [atsc]]] [--ass SCRIPT OUTPUT TIME...]".into());
     };
-    let run = || -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let (arguments, subtitles) = match arguments.iter().position(|arg| arg == "--ass") {
-            Some(index) => {
-                let (_, subtitle_args) = arguments.split_at(index);
-                let [_, script, output, times @ ..] = subtitle_args else {
-                    return Err("expected --ass SCRIPT OUTPUT TIME...".into());
-                };
-                let times = times
-                    .iter()
-                    .map(|time| time.to_str().and_then(|text| text.parse::<i64>().ok()))
-                    .collect::<Option<Vec<_>>>()
-                    .filter(|times| !times.is_empty())
-                    .ok_or("expected signed subtitle times in milliseconds")?;
-                (&arguments[..index], Some((script, output, times)))
-            }
-            None => (arguments, None),
-        };
-        let opts = options(arguments)?;
-        let input = triergon_harness_runner::read_input(file)?;
-        let mut stdout = io::stdout().lock();
-        let mut work = Totals::default();
-        let mut output = Output {
-            raw: Some(Raw {
-                video: BufWriter::new(File::create(video)?),
-                audio: BufWriter::new(File::create(audio)?),
-                packets: BufWriter::new(File::create(packets)?),
-                subtitles: subtitles
-                    .as_ref()
-                    .map(|(_, path, _)| File::create(path).map(BufWriter::new))
-                    .transpose()?,
-            }),
-            trace: Some(&mut stdout),
-            work: &mut work,
-        };
-        let pool = Budget::new(INPUT_POOL_BYTES)?;
-        let bytes = super::fixture::retain(&pool, input)?;
-        let result = if let Some((script, _, times)) = subtitles {
-            pipeline::play_with_subtitles(
-                &pool,
-                bytes,
-                opts,
-                Path::new(script),
-                &times,
-                &mut output,
-            )
-        } else {
-            pipeline::play_with(&pool, bytes, opts, &mut output)
-        };
-        if let Some(raw) = &mut output.raw {
-            raw.video.flush()?;
-            raw.audio.flush()?;
-            raw.packets.flush()?;
-            if let Some(subtitles) = &mut raw.subtitles {
-                subtitles.flush()?;
-            }
+    let (arguments, subtitles) = match arguments.iter().position(|arg| *arg == "--ass") {
+        Some(index) => {
+            let (arguments, subtitles) = arguments.split_at(index);
+            let [_, script, output, times @ ..] = subtitles else {
+                return Err("expected --ass SCRIPT OUTPUT TIME...".into());
+            };
+            let times = times
+                .iter()
+                .map(|time| number(time))
+                .collect::<Result<Vec<i64>>>()?;
+            require(!times.is_empty(), "expected subtitle times in milliseconds")?;
+            (arguments, Some((script, output, times)))
         }
-        result?;
-        Ok(())
+        None => (arguments, None),
     };
-    run().map_err(|error| error.to_string())
+    let opts = options(arguments)?;
+    let input = read_input(OsStr::new(file))?;
+    let create = |path: &str| File::create(path).map(BufWriter::new);
+    let mut output = Raw {
+        video: create(video)?,
+        audio: create(audio)?,
+        packets: create(packets)?,
+        subtitles: subtitles
+            .as_ref()
+            .map(|(_, path, _)| create(path))
+            .transpose()?,
+    };
+    let pool = Budget::new(INPUT_POOL_BYTES)?;
+    let bytes = Bytes::try_from_vec(&pool, input).map_err(|refused| refused.error)?;
+    let result = if let Some((script, _, times)) = subtitles {
+        let script = Path::new(script);
+        pipeline::play_with_subtitles(&pool, bytes, opts, script, &times, &mut output)
+    } else {
+        pipeline::play_with(&pool, bytes, opts, &mut output)
+    };
+    output.flush()?;
+    result
 }

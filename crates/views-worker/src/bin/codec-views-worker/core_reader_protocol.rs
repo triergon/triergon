@@ -1,10 +1,7 @@
 //! Direct exercises of byte-supply and blocking reader contracts.
 
-use std::{
-    ffi::OsString,
-    io::{self, Cursor, Read, Seek, SeekFrom, Write},
-    sync::atomic::AtomicBool,
-};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::sync::atomic::AtomicBool;
 
 use triergon::elementary::{AdtsReader, Limits};
 use triergon_core::{
@@ -13,7 +10,8 @@ use triergon_core::{
     blocking::{Blocking, Feed, seekable_capabilities},
     container::{ContainerReader, PacketInfo, SeekPolicy, SeekRequest, TrackInfo},
 };
-use triergon_harness_runner::{Operation, Totals};
+use triergon_harness_runner::Operation;
+use views_worker::{Result, Rows, require, view, words};
 
 const SOURCE: SourceId = SourceId(1);
 const NEXT: SourceId = SourceId(2);
@@ -40,18 +38,7 @@ fn window(
     )
 }
 
-fn require(condition: bool, what: &'static str) -> triergon_core::Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(Error::Invalid(what))
-    }
-}
-
-fn checked_window(
-    reader: &mut InputCursor,
-    input: &[u8],
-) -> triergon_core::Result<(InputRequest, Bytes)> {
+fn checked_window(reader: &mut InputCursor, input: &[u8]) -> Result<(InputRequest, Bytes)> {
     let pool = reader.budget().clone();
     let first = reader.request();
     require(
@@ -92,10 +79,7 @@ fn checked_window(
         "refused windows move the cursor",
     )?;
     reader.provide_owned(window(&pool, &first, &input[..8])?)?;
-    let owner = reader
-        .buffered_owner()
-        .ok_or(Error::Invalid("no supplied owner"))?
-        .clone();
+    let owner = reader.buffered_owner().ok_or("no supplied owner")?.clone();
     require(
         reader.pending_request(&READY)?.is_none()
             && reader.buffered() == &input[..8]
@@ -108,7 +92,7 @@ fn checked_window(
     Ok((first, owner))
 }
 
-fn check_sequential(reader: &mut InputCursor, last: &InputRequest) -> triergon_core::Result<()> {
+fn check_sequential(reader: &mut InputCursor, last: &InputRequest) -> Result {
     let next = reader.continue_source(NEXT, caps(None, false))?;
     require(
         next.source == NEXT
@@ -146,7 +130,7 @@ fn check_sequential(reader: &mut InputCursor, last: &InputRequest) -> triergon_c
         if let Some(failure) = failure {
             reader.fail(NEXT, before.token, failure)?;
         } else if !matches!(reader.pending_request(&CANCEL), Err(Error::Cancelled)) {
-            return Err(Error::Invalid("cancellation not observed"));
+            return Err("cancellation not observed".into());
         }
         require(
             matches!(reader.read_discard(1, &mut WorkBudget::new(1), &READY), Err(e) if e == error),
@@ -175,138 +159,107 @@ fn check_sequential(reader: &mut InputCursor, last: &InputRequest) -> triergon_c
         short.finish(SOURCE, short.token()) == Err(Error::Truncated)
             && matches!(short.pending_request(&READY), Err(Error::Truncated)),
         "known-length truncation must be sticky",
-    )?;
-    Ok(())
+    )
 }
 
-fn cursor(
-    input: &[u8],
-    trace: &mut Option<&mut dyn Write>,
-    work: &mut Totals,
-) -> Result<(), String> {
-    let pool = Budget::new(1 << 20).map_err(|e| e.to_string())?;
-    let mut reader = InputCursor::new(&pool, SOURCE, caps(Some(input.len() as u64), true), 8)
-        .map_err(|e| e.to_string())?;
-    let controls = (|| -> triergon_core::Result<_> {
-        let (first, owner) = checked_window(&mut reader, input)?;
-        let mut copied = [0; 4];
-        let mut budget = WorkBudget::new(2);
-        require(
-            matches!(
-                reader.read_into(&mut copied, &mut budget, &READY)?,
-                Step::Ready(2)
-            ) && matches!(reader.read_discard(1, &mut budget, &READY)?, Step::Yield)
-                && reader.position() == 2
-                && budget.remaining() == 0,
-            "partial read and work yield",
-        )?;
-        let copied_end = reader.position();
-        let reused = reader.request_range_reusing_window(1)?;
-        let span_start = reader.position();
-        require(
-            reused.token.request() == 1
-                && reused.token.generation() == first.token.generation()
-                && matches!(
-                    reader.provide(&window(&pool, &first, &input[..1])?),
-                    Err(Error::StaleRequest { .. })
-                ),
-            "range token and identity",
-        )?;
-        let Step::Ready(span) = reader.read_span(2, &mut WorkBudget::new(2), &READY)? else {
-            return Err(Error::Invalid("span was not ready"));
-        };
-        require(
-            std::ptr::eq(span.as_ptr(), owner.as_ptr().wrapping_add(1)),
-            "span does not retain the original owned window",
-        )?;
-
-        let span_end = reader.position();
-        let output_pool = Budget::new(128)?;
-        let mut accumulated = BudgetVec::new(&output_pool);
-        let held = output_pool.reserve(output_pool.available())?;
-        let mut budget = WorkBudget::new(3);
-        require(
-            matches!(
-                reader.read_append(&mut accumulated, 3, &mut budget, &READY),
-                Err(Error::Backpressure(_))
-            ) && reader.position() == 3
-                && budget.remaining() == 3
-                && accumulated.is_empty(),
-            "append consumed cursor or work under backpressure",
-        )?;
-        drop(held);
-        require(
-            matches!(
-                reader.read_append(&mut accumulated, 3, &mut budget, &READY)?,
-                Step::Ready(3)
-            ) && reader.position() == 6
-                && budget.remaining() == 0,
-            "append retry did not consume the bytes",
-        )?;
-        let appended_end = reader.position();
-        require(
-            matches!(
-                reader.read_discard(2, &mut WorkBudget::new(2), &READY)?,
-                Step::Ready(2)
+fn cursor(input: &[u8], rows: &mut Rows<'_>) -> Result {
+    let pool = Budget::new(1 << 20)?;
+    let mut reader = InputCursor::new(&pool, SOURCE, caps(Some(input.len() as u64), true), 8)?;
+    let (first, owner) = checked_window(&mut reader, input)?;
+    let mut copied = [0; 4];
+    let mut budget = WorkBudget::new(2);
+    require(
+        matches!(
+            reader.read_into(&mut copied, &mut budget, &READY)?,
+            Step::Ready(2)
+        ) && matches!(reader.read_discard(1, &mut budget, &READY)?, Step::Yield)
+            && reader.position() == 2
+            && budget.remaining() == 0,
+        "partial read and work yield",
+    )?;
+    let copied_end = reader.position();
+    let reused = reader.request_range_reusing_window(1)?;
+    let span_start = reader.position();
+    require(
+        reused.token.request() == 1
+            && reused.token.generation() == first.token.generation()
+            && matches!(
+                reader.provide(&window(&pool, &first, &input[..1])?),
+                Err(Error::StaleRequest { .. })
             ),
-            "discard did not reach the end of a window",
-        )?;
+        "range token and identity",
+    )?;
+    let Step::Ready(span) = reader.read_span(2, &mut WorkBudget::new(2), &READY)? else {
+        return Err("span was not ready".into());
+    };
+    require(
+        std::ptr::eq(span.as_ptr(), owner.as_ptr().wrapping_add(1)),
+        "span does not retain the original owned window",
+    )?;
 
-        let discarded_end = reader.position();
-        let last = reader.request_range(input.len() as u64 - 1)?;
-        require(
-            last.maximum == 1 && last.token.request() == 2,
-            "known length did not clip request",
-        )?;
-        reader.provide_inline(SOURCE, last.token, last.offset, &input[input.len() - 1..])?;
-        require(
-            reader.buffered_owner().is_none(),
-            "inline input has an allocation",
-        )?;
-        reader.finish(SOURCE, last.token)?;
-        let Step::Ready(inline) = reader.read_span(1, &mut WorkBudget::new(1), &READY)? else {
-            return Err(Error::Invalid("final inline byte was not available"));
-        };
-        let Step::End(end) = reader.read_discard(1, &mut WorkBudget::new(1), &READY)? else {
-            return Err(Error::Invalid("explicit end not reported"));
-        };
-        check_sequential(&mut reader, &last)?;
+    let span_end = reader.position();
+    let output_pool = Budget::new(128)?;
+    let mut accumulated = BudgetVec::new(&output_pool);
+    let held = output_pool.reserve(output_pool.available())?;
+    let mut budget = WorkBudget::new(3);
+    require(
+        matches!(
+            reader.read_append(&mut accumulated, 3, &mut budget, &READY),
+            Err(Error::Backpressure(_))
+        ) && reader.position() == 3
+            && budget.remaining() == 3
+            && accumulated.is_empty(),
+        "append consumed cursor or work under backpressure",
+    )?;
+    drop(held);
+    require(
+        matches!(
+            reader.read_append(&mut accumulated, 3, &mut budget, &READY)?,
+            Step::Ready(3)
+        ) && reader.position() == 6
+            && budget.remaining() == 0,
+        "append retry did not consume the bytes",
+    )?;
+    let appended_end = reader.position();
+    require(
+        matches!(
+            reader.read_discard(2, &mut WorkBudget::new(2), &READY)?,
+            Step::Ready(2)
+        ),
+        "discard did not reach the end of a window",
+    )?;
 
-        let offsets = [
-            copied_end,
-            span_start,
-            span_end,
-            appended_end,
-            discarded_end,
-        ];
-        Ok((copied, span, accumulated, inline, end, offsets))
-    })()
-    .map_err(|e| e.to_string())?;
-    let (copied, span, accumulated, inline, end, offsets) = controls;
-    let [
-        copied_end,
-        span_start,
-        span_end,
-        appended_end,
-        discarded_end,
-    ] = offsets;
-    work.record_trace(
-        trace,
+    let discarded_end = reader.position();
+    let last = reader.request_range(input.len() as u64 - 1)?;
+    require(
+        last.maximum == 1 && last.token.request() == 2,
+        "known length did not clip request",
+    )?;
+    reader.provide_inline(SOURCE, last.token, last.offset, &input[input.len() - 1..])?;
+    require(
+        reader.buffered_owner().is_none(),
+        "inline input has an allocation",
+    )?;
+    reader.finish(SOURCE, last.token)?;
+    let Step::Ready(inline) = reader.read_span(1, &mut WorkBudget::new(1), &READY)? else {
+        return Err("final inline byte was not available".into());
+    };
+    let Step::End(end) = reader.read_discard(1, &mut WorkBudget::new(1), &READY)? else {
+        return Err("explicit end not reported".into());
+    };
+    check_sequential(&mut reader, &last)?;
+
+    rows.row_with(
         1,
         &[copied_end, span_end, appended_end, discarded_end],
         &copied[..2],
     )?;
-    work.record_trace(trace, 2, &[span_start, span_end], span.as_ref())?;
-    work.record_trace(trace, 3, &[span_end, appended_end], accumulated.as_slice())?;
-    work.record_trace(
-        trace,
+    rows.row_with(2, &[span_start, span_end], span.as_ref())?;
+    rows.row_with(3, &[span_end, appended_end], accumulated.as_slice())?;
+    let source = reader.source().0;
+    rows.row_with(
         4,
-        &[
-            end.source.0,
-            end.offset,
-            reader.source().0,
-            reader.position(),
-        ],
+        &[end.source.0, end.offset, source, reader.position()],
         inline.as_ref(),
     )
 }
@@ -348,184 +301,129 @@ impl Seek for Source<'_> {
     }
 }
 
-fn feed(input: &[u8], trace: &mut Option<&mut dyn Write>, work: &mut Totals) -> Result<(), String> {
+fn feed(input: &[u8], rows: &mut Rows<'_>) -> Result {
     for maximum in [1, 8, 64, 8192] {
-        let observations = (|| -> triergon_core::Result<_> {
-            let pool = Budget::new(1 << 20)?;
-            let mut reader =
-                InputCursor::new(&pool, SOURCE, caps(Some(input.len() as u64), true), maximum)?;
-            let mut feed = Feed::new(Source::new(input), &pool)?;
-            let mut data = Vec::new();
-            let end = loop {
-                let mut bytes = [0; 64];
-                match reader.read_into(&mut bytes, &mut WorkBudget::new(64), &READY)? {
-                    Step::Ready(count) => data.extend_from_slice(&bytes[..count]),
-                    Step::NeedInput(request) => feed.supply(&mut reader, request)?,
-                    Step::End(end) => break end,
-                    Step::Yield => return Err(Error::Invalid("feed yielded with enough work")),
-                }
-            };
-            let linear = feed.source_mut().seeks;
-            let request = reader.request_range(2)?;
-            feed.supply(&mut reader, request)?;
-            let repositioned = feed.source_mut().seeks;
-            let reread = reader.buffered().to_vec();
-            feed.source_mut().broken = true;
-            let request = reader.request_range(0)?;
-            require(
-                feed.supply(&mut reader, request) == Err(Error::Io(io::ErrorKind::Other))
-                    && matches!(reader.pending_request(&READY), Err(Error::Transport)),
-                "feed failed without poisoning the cursor",
-            )?;
-            Ok((data, end, linear, repositioned, reread))
-        })()
-        .map_err(|e| e.to_string())?;
-        let (data, end, linear, repositioned, reread) = observations;
-        work.record_trace(
-            trace,
-            5,
-            &[maximum as u64, end.source.0, end.offset, linear as u64],
-            &data,
+        let pool = Budget::new(1 << 20)?;
+        let mut reader =
+            InputCursor::new(&pool, SOURCE, caps(Some(input.len() as u64), true), maximum)?;
+        let mut feed = Feed::new(Source::new(input), &pool)?;
+        let mut data = Vec::new();
+        let end = loop {
+            let mut bytes = [0; 64];
+            match reader.read_into(&mut bytes, &mut WorkBudget::new(64), &READY)? {
+                Step::Ready(count) => data.extend_from_slice(&bytes[..count]),
+                Step::NeedInput(request) => feed.supply(&mut reader, request)?,
+                Step::End(end) => break end,
+                Step::Yield => return Err("feed yielded with enough work".into()),
+            }
+        };
+        let linear = feed.source_mut().seeks;
+        let request = reader.request_range(2)?;
+        feed.supply(&mut reader, request)?;
+        let repositioned = feed.source_mut().seeks;
+        let reread = reader.buffered().to_vec();
+        feed.source_mut().broken = true;
+        let request = reader.request_range(0)?;
+        require(
+            feed.supply(&mut reader, request) == Err(Error::Io(io::ErrorKind::Other))
+                && matches!(reader.pending_request(&READY), Err(Error::Transport)),
+            "feed failed without poisoning the cursor",
         )?;
-        work.record_trace(trace, 6, &[maximum as u64, repositioned as u64], &reread)?;
+        rows.row_with(5, &words![maximum, end.source.0, end.offset, linear], &data)?;
+        rows.row_with(6, &words![maximum, repositioned], &reread)?;
     }
     Ok(())
 }
 
-fn blocking(
-    input: &[u8],
-    trace: &mut Option<&mut dyn Write>,
-    work: &mut Totals,
-) -> Result<(), String> {
+fn blocking(input: &[u8], rows: &mut Rows<'_>) -> Result {
     for random_access in [false, true] {
         let mut source = Source::new(input);
-        let pool = Budget::new(1 << 20).map_err(|e| e.to_string())?;
+        let pool = Budget::new(1 << 20)?;
         let caps = if random_access {
-            seekable_capabilities(&mut source).map_err(|e| e.to_string())?
+            seekable_capabilities(&mut source)?
         } else {
             caps(None, false)
         };
-        let reader = AdtsReader::new(&pool, SOURCE, caps, Limits::default(), 127)
-            .map_err(|e| e.to_string())?;
+        let reader = AdtsReader::new(&pool, SOURCE, caps, Limits::default(), 127)?;
         let mut driver = if random_access {
             Blocking::seekable(reader, source, &pool)
         } else {
             Blocking::sequential(reader, source, &pool)
         };
-        let held = pool.reserve(pool.available()).map_err(|e| e.to_string())?;
-        if !matches!(driver.next_event(), Err(Error::Backpressure(_))) {
-            return Err("the blocking driver did not report the occupied pool".into());
-        }
+        let held = pool.reserve(pool.available())?;
+        require(
+            matches!(driver.next_event(), Err(Error::Backpressure(_))),
+            "the blocking driver did not report the occupied pool",
+        )?;
         drop(held);
-        while let Some(packet) = driver.next_packet().map_err(|e| e.to_string())? {
+        while let Some(packet) = driver.next_packet()? {
             let track = driver
                 .reader()
                 .track(0)
                 .ok_or("no track for an ADTS packet")?;
-            work.record_trace(
-                trace,
-                7,
-                &[
-                    u64::from(random_access),
-                    track.id().0,
-                    packet.pts().ok_or("ADTS clock absent")? as u64,
-                    packet.duration().ok_or("ADTS duration absent")? as u64,
-                ],
-                packet.payload(),
-            )?;
+            let pts = packet.pts().ok_or("ADTS clock absent")?;
+            let duration = packet.duration().ok_or("ADTS duration absent")?;
+            let fields = words![random_access, track.id().0, pts, duration];
+            rows.row_with(7, &fields, packet.payload())?;
         }
-        work.record_trace(
-            trace,
-            8,
-            &[
-                u64::from(random_access),
-                driver.reader().track_count() as u64,
-                driver.into_inner().inner.position(),
-            ],
-            &[],
-        )?;
+        let tracks = driver.reader().track_count();
+        let end = driver.into_inner().inner.position();
+        rows.row(8, &words![random_access, tracks, end])?;
         if random_access {
-            blocking_seek(input, &pool, caps, trace, work)?;
+            blocking_seek(input, &pool, caps, rows)?;
         }
     }
-    let pool = Budget::new(1 << 20).map_err(|e| e.to_string())?;
-    let reader = AdtsReader::new(&pool, SOURCE, caps(None, false), Limits::default(), 127)
-        .map_err(|e| e.to_string())?;
+    let pool = Budget::new(1 << 20)?;
+    let reader = AdtsReader::new(&pool, SOURCE, caps(None, false), Limits::default(), 127)?;
     let mut source = Source::new(input);
     source.broken = true;
     let mut driver = Blocking::sequential(reader, source, &pool);
-    if !matches!(driver.next_event(), Err(Error::Io(io::ErrorKind::Other)))
-        || !matches!(driver.next_event(), Err(Error::Transport))
-    {
-        return Err("blocking I/O failure was not sticky".into());
-    }
-    let reader = AdtsReader::new(&pool, SOURCE, caps(None, false), Limits::default(), 127)
-        .map_err(|e| e.to_string())?;
+    require(
+        matches!(driver.next_event(), Err(Error::Io(io::ErrorKind::Other)))
+            && matches!(driver.next_event(), Err(Error::Transport)),
+        "blocking I/O failure was not sticky",
+    )?;
+    let reader = AdtsReader::new(&pool, SOURCE, caps(None, false), Limits::default(), 127)?;
     let mut driver = Blocking::sequential(reader, Source::new(input), &pool);
-    if !matches!(driver.next_event_or_cancel(&CANCEL), Err(Error::Cancelled))
-        || !matches!(driver.next_event(), Err(Error::Cancelled))
-    {
-        return Err("blocking cancellation was not sticky".into());
-    }
-    work.record_trace(trace, 9, &[driver.into_inner().inner.position()], &[])
+    require(
+        matches!(driver.next_event_or_cancel(&CANCEL), Err(Error::Cancelled))
+            && matches!(driver.next_event(), Err(Error::Cancelled)),
+        "blocking cancellation was not sticky",
+    )?;
+    rows.row(9, &[driver.into_inner().inner.position()])
 }
 
 fn blocking_seek(
     input: &[u8],
     pool: &Budget,
     caps: SourceCapabilities,
-    trace: &mut Option<&mut dyn Write>,
-    work: &mut Totals,
-) -> Result<(), String> {
-    let reader =
-        AdtsReader::new(pool, SOURCE, caps, Limits::default(), 7).map_err(|e| e.to_string())?;
+    rows: &mut Rows<'_>,
+) -> Result {
+    let reader = AdtsReader::new(pool, SOURCE, caps, Limits::default(), 7)?;
     let mut seeking = Blocking::seekable(reader, Source::new(input), pool);
-    let first = seeking
-        .next_packet()
-        .map_err(|e| e.to_string())?
-        .ok_or("missing initial packet")?;
-    let zero = Time::new(0, 1).map_err(|e| e.to_string())?;
-    let receipt = seeking
-        .seek(SeekRequest {
-            track: first.track(),
-            target: zero,
-            policy: SeekPolicy::PreviousRandomAccess,
-        })
-        .map_err(|error| error.to_string())?;
-    let packet = seeking
-        .next_packet()
-        .map_err(|e| e.to_string())?
-        .ok_or("missing seek packet")?;
-    if receipt.landing != zero || receipt.requested != zero {
-        return Err("the reader did not restart at time zero".into());
-    }
-    work.record_trace(
-        trace,
-        10,
-        &[
-            packet.track().0,
-            packet.pts().ok_or("missing restart timestamp")? as u64,
-        ],
-        packet.payload(),
-    )
+    let first = seeking.next_packet()?.ok_or("missing initial packet")?;
+    let zero = Time::new(0, 1)?;
+    let receipt = seeking.seek(SeekRequest {
+        track: first.track(),
+        target: zero,
+        policy: SeekPolicy::PreviousRandomAccess,
+    })?;
+    let packet = seeking.next_packet()?.ok_or("missing seek packet")?;
+    require(
+        receipt.landing == zero && receipt.requested == zero,
+        "the reader did not restart at time zero",
+    )?;
+    let pts = packet.pts().ok_or("missing restart timestamp")?;
+    rows.row_with(10, &words![packet.track().0, pts], packet.payload())
 }
 
-pub(super) fn operation<'a>(
-    _prefix: &str,
-    input: &'a [u8],
-    args: &[OsString],
-) -> Result<Operation<'a>, String> {
-    if input.len() < 9 {
-        return Err("reader-protocol needs nine source bytes".into());
-    }
-    let action = match args {
-        [mode] if mode == "cursor" => cursor,
-        [mode] if mode == "feed" => feed,
-        [mode] if mode == "blocking" => blocking,
+pub(super) fn prepare<'a>(input: &'a [u8], arguments: &[&str]) -> Result<Operation<'a>> {
+    require(input.len() >= 9, "reader-protocol needs nine source bytes")?;
+    let run = match arguments {
+        ["cursor"] => cursor,
+        ["feed"] => feed,
+        ["blocking"] => blocking,
         _ => return Err("reader-protocol needs cursor, feed or blocking".into()),
     };
-    Ok(Operation {
-        name: "core-reader-protocol",
-        run: Box::new(move |work, mut trace| action(input, &mut trace, work)),
-    })
+    view("core-reader-protocol", move |rows| run(input, rows))
 }

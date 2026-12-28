@@ -3,8 +3,6 @@
 #![cfg_attr(not(test), no_main)]
 
 mod facade;
-#[path = "../../fixture.rs"]
-mod fixture;
 mod pipeline;
 #[path = "../../playback_fixture.rs"]
 mod playback_fixture;
@@ -12,26 +10,30 @@ mod raw;
 
 use std::process::ExitCode;
 use triergon::playback;
+use views_worker::{Command, View, Worker};
 
-use triergon_harness_runner::{Prepare, smoke};
+struct PlayViews;
 
-const OPERATIONS: &[(&str, Prepare)] = &[
-    ("views-smoke-", smoke),
-    ("play-", raw::operation),
-    ("facade-probe-", facade::operation),
-    ("any-ts-au-", facade::operation),
-    ("any-ts-controls-", facade::operation),
-    ("ts-au-", facade::operation),
-    ("any-seek-", facade::operation),
-    ("any-source-control-", facade::operation),
-    ("ts-seek-", facade::operation),
-];
+impl Worker for PlayViews {
+    const VIEWS: &'static [(&'static str, View)] = &[
+        ("play-", raw::play),
+        ("facade-probe-", facade::probe),
+        ("any-ts-au-", facade::access_units),
+        ("any-ts-controls-", facade::ts_controls),
+        ("ts-au-", facade::access_units),
+        ("any-seek-", facade::any_seek),
+        ("any-source-control-", facade::source_control),
+        ("ts-seek-", facade::transport_seek),
+    ];
+
+    fn command(name: &str) -> Option<Command> {
+        (name == "play-raw").then_some(raw::command)
+    }
+}
 
 #[cfg_attr(test, allow(dead_code))]
 fn worker_main() -> ExitCode {
-    views_worker::run(OPERATIONS, |name, args| {
-        (name == "play-raw").then(|| raw::command(args))
-    })
+    views_worker::run::<PlayViews>()
 }
 
 /// C's entry point, the worker's one exception to `deny(unsafe_code)`.

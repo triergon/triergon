@@ -2,27 +2,41 @@ mod probe;
 mod source_control;
 mod ts_controls;
 
-use std::ffi::OsString;
-use std::io::{Cursor, Write};
+use std::io::Cursor;
 
 use triergon::mpegts::{AccessUnit, Packet};
 use triergon::{
-    AnyPacket, AnyReader, Blocking, Budget, ContainerReader, PacketInfo, RandomAccess, Rounding,
-    SeekPolicy, SeekRequest, SourceFormat, SourceId, Time, TimeBase, TrackId,
+    AnyPacket, AnyReader, Blocking, Budget, ContainerReader, MediaKind, PacketInfo, Probed,
+    RandomAccess, Rounding, SeekPolicy, SeekRequest, SourceFormat, SourceId, Time, TimeBase,
+    TrackId,
 };
-use triergon_harness_protocol::digest::{fold, fold_bytes, fold_framed, signed};
+use triergon_harness_protocol::digest::{fold_bytes, fold_framed, signed};
+use triergon_harness_protocol::md5::hex_digest;
+use triergon_harness_runner::Operation;
+use views_worker::input::{capabilities, track_index};
+use views_worker::{Result, Rows, number, require, view, words};
 
-use triergon_harness_runner::{Operation, Totals};
+pub(super) use probe::prepare as probe;
+pub(super) use source_control::prepare as source_control;
+pub(super) use ts_controls::prepare as ts_controls;
 
-fn reader(input: &[u8], pool: &Budget, format: SourceFormat) -> Result<AnyReader, String> {
-    let capabilities = crate::fixture::capabilities(input, true);
-    if triergon::probe(input) != triergon::Probed::Format(format) {
-        return Err("the requested format differs from the facade probe".into());
-    }
-    AnyReader::of(format, pool, SourceId(1), capabilities).map_err(|error| error.to_string())
+/// The storage a view may hold for a whole file.
+const POOL: usize = 256 << 20;
+
+fn reader(input: &[u8], pool: &Budget, format: SourceFormat) -> Result<AnyReader> {
+    require_format(input, format)?;
+    let capabilities = capabilities(input, true);
+    Ok(AnyReader::of(format, pool, SourceId(1), capabilities)?)
 }
 
-fn transport_size(text: &str) -> Result<(u64, SourceFormat), String> {
+fn require_format(input: &[u8], format: SourceFormat) -> Result {
+    require(
+        triergon::probe(input) == Probed::Format(format),
+        "the requested format differs from the facade probe",
+    )
+}
+
+fn transport_size(text: &str) -> Result<(u64, SourceFormat)> {
     match text {
         "188" => Ok((188, SourceFormat::Ts)),
         "192" => Ok((192, SourceFormat::M2ts)),
@@ -38,7 +52,7 @@ fn native_clocks(packet: &impl PacketInfo) -> [u64; 3] {
     ]
 }
 
-fn access_units<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<'a>, String> {
+pub(super) fn access_units<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<'a>> {
     let (size, program, admission_only, exact_duration) = match args {
         [size, program] | [size, program, "loas"] => (size, program, false, false),
         [size, program, "admission"] => (size, program, true, false),
@@ -46,96 +60,77 @@ fn access_units<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<'a>, Str
         _ => return Err("expected SIZE PROGRAM [admission|loas|layer1]".into()),
     };
     let (size, format) = transport_size(size)?;
-    let program: u16 = program.parse().map_err(|_| "invalid program")?;
-    let pool = Budget::new(256 << 20).map_err(|error| error.to_string())?;
-    Ok(Operation {
-        name: "mpegts-access-unit-packets",
-        run: Box::new(move |work, mut trace| {
-            if admission_only {
-                return ts_admission(input, &pool, work, trace);
-            }
-            let capabilities = crate::fixture::capabilities(input, true);
-            let reader = match AnyReader::open(input, &pool, SourceId(1), capabilities) {
-                Ok(reader) => reader,
-                Err(error) => return refusal(&error, work, trace),
+    let program: u16 = number(program)?;
+    let pool = Budget::new(POOL)?;
+    view("mpegts-access-unit-packets", move |rows| {
+        if admission_only {
+            return ts_admission(input, &pool, rows);
+        }
+        let reader = match AnyReader::open(input, &pool, SourceId(1), capabilities(input, true)) {
+            Ok(reader) => reader,
+            Err(error) => return refusal(&error, rows),
+        };
+        require_format(input, format)?;
+        let mut driver = Blocking::seekable(reader, Cursor::new(input), &pool);
+        loop {
+            let packet = match driver.next_packet() {
+                Ok(Some(packet)) => packet,
+                Ok(None) => return Ok(()),
+                Err(error) => return refusal(&error, rows),
             };
-            if triergon::probe(input) != triergon::Probed::Format(format) {
-                return Err("the requested format differs from the facade probe".into());
+            let AnyPacket::MpegTs(packet) = packet else {
+                return Err("the facade returned a non-TS packet".into());
+            };
+            require(
+                packet.track_info().program() == program,
+                "the facade selected a different transport program",
+            )?;
+            let index =
+                track_index(driver.reader(), packet.track()).ok_or("packet track is absent")?;
+            ts_packet(&packet, size, index, rows)?;
+            if exact_duration {
+                require(
+                    matches!(packet.access_unit(), AccessUnit::MpegAudio(_)),
+                    "exact MPEG audio duration needs a framed packet",
+                )?;
+                let (num, den) = coded_duration(&packet)?;
+                rows.fold(&[num as u64, den as u64]);
+                rows.print(|| format!("duration {num}/{den}"))?;
             }
-            let mut driver = Blocking::seekable(reader, Cursor::new(input), &pool);
-            loop {
-                let packet = match driver.next_packet() {
-                    Ok(Some(packet)) => packet,
-                    Ok(None) => return Ok(()),
-                    Err(error) => return refusal(&error, work, trace),
-                };
-                let AnyPacket::MpegTs(packet) = packet else {
-                    return Err("the facade returned a non-TS packet".into());
-                };
-                if packet.track_info().program() != program {
-                    return Err("the facade selected a different transport program".into());
-                }
-                let track = packet.track();
-                let reader = driver.reader();
-                let index = (0..reader.track_count())
-                    .find(|&i| reader.track(i).is_some_and(|item| item.id() == track))
-                    .ok_or("packet track is absent")?;
-                ts_packet(&packet, size, index, work, &mut trace)?;
-                if exact_duration {
-                    if !matches!(packet.access_unit(), AccessUnit::MpegAudio(_)) {
-                        return Err("exact MPEG audio duration needs a framed packet".into());
-                    }
-                    let duration = packet
-                        .sample_duration()
-                        .ok_or("missing coded audio duration")?;
-                    let base = packet.time_base();
-                    let ticks = Time::new(
-                        duration
-                            .numerator()
-                            .checked_mul(i128::from(base.denominator()))
-                            .ok_or("duration numerator overflow")?,
-                        duration
-                            .denominator()
-                            .checked_mul(u128::from(base.numerator()))
-                            .ok_or("duration denominator overflow")?,
-                    )
-                    .map_err(|error| error.to_string())?;
-                    let (num, den) = (ticks.numerator(), ticks.denominator());
-                    fold(&mut work.digest, num as u64);
-                    fold(&mut work.digest, den as u64);
-                    if let Some(trace) = &mut trace {
-                        writeln!(trace, "duration {num}/{den}")
-                            .map_err(|error| error.to_string())?;
-                    }
-                }
-            }
-        }),
+        }
     })
+}
+
+/// The coded duration of an audio packet in ticks of its time base, as a fraction.
+fn coded_duration(packet: &Packet) -> Result<(i128, u128)> {
+    let duration = packet
+        .sample_duration()
+        .ok_or("missing coded audio duration")?;
+    let base = packet.time_base();
+    let ticks = Time::new(
+        duration
+            .numerator()
+            .checked_mul(i128::from(base.denominator()))
+            .ok_or("duration numerator overflow")?,
+        duration
+            .denominator()
+            .checked_mul(u128::from(base.numerator()))
+            .ok_or("duration denominator overflow")?,
+    )?;
+    Ok((ticks.numerator(), ticks.denominator()))
 }
 
 /// Ends the access-unit fold at a library refusal with one kind 8 record whose
 /// payload is the error's text, so the fold names the refusal that ended it. A
 /// failure of the worker's own checks still ends the worker with an error.
-fn refusal(
-    error: &triergon::Error,
-    work: &mut Totals,
-    mut trace: Option<&mut dyn Write>,
-) -> Result<(), String> {
+fn refusal(error: &triergon::Error, rows: &mut Rows<'_>) -> Result {
     let text = error.to_string();
-    work.record_custom(&mut trace, 8, &[], text.as_bytes(), |trace| {
-        writeln!(trace, "8 {text}")
-    })
+    rows.row_as(8, &[], text.as_bytes(), || format!("8 {text}"))
 }
 
-fn ts_admission(
-    input: &[u8],
-    pool: &Budget,
-    work: &mut Totals,
-    mut trace: Option<&mut dyn Write>,
-) -> Result<(), String> {
+fn ts_admission(input: &[u8], pool: &Budget, rows: &mut Rows<'_>) -> Result {
     use triergon::Error;
-    let caps = crate::fixture::capabilities(input, true);
-    let reason = match AnyReader::open(input, pool, SourceId(1), caps) {
+    let reason = match AnyReader::open(input, pool, SourceId(1), capabilities(input, true)) {
         Err(Error::Unsupported("source format not recognised")) => 1,
         Ok(AnyReader::MpegTs(reader)) => {
             let mut driver = Blocking::seekable(reader, Cursor::new(input), pool);
@@ -143,28 +138,22 @@ fn ts_admission(
                 Err(Error::Unsupported("segment PAT has multiple media programs")) => 2,
                 // Admitted: the complete source ends without a packet and without a refusal.
                 Ok(None) => 0,
-                other => return Err(format!("unexpected program admission: {other:?}")),
+                other => return Err(format!("unexpected program admission: {other:?}").into()),
             }
         }
-        other => return Err(format!("unexpected transport admission: {other:?}")),
+        other => return Err(format!("unexpected transport admission: {other:?}").into()),
     };
     // The same bytes as a prefix that more bytes may follow: decided, undecided (more
     // bytes are needed) or unrecognised.
     let prefix = match triergon::probe(input) {
-        triergon::Probed::Format(_) => 0,
-        triergon::Probed::Need(_) => 1,
-        triergon::Probed::Unrecognised => 2,
+        Probed::Format(_) => 0,
+        Probed::Need(_) => 1,
+        Probed::Unrecognised => 2,
     };
-    work.record_trace(&mut trace, 9, &[reason, prefix], &[])
+    rows.row(9, &[reason, prefix])
 }
 
-fn ts_packet(
-    packet: &Packet,
-    size: u64,
-    index: usize,
-    work: &mut Totals,
-    trace: &mut Option<&mut dyn Write>,
-) -> Result<(), String> {
+fn ts_packet(packet: &Packet, size: u64, index: usize, rows: &mut Rows<'_>) -> Result {
     let source = packet.sources().first().ok_or("packet has no PES source")?;
     let pes = source.pes.event().pes_source().ok_or("packet has no PES")?;
     let pts_source = packet
@@ -190,106 +179,69 @@ fn ts_packet(
         .map_or(-1, |range| (range.offset / size * size) as i64);
     let [pts, dts, duration] = native_clocks(packet);
     let payload = packet.payload();
-    let fields = [
-        index as u64,
-        u64::from(pes.pid),
-        pts,
-        dts,
-        duration,
-        signed(position),
-        u64::from(key),
-        payload.len() as u64,
-    ];
-    for value in fields {
-        fold(&mut work.digest, value);
-    }
-    fold_bytes(&mut work.digest, payload);
-    for value in [1, 19, 1, u64::from(pes.header.stream_id)] {
-        fold(&mut work.digest, value);
-    }
-    work.packets += 1;
-    work.bytes += payload.len() as u64;
-    if let Some(trace) = trace {
-        writeln!(
-            trace,
-            "{index} {} {} {} {} {position} {} {} {} {}",
-            pes.pid,
-            pts as i64,
-            dts as i64,
-            duration as i64,
-            u8::from(key),
-            payload.len(),
-            pes.header.stream_id,
-            triergon_harness_protocol::md5::hex_digest(payload),
-        )
-        .map_err(|error| error.to_string())?;
-    }
-    Ok(())
+    let (len, stream) = (payload.len(), pes.header.stream_id);
+    rows.fold(&words![
+        index, pes.pid, pts, dts, duration, position, key, len
+    ]);
+    fold_bytes(&mut rows.outcome.digest, payload);
+    rows.fold(&words![1_u64, 19_u64, 1_u64, stream]);
+    delivered(rows, len);
+    rows.print(|| {
+        let [pts, dts, duration] = [pts, dts, duration].map(|ticks| ticks as i64);
+        let (pid, key, digest) = (pes.pid, u8::from(key), hex_digest(payload));
+        format!("{index} {pid} {pts} {dts} {duration} {position} {key} {len} {stream} {digest}")
+    })
+}
+
+/// Count a packet of `len` bytes that the view folds in its own layout.
+fn delivered(rows: &mut Rows<'_>, len: usize) {
+    rows.outcome.packets += 1;
+    rows.outcome.bytes += len as u64;
 }
 
 fn seek(
     reader: &mut Blocking<AnyReader, Cursor<&[u8]>>,
     request: SeekRequest,
     base: TimeBase,
-    work: &mut Totals,
-    trace: &mut Option<&mut dyn Write>,
-) -> Result<(), String> {
-    let receipt = reader.seek(request).map_err(|error| error.to_string())?;
+    rows: &mut Rows<'_>,
+) -> Result {
+    let receipt = reader.seek(request)?;
     for time in [receipt.requested, receipt.landing, receipt.discard_until] {
-        let ticks = time
-            .to_i64_ticks(base, Rounding::TowardZero)
-            .map_err(|error| error.to_string())?;
-        fold(&mut work.digest, signed(ticks));
+        rows.fold(&words![time.to_i64_ticks(base, Rounding::TowardZero)?]);
     }
-    if let Some(trace) = trace {
-        writeln!(trace, "seek {receipt:?}").map_err(|error| error.to_string())?;
-    }
-    let before = work.packets;
-    while let Some(packet) = reader.next_packet().map_err(|error| error.to_string())? {
+    rows.print(|| format!("seek {receipt:?}"))?;
+    let before = rows.outcome.packets;
+    while let Some(packet) = reader.next_packet()? {
         if packet.track() != request.track {
             continue;
         }
         let pts = packet.pts().unwrap_or(i64::MIN);
         let dts = packet.dts().or(packet.pts()).unwrap_or(i64::MIN);
-        let sync = u64::from(packet.random_access() == RandomAccess::Sync);
-        for value in [signed(pts), signed(dts), sync] {
-            fold(&mut work.digest, value);
-        }
+        let sync = u8::from(packet.random_access() == RandomAccess::Sync);
         let payload = packet.payload();
-        fold_framed(&mut work.digest, payload);
-        work.packets += 1;
-        work.bytes += payload.len() as u64;
-        if let Some(trace) = trace {
-            writeln!(
-                trace,
-                "{pts} {dts} {sync} {} {}",
-                payload.len(),
-                triergon_harness_protocol::md5::hex_digest(payload)
-            )
-            .map_err(|error| error.to_string())?;
-        }
+        rows.fold(&words![pts, dts, sync]);
+        fold_framed(&mut rows.outcome.digest, payload);
+        delivered(rows, payload.len());
+        rows.print(|| {
+            let (len, digest) = (payload.len(), hex_digest(payload));
+            format!("{pts} {dts} {sync} {len} {digest}")
+        })?;
     }
-    if work.packets == before {
-        return Err("the facade seek did not deliver a packet suffix".into());
-    }
-    Ok(())
+    require(
+        rows.outcome.packets != before,
+        "the facade seek did not deliver a packet suffix",
+    )
 }
 
-fn transport_seek<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<'a>, String> {
+pub(super) fn transport_seek<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<'a>> {
     let [size, program, pid, target, policy, rest @ ..] = args else {
         return Err("expected SIZE PROGRAM PID PTS90 POLICY [REPEAT_PTS90]".into());
     };
     let (_, format) = transport_size(size)?;
-    let program: u16 = program.parse().map_err(|_| "invalid program")?;
-    let track = TrackId(pid.parse().map_err(|_| "invalid PID")?);
+    let program: u16 = number(program)?;
+    let track = TrackId(number(pid)?);
     let base = TimeBase::HZ_90000;
-    let time = |target: &str| {
-        Time::from_ticks(
-            target.parse::<i128>().map_err(|_| "invalid seek ticks")?,
-            base,
-        )
-        .map_err(|_| "invalid seek time")
-    };
+    let time = |target: &str| -> Result<Time> { Ok(Time::from_ticks(number(target)?, base)?) };
     let target = time(target)?;
     let repeat = match rest {
         [] => None,
@@ -301,36 +253,51 @@ fn transport_seek<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<'a>, S
         "preroll" => SeekPolicy::PlaybackPreroll,
         _ => return Err("expected previous or preroll".into()),
     };
-    let pool = Budget::new(256 << 20).map_err(|error| error.to_string())?;
-    Ok(Operation {
-        name: "mpegts-previous-picture",
-        run: Box::new(move |work, mut trace| {
-            let mut reader = reader(input, &pool, format)?;
-            reader.reset().map_err(|error| error.to_string())?;
-            let mut driver = Blocking::seekable(reader, Cursor::new(input), &pool);
-            for target in [Some(target), repeat].into_iter().flatten() {
-                seek(
-                    &mut driver,
-                    SeekRequest {
-                        track,
-                        target,
-                        policy,
-                    },
-                    base,
-                    work,
-                    &mut trace,
-                )?;
-            }
-            if let AnyReader::MpegTs(reader) = driver.reader()
-                && (0..reader.track_count())
-                    .filter_map(|i| reader.track(i))
-                    .any(|t| t.program() != program)
-            {
-                return Err("the facade selected a different transport program".into());
-            }
-            Ok(())
-        }),
+    let pool = Budget::new(POOL)?;
+    view("mpegts-previous-picture", move |rows| {
+        let mut reader = reader(input, &pool, format)?;
+        reader.reset()?;
+        let mut driver = Blocking::seekable(reader, Cursor::new(input), &pool);
+        for target in [Some(target), repeat].into_iter().flatten() {
+            let request = SeekRequest {
+                track,
+                target,
+                policy,
+            };
+            seek(&mut driver, request, base, rows)?;
+        }
+        if let AnyReader::MpegTs(reader) = driver.reader()
+            && (0..reader.track_count())
+                .filter_map(|i| reader.track(i))
+                .any(|t| t.program() != program)
+        {
+            return Err("the facade selected a different transport program".into());
+        }
+        Ok(())
     })
+}
+
+/// `mkv TICKS STATE`, `mp4 TRACK TICKS COUNT STATE` or `ts` and the operands of
+/// [`transport_seek`].
+pub(super) fn any_seek<'a>(input: &'a [u8], args: &[&str]) -> Result<Operation<'a>> {
+    match args {
+        ["ts", args @ ..] => transport_seek(input, args),
+        ["mkv", ticks, state] => {
+            let seek = ContainerSeek::Matroska {
+                ticks: number(ticks)?,
+            };
+            container_seek(input, SourceFormat::Matroska, seek, state)
+        }
+        ["mp4", track, ticks, limit, state] => {
+            let seek = ContainerSeek::Mp4 {
+                track: TrackId(number(track)?),
+                ticks: number(ticks)?,
+                limit: number(limit)?,
+            };
+            container_seek(input, SourceFormat::Isobmff, seek, state)
+        }
+        _ => Err("expected ts, mkv TICKS STATE or mp4 TRACK TICKS COUNT STATE".into()),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -348,89 +315,63 @@ enum ContainerSeek {
 fn container_seek<'a>(
     input: &'a [u8],
     format: SourceFormat,
-    args: &[&str],
-) -> Result<Operation<'a>, String> {
-    let (selection, state) = match (format, args) {
-        (SourceFormat::Matroska, [ticks, state]) => (
-            ContainerSeek::Matroska {
-                ticks: ticks.parse().map_err(|_| "invalid seek time")?,
-            },
-            *state,
-        ),
-        (SourceFormat::Isobmff, [track, ticks, limit, state]) => (
-            ContainerSeek::Mp4 {
-                track: TrackId(track.parse().map_err(|_| "invalid track ID")?),
-                ticks: ticks.parse().map_err(|_| "invalid seek ticks")?,
-                limit: limit.parse().map_err(|_| "invalid packet count")?,
-            },
-            *state,
-        ),
-        _ => return Err("expected mkv TICKS STATE or mp4 TRACK TICKS COUNT STATE".into()),
-    };
+    selection: ContainerSeek,
+    state: &str,
+) -> Result<Operation<'a>> {
     let after_eof = match state {
         "fresh" => false,
         "after-eof" => true,
         _ => return Err("expected fresh or after-eof".into()),
     };
-    let pool = Budget::new(256 << 20).map_err(|error| error.to_string())?;
-    Ok(Operation {
-        name: "facade-container-seek",
-        run: Box::new(move |work, trace| {
-            let mut reader = reader(input, &pool, format)?;
-            reader.reset().map_err(|error| error.to_string())?;
-            let mut driver = Blocking::seekable(reader, Cursor::new(input), &pool);
-            if after_eof {
-                while driver
-                    .next_packet()
-                    .map_err(|error| error.to_string())?
-                    .is_some()
-                {}
-            } else {
-                driver.next_packet().map_err(|error| error.to_string())?;
-            }
-            let (track, base, ticks, policy, limit) = match selection {
-                ContainerSeek::Matroska { ticks } => {
-                    let reader = driver.reader();
-                    let track = (0..reader.track_count())
-                        .filter_map(|index| reader.track(index))
-                        .find(|track| track.kind() == triergon::MediaKind::Video)
-                        .ok_or("no video seek track")?;
-                    (
-                        track.id(),
-                        TimeBase::NANOSECONDS,
-                        ticks,
-                        SeekPolicy::PlaybackPreroll,
-                        usize::MAX,
-                    )
-                }
-                ContainerSeek::Mp4 {
-                    track,
+    let pool = Budget::new(POOL)?;
+    view("facade-container-seek", move |rows| {
+        let mut reader = reader(input, &pool, format)?;
+        reader.reset()?;
+        let mut driver = Blocking::seekable(reader, Cursor::new(input), &pool);
+        if after_eof {
+            while driver.next_packet()?.is_some() {}
+        } else {
+            driver.next_packet()?;
+        }
+        let (track, base, ticks, policy, limit) = match selection {
+            ContainerSeek::Matroska { ticks } => {
+                let reader = driver.reader();
+                let track = (0..reader.track_count())
+                    .filter_map(|index| reader.track(index))
+                    .find(|track| track.kind() == MediaKind::Video)
+                    .ok_or("no video seek track")?;
+                (
+                    track.id(),
+                    TimeBase::NANOSECONDS,
                     ticks,
-                    limit,
-                } => {
-                    let AnyReader::Isobmff(reader) = driver.reader() else {
-                        return Err("expected an ISO BMFF reader".into());
-                    };
-                    let media = reader
-                        .tracks()
-                        .iter()
-                        .find(|media| u64::from(media.header().track_id) == track.0)
-                        .ok_or("no selected ISO BMFF track")?;
-                    let base = media
-                        .header()
-                        .time_base()
-                        .map_err(|error| error.to_string())?;
-                    (track, base, ticks, SeekPolicy::PreviousRandomAccess, limit)
-                }
-            };
-            let target = Time::from_ticks(ticks, base).map_err(|error| error.to_string())?;
-            let request = SeekRequest {
+                    SeekPolicy::PlaybackPreroll,
+                    usize::MAX,
+                )
+            }
+            ContainerSeek::Mp4 {
                 track,
-                target,
-                policy,
-            };
-            container_suffix(&mut driver, request, base, limit, work, trace)
-        }),
+                ticks,
+                limit,
+            } => {
+                let AnyReader::Isobmff(reader) = driver.reader() else {
+                    return Err("expected an ISO BMFF reader".into());
+                };
+                let media = reader
+                    .tracks()
+                    .iter()
+                    .find(|media| u64::from(media.header().track_id) == track.0)
+                    .ok_or("no selected ISO BMFF track")?;
+                let base = media.header().time_base()?;
+                (track, base, ticks, SeekPolicy::PreviousRandomAccess, limit)
+            }
+        };
+        let target = Time::from_ticks(ticks, base)?;
+        let request = SeekRequest {
+            track,
+            target,
+            policy,
+        };
+        container_suffix(&mut driver, request, base, limit, rows)
     })
 }
 
@@ -439,80 +380,46 @@ fn container_suffix(
     request: SeekRequest,
     base: TimeBase,
     limit: usize,
-    work: &mut Totals,
-    mut trace: Option<&mut dyn Write>,
-) -> Result<(), String> {
-    let seek = driver.seek(request).map_err(|error| error.to_string())?;
-    if seek.requested != request.target {
-        return Err("seek receipt changed its request".into());
-    }
-    let ticks = |time: Time| {
-        time.to_ticks(base, Rounding::TowardZero)
-            .map_err(|error| error.to_string())
-    };
+    rows: &mut Rows<'_>,
+) -> Result {
+    let seek = driver.seek(request)?;
+    require(
+        seek.requested == request.target,
+        "seek receipt changed its request",
+    )?;
+    let ticks = |time: Time| time.to_ticks(base, Rounding::TowardZero);
     let (requested, landing, discard) = (
         ticks(seek.requested)?,
         ticks(seek.landing)?,
         ticks(seek.discard_until)?,
     );
-    work.record_custom(
-        &mut trace,
+    rows.row_as(
         3,
         &[requested as u64, landing as u64, discard as u64],
         &[],
-        |trace| writeln!(trace, "{{\"receipt\":[{requested},{landing},{discard}]}}"),
+        || format!("{{\"receipt\":[{requested},{landing},{discard}]}}"),
     )?;
     for _ in 0..limit {
-        let Some(packet) = driver.next_packet().map_err(|error| error.to_string())? else {
+        let Some(packet) = driver.next_packet()? else {
             break;
         };
-        let reader = driver.reader();
         let track = packet.track();
-        let stream = (0..reader.track_count())
-            .find(|&i| reader.track(i).is_some_and(|info| info.id() == track))
-            .ok_or("seek packet track is absent")?;
+        let stream = track_index(driver.reader(), track).ok_or("seek packet track is absent")?;
         let [pts, dts, duration] = native_clocks(&packet);
         let payload = packet.payload();
         let sync = packet.random_access() == RandomAccess::Sync;
-        work.record_custom(
-            &mut trace,
-            1,
-            &[stream as u64, track.0, pts, dts, duration, u64::from(sync)],
-            payload,
-            |trace| {
-                let tick = |value: Option<i64>| value.map_or("null".into(), |tick| tick.to_string());
-                writeln!(
-                    trace,
-                    "{{\"stream\":{stream},\"track\":{},\"pts\":{},\"dts\":{},\"duration\":{},\"key\":{sync},\"payload\":\"{}\"}}",
-                    track.0, tick(packet.pts()), tick(packet.dts()), tick(packet.duration()),
-                    triergon_harness_protocol::hex(payload),
-                )
-            },
-        )?;
+        let fields = words![stream, track.0, pts, dts, duration, sync];
+        rows.row_as(1, &fields, payload, || {
+            let tick = |value: Option<i64>| value.map_or("null".into(), |tick| tick.to_string());
+            format!(
+                "{{\"stream\":{stream},\"track\":{},\"pts\":{},\"dts\":{},\"duration\":{},\"key\":{sync},\"payload\":\"{}\"}}",
+                track.0,
+                tick(packet.pts()),
+                tick(packet.dts()),
+                tick(packet.duration()),
+                triergon_harness_protocol::hex(payload),
+            )
+        })?;
     }
     Ok(())
-}
-
-pub(super) fn operation<'a>(
-    prefix: &str,
-    input: &'a [u8],
-    arguments: &[OsString],
-) -> Result<Operation<'a>, String> {
-    let args = arguments
-        .iter()
-        .map(|arg| arg.to_str().ok_or("expected UTF-8 arguments"))
-        .collect::<Result<Vec<_>, _>>()?;
-    match (prefix, args.as_slice()) {
-        ("facade-probe-", args) => probe::prepare(input, args),
-        ("any-ts-au-" | "ts-au-", args) => access_units(input, args),
-        ("any-ts-controls-", [size]) => ts_controls::prepare(input, size, false),
-        ("any-ts-controls-", [size, "boundary"]) => ts_controls::prepare(input, size, true),
-        ("ts-seek-", args) | ("any-seek-", ["ts", args @ ..]) => transport_seek(input, args),
-        ("any-seek-", ["mkv", args @ ..]) => container_seek(input, SourceFormat::Matroska, args),
-        ("any-seek-", ["mp4", args @ ..]) => container_seek(input, SourceFormat::Isobmff, args),
-        ("any-source-control-", args) => source_control::prepare(input, args),
-        _ => Err(format!(
-            "usage: {prefix}{{fold,trace,memory}} FILE [ARG...] | {prefix}bench FILE ITERATIONS [ARG...]"
-        )),
-    }
 }
