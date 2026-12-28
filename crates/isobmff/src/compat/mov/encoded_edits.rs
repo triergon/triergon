@@ -447,7 +447,6 @@ impl<'a> EncodedEditJob<'a> {
             return Ok(CursorStatus::Yield);
         }
         loop {
-            self.check(input, work, cancel)?;
             if self.stage == EditStage::Finalize {
                 if !self.collect_opus_durations(work)? || !work.try_charge(1) {
                     return Ok(CursorStatus::Yield);

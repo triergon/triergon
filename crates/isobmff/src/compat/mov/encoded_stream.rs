@@ -25,6 +25,9 @@ use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Error, InputCursor, InputToken, Result, SourceId, WorkBudget};
 use triergon_framing::opus::{self, OpusHead};
 
+/// The major brands of the files every view reads.
+const ADMITTED_BRANDS: [[u8; 4]; 4] = [*b"isom", *b"iso2", *b"mp41", *b"mp42"];
+
 /// The codec of an admitted sample entry, by entry format and configuration box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncodedEntryKind {
@@ -215,8 +218,10 @@ impl<'a> EncodedStreamJob<'a> {
         {
             return Err(Error::ForeignPool);
         }
-        if !matches!(major,Some(x) if x==*b"isom"||x==*b"iso2"||x==*b"mp41"||x==*b"mp42"||(metadata_receiver&&x==*b"qt  "))
-        {
+        let admitted = major.is_some_and(|brand| {
+            ADMITTED_BRANDS.contains(&brand) || (metadata_receiver && brand == *b"qt  ")
+        });
+        if !admitted {
             return Err(Error::Unsupported(
                 "encoded track major brand other than isom, iso2, mp41 or mp42",
             ));
@@ -429,7 +434,6 @@ impl<'a> EncodedStreamJob<'a> {
             StreamState::Failed(error) => return Err(error),
         }
         loop {
-            self.check(input, work, cancel)?;
             let mut outcome = Ok(true);
             let configuration = self.pending_esds.take_if(|(_, walker)| {
                 outcome = walker.poll(work);
