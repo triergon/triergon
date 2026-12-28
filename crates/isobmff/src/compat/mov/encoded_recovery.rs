@@ -99,15 +99,10 @@ fn source_result<T>(value: Result<T>, raw: &BoxView, fault: &mut Option<BoxView>
 /// groups, or the first fault that stopped the check.
 #[derive(Clone, Debug)]
 pub struct RecoveryObservation {
-    raw: BoxView,
     groups: u32,
     outcome: std::result::Result<RecoveryFacts, SourceProfileFault>,
 }
 impl RecoveryObservation {
-    /// The `stbl` box the groups were read from.
-    pub fn raw_source_table(&self) -> &BoxView {
-        &self.raw
-    }
     /// Number of `sgpd` and `sbgp` boxes in the table, of any grouping type; the
     /// demuxer applies none of them.
     pub fn ignored_group_boxes(&self) -> u32 {
@@ -129,7 +124,6 @@ pub(crate) enum RecoveryResult {
 
 #[derive(Debug)]
 struct ContextScan {
-    raw: BoxView,
     groups: u32,
     fault: Option<SourceProfileFault>,
 }
@@ -166,7 +160,6 @@ impl RecoveryWalk {
     pub(crate) fn for_context(table: &SampleTable, maximum: u64) -> Result<Self> {
         Ok(Self {
             context: Some(ContextScan {
-                raw: table.raw().clone(),
                 groups: 0,
                 fault: None,
             }),
@@ -191,7 +184,6 @@ impl RecoveryWalk {
             None => Ok(facts),
         };
         Ok(RecoveryResult::Context(RecoveryObservation {
-            raw: context.raw.clone(),
             groups: context.groups,
             outcome,
         }))

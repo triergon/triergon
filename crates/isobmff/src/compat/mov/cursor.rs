@@ -105,7 +105,8 @@ pub struct EditIdentity {
     /// 1-based position of the packet among the track's edited packets; the sample
     /// ordinal under a fragment edit.
     pub sequence: u64,
-    /// 1-based index of the producing entry in the edit list.
+    /// Index of the producing entry in the edit list: 1-based for a track with an edit list
+    /// of its own, 0-based under an [`EncodedEditPlan`](crate::compat::mov::edits::EncodedEditPlan).
     pub edit_ordinal: u32,
     /// Whether the edit uses the source delta, a timestamp difference or an endpoint.
     pub duration_basis: DurationBasis,

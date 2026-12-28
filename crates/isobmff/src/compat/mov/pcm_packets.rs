@@ -126,11 +126,9 @@ pub struct PcmPacket {
     initial: PcmDescription,
     description: PcmDescription,
     raw_table: BoxView,
-    samples: Range<u64>,
     source_range: Range<u64>,
     demux_range: Range<u64>,
     media: Range<u64>,
-    ordinal: u64,
     dts: i64,
     duration: u32,
     pool: Budget,
@@ -150,10 +148,6 @@ impl PcmPacket {
     pub fn source_table(&self) -> &BoxView {
         &self.raw_table
     }
-    /// 1-based ordinals of the source samples the packet covers, end exclusive.
-    pub fn source_samples(&self) -> Range<u64> {
-        self.samples.clone()
-    }
     /// Absolute file offsets of those samples' bytes.
     pub fn source_range(&self) -> &Range<u64> {
         &self.source_range
@@ -163,10 +157,6 @@ impl PcmPacket {
     /// place in their chunk.
     pub fn demux_range(&self) -> &Range<u64> {
         &self.demux_range
-    }
-    /// 0-based position of the packet in the track's packets.
-    pub fn demux_ordinal(&self) -> u64 {
-        self.ordinal
     }
     /// Decode time in media ticks: the 0-based index of the first sample, each
     /// sample lasting one tick.
@@ -489,17 +479,14 @@ impl<'a> PcmCursor<'a> {
             else {
                 continue;
             };
-            let ordinal = self.generated;
             self.generated = self.generated.checked_add(1).ok_or(Error::Overflow)?;
             grouping.ready = Some(PcmPacket {
                 initial: self.initial.clone(),
                 description: group.description,
                 raw_table: self.table.raw().clone(),
-                samples: group.first..expected.checked_add(1).ok_or(Error::Overflow)?,
                 source_range: group.source_range,
                 demux_range: group.demux_range,
                 media: self.media.clone(),
-                ordinal,
                 dts: i64::try_from(group.first - 1).map_err(|_| Error::Overflow)?,
                 duration: group.count,
                 pool: self.pool.clone(),

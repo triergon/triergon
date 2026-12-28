@@ -223,9 +223,6 @@ impl<'a> IndexCursor<'a> {
             false,
         ))
     }
-    pub(crate) fn allow_recovery_initial_nonkey(&mut self) {
-        self.allow_initial_nonkey = true;
-    }
     /// Advances to the next entry; failures are sticky. `Error::Unsupported` for an
     /// entry the demuxer's index would hold in a form not reproduced here: packet
     /// flags other than key, discard and disposable, a size of 2^29 bytes or more,

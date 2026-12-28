@@ -185,10 +185,9 @@ fn group_work_zero_has_no_source_or_charge_progress() {
     assert_eq!(w.spent(), 0);
     assert_eq!(s.pool.used(), used);
     assert_eq!(i.position(), pos);
-    assert_eq!(
-        finish(&mut j, &mut i, 1).unwrap().source_entry().media_time,
-        0
-    );
+    let plan = finish(&mut j, &mut i, 1).unwrap();
+    let edit = rows(&s, plan)[0].edit.unwrap();
+    assert_eq!(s.edits.entry(edit.edit_ordinal).unwrap().media_time, 0);
 }
 #[test]
 fn work_one_and_bulk_validate_identical_group_and_sample_facts() {

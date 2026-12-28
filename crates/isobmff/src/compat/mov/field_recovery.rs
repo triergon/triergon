@@ -35,16 +35,6 @@ impl RecoveryTrackHeader {
     pub fn demux_projection_base(&self) -> Result<TimeBase> {
         TimeBase::new(1, u64::from(self.source.timescale.max(1)))
     }
-    /// Whether the `mdhd` timescale is nonzero, so that source ticks convert to seconds.
-    pub fn source_clock_valid(&self) -> bool {
-        self.source.timescale != 0
-    }
-    /// The `Error::Invalid` strict parsing returns for a zero timescale; `None` when the
-    /// timescale is nonzero.
-    #[cfg(feature = "reference-trace")]
-    pub fn source_clock_error(&self) -> Option<Error> {
-        (!self.source_clock_valid()).then_some(Error::Invalid("zero media/movie timescale"))
-    }
 }
 
 /// A sample's declared byte range beside the part of it that exists before a known source

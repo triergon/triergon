@@ -16,7 +16,9 @@ use triergon_isobmff::{
             EncodedConfigSequence, EncodedEntryKind, EncodedEntryView, EncodedSelection,
             EncodedStream, EncodedStreamJob,
         },
-        packets::{CompleteSource, DemuxTrack, PacketCursor, PacketLimits, PacketSource},
+        packets::{
+            CompleteSource, DemuxTrack, PacketCursor, PacketLimits, PacketOccurrence, PacketSource,
+        },
         seek::{GlobalSeekJob, IndexCursor, IndexLimits, SeekLimits},
     },
     config::{ConfigurationLimits, check_dts_core_description},
@@ -180,13 +182,7 @@ fn complete(
     }
     panic!("edit scan must progress with real work1")
 }
-fn rows(
-    p: &Source,
-    plan: EncodedEditPlan,
-) -> Vec<(
-    triergon_isobmff::compat::mov::packets::PacketOccurrence,
-    Option<[u8; 10]>,
-)> {
+fn rows(p: &Source, plan: EncodedEditPlan) -> Vec<(PacketOccurrence, Option<[u8; 10]>)> {
     let plans = [Some(plan)];
     let mut c = PacketCursor::with_source(
         &p.pool,
@@ -210,6 +206,17 @@ fn rows(
         assert!(w.spent() <= 1);
     }
     panic!("occurrence progress")
+}
+
+/// The source tick at packet time zero.
+fn anchor(rows: &[(PacketOccurrence, Option<[u8; 10]>)]) -> i128 {
+    let first = &rows[0].0;
+    first.source.dts_ticks.unwrap() - i128::from(first.demux.dts.unwrap())
+}
+/// The media time of the edit list entry the packets come from.
+fn edit_media_time(p: &Source, rows: &[(PacketOccurrence, Option<[u8; 10]>)]) -> i64 {
+    let edit = rows[0].0.edit.unwrap();
+    p.edits.entry(edit.edit_ordinal).unwrap().media_time
 }
 
 fn range_config(
@@ -815,9 +822,9 @@ fn range_playback_uses_the_opus_edit_and_keeps_variable_packet_durations() {
         b"OpusHead\x01\x02\x38\x01\x80\xbb\x00\x00\x00\x00\x00"
     );
     let plan = range_plan(&source, *b"isom").unwrap();
-    assert_eq!(plan.anchor_ticks(), 720);
     assert_eq!(plan.end_ticks(), 5040);
     let packets = rows(&source, plan);
+    assert_eq!(anchor(&packets), 720);
     assert_eq!(packets.len(), OPUS_DURATIONS.len());
     for (i, ((packet, skip), (duration, pts))) in packets
         .iter()
@@ -1323,9 +1330,9 @@ fn range_dts_edit_and_seek_use_media_ticks_and_sample_entry_trim_units() {
     );
     let source = Source::new(&raw, b"soun");
     let plan = range_plan(&source, *b"isom").unwrap();
-    assert_eq!(plan.anchor_ticks(), -204);
     assert_eq!(plan.end_ticks(), 8736);
     let packets = rows(&source, plan.clone());
+    assert_eq!(anchor(&packets), -204);
     assert_eq!(packets.len(), 6);
     for (i, (packet, skip)) in packets.iter().enumerate() {
         assert_eq!(packet.demux.pts, Some(204 + i as i64 * 1536));
@@ -1485,8 +1492,8 @@ fn range_playback_requires_an_exact_dolby_edit_end() {
 fn original_video_all48_source_ranges_raw_cto_and_shift_are_separate() {
     let p = Source::new(ORIGINAL, b"vide");
     let plan = p.plan(1).unwrap();
-    assert_eq!(plan.anchor_ticks(), 2672);
     let r = rows(&p, plan);
+    assert_eq!(anchor(&r), 2672);
     assert_eq!(r.len(), 48);
     assert_eq!(r[0].0.source.dts_ticks, Some(0));
     assert_eq!(r[0].0.source.cts_ticks, Some(2672));
@@ -1499,8 +1506,8 @@ fn original_video_all48_source_ranges_raw_cto_and_shift_are_separate() {
 fn video_boundary2673_chooses_next_real_presentation_point_not_a_constant() {
     let p = Source::new(VIDEO2673, b"vide");
     let plan = p.plan(1).unwrap();
-    assert_eq!(plan.anchor_ticks(), 4000);
     let r = rows(&p, plan);
+    assert_eq!(anchor(&r), 4000);
     assert_eq!(r.len(), 48);
     assert_eq!(r[0].0.demux.pts, Some(-1328));
     assert_eq!(r[0].0.demux.flags, 5);
@@ -1510,9 +1517,10 @@ fn video_boundary2673_chooses_next_real_presentation_point_not_a_constant() {
 fn video_zero_edit_still_uses_first_real_composition_anchor() {
     let p = Source::new(VIDEO0, b"vide");
     let plan = p.plan(1).unwrap();
-    assert_eq!(plan.source_entry().media_time, 0);
-    assert_eq!(plan.anchor_ticks(), 2672);
-    assert_eq!(rows(&p, plan)[0].0.demux.dts, Some(-2672));
+    let r = rows(&p, plan);
+    assert_eq!(edit_media_time(&p, &r), 0);
+    assert_eq!(anchor(&r), 2672);
+    assert_eq!(r[0].0.demux.dts, Some(-2672));
 }
 #[test]
 fn original_audio189_keeps_source_delta_and_both_skip_recommendations() {
@@ -1595,7 +1603,7 @@ fn plan_work1_and_bulk_are_identical_and_keep_literal_elst() {
     let p = Source::new(ORIGINAL, b"vide");
     let a = p.plan(1).unwrap();
     let b = p.plan(4096).unwrap();
-    assert_eq!(a.anchor_ticks(), b.anchor_ticks());
+    assert_eq!(anchor(&rows(&p, a.clone())), anchor(&rows(&p, b.clone())));
     assert_eq!(a.end_ticks(), b.end_ticks());
     assert_eq!(
         a.source_edit().bytes().as_ref(),
@@ -1693,7 +1701,7 @@ fn range_request_change_preserves_logical_source_plan() {
     let plan = complete(&mut j, &mut i, 1).unwrap();
     assert_eq!(i.generation(), generation);
     assert_eq!(i.position(), 32);
-    assert_eq!(plan.source_entry().media_time, 1008);
+    assert_eq!(edit_media_time(&p, &rows(&p, plan)), 1008);
 }
 #[test]
 fn foreign_pool_is_not_a_codec_epoch() {

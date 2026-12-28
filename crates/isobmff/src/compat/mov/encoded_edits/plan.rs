@@ -141,24 +141,12 @@ impl EncodedEditPlan {
     pub fn source_edit(&self) -> &BoxView {
         &self.source_edit
     }
-    /// The media edit applied, as stored.
-    pub fn source_entry(&self) -> EditEntry {
-        self.entry
-    }
     /// 0-based index of that edit in the `elst` box: 1 after a leading empty edit, else 0.
     pub(crate) fn edit_ordinal(&self) -> u32 {
         self.edit_ordinal
     }
     pub(crate) fn seek_offset(&self) -> i64 {
         self.video_seek_offset
-    }
-    /// The source tick that becomes packet time zero, in ticks of the media timescale:
-    /// packet DTS and PTS are the sample's source DTS and CTS minus it. It is the edit's
-    /// media time for audio and, for video, the first presentation time at or after it
-    /// (or that of a sync sample that spans the whole edit), lowered by the duration of
-    /// a leading empty edit, so it can be negative.
-    pub fn anchor_ticks(&self) -> i128 {
-        self.anchor
     }
     /// The exclusive end of the edit on the source timeline, in ticks of the media
     /// timescale: where its presentation starts (the media time for audio, the first

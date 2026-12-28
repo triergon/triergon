@@ -84,11 +84,6 @@ impl InitialOperation {
     pub fn rejected_seek(&self) -> Option<&RejectedPacketSeek> {
         self.rejected.as_ref()
     }
-    /// Takes the rejected first read, or `None` as for
-    /// [`rejected_seek`](Self::rejected_seek).
-    pub fn into_rejected_seek(self) -> Option<RejectedPacketSeek> {
-        self.rejected
-    }
 }
 
 /// Decides whether FFmpeg fails the read of a track's first packet.

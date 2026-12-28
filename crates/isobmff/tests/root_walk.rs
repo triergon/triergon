@@ -80,6 +80,12 @@ impl Source {
             length: bytes.len() as u64,
         }
     }
+    fn context(&self, read: usize) -> DescriptionContext {
+        DescriptionContext {
+            physical_length: self.length,
+            custom_read_maximum: read,
+        }
+    }
     fn builder(&self, read: usize) -> Result<RootWalkTransportBuilder<'_>, Error> {
         RootWalkTransportBuilder::new(
             self.ftyp.clone(),
@@ -87,10 +93,7 @@ impl Source {
             &self.headers,
             &self.table,
             &self.pool,
-            DescriptionContext {
-                physical_length: self.length,
-                custom_read_maximum: read,
-            },
+            self.context(read),
         )
     }
     fn model(&self, read: usize, work: u64) -> Result<RootWalkTransportModel, Error> {
@@ -457,14 +460,15 @@ fn retained_model_keeps_exact_source_bytes_after_close_then_releases_backings() 
 fn all_demux_index_declarations_survive_even_when_initial_packet_is_eof() {
     let source = Source::new(&footer(0, 1));
     let model = source.model(64, 1).unwrap();
+    assert!(model.models_initial_eof(755..767));
     let mut index = source
         .table
-        .root_walk_index_cursor(
+        .physical_index_cursor(
             &source.pool,
             &source.track,
             &source.media,
             IndexLimits::default(),
-            &model,
+            source.context(64),
         )
         .unwrap();
     let mut entries = Vec::new();
@@ -491,7 +495,13 @@ fn all_demux_index_declarations_survive_even_when_initial_packet_is_eof() {
     assert!(matches!(
         source
             .table
-            .root_walk_index_cursor(&source.pool, &source.track, &source.media, limits, &model,)
+            .physical_index_cursor(
+                &source.pool,
+                &source.track,
+                &source.media,
+                limits,
+                source.context(64),
+            )
             .unwrap()
             .poll(&mut WorkBudget::new(64), &AtomicBool::new(false)),
         Err(Error::Policy("MOV index entry count"))

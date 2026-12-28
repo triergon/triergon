@@ -274,10 +274,6 @@ impl DescriptionRecoveryTable {
     pub fn source_prefix_cursor(&self) -> RecoverySourceCursor<'_> {
         self.base.source_prefix_cursor()
     }
-    /// Number of `stsc` rows whose description index is not 1.
-    pub fn invalid_description_count(&self) -> u32 {
-        self.invalid
-    }
     /// The diagnostic for 0-based `stsc` row `row`; `None` when its description index is 1.
     /// Fails with `Error::Invalid` when `row` is past the last row.
     pub fn description_diagnostic(&self, row: u32) -> Result<Option<DescriptionRowDiagnostic>> {
@@ -405,20 +401,6 @@ impl DescriptionRecoveryTable {
             latch: Latched::default(),
         })
     }
-    /// Whether the first sample's declared range starts before `length` and ends after it,
-    /// so that only a prefix of it exists in a file of `length` bytes. False for a table
-    /// with invalid rows or without samples.
-    pub fn first_sample_physical_prefix(&self, length: u64) -> Result<bool> {
-        let raw = &self.base.storage;
-        if self.invalid != 0 || raw.sample_count() == 0 {
-            return Ok(false);
-        }
-        let start = raw.chunk_offsets().get(0)?;
-        let end = start
-            .checked_add(u64::from(raw.sample_sizes().get(0)?))
-            .ok_or(Error::Overflow)?;
-        Ok(start < length && end > length)
-    }
     /// Walks an event for every declared sample in FFmpeg's chunk layout, for reading packet
     /// bytes with [`PhysicalReader`](crate::compat::mov::recovery::PhysicalReader). A
     /// packet is [`Available`](DescriptionRead::Available) when it starts before the
@@ -484,20 +466,6 @@ impl DescriptionRecoveryTable {
         self.physical_packet_cursor(pool, header, media, limits, open.context)
             .map(|cursor| cursor.with_transport(open))
     }
-    /// FFmpeg's index over the events of
-    /// [`root_walk_packet_cursor`](Self::root_walk_packet_cursor), for trace comparison.
-    #[cfg(feature = "reference-trace")]
-    pub fn root_walk_index_cursor<'a>(
-        &'a self,
-        pool: &Budget,
-        header: &RecoveryTrackHeader,
-        media: &'a [Range<u64>],
-        limits: IndexLimits,
-        model: &'a RootWalkTransportModel,
-    ) -> Result<DescriptionIndexCursor<'a>> {
-        let inner = self.root_walk_packet_cursor(pool, header, media, limits.packets, model)?;
-        Ok(DescriptionIndexCursor::new(inner, limits.max_entries))
-    }
     /// [`description_packet_cursor`](Self::description_packet_cursor) in the context of a
     /// raw-video transport model, for trace comparison: a first packet past the physical
     /// end reports [`ModeledInitialEof`](DescriptionRead::ModeledInitialEof) where the model
@@ -516,26 +484,6 @@ impl DescriptionRecoveryTable {
         open.require_binding(self.raw(), pool, media)?;
         self.description_packet_cursor(pool, header, media, limits, open.context)
             .map(|cursor| cursor.with_transport(open))
-    }
-    /// As [`description_index_cursor`](Self::description_index_cursor), with the context of
-    /// a raw-video transport model, for trace comparison.
-    #[cfg(feature = "reference-trace")]
-    pub fn description_index_cursor_with_transport<'a>(
-        &'a self,
-        pool: &Budget,
-        header: &RecoveryTrackHeader,
-        media: &'a [Range<u64>],
-        limits: IndexLimits,
-        model: &'a RawVideoTransportModel,
-    ) -> Result<DescriptionIndexCursor<'a>> {
-        let inner = self.description_packet_cursor_with_transport(
-            pool,
-            header,
-            media,
-            limits.packets,
-            model,
-        )?;
-        Ok(DescriptionIndexCursor::new(inner, limits.max_entries))
     }
     /// FFmpeg's index over the events of
     /// [`description_packet_cursor`](Self::description_packet_cursor); a declared sample
