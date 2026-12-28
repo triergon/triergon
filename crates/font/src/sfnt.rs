@@ -125,10 +125,18 @@ pub(crate) fn find(data: &[u8], records: Table, tag: [u8; 4]) -> Option<Table> {
         })
 }
 
-/// The tables of advances and side bearings, which are kept when they run
-/// past the end of the file.
-fn is_metrics(tag: &[u8; 4]) -> bool {
-    matches!(tag, b"hmtx" | b"HMTX" | b"vmtx" | b"VMTX")
+/// Where a face reads the table `tag` recorded at `offset` for `len` bytes:
+/// `None` when it starts or ends past the end of the file, but for the tables of
+/// advances and side bearings, which are cut there to a multiple of four bytes.
+fn range(data: &[u8], tag: [u8; 4], offset: u32, len: u32) -> Option<Table> {
+    let (offset, len) = (offset as usize, len as usize);
+    let available = data.len().checked_sub(offset)?;
+    let len = match &tag {
+        _ if len <= available => len,
+        b"hmtx" | b"HMTX" | b"vmtx" | b"VMTX" => available & !3,
+        _ => return None,
+    };
+    Some(Table { offset, len })
 }
 
 /// The number of faces in `data`: the collection's count, or one for a single font.
@@ -160,11 +168,8 @@ fn face_offset(data: &[u8], index: u32) -> Result<usize> {
     if u32_at(data, 0) != Some(COLLECTION) {
         return Ok(0);
     }
-    let at = usize::try_from(index)
-        .ok()
-        .and_then(|i| i.checked_mul(4)?.checked_add(12))
-        .ok_or(Error::Overflow)?;
-    let offset = u32_at(data, at).ok_or(TRUNCATED)?;
+    // The file holds an offset for each of the faces counted.
+    let offset = u32_at(data, 12 + 4 * index as usize).ok_or(TRUNCATED)?;
     usize::try_from(offset).map_err(|_| Error::Overflow)
 }
 
@@ -193,38 +198,16 @@ pub(crate) fn directory(
         ..Tables::default()
     };
     for (tag, offset, len) in table_records(records) {
-        let offset = usize::try_from(offset).map_err(|_| Error::Overflow)?;
-        let len = usize::try_from(len).map_err(|_| Error::Overflow)?;
-        let Some(slot) = tables.slot(tag) else {
-            continue;
-        };
-        if slot.is_some() || offset > data.len() {
-            continue;
-        }
-        // A table past the end of the file is dropped, except the metrics
-        // tables, cut to a multiple of four bytes; the first table of a tag
-        // with a nonzero length counts.
-        let available = data.len() - offset;
-        let len = if len <= available {
-            len
-        } else if is_metrics(&tag) {
-            available & !3
-        } else {
-            continue;
-        };
-        if len > 0 {
-            *slot = Some(Table { offset, len });
+        // The first table of a tag with a nonzero length counts.
+        if let Some(slot) = tables.slot(tag).filter(|slot| slot.is_none()) {
+            *slot = range(data, tag, offset, len).filter(|table| table.len > 0);
         }
     }
     if let Some(loca) = tables.loca {
-        let starts = table_records(records).filter_map(|(tag, offset, len)| {
-            let offset = usize::try_from(offset).ok()?;
-            let len = usize::try_from(len).ok()?;
-            let kept = offset <= data.len() && (len <= data.len() - offset || is_metrics(&tag));
-            kept.then_some(offset)
-        });
-        tables.loca_room = starts
-            .filter_map(|start| start.checked_sub(loca.offset).filter(|&gap| gap > 0))
+        tables.loca_room = table_records(records)
+            .filter_map(|(tag, offset, len)| range(data, tag, offset, len))
+            .filter_map(|table| table.offset.checked_sub(loca.offset))
+            .filter(|&room| room > 0)
             .min()
             .unwrap_or(data.len() - loca.offset);
     }
