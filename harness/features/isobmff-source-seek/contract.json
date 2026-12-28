@@ -3567,7 +3567,7 @@
         "r-elst-v1-t1-plan-n6-p1",
         "r-elst-v1-t1-plan-n6-p7"
       ],
-      "cause": "paired runtime and memory collections are pending on isolated gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
@@ -7109,7 +7109,7 @@
         "r-elst-v1-t1-plan-n6-p1",
         "r-elst-v1-t1-plan-n6-p7"
       ],
-      "cause": "paired runtime and memory collections are pending on isolated gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
@@ -10651,7 +10651,7 @@
         "r-elst-v1-t1-plan-n6-p1",
         "r-elst-v1-t1-plan-n6-p7"
       ],
-      "cause": "paired runtime and memory collections are pending on isolated gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "runtime",

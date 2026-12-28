@@ -30,15 +30,15 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cause": "Runtime and memory bounds await isolated native gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cause": "Runtime and memory bounds await isolated native gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cause": "Runtime and memory bounds await isolated native gate hosts."
+      "cause": "Not collected on the gate hosts."
     }
   ],
   "open_policies": [

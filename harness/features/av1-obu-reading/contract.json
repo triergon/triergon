@@ -133,7 +133,7 @@
         "still-picture-rgb-w4096",
         "three-obu-order-w1"
       ],
-      "cause": "awaiting isolated AArch64 and ARMv7 gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "runtime",
@@ -259,7 +259,7 @@
         "still-picture-rgb-w4096",
         "three-obu-order-w1"
       ],
-      "cause": "awaiting isolated AArch64 and ARMv7 gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
@@ -385,7 +385,7 @@
         "still-picture-rgb-w4096",
         "three-obu-order-w1"
       ],
-      "cause": "awaiting isolated AArch64 and ARMv7 gate hosts"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",

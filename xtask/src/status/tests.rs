@@ -445,3 +445,20 @@ fn a_parity_cell_takes_its_counts_from_the_registry() {
     assert!(cell("{refused}", T).is_err());
     assert!(parity_cell(&data, Some("g"), "{matches}", T).is_err());
 }
+
+#[test]
+fn the_memory_cell_does_not_repeat_the_causes_of_the_runtime_cell() {
+    let causes = |texts: &[&str]| texts.iter().map(|text| (*text).to_owned()).collect();
+    let owed = causes(&["Not collected."]);
+    assert_eq!(
+        cells_of_causes("parity only", &owed, &owed),
+        ("parity only (Not collected)".into(), "parity only".into())
+    );
+    assert_eq!(
+        cells_of_causes("parity only", &owed, &causes(&["No heap.", "No RSS."])),
+        (
+            "parity only (Not collected)".into(),
+            "parity only (No heap; No RSS)".into()
+        )
+    );
+}

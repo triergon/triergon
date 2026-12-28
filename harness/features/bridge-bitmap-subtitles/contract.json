@@ -40,15 +40,15 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cause": "Paired native measurements are pending on the two gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cause": "Paired native measurements are pending on the two gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cause": "Paired native measurements are pending on the two gate hosts."
+      "cause": "Not collected on the gate hosts."
     }
   ],
   "measurement_reference": "ffmpeg-playback-subtitle-views-plain-native",

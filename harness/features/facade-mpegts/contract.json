@@ -177,15 +177,15 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cause": "Paired runtime, peak live heap and total RSS need isolated AArch64 and ARMv7 gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cause": "Paired runtime, peak live heap and total RSS need isolated AArch64 and ARMv7 gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cause": "Paired runtime, peak live heap and total RSS need isolated AArch64 and ARMv7 gate hosts."
+      "cause": "Not collected on the gate hosts."
     }
   ],
   "open_deviations": [
@@ -222,7 +222,7 @@
   "open_policies": [
     {
       "policy": "Bytes before the first Annex B start code of a PES marked AVC or HEVC",
-      "undecided": "ITU-T H.264 (08/2024) §B.1 and H.265 (07/2024) §B.2 allow only zero bytes before the first start code prefix; these PES carry opaque transport-fixture payloads; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
+      "undecided": "ITU-T H.264 (08/2024) §B.1 and H.265 (07/2024) §B.2 allow only zero bytes before the first start code prefix; these PES carry other bytes; the clause makes the input nonconforming and does not say what a receiver delivers from it.",
       "rule": "The strict access-unit framer refuses leading Annex B bytes with Invalid.",
       "documented": "crates/mpegts/README.md#recovery-from-nonconforming-input",
       "reference_rule": "Observed rule: its parser passes the bytes through as one packet of 1 to 896 bytes, including the unchanged 27-byte payload of ts188-basic.",

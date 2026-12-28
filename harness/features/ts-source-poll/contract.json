@@ -127,15 +127,15 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cause": "Requires an isolated native gate-host collection"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cause": "Requires an isolated native gate-host collection"
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cause": "Requires an isolated native gate-host collection"
+      "cause": "Not collected on the gate hosts."
     }
   ],
   "pin_note": "Reference folds are recorded from the formats views worker and match the mpegts-pes pins for the same ordered inputs.",

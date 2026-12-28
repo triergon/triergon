@@ -131,7 +131,7 @@
   ],
   "open_refusals": [
     {
-      "reason": "MuxConfig refuses a name with a control character (triergon-mpegts README, Writing TS)",
+      "reason": "MuxConfig refuses a name with a control character",
       "clause": "ETSI EN 300 468 V1.17.1 \u00a76.2.33 and Annex A; a C0 code such as TAB after the first byte has no meaning in character table 00",
       "class": "invalid",
       "detail": "invalid data: service name encoding: control character",

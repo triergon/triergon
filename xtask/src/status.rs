@@ -637,35 +637,54 @@ fn unmeasured_cells(root: &Path, id: &str, target: &str) -> Result<(String, Stri
     let (manifest, _) = crate::harness::manifest::read(root, &directory.join("corpus.json"))?;
     let unmeasured = Unmeasured::read(&contract, &manifest, target)?;
     let cases = manifest.list("cases")?;
-    let cell = |bounds: &[Bound], parity_only| -> Result<String, String> {
+    let causes = |bounds: &[Bound]| -> Result<BTreeSet<String>, String> {
         let causes: BTreeSet<_> = cases
             .iter()
             .filter_map(|case| text(case, "id"))
             .flat_map(|case| unmeasured.causes(case))
-            .filter_map(|(bound, cause)| bounds.contains(&bound).then_some(cause))
+            .filter(|(bound, _)| bounds.contains(bound))
+            .map(|(_, cause)| cause.replace('|', "\\|"))
             .collect();
         if causes.is_empty() {
             return Err(format!(
                 "{id}: unmeasured status must cite bounds for {target}"
             ));
         }
-        let label = if parity_only {
+        Ok(causes)
+    };
+    let label =
+        if unmeasured.all_skip(&manifest, "timing") && unmeasured.all_skip(&manifest, "memory") {
             "parity only"
         } else {
             "not measured"
         };
-        let causes = causes
-            .into_iter()
-            .map(|cause| cause.replace('|', "\\|"))
-            .collect::<Vec<_>>();
-        Ok(format!("{label} ({})", causes.join(", ")))
-    };
-    let parity_only =
-        unmeasured.all_skip(&manifest, "timing") && unmeasured.all_skip(&manifest, "memory");
-    Ok((
-        cell(&[Bound::Runtime], parity_only)?,
-        cell(&[Bound::Heap, Bound::TotalRss], parity_only)?,
+    Ok(cells_of_causes(
+        label,
+        &causes(&[Bound::Runtime])?,
+        &causes(&[Bound::Heap, Bound::TotalRss])?,
     ))
+}
+
+/// The Runtime and Memory cells of a row without a measurement: `label` and the causes,
+/// which the Memory cell leaves out when they are those of the Runtime cell.
+fn cells_of_causes(
+    label: &str,
+    runtime: &BTreeSet<String>,
+    memory: &BTreeSet<String>,
+) -> (String, String) {
+    let cell = |causes: &BTreeSet<String>| {
+        let causes: Vec<&str> = causes
+            .iter()
+            .map(|cause| cause.trim_end_matches('.'))
+            .collect();
+        format!("{label} ({})", causes.join("; "))
+    };
+    let memory = if memory == runtime {
+        label.to_owned()
+    } else {
+        cell(memory)
+    };
+    (cell(runtime), memory)
 }
 
 /// `written`, the parity text of a row on `target`, with `{matches}` and `{listed}`

@@ -87,12 +87,12 @@
         "external-vector"
       ]
     },
-    {"area": "Matroska packet side data", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "mkv-side-data"},
-    {"area": "Matroska coded track extensions", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "mkv-track-extensions"},
+    {"area": "Matroska packet side data", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "mkv-side-data", "parity": {"aarch64-unknown-linux-gnu": "{matches} (`mkv-side-data`)"}},
+    {"area": "Matroska coded track extensions", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "mkv-track-extensions", "parity": {"aarch64-unknown-linux-gnu": "{matches} (`mkv-track-extensions`)"}},
     {"area": "Matroska source track mappings", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "mkv-track-extensions-oracle"},
     {"area": "Matroska codec state", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "mkv-codec-state"},
-    {"area": "Matroska typed attachments", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "mkv-attachments"},
-    {"area": "Matroska published metadata", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "mkv-metadata-fields"},
+    {"area": "Matroska typed attachments", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "mkv-attachments", "parity": {"aarch64-unknown-linux-gnu": "{matches} (`mkv-attachments`)"}},
+    {"area": "Matroska published metadata", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "mkv-metadata-fields", "parity": {"aarch64-unknown-linux-gnu": "{matches} (`mkv-metadata-fields`)"}},
     {"area": "Matroska typed metadata", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "mkv-metadata-oracle"},
     {
       "area": "Matroska legacy AAC-LC",
@@ -112,8 +112,8 @@
       ],
       "unmeasured": "matroska-startup-seek"
     },
-    {"area": "Bridge access units", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "bridge-access-units"},
-    {"area": "MP4 AAC packet bridge", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "bridge-mp4-packets"},
+    {"area": "Bridge access units", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "bridge-access-units", "parity": {"aarch64-unknown-linux-gnu": "{matches}. [Contract](../harness/features/bridge-access-units/contract.json)"}},
+    {"area": "MP4 AAC packet bridge", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "bridge-mp4-packets", "parity": {"aarch64-unknown-linux-gnu": "{matches}. [Contract](../harness/features/bridge-mp4-packets/contract.json)"}},
     {"area": "AV1 temporal-unit bridge", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "bridge-av1-low-overhead"},
     {"area": "Matroska bridge discovery", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "bridge-matroska-discovery", "parity": {"aarch64-unknown-linux-gnu": "{matches}. The [comparison](../harness/features/bridge-matroska-discovery/contract.json) also checks typed compact replay, feed selection and ordinal refusal."}},
     {"area": "Text subtitle bridges", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "bridge-text-subtitles", "parity": {"aarch64-unknown-linux-gnu": "{matches}. Matroska text compares Block data with the demuxed packets, tx3g display text with the decoder's. Both [lifecycle controls](../harness/features/bridge-text-control/contract.json) match the reset and source ownership contract.", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/bridge-text-subtitles/contract.json) lists {listed}."}},
@@ -155,7 +155,7 @@
       ]
     },
     {"area": "MOV one-track seek", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "mov-track-seek", "parity": {"aarch64-unknown-linux-gnu": "{matches}."}},
-    {"area": "ISO BMFF source seek", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "isobmff-source-seek"},
+    {"area": "ISO BMFF source seek", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "isobmff-source-seek", "parity": {"aarch64-unknown-linux-gnu": "{matches}. [Contract](../harness/features/isobmff-source-seek/contract.json)"}},
     {
       "area": "QuickTime PCM samples",
       "targets": [
@@ -188,7 +188,10 @@
         "aarch64-unknown-linux-gnu",
         "thumbv7neon-unknown-linux-gnueabihf"
       ],
-      "unmeasured": "mov-run-recovery"
+      "unmeasured": "mov-run-recovery",
+      "parity": {
+        "aarch64-unknown-linux-gnu": "{matches}. [Contract](../harness/features/mov-run-recovery/contract.json)"
+      }
     },
     {
       "area": "MOV encoded stream views",
@@ -280,7 +283,7 @@
     {"area": "MPEG-TS source polling", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "ts-source-poll", "parity": {"aarch64-unknown-linux-gnu": "{matches}. All five forms check physical source controls alongside the paired packet result."}},
     {"area": "MPEG-TS PES assembly", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "ts-pes-assembler", "parity": {"aarch64-unknown-linux-gnu": "{matches}. Split PES header bytes are checked against the transport payload at each carrier boundary."}},
     {"area": "MPEG-TS demux observer forms", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "ts-observer-forms", "parity": {"aarch64-unknown-linux-gnu": "{matches}. The comparison checks source spans and context in all three observer forms."}},
-    {"area": "MPEG-TS source catalogue", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "ts-psi-readers", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/ts-psi-readers/contract.json) lists {listed}."}},
+    {"area": "MPEG-TS source catalogue", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "ts-psi-readers", "parity": {"aarch64-unknown-linux-gnu": "{matches}. [Contract](../harness/features/ts-psi-readers/contract.json)", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/ts-psi-readers/contract.json) lists {listed}."}},
     {"area": "MPEG-TS catalogue projection", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "ts-catalogue", "parity": {"aarch64-unknown-linux-gnu": "{matches}. The comparison checks the physical source and strict-source context of each PSI compatibility record.", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/ts-catalogue/contract.json) lists {listed}."}},
     {"area": "MPEG-TS video descriptors", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "ts-video-descriptors"},
     {"area": "MPEG-TS carrier boundaries", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "ts-packets"},
@@ -521,9 +524,9 @@
         "hls-segments"
       ]
     },
-    {"area": "HLS packet views", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "hls-unit-packets", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/hls-unit-packets/contract.json) lists {listed}."}},
-    {"area": "HLS AAC segment clocks", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "hls-aac-clocks", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/hls-aac-clocks/contract.json) lists {listed}."}},
-    {"area": "HLS compact access-unit readers", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "hls-compact-push", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/hls-compact-push/contract.json) lists {listed}."}},
+    {"area": "HLS packet views", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "hls-unit-packets", "parity": {"aarch64-unknown-linux-gnu": "{matches}. [Contract](../harness/features/hls-unit-packets/contract.json)", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/hls-unit-packets/contract.json) lists {listed}."}},
+    {"area": "HLS AAC segment clocks", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "hls-aac-clocks", "parity": {"aarch64-unknown-linux-gnu": "{matches}. [Contract](../harness/features/hls-aac-clocks/contract.json)", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/hls-aac-clocks/contract.json) lists {listed}."}},
+    {"area": "HLS compact access-unit readers", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "hls-compact-push", "parity": {"aarch64-unknown-linux-gnu": "{matches}. [Contract](../harness/features/hls-compact-push/contract.json)", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/hls-compact-push/contract.json) lists {listed}."}},
     {"area": "HLS segment push input", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "hls-push-input"},
     {
       "area": "Packet framing",
@@ -545,7 +548,10 @@
         "aarch64-unknown-linux-gnu",
         "thumbv7neon-unknown-linux-gnueabihf"
       ],
-      "unmeasured": "av1-obu-reading"
+      "unmeasured": "av1-obu-reading",
+      "parity": {
+        "aarch64-unknown-linux-gnu": "{matches}. [Contract](../harness/features/av1-obu-reading/contract.json)"
+      }
     },
     {
       "area": "AV1 OBU wire fields",
@@ -561,7 +567,10 @@
         "aarch64-unknown-linux-gnu",
         "thumbv7neon-unknown-linux-gnueabihf"
       ],
-      "unmeasured": "aac-adts-frames"
+      "unmeasured": "aac-adts-frames",
+      "parity": {
+        "aarch64-unknown-linux-gnu": "{matches}. [Contract](../harness/features/aac-adts-frames/contract.json)"
+      }
     },
     {
       "area": "AAC ADTS wire fields",
@@ -577,7 +586,10 @@
         "aarch64-unknown-linux-gnu",
         "thumbv7neon-unknown-linux-gnueabihf"
       ],
-      "unmeasured": "codec-config-views"
+      "unmeasured": "codec-config-views",
+      "parity": {
+        "aarch64-unknown-linux-gnu": "{matches}. [Contract](../harness/features/codec-config-views/contract.json)"
+      }
     },
     {
       "area": "HEVC hvcC prefix",
@@ -609,7 +621,10 @@
         "aarch64-unknown-linux-gnu",
         "thumbv7neon-unknown-linux-gnueabihf"
       ],
-      "unmeasured": "nal-length-prefixed"
+      "unmeasured": "nal-length-prefixed",
+      "parity": {
+        "aarch64-unknown-linux-gnu": "{matches}. [Contract](../harness/features/nal-length-prefixed/contract.json)"
+      }
     },
     {
       "area": "NAL configuration inputs",
@@ -617,7 +632,10 @@
         "aarch64-unknown-linux-gnu",
         "thumbv7neon-unknown-linux-gnueabihf"
       ],
-      "unmeasured": "nal-config-inputs"
+      "unmeasured": "nal-config-inputs",
+      "parity": {
+        "aarch64-unknown-linux-gnu": "{matches}. [Contract](../harness/features/nal-config-inputs/contract.json)"
+      }
     },
     {
       "area": "HEVC record writing",
@@ -625,7 +643,10 @@
         "aarch64-unknown-linux-gnu",
         "thumbv7neon-unknown-linux-gnueabihf"
       ],
-      "unmeasured": "hevc-record-annexb"
+      "unmeasured": "hevc-record-annexb",
+      "parity": {
+        "aarch64-unknown-linux-gnu": "{matches}. [Contract](../harness/features/hevc-record-annexb/contract.json)"
+      }
     },
     {
       "area": "DTS core frames and extents",
@@ -633,7 +654,10 @@
         "aarch64-unknown-linux-gnu",
         "thumbv7neon-unknown-linux-gnueabihf"
       ],
-      "unmeasured": "dts-core-frames"
+      "unmeasured": "dts-core-frames",
+      "parity": {
+        "aarch64-unknown-linux-gnu": "{matches}. [Contract](../harness/features/dts-core-frames/contract.json)"
+      }
     },
     {
       "area": "DTS core header fields",
@@ -649,7 +673,10 @@
         "aarch64-unknown-linux-gnu",
         "thumbv7neon-unknown-linux-gnueabihf"
       ],
-      "unmeasured": "dts-packed-frames"
+      "unmeasured": "dts-packed-frames",
+      "parity": {
+        "aarch64-unknown-linux-gnu": "{matches}. [Contract](../harness/features/dts-packed-frames/contract.json)"
+      }
     },
     {
       "area": "DTS unpacking",
@@ -667,9 +694,9 @@
       ],
       "unmeasured": "dts-parser-trace"
     },
-    {"area": "Subtitle extraction", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "text-extraction", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/text-extraction/contract.json) lists {listed}."}},
+    {"area": "Subtitle extraction", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "text-extraction", "parity": {"aarch64-unknown-linux-gnu": "{matches} (`text-extraction`)", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/text-extraction/contract.json) lists {listed}."}},
     {"area": "Subtitle extraction source facts", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "text-extraction-oracle"},
-    {"area": "Subtitle charset streams", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "charset-streams", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/charset-streams/contract.json) lists {listed}."}},
+    {"area": "Subtitle charset streams", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "charset-streams", "parity": {"aarch64-unknown-linux-gnu": "{matches} (`charset-streams`)", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/charset-streams/contract.json) lists {listed}."}},
     {"area": "Subtitle charset packets", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "charset-packets"},
     {"area": "tx3g decoder configuration", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "tx3g-configuration", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/tx3g-configuration/contract.json) lists {listed}."}},
     {"area": "tx3g description fields", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "tx3g-config-oracle"},
@@ -677,8 +704,8 @@
     {"area": "Subtitle renderer context", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "renderer-context"},
     {"area": "DVB source packets", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "dvb-source", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/dvb-source/contract.json) lists no exceptions."}},
     {"area": "PGS segment fields", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "pgs-segments"},
-    {"area": "VobSub index lines", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "vobsub-index", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/vobsub-index/contract.json) lists {listed}."}},
-    {"area": "Subtitle carriage traces", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "carriage-trace", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/carriage-trace/contract.json) lists {listed}."}},
+    {"area": "VobSub index lines", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "vobsub-index", "parity": {"aarch64-unknown-linux-gnu": "{matches} (`vobsub-index`)", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/vobsub-index/contract.json) lists {listed}."}},
+    {"area": "Subtitle carriage traces", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "carriage-trace", "parity": {"aarch64-unknown-linux-gnu": "{matches} (`carriage-trace`)", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/carriage-trace/contract.json) lists {listed}."}},
     {
       "area": "Subtitles, text",
       "targets": [
@@ -943,11 +970,11 @@
     {"area": "MPEG-1 encoder budget", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "implemented": "Caller-owned encoder storage and retry after output backpressure", "unmeasured": "mpeg1-encoder-budget", "parity": {"aarch64-unknown-linux-gnu": "Both aligned and padded geometry controls match the encoder budget and sequence-header specification."}},
     {"area": "Playback input probes", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "playback-probe", "open": "Eight partial prefixes have listed transport-probe policy differences.", "parity": {"aarch64-unknown-linux-gnu": "{matches}. Raw AVC and HEVC handoff checks every replayed unit against its source. The [source lifecycle oracle](../harness/features/playback-probe-lifecycle/contract.json) matches sequential replay and the callbacks at handoff, failure and cancellation.", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/playback-probe/contract.json) lists {listed}."}},
     {"area": "Playback source packets and tracks", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "playback-source-view", "parity": {"aarch64-unknown-linux-gnu": "{matches}. [Comparison](../harness/features/playback-source-view/contract.json) The neutral MPEG-TS track reports its first well-formed ISO 639 code in PMT order. The comparison checks neutral track keys, reader and plan accessors, and demux clocks against their backing views.", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/playback-source-view/contract.json) lists {listed}."}},
-    {"area": "MP4 player seeks and duration", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "playback-mp4-seek", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/playback-mp4-seek/contract.json) lists no open case."}},
+    {"area": "MP4 player seeks and duration", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "playback-mp4-seek", "parity": {"aarch64-unknown-linux-gnu": "{matches}.", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/playback-mp4-seek/contract.json) lists no open case."}},
     {"area": "MP4 catalogue replacement", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "playback-catalogue-replacement"},
     {"area": "Player FIFO and sink delivery", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "playback-delivery", "open": "129 listed packet-clock deviations.", "parity": {"aarch64-unknown-linux-gnu": "{matches} in packet clocks.", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/playback-delivery/contract.json) lists {listed}."}},
-    {"area": "Player track selection", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "playback-track-selection", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/playback-track-selection/contract.json) lists {listed}."}},
-    {"area": "MOV index and terminal media", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "playback-mov-index", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/playback-mov-index/contract.json) lists {listed}."}},
+    {"area": "Player track selection", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "playback-track-selection", "parity": {"aarch64-unknown-linux-gnu": "{matches}. The departures are in Matroska clocks.", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/playback-track-selection/contract.json) lists {listed}."}},
+    {"area": "MOV index and terminal media", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "playback-mov-index", "parity": {"aarch64-unknown-linux-gnu": "{matches}.", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/playback-mov-index/contract.json) lists {listed}."}},
     {"area": "MPEG-TS PES openers", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "playback-ts-open", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/playback-ts-open/contract.json) lists {listed}."}},
     {"area": "MP4 source clocks", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "mp4-source-clock", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/mp4-source-clock/contract.json) lists no open case."}},
     {"area": "Facade input probes", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "facade-probe", "open": "Eight partial prefixes have listed transport-probe policy differences.", "parity": {"aarch64-unknown-linux-gnu": "{matches}. [Comparison](../harness/features/facade-probe/contract.json)", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/facade-probe/contract.json) lists {listed}."}},
@@ -1015,17 +1042,17 @@
       "unmeasured": "opus-final-range"
     },
     {"area": "CRC values", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "crc-values"},
-    {"area": "Exact time rescale", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "time-rescale"},
+    {"area": "Exact time rescale", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "time-rescale", "parity": {"aarch64-unknown-linux-gnu": "{matches} at the minimum signed tick. [Comparison](../harness/features/time-rescale/contract.json)"}},
     {"area": "Decoded picture properties", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "picture-properties", "parity": {"aarch64-unknown-linux-gnu": "{matches}. The matches include two paired refusals. Not implemented: AVC above 8 bits, 4:2:2 and 4:4:4, flexible macroblock ordering, SP/SI slices; HEVC range extensions. [Comparison](../harness/features/picture-properties/contract.json)", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/picture-properties/contract.json) lists {listed}."}},
-    {"area": "H.264 stream inspection", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "h264-stream-inspection", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/h264-stream-inspection/contract.json) lists {listed}."}},
+    {"area": "H.264 stream inspection", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "h264-stream-inspection", "parity": {"aarch64-unknown-linux-gnu": "{matches} for FMO trace-filter errors. [Comparison](../harness/features/h264-stream-inspection/contract.json)", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/h264-stream-inspection/contract.json) lists {listed}."}},
     {"area": "HEVC access unit splitting", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "hevc-access-units"},
-    {"area": "ADTS synchronization search", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "adts-sync"},
+    {"area": "ADTS synchronization search", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "adts-sync", "parity": {"aarch64-unknown-linux-gnu": "{matches}. [Comparison](../harness/features/adts-sync/contract.json)"}},
     {"area": "AC-3 and E-AC-3 frame headers", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "ac3-frame-header"},
-    {"area": "AC-3 and E-AC-3 frame information", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "ac3-frame-info"},
+    {"area": "AC-3 and E-AC-3 frame information", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "ac3-frame-info", "parity": {"aarch64-unknown-linux-gnu": "{matches}. [Comparison](../harness/features/ac3-frame-info/contract.json)"}},
     {"area": "AC-3 audio block features", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "ac3-features"},
-    {"area": "Codec channel layouts and downmix", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "codec-layouts", "parity": {"thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/codec-layouts/contract.json) lists {listed}."}},
+    {"area": "Codec channel layouts and downmix", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "codec-layouts", "parity": {"aarch64-unknown-linux-gnu": "{matches}. [Comparison](../harness/features/codec-layouts/contract.json)", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/codec-layouts/contract.json) lists {listed}."}},
     {"area": "Video NAL input", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "unmeasured": "video-nal-input", "parity": {"aarch64-unknown-linux-gnu": "{matches}. The matches include two paired refusals. Not implemented: AVC above 8 bits, 4:2:2 and 4:4:4, flexible macroblock ordering, SP/SI slices; HEVC range extensions. [Comparison](../harness/features/video-nal-input/contract.json)", "thumbv7neon-unknown-linux-gnueabihf": "ARMv7 parity pending. The [contract](../harness/features/video-nal-input/contract.json) lists {listed}."}},
-    {"area": "Video NAL workloads", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "text": "Runtime, peak heap and total RSS collection pending on isolated gate hosts."}
+    {"area": "Video NAL workloads", "targets": ["aarch64-unknown-linux-gnu", "thumbv7neon-unknown-linux-gnueabihf"], "text": "not collected on the gate hosts"}
   ],
   "open_cells": [
     {

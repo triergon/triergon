@@ -71,15 +71,15 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cause": "Runtime, heap and total RSS have not yet been collected on the gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cause": "Runtime, heap and total RSS have not yet been collected on the gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cause": "Runtime, heap and total RSS have not yet been collected on the gate hosts."
+      "cause": "Not collected on the gate hosts."
     }
   ],
   "runner": "cargo xtask report",

@@ -205,15 +205,15 @@
   "open_unmeasured": [
     {
       "bound": "runtime",
-      "cause": "Run paired runtime and memory collections on the two isolated gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "heap",
-      "cause": "Run paired runtime and memory collections on the two isolated gate hosts."
+      "cause": "Not collected on the gate hosts."
     },
     {
       "bound": "total_rss",
-      "cause": "Run paired runtime and memory collections on the two isolated gate hosts."
+      "cause": "Not collected on the gate hosts."
     }
   ],
   "open_deviations": [
