@@ -3,7 +3,8 @@
 use super::Cue;
 use crate::configuration::Configuration;
 use crate::ids::CLUSTER;
-use crate::packet::batch::PacketBatchJob;
+use crate::packet::batch::{PacketBatchJob, TypedPacket};
+use crate::packet::block_group::GroupLocation;
 use crate::step::{ParseStep, Required, check};
 use crate::{
     Error, Limits, Result, ebml,
@@ -12,6 +13,7 @@ use crate::{
         replay::ReplayLocation,
     },
 };
+use std::cmp::Ordering;
 use std::num::NonZeroU64;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Rounding, Time, TimeBase, WorkBudget};
@@ -159,7 +161,7 @@ impl CueValidationJob {
         saw_state_change: &mut bool,
         work: &mut WorkBudget,
         cancel: &AtomicBool,
-    ) -> Result<ParseStep<crate::packet::batch::TypedPacket>> {
+    ) -> Result<ParseStep<TypedPacket>> {
         if let Some(change) = batch.take_configuration_change() {
             *saw_state_change = true;
             *configuration = change;
@@ -216,6 +218,120 @@ impl CueValidationJob {
             });
         crate::step::finish_job_step!(self, ParseStep, result)
     }
+    /// Takes in one element from the Cue's Cluster position on.
+    fn visit(
+        &mut self,
+        reader: &ElementReader,
+        event: ElementEvent,
+    ) -> std::result::Result<(), Refusal> {
+        match event {
+            ElementEvent::Start(header) => {
+                if header.id != CLUSTER || header.start != self.cue.cluster || self.entered {
+                    return Err(Refusal::Cue("cue target is not the requested Cluster"));
+                }
+                let from_data = |size| header.data.checked_add(size).ok_or(Error::Overflow);
+                let end = header.size.map(from_data).transpose()?;
+                self.relative = self.cue.relative.map(from_data).transpose()?;
+                if self
+                    .relative
+                    .is_some_and(|p| end.is_some_and(|end| p >= end))
+                {
+                    return Err(Refusal::Cue("cue relative position outside Cluster"));
+                }
+                self.entered = true;
+            }
+            ElementEvent::Leaf { .. } if !self.entered => {
+                return Err(Refusal::Cue("cue target is not Cluster"));
+            }
+            ElementEvent::Leaf { header, data } => match header.id {
+                // A repeated Timestamp is passed over (RFC 8794 §12).
+                TIMESTAMP if self.cluster_time.is_none() => {
+                    self.cluster_time = Some(ebml::uint(&data)?);
+                }
+                BLOCK_GROUP | SIMPLE_BLOCK => {
+                    let ticks = self
+                        .cluster_time
+                        .ok_or(Error::Invalid("Block before Cluster Timestamp"))?;
+                    self.blocks = self.blocks.checked_add(1).ok_or(Error::Overflow)?;
+                    let location = reader.block_replay_location(header, self.cluster_time)?;
+                    let group = (header.id == BLOCK_GROUP).then(|| GroupLocation {
+                        source: reader.request().source,
+                        segment_data: self.segment_data,
+                        header: header.start,
+                        data: header.data,
+                    });
+                    let job = PacketBatchJob::new(
+                        data,
+                        header.id == SIMPLE_BLOCK,
+                        group,
+                        ticks,
+                        self.scale,
+                        self.configuration.clone(),
+                        self.limits,
+                        &self.pool,
+                    )?;
+                    self.phase = Phase::Batch {
+                        job,
+                        location,
+                        first: FirstPacket::Unread,
+                    };
+                }
+                _ => (),
+            },
+            ElementEvent::Skipped(_) => (),
+            ElementEvent::End { .. } => {
+                return Err(Refusal::Cue("cue does not reference a random-access block"));
+            }
+        }
+        Ok(())
+    }
+    /// Compares the first packet of the Block at `position` with the Cue.
+    fn judge(
+        &self,
+        packet: &TypedPacket,
+        position: u64,
+    ) -> std::result::Result<FirstPacket, Refusal> {
+        if packet.packet.track != self.track
+            || !packet.packet.keyframe
+            || packet.packet.pts_ns != Some(self.wanted)
+        {
+            return Ok(FirstPacket::Other);
+        }
+        let relative = self.relative.map(|p| p.cmp(&position));
+        let block = self.cue.block.map(|n| n.cmp(&self.blocks));
+        // Keyframes of the same time can precede the referenced Block: reading goes on
+        // until its address. An address already passed, or a position and a number that
+        // disagree, cannot be repaired into another keyframe.
+        match (relative, block) {
+            (None | Some(Ordering::Equal), None | Some(Ordering::Equal)) => (),
+            (None | Some(Ordering::Greater), None | Some(Ordering::Greater)) => {
+                return Ok(FirstPacket::Other);
+            }
+            _ => {
+                return Err(Refusal::Cue("cue position disagrees with referenced block"));
+            }
+        }
+        // The first Cluster has no earlier state history, and every group before this
+        // Block has been read. Proving the Cue's state here lets a replay of the whole
+        // Cluster start from the initial configuration without reading it again.
+        if self.cue.cluster == self.anchor.offset() {
+            let state = match packet.configuration.codec_state(self.track) {
+                None => 0,
+                Some(state) => {
+                    state
+                        .position()
+                        .required("unlocated validated CodecState")?
+                        .segment_position
+                }
+            };
+            if state != self.cue.codec_state {
+                return Err(Refusal::Cue(
+                    "cue CodecState does not match referenced block",
+                ));
+            }
+        }
+        Ok(FirstPacket::Landing)
+    }
     fn advance(
         &mut self,
         reader: &mut ElementReader,
@@ -243,84 +359,7 @@ impl CueValidationJob {
                 }
                 Phase::Envelope => {
                     match reader.step_seek_operation(&mut self.remaining, work, cancel)? {
-                        ParseStep::Event(ElementEvent::Start(header)) => {
-                            if header.id != CLUSTER
-                                || header.start != self.cue.cluster
-                                || self.entered
-                            {
-                                return Err(Refusal::Cue(
-                                    "cue target is not the requested Cluster",
-                                ));
-                            }
-                            let end = header
-                                .size
-                                .map(|size| header.data.checked_add(size).ok_or(Error::Overflow))
-                                .transpose()?;
-                            self.relative = self
-                                .cue
-                                .relative
-                                .map(|relative| {
-                                    header.data.checked_add(relative).ok_or(Error::Overflow)
-                                })
-                                .transpose()?;
-                            if self
-                                .relative
-                                .is_some_and(|p| end.is_some_and(|end| p >= end))
-                            {
-                                return Err(Refusal::Cue("cue relative position outside Cluster"));
-                            }
-                            self.entered = true;
-                        }
-                        ParseStep::Event(ElementEvent::Leaf { header, data }) => {
-                            if !self.entered {
-                                return Err(Refusal::Cue("cue target is not Cluster"));
-                            }
-                            match header.id {
-                                // A repeated Timestamp is passed over (RFC 8794 §12).
-                                TIMESTAMP if self.cluster_time.is_none() => {
-                                    self.cluster_time = Some(ebml::uint(&data)?);
-                                }
-                                BLOCK_GROUP | SIMPLE_BLOCK => {
-                                    let ticks = self
-                                        .cluster_time
-                                        .ok_or(Error::Invalid("Block before Cluster Timestamp"))?;
-                                    self.blocks =
-                                        self.blocks.checked_add(1).ok_or(Error::Overflow)?;
-                                    let replay =
-                                        reader.block_replay_location(header, self.cluster_time)?;
-                                    let location = (header.id == BLOCK_GROUP).then(|| {
-                                        crate::packet::block_group::GroupLocation {
-                                            source: reader.request().source,
-                                            segment_data: self.segment_data,
-                                            header: header.start,
-                                            data: header.data,
-                                        }
-                                    });
-                                    let job = PacketBatchJob::new(
-                                        data,
-                                        header.id == SIMPLE_BLOCK,
-                                        location,
-                                        ticks,
-                                        self.scale,
-                                        self.configuration.clone(),
-                                        self.limits,
-                                        &self.pool,
-                                    )?;
-                                    self.phase = Phase::Batch {
-                                        job,
-                                        location: replay,
-                                        first: FirstPacket::Unread,
-                                    };
-                                }
-                                _ => (),
-                            }
-                        }
-                        ParseStep::Event(ElementEvent::Skipped(_)) => (),
-                        ParseStep::Event(ElementEvent::End { .. }) => {
-                            return Err(Refusal::Cue(
-                                "cue does not reference a random-access block",
-                            ));
-                        }
+                        ParseStep::Event(event) => self.visit(reader, event)?,
                         ParseStep::Finished => {
                             return Err(Refusal::Cue("cue beyond packet data"));
                         }
@@ -338,59 +377,13 @@ impl CueValidationJob {
                     work,
                     cancel,
                 )? {
-                    ParseStep::Event(_) if !matches!(first, FirstPacket::Unread) => (),
                     ParseStep::Event(packet) => {
-                        *first = FirstPacket::Other;
-                        if packet.packet.track == self.track
-                            && packet.packet.keyframe
-                            && packet.packet.pts_ns == Some(self.wanted)
-                        {
-                            if self.relative.is_some_and(|p| p != location.block_offset())
-                                || self.cue.block.is_some_and(|n| n != self.blocks)
-                            {
-                                // Equal-time RAPs can precede the explicitly
-                                // referenced Block. Keep validating complete
-                                // batches until its actual address is reached.
-                                // A passed address or conflicting selectors
-                                // cannot be repaired into another source RAP.
-                                let position = location.block_offset();
-                                let passed = self.relative.is_some_and(|p| p < position)
-                                    || self.cue.block.is_some_and(|n| n < self.blocks);
-                                let conflict = self.relative == Some(position)
-                                    && self.cue.block.is_some_and(|n| n != self.blocks)
-                                    || self.cue.block == Some(self.blocks)
-                                        && self.relative.is_some_and(|p| p != position);
-                                if passed || conflict {
-                                    return Err(Refusal::Cue(
-                                        "cue position disagrees with referenced block",
-                                    ));
-                                }
-                                continue;
+                        if matches!(first, FirstPacket::Unread) {
+                            let position = location.block_offset();
+                            let judged = self.judge(&packet, position)?;
+                            if let Phase::Batch { first, .. } = &mut self.phase {
+                                *first = judged;
                             }
-                            // From the first physical Cluster there is no
-                            // earlier per-track state history. This forward
-                            // validation has already processed every preceding
-                            // group and the complete target batch. Prove the
-                            // Cue's state here so whole-first-Cluster replay can
-                            // start with all tracks' initial configuration
-                            // without repeating the same input range.
-                            if self.cue.cluster == self.anchor.offset() {
-                                let state = match packet.configuration.codec_state(self.track) {
-                                    None => 0,
-                                    Some(state) => {
-                                        state
-                                            .position()
-                                            .required("unlocated validated CodecState")?
-                                            .segment_position
-                                    }
-                                };
-                                if state != self.cue.codec_state {
-                                    return Err(Refusal::Cue(
-                                        "cue CodecState does not match referenced block",
-                                    ));
-                                }
-                            }
-                            *first = FirstPacket::Landing;
                         }
                     }
                     ParseStep::Finished => {
