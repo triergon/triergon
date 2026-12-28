@@ -112,11 +112,13 @@ that parse configurations or assemble decoder input. Comparison projections requ
 | `picture_output` | `DecodedPictures`, `order::{AvcOrder, HevcOrder}`, `levels::{max_dpb_mbs, max_dpb_frames}` | Picture order, marking and bounded output for H.264 and H.265 |
 | `av1` | `Av1ObuReader`, `Av1ConfigParser`, `Av1TemporalUnitJob` | Low-overhead or externally sized OBUs, av1C and temporal units |
 | `vp9` | `Vp9ConfigParser` | vpcC profile, level, bit depth, range and CICP |
-| `aac` | `AacAscParser`, `AacAscScopeParser`, `AacAdtsParser`, `AacAdtsWriter`, `AacAdtsStreamReader`, `AacAdtsCarrierReader`, `decoder_configuration_view` | AudioSpecificConfig, the decoder's view of it, and bounded single-block ADTS framing |
+| `aac` | `AacAscParser`, `AacAscScopeParser`, `AacAdtsParser`, `AacAdtsWriter`, `AacAdtsStreamReader`, `AacAdtsCarrierReader` | AudioSpecificConfig and bounded single-block ADTS framing |
+| `compat::aac` | `decoder_configuration_view` | Whether a parsed AudioSpecificConfig is within what a caller says its decoder supports |
 | `compat::adts` | `for_parser_packets` | ADTS carrier packets with AAC parser boundary rules |
 | `ac3` | `probe_header`, `Ac3FrameReader`, `Ac3ConfigParser`, `Eac3BsiParser` | Aligned AC-3 and E-AC-3 frames, dac3/dec3 records and E-AC-3 BSI |
 | `dts` | `probe_core_header`, `probe_frame_extent`, `probe_extension_substream_extent`, `DtsCoreFrameReader`, `DtsHeaderInspector` | Core headers, complete core acquisition and declared core and extension extents |
-| `dts` packed | `DtsPackedPayloadJob`, `Dts14CarrierReader`, `Dts14SyncReader`, `DtsNormalSourceReader` | Canonical header and payload from packed DTS words |
+| `dts` packed | `DtsPackedPayloadJob`, `DtsPackedFrameReader` | Canonical header, payload and core frames from packed DTS words |
+| `compat::dts` | `Dts14CarrierReader` | 14-bit DTS carrier packets as FFmpeg's `dca` parser cuts them |
 | `flac` | `stream_info`, `metadata_blocks`, `ogg_stream_header`, `FlacFrameHeader`, `canonical_configuration` | STREAMINFO, metadata, frame headers and canonical FLAC configuration |
 | `opus` | `OpusHead`, `packet_samples`, `canonical_configuration` | Identification, TOC duration and canonical Opus configuration |
 | `vorbis` | `VorbisHeaders`, `VorbisIdentification`, `VorbisModes`, `canonical_configuration` | Xiph-laced headers, modes and canonical Vorbis configuration |
@@ -207,7 +209,7 @@ most 4 GiB − 1 bytes (`NalPacketLimits::MAXIMUM_SPAN`).
   termination frames. It reports HCRC without checking it. Encoder revisions 8–15
   are unsupported. Reserved internal-extension codes are refused.
   The packed DTS readers require complete headers and source words.
-  `Dts14SyncReader` refuses a frame whose canonical extent is ambiguous.
+  `DtsPackedFrameReader` with 14-bit words refuses a frame whose canonical extent is ambiguous.
 
 ## Conformance
 
