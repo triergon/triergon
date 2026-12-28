@@ -665,8 +665,9 @@ fn unmeasured_cells(root: &Path, id: &str, target: &str) -> Result<(String, Stri
     ))
 }
 
-/// The Runtime and Memory cells of a row without a measurement: `label` and the causes,
-/// which the Memory cell leaves out when they are those of the Runtime cell.
+/// The Runtime and Memory cells of a row without a measurement: `label` and the causes
+/// in the byte order of their text, which the Memory cell leaves out when they are those
+/// of the Runtime cell.
 fn cells_of_causes(
     label: &str,
     runtime: &BTreeSet<String>,

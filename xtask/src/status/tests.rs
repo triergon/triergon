@@ -458,7 +458,7 @@ fn the_memory_cell_does_not_repeat_the_causes_of_the_runtime_cell() {
         cells_of_causes("parity only", &owed, &causes(&["No heap.", "No RSS."])),
         (
             "parity only (Not collected)".into(),
-            "parity only (No heap; No RSS)".into()
+            "parity only (No RSS; No heap)".into()
         )
     );
 }
