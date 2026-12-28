@@ -1,6 +1,5 @@
-//! Explicit source boundaries beside finite compatibility packets.
-// H.222.0 (08/2023) 2.4.3.5: DI signals a source clock discontinuity;
-// the strict source Timeline, rather than compatibility timestamps, binds it.
+//! The source boundaries a recovery takes: a clock discontinuity, which the source's
+//! timeline event confirms (H.222.0 (08/2023) §2.4.3.5), and an unusable final carrier.
 use super::{SourceContext, TransportFaultRecovery};
 use crate::PacketFormat;
 use crate::compat::check_cancel;
@@ -16,8 +15,8 @@ use crate::transport::{SYNC, SYNC_BYTE};
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Error, InputCursor, InputToken, Refused, Result, SourceLocation, WorkBudget};
 
-/// A final unusable carrier was excluded after nonempty finite packet output.
-/// The unchanged strict diagnostic and real physical/source EOF remain available.
+/// Confirmation that an unusable final carrier was left out after a nonempty finite packet,
+/// with the source's diagnostic and its physical and logical end.
 #[derive(Debug)]
 pub struct TransportTailConfirmation {
     fault: TraceFault,
@@ -89,10 +88,9 @@ impl Boundaries {
     }
 }
 impl TransportFaultRecovery {
-    /// Bind the original sequential core input before admitting any carrier.
-    /// Terminal recovery requires this identity. Only a proved media-entity
-    /// continuation can advance it to the next request of this cursor.
-    /// Binding retains a fixed-size token, with no byte or `Budget` handle clone.
+    /// Binds the recovery to the source cursor before any carrier is admitted. A final
+    /// carrier can only be confirmed on the bound cursor, which
+    /// [`continue_media_entity`](Self::continue_media_entity) moves to the next input.
     pub fn bind_source_input(&mut self, input: &InputCursor) -> Result<()> {
         if let Some(error) = self.fault {
             return Err(error);

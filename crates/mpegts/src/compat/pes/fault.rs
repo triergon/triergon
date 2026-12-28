@@ -5,6 +5,7 @@
 //! H.222.0 (08/2023) §2.4.3.3: the transport error indicator marks an uncorrectable error and
 //! scrambling a payload that is not clear. The packets keep both flags and the source's
 //! diagnostic; nothing is repaired.
+use crate::compat::check_cancel;
 use crate::compat::pes::observer::{
     DemuxObserver, DemuxPacket, DemuxScope, DemuxSpan, SourceContext,
 };
@@ -16,7 +17,7 @@ use crate::transport::{
     TRANSPORT_ERROR_INDICATOR, TransportPacket,
 };
 use crate::{AssemblyStep, PacketFormat, SourceEpochs, SourceRange};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Budget, BudgetVec, Bytes, Error, Refused, Result, SourceId, SourceLocation, WorkBudget,
 };
@@ -878,9 +879,7 @@ impl TransportFaultJob {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<FaultStep> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if work.remaining() == 0 {
             return Ok(FaultStep::Yield);
         }
@@ -907,9 +906,7 @@ impl TransportFaultJob {
         cancel: &AtomicBool,
     ) -> Result<Option<(PesFaultHeader, u8)>> {
         loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             if !work.try_charge(1) {
                 return Ok(None);
             }

@@ -1,4 +1,5 @@
 use crate::compat::carrier::ObservedCarrier;
+use crate::compat::check_cancel;
 use crate::compat::pes::{
     DemuxClock, DemuxObserver, DemuxPacket, DemuxScope, DemuxTimeView, PesFaultPolicy,
     RecoveredPes, RegisteredCarriage, SourceContext, TransportFaultRecovery,
@@ -9,7 +10,7 @@ use crate::reader::SourceEvent;
 use crate::stream::{FaultKind, TraceEvent, TransportStream};
 use crate::transport::{ContinuityOutcome, TransportPacket};
 use crate::{AssemblyStep, Reader, ReaderConfig, ReaderEvent};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{
     BudgetVec, Charged, Error, InputCursor, InputToken, Result, SourceLocation, WorkBudget,
 };
@@ -616,9 +617,7 @@ impl Run {
 
     fn drive(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Progress> {
         while self.busy {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             if work.remaining() == 0 {
                 return Ok(Progress::Yield);
             }

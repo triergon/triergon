@@ -4,11 +4,12 @@
 
 mod continuity;
 
+use crate::compat::check_cancel;
 use crate::reader::{EntityTransition, SourceEventView, UnframedVideoPolicy};
 use crate::stream::{CarrierObservation, TraceEvent};
 use crate::{Packet, Reader, ReaderConfig, ReaderEvent, Track};
 use continuity::{EofStep, Proof, SourceJob};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::container::{ContainerReader, Event, ReaderStep, SeekRequest};
 use triergon_core::{
     Budget, Error, InputRequest, InputToken, InputWindow, Result, SourceCapabilities,
@@ -169,9 +170,7 @@ impl ContinuityReader {
         ) -> Result<ReaderStep<Reader>>,
     ) -> Result<ReaderStep<Self>> {
         loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             if let Some(job) = self.pending.as_mut() {
                 let pending = match self
                     .proof

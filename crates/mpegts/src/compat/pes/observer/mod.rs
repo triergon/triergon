@@ -12,9 +12,8 @@ use triergon_core::{
     Budget, BudgetVec, Bytes, Error, Result, SourceId, SourceLocation, WorkBudget,
 };
 
-// Public option data in the reference's doc/demuxers.texi, not a parser
-// implementation. This operation leaves cap-boundary/split contexts unsupported
-// rather than changing the reference buffer or guessing their packet shape.
+/// The payload size at which the reference splits a PES by default, as its demuxer
+/// documentation gives it. A PES that would reach it is refused.
 const DEFAULT_PACKET_CAP: usize = 204_800;
 
 mod audio;

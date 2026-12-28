@@ -14,7 +14,7 @@ use std::marker::PhantomData;
 use std::sync::atomic::AtomicBool;
 use triergon_core::{BudgetVec, InputCursor, Refused, Result, WorkBudget, container::MediaKind};
 
-// A common generic observer adds 11,550 instructions to finite-surplus PES.
+// The payload mode is a type only here: `DemuxObserver` itself measured slower when generic.
 /// Observes one selected stream with a payload mode chosen at admission. Each
 /// delivered [`FeedPacket`] carries the chosen representation.
 #[repr(transparent)]

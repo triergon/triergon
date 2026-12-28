@@ -1,15 +1,16 @@
 //! Admission of transport carriers: pushes, bounds, input binding and recovery hooks.
-#[cfg(feature = "reference-trace")]
-use super::DemuxScope;
 use super::{
     CarrierLayout, CarrierStep, DemuxObserver, DemuxSpan, Pending, SourceContext, TimeBase,
 };
 use crate::SourceRange;
+#[cfg(feature = "reference-trace")]
+use super::DemuxScope;
+use crate::compat::check_cancel;
 use crate::pes::stream_id;
 use crate::psi::stream_type;
 use crate::transport::TransportPacket;
 use crate::transport::carrier::TS188_BYTES;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Error, Refused, Result, WorkBudget};
 
 /// A carrier from another entity, or with epochs other than the scope's.
@@ -60,9 +61,7 @@ impl DemuxObserver {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<bool> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if work.remaining() == 0 {
             return Ok(false);
         }
@@ -104,9 +103,7 @@ impl DemuxObserver {
         if !work.try_charge(1) {
             return Ok(false);
         }
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         self.scope.entity = input.source();
         self.demux_input = binding;
         self.entity_first = true;
@@ -352,9 +349,8 @@ impl DemuxObserver {
         }
     }
 
-    /// A drained codec-map commit. Returned old packets keep their original
-    /// headers/storage. Retire only the idle internal header alias; preserve wire
-    /// counter/order and charged arena capacity, without copying a payload.
+    /// Moves a drained observer to the scope of a later PMT. The continuity counter, the
+    /// source order and the reserved storage carry over.
     #[cfg(feature = "reference-trace")]
     pub(crate) fn commit_pmt_scope(&mut self, scope: DemuxScope) {
         self.scope = scope;

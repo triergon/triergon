@@ -11,8 +11,9 @@
 //!
 //! Reference: FFmpeg git revision `d32b387f` on the 9.0 branch.
 use crate::PacketFormat;
+use crate::compat::check_cancel;
 use crate::transport::SYNC;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{
     Bytes, Error, InputCursor, InputToken, InputWindow, Result, SourceId, SourceLocation, Step,
     WorkBudget,
@@ -382,9 +383,7 @@ impl InputBootstrap {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<InputStep> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         self.request.check(input)?;
         if let Some(context) = &self.ready {
             return Ok(InputStep::Ready(context.clone()));
@@ -409,9 +408,7 @@ impl InputBootstrap {
             self.scores204[index % 204] += 1;
         };
         while self.inspected < bytes.len() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(Error::Cancelled);
-            }
+            check_cancel(cancel)?;
             let count = work.take((bytes.len() - self.inspected).min(64) as u64) as usize;
             if count == 0 {
                 return Ok(InputStep::Yield);

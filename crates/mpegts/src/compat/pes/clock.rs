@@ -3,8 +3,9 @@
 //! uses its own fixed interval and never replaces a source timestamp.
 use crate::SourceEpochs;
 use crate::clock::{PERIOD90, check_raw33};
+use crate::compat::check_cancel;
 use crate::pes::{Pes, PesHeader};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use triergon_core::{Error, Result, WorkBudget};
 
 /// Whether a demux timestamp comes from an encoded field, a PTS-only fallback or absence.
@@ -127,9 +128,7 @@ impl DemuxClock {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<DiagnosticTimeView>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if work.remaining() == 0 {
             return Ok(None);
         }
@@ -195,9 +194,7 @@ impl DemuxClock {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<DemuxTimeView>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if !work.try_charge(1) {
             return Ok(None);
         }
@@ -237,9 +234,7 @@ impl DemuxClock {
             dts_origin,
             origin: next_origin,
         };
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         self.origin = next_origin;
         Ok(Some(result))
     }
@@ -327,9 +322,7 @@ impl DemuxClock {
         work: &mut WorkBudget,
         cancel: &AtomicBool,
     ) -> Result<Option<DiagnosticTimeView>> {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         if !work.try_charge(1) {
             return Ok(None);
         }
@@ -339,9 +332,7 @@ impl DemuxClock {
         }
         let next = self.origin.or_else(|| raw.map(initial_interval));
         let ticks = representative(raw, next)?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
+        check_cancel(cancel)?;
         self.origin = next;
         Ok(Some(DiagnosticTimeView {
             encoded_pts_raw33: raw,
