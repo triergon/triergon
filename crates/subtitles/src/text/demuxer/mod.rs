@@ -259,8 +259,9 @@ impl Reader {
     }
 
     /// Advances by at most `work` units: one per document byte read or
-    /// converted, which covers parsing its cue, one per cue compared while sorting, one per cue published
-    /// or dropped and one per text byte compared with the cue before.
+    /// converted, which covers parsing its cue, one per cue compared while
+    /// sorting, one per cue published or dropped and one per text byte
+    /// compared with the cue before.
     pub fn poll(&mut self, work: &mut WorkBudget, cancel: &AtomicBool) -> Result<Status> {
         loop {
             if cancel.load(Ordering::Relaxed) {

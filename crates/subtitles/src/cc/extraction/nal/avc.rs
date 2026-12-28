@@ -43,12 +43,12 @@ pub(super) struct Avc {
 pub(super) struct AvcHeld {
     /// The stream had recovered when it was decoded.
     recovered: bool,
-    /// H.264: an intra picture decoded before the stream recovered.
+    /// An intra picture decoded before the stream recovered.
     key: bool,
-    /// H.264: decoded before recovery, the how-manyth picture above the first
-    /// intra picture (0 for none).
+    /// Decoded before recovery, the how-manyth picture above the first intra
+    /// picture (0 for none).
     above: u32,
-    /// H.264: the stream's first intra picture before recovery.
+    /// The stream's first intra picture before recovery.
     first_key: bool,
 }
 
@@ -233,7 +233,9 @@ struct FirstField {
 #[derive(Clone, Copy, Debug, Default)]
 struct AvcState {
     choice: Option<StartChoice>,
+    /// The reorder depth a bitstream restriction states, if the SPS has one.
     stated: Option<u32>,
+    /// The start hold: how the start of the stream settles its depth.
     early: EarlyHold,
     /// The order count of the last picture decoded.
     previous: Option<i32>,
@@ -249,13 +251,13 @@ struct AvcState {
     first_field: Option<FirstField>,
     recent: Recent,
     order: AvcOrder,
-    /// The reorder depth, and the depth a bitstream restriction states, if
-    /// the SPS has one.
+    /// The reorder depth.
     depth: u32,
-    /// Pictures decoded, and whether the start of the stream is held.
+    /// Pictures decoded.
     decoded: u32,
-    /// MaxDpbFrames of the SPS (Table A-1), and the start hold.
+    /// MaxDpbFrames of the SPS (Table A-1).
     dpb_frames: u32,
+    /// The start of the stream is held until `early` ends.
     holds: bool,
     /// A B picture has been decoded (no bitstream restriction).
     b_seen: bool,

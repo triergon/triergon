@@ -144,8 +144,7 @@ impl Decoder {
         let Some((text, paid)) = self.check.as_mut() else {
             return Ok(Status::NeedInput);
         };
-        *paid +=
-            usize::try_from(work.take((text.len() - *paid) as u64)).map_err(|_| Error::Overflow)?;
+        *paid += work.take((text.len() - *paid) as u64) as usize;
         if *paid < text.len() {
             return Ok(Status::Yield);
         }
