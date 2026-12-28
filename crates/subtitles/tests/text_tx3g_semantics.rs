@@ -34,7 +34,7 @@ fn source(pool: &Budget, bytes: &[u8], config: Option<&[u8]>) -> Input {
 /// With `TRIERGON_TX3G_SAMPLES=DIR`, append every sample and configuration a test
 /// builds to `DIR/<test name>`, each as an optional big-endian length-prefixed
 /// configuration and a length-prefixed sample.
-/// `harness/fixtures/subtitle-text/author.py` turns them into the samples of the
+/// `harness/subtitle_corpus.py` turns them into the samples of the
 /// `subtitle-text` runner.
 fn record_sample(bytes: &[u8], config: Option<&[u8]>) {
     use std::io::Write;

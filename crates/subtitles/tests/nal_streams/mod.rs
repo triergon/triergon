@@ -1,8 +1,6 @@
 //! Small H.264 and HEVC access units for extraction tests: parameter sets and
 //! slice headers with only the fields picture output reads, and caption SEI.
 
-#![allow(dead_code)]
-
 mod bits;
 pub(crate) use bits::Bits;
 

@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! The FFmpeg-compatible text receivers: `compat::document` and `compat::ass`.
 //! Their parity with the reference is the `subtitle-text` feature's; these
 //! tests cover the rules they document and their resource behaviour.

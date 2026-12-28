@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 use std::sync::atomic::AtomicBool;
 use triergon_core::{Budget, Bytes, Error, SourceId, SourceLocation, Time, WorkBudget};
 use triergon_subtitles::text::{
@@ -78,7 +77,7 @@ const EMPTY_EVENT: ExpectedEvent = ExpectedEvent {
     modifiers: &[],
 };
 
-#[path = "text-fixtures/fixtures/cases.rs"]
+#[path = "../text-fixtures/fixtures/cases.rs"]
 mod cases;
 
 fn exact(value: Option<(i128, u128)>) -> Option<Time> {
@@ -300,7 +299,7 @@ macro_rules! fixture_test {
         }
     };
 }
-include!("text-fixtures/fixtures/test_names.rs");
+include!("../text-fixtures/fixtures/test_names.rs");
 
 fn opaque(pool: &Budget, bytes: &[u8], generation: u64) -> Input {
     Input {
