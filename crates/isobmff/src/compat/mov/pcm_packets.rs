@@ -505,15 +505,15 @@ impl<'a> PcmCursor<'a> {
         if let PcmState::Failed(error) = self.state {
             return Err(error);
         }
-        let result = (|| {
-            self.check(input, &mut WorkBudget::new(0), cancel)?;
-            match &mut self.state {
-                PcmState::Packets(grouping) => grouping.ready.take(),
-                _ => None,
-            }
-            .ok_or(Error::Invalid("PCM packet not ready"))
-        })();
-        result.map_err(|e| self.poison(e))
+        self.take_ready(input, cancel).map_err(|e| self.poison(e))
+    }
+    fn take_ready(&mut self, input: &mut InputCursor, cancel: &AtomicBool) -> Result<PcmPacket> {
+        self.check(input, &mut WorkBudget::new(0), cancel)?;
+        match &mut self.state {
+            PcmState::Packets(grouping) => grouping.ready.take(),
+            _ => None,
+        }
+        .ok_or(Error::Invalid("PCM packet not ready"))
     }
 }
 

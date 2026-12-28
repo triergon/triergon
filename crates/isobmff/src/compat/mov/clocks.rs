@@ -195,7 +195,7 @@ impl ClockField {
     }
     /// The stored bits read as a two's-complement `i64`, the value the field holds.
     pub fn signed_ticks(self) -> i64 {
-        i64::from_be_bytes(self.demux_bits.to_be_bytes())
+        self.demux_bits.cast_signed()
     }
     /// The field's value, `None` when it is `i64::MIN`, which the demuxer reports as
     /// no timestamp. That null is a stored value, not an unknown source time.

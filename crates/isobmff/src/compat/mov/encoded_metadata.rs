@@ -61,9 +61,7 @@ impl EncodedCreationSource {
                 None
             } else {
                 let represented = u64::try_from(unix + EPOCH).map_err(|_| Error::Overflow)?;
-                Some(crate::compat::mov::encoded_configs::calendar_qt_seconds(
-                    represented,
-                )?)
+                Some(calendar(represented)?)
             }
         };
         Ok(Self {
@@ -84,6 +82,69 @@ impl EncodedCreationSource {
     pub fn demux(&self) -> Option<&[u8; 27]> {
         self.demux.as_ref()
     }
+}
+
+/// `seconds` since 1904-01-01 UTC as `YYYY-MM-DDTHH:MM:SS.000000Z`.
+fn calendar(seconds: u64) -> Result<[u8; 27]> {
+    let days = seconds / 86400;
+    let prior = |year: u64| {
+        let y = year - 1;
+        365 * y + y / 4 - y / 100 + y / 400
+    };
+    let origin = prior(1904);
+    if days >= prior(10000) - origin {
+        return Err(Error::Unsupported(
+            "encoded creation four-digit year profile",
+        ));
+    }
+    let (mut lo, mut hi) = (1904, 10000u64);
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if prior(mid) - origin <= days {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let year = lo;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let months = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut left = days - (prior(year) - origin);
+    let mut month = 1;
+    for n in months {
+        if left < n {
+            break;
+        }
+        left -= n;
+        month += 1;
+    }
+    let mut out = *b"0000-00-00T00:00:00.000000Z";
+    let mut digits = |at: usize, width: usize, mut value: u64| {
+        for i in (at..at + width).rev() {
+            out[i] = b'0' + (value % 10) as u8;
+            value /= 10;
+        }
+    };
+    digits(0, 4, year);
+    digits(5, 2, month);
+    digits(8, 2, left + 1);
+    digits(11, 2, (seconds % 86400) / 3600);
+    digits(14, 2, (seconds % 3600) / 60);
+    digits(17, 2, seconds % 60);
+    Ok(out)
 }
 
 /// How the `mdhd` language word was read.

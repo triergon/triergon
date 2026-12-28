@@ -137,9 +137,7 @@ impl FrontFragment {
             Next::End => Ok(CursorStatus::End),
             Next::Item(sample) if self.scanning => {
                 if let Some(offset) = sample.composition_offset {
-                    self.minimum = self.minimum.min(i64::from(i32::from_be_bytes(
-                        offset.raw_bits().to_be_bytes(),
-                    )));
+                    self.minimum = self.minimum.min(i64::from(offset.raw_bits().cast_signed()));
                 }
                 Ok(CursorStatus::Yield)
             }
