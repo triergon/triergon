@@ -130,8 +130,8 @@ that parse configurations or assemble decoder input. Comparison projections requ
 Parameter sets are checked against each other where they are used together.
 `avc::read_slice` asks its caller for the PPS a slice names and the SPS that PPS names,
 and refuses any other pair and frame number or order count widths outside 4 to 16
-bits. `AvcAnnexBConfig::new` and `HevcAnnexBConfig::new` refuse a record whose
-parameter-set arrays hold NAL units of another type. `hevc::check_parameter_sets`
+bits. `HevcAnnexBConfig::new` refuses a record whose parameter-set arrays hold NAL
+units of another type; `AvcAnnexBConfig::new` passes them on. `hevc::check_parameter_sets`
 refuses a PPS, SPS and VPS that do not name each other. The profile and level fields
 of an avcC or hvcC record are not compared with its SPS.
 

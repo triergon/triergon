@@ -65,12 +65,23 @@ fn avc_record(width: u8, headers: [u8; 2]) -> triergon_core::Result<AvcAnnexBCon
 }
 
 #[test]
-fn a_record_is_refused_when_an_array_holds_another_nal_type() {
-    // An IDR slice in the SPS array, an SEI in the PPS array, and the two sets swapped.
-    for headers in [[0x65, 0x68], [0x67, 0x06], [0x68, 0x67]] {
+fn an_idr_unit_starts_with_the_array_nals_whatever_their_type() {
+    // An SEI in the PPS array, and the two sets swapped.
+    for headers in [[0x67, 0x06], [0x68, 0x67]] {
+        let config = avc_record(4, headers).unwrap();
+        let sample = [0, 0, 0, 2, 0x65, 5];
+        let mut job = AvcAnnexBJob::new(&config, &sample, LIMITS).unwrap();
+        let BuildStep::Ready(unit) = job
+            .step(&mut WorkBudget::new(512), &AtomicBool::new(false))
+            .unwrap()
+        else {
+            panic!("expected a bounded AVC access unit");
+        };
         assert_eq!(
-            avc_record(4, headers).err(),
-            Some(Error::Invalid("avcC parameter-set declaration"))
+            unit.segments().collect::<Vec<_>>().concat(),
+            [
+                0, 0, 0, 1, headers[0], 42, 0, 0, 0, 1, headers[1], 43, 0, 0, 0, 1, 0x65, 5
+            ]
         );
     }
 }
