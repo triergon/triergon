@@ -41,7 +41,9 @@ pub fn reader(
     limits: Limits,
     window: usize,
 ) -> Result<Reader> {
-    Reader::with_clock(pool, source, capabilities, limits, window, true)
+    let mut reader = Reader::new(pool, source, capabilities, limits, window)?;
+    reader.reference_clock = true;
+    Ok(reader)
 }
 
 /// Open a sequential source with both the granule clock and the compatibility clock.

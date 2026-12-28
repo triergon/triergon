@@ -28,7 +28,7 @@
 //! page of a later link is then nearer to the start of its link than the page before it is
 //! to the start of its own, and one of the two falls unless the later link packs both more
 //! pages and more time into the same bytes.
-use super::{Link, Phase, Reader, Stream};
+use super::{Phase, Reader, Stream};
 use crate::compat::clock::ReferenceClock;
 use crate::headers::Headers;
 use crate::mapping::{Previous, Timeline};
@@ -104,37 +104,6 @@ impl ProbeWindow {
 }
 
 impl Bisection {
-    /// A bisection of `link`, which ends at `next` when that is known and otherwise by
-    /// the source's `length`.
-    pub(super) fn new(
-        serial: u32,
-        timeline: Timeline,
-        goal: i64,
-        link: Link,
-        next: Option<u64>,
-        length: u64,
-        probe_limit: u64,
-    ) -> Bisection {
-        let hi = next.unwrap_or(length);
-        Bisection {
-            serial,
-            timeline,
-            goal,
-            start: link.start,
-            data: link.data.unwrap_or(hi),
-            lo: None,
-            hi,
-            step: if next.is_none() && probe_limit >= LINEAR {
-                Step::Walk
-            } else {
-                Step::Halve
-            },
-            probe: None,
-            probe_limit,
-            scanned: 0,
-        }
-    }
-
     /// The offset probes start from and the bytes from there to `hi`.
     fn span(&self) -> (u64, u64) {
         let floor = self.lo.map_or(self.data, |lo| lo.offset.max(self.data));
@@ -285,13 +254,19 @@ impl Landing {
         policy: SeekPolicy,
         method: SeekMethod,
     ) -> Result<Landing> {
-        let mut landing = Landing {
+        let timeline = *track.timeline();
+        let preroll = match policy {
+            SeekPolicy::PlaybackPreroll => timeline.preroll(),
+            SeekPolicy::PreviousRandomAccess => 0,
+        };
+        let target = requested.to_i64_ticks(track.time_base, Rounding::Floor)?;
+        Ok(Landing {
             track: index,
             requested,
             policy,
-            threshold: 0,
-            timeline: *track.timeline(),
-            offset: 0,
+            threshold: target.saturating_sub(preroll),
+            timeline,
+            offset: track.offset,
             keyframe: None,
             approach: Approach::Direct,
             method,
@@ -300,31 +275,18 @@ impl Landing {
             time_base: track.time_base,
             held: None,
             last_end: None,
-        };
-        landing.retarget(index, track)?;
-        Ok(landing)
+        })
     }
 
     /// Land on another track instead: the one at the same position of the next chain
     /// link, when the seek did not land in the previous one.
-    pub(super) fn retarget(&mut self, index: usize, track: &Track) -> Result<()> {
-        let timeline = *track.timeline();
-        let preroll = match self.policy {
-            SeekPolicy::PlaybackPreroll => timeline.preroll(),
-            SeekPolicy::PreviousRandomAccess => 0,
+    pub(super) fn follow(&mut self, index: usize, track: &Track) -> Result<()> {
+        *self = Landing {
+            approach: Approach::Followed,
+            scanned: self.scanned,
+            replays_from_start: self.replays_from_start,
+            ..Landing::new(index, track, self.requested, self.policy, self.method)?
         };
-        let target = self
-            .requested
-            .to_i64_ticks(track.time_base, Rounding::Floor)?;
-        self.track = index;
-        self.threshold = target.saturating_sub(preroll);
-        self.timeline = timeline;
-        self.offset = track.offset;
-        self.keyframe = None;
-        self.approach = Approach::Direct;
-        self.time_base = track.time_base;
-        self.held = None;
-        self.last_end = None;
         Ok(())
     }
 
@@ -497,15 +459,26 @@ impl Reader {
             .threshold
             .saturating_sub(track.offset)
             .saturating_sub(timeline.longest_overlap());
-        let mut bisection = Bisection::new(
-            track.serial,
+        let next = self.links.get(link + 1).map(|next| next.start);
+        let hi = next.unwrap_or(length);
+        let probe_limit = self.limits.seek_probe_bytes;
+        let mut bisection = Bisection {
+            serial: track.serial,
             timeline,
             goal,
-            start,
-            self.links.get(link + 1).map(|next| next.start),
-            length,
-            self.limits.seek_probe_bytes,
-        );
+            start: start.start,
+            data: start.data.unwrap_or(hi),
+            lo: None,
+            hi,
+            step: if next.is_none() && probe_limit >= LINEAR {
+                Step::Walk
+            } else {
+                Step::Halve
+            },
+            probe: None,
+            probe_limit,
+            scanned: 0,
+        };
         self.link = link;
         self.link_start = None;
         if let Some(probe) = bisection.next_probe() {
@@ -534,11 +507,8 @@ impl Reader {
             .is_none_or(|link| link.start == offset);
         if !at_start {
             let link = self.link;
-            for index in 0..self.tracks.len() {
-                let track = &mut self.tracks[index];
-                if track.link as usize != link {
-                    continue;
-                }
+            let tracks = self.tracks.iter_mut().enumerate();
+            for (index, track) in tracks.filter(|(_, track)| track.link as usize == link) {
                 let mut stream = Stream::new(self.input.budget(), track.serial, &self.limits);
                 stream.track = Some(index);
                 track.headers = if track.configured {

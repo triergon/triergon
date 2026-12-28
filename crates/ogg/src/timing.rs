@@ -110,15 +110,15 @@ impl Clock {
     }
 }
 
-impl AsMut<Slot> for Slot {
-    fn as_mut(&mut self) -> &mut Slot {
-        self
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl AsMut<Slot> for Slot {
+        fn as_mut(&mut self) -> &mut Slot {
+            self
+        }
+    }
 
     fn slots(durations: &[u32]) -> Vec<Slot> {
         durations

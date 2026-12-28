@@ -210,7 +210,7 @@ pub struct Reader {
     landing: Option<Landing>,
     end_scanned: bool,
     /// Whether tracks also carry the clock of [`crate::compat::clock`].
-    reference_clock: bool,
+    pub(crate) reference_clock: bool,
     failed: Option<Error>,
 }
 
@@ -222,17 +222,6 @@ impl Reader {
         capabilities: SourceCapabilities,
         limits: Limits,
         window: usize,
-    ) -> Result<Reader> {
-        Self::with_clock(pool, source, capabilities, limits, window, false)
-    }
-
-    pub(crate) fn with_clock(
-        pool: &Budget,
-        source: SourceId,
-        capabilities: SourceCapabilities,
-        limits: Limits,
-        window: usize,
-        reference_clock: bool,
     ) -> Result<Reader> {
         let input = InputCursor::new(pool, source, capabilities, window)?;
         Ok(Reader {
@@ -253,7 +242,7 @@ impl Reader {
             phase: Phase::Pages,
             landing: None,
             end_scanned: false,
-            reference_clock,
+            reference_clock: false,
             failed: None,
         })
     }
@@ -374,13 +363,8 @@ impl Reader {
                 Step::Yield => return Ok(Step::Yield),
                 Step::Backpressure(never) => match never {},
                 Step::End(location) => {
-                    let skipped = self.pages.take_skipped();
-                    if skipped > 0 {
-                        self.pending.push(Event::Other(ReaderEvent::Resync {
-                            offset: location.offset - skipped,
-                            bytes: skipped,
-                        }))?;
-                    }
+                    let mut skipped = self.pages.take_skipped();
+                    self.resync_event(location.offset, &mut skipped)?;
                     if let Some(landing) = self.landing.take() {
                         landing.finish(&mut self.pending)?;
                     }
@@ -412,7 +396,7 @@ impl Reader {
             match &mut current.stage {
                 Stage::Unresolved => {
                     let Some(stream) = self.stream_for(&header, offset)? else {
-                        return self.resync_event(&mut current.page);
+                        return self.resync_event(offset, &mut current.page.skipped);
                     };
                     current.stage = Stage::Resolved { stream };
                 }
@@ -430,7 +414,7 @@ impl Reader {
                         s.clock = Clock::at(None);
                     }
                     let track = s.track;
-                    self.resync_event(&mut current.page)?;
+                    self.resync_event(offset, &mut current.page.skipped)?;
                     if let (Continuity::Lost, Some(track)) = (continuity, track) {
                         self.pending.push(Event::Other(ReaderEvent::Lost {
                             track,
@@ -449,14 +433,14 @@ impl Reader {
         }
     }
 
-    /// Report the bytes skipped before a page, once.
-    fn resync_event(&mut self, page: &mut Page) -> Result<()> {
-        let bytes = std::mem::take(&mut page.skipped);
+    /// Report the bytes skipped before `end`, once.
+    fn resync_event(&mut self, end: u64, skipped: &mut u64) -> Result<()> {
+        let bytes = std::mem::take(skipped);
         if bytes == 0 {
             return Ok(());
         }
         self.pending.push(Event::Other(ReaderEvent::Resync {
-            offset: page.offset - bytes,
+            offset: end - bytes,
             bytes,
         }))
     }
@@ -660,8 +644,7 @@ impl Reader {
             && previous.link + 1 == track.link
             && previous.position == track.position
         {
-            landing.retarget(index, track)?;
-            landing.approach = Approach::Followed;
+            landing.follow(index, track)?;
         }
         self.pending.push(Event::Other(ReaderEvent::Track(index)))
     }

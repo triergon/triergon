@@ -37,14 +37,8 @@ impl<R: Read + Seek> BlockingReader<R> {
         reference_clock: bool,
     ) -> Result<Self> {
         let capabilities = seekable_capabilities(&mut source)?;
-        let reader = Reader::with_clock(
-            pool,
-            SINGLE_SOURCE,
-            capabilities,
-            limits,
-            WINDOW,
-            reference_clock,
-        )?;
+        let mut reader = Reader::new(pool, SINGLE_SOURCE, capabilities, limits, WINDOW)?;
+        reader.reference_clock = reference_clock;
         Self::start(Blocking::seekable(reader, source, pool), pool, limits)
     }
 }
@@ -71,14 +65,8 @@ impl<R: Read> BlockingReader<R> {
             length: None,
             random_access: false,
         };
-        let reader = Reader::with_clock(
-            pool,
-            SINGLE_SOURCE,
-            capabilities,
-            limits,
-            WINDOW,
-            reference_clock,
-        )?;
+        let mut reader = Reader::new(pool, SINGLE_SOURCE, capabilities, limits, WINDOW)?;
+        reader.reference_clock = reference_clock;
         Self::start(Blocking::sequential(reader, source, pool), pool, limits)
     }
 

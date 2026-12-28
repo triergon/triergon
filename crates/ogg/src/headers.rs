@@ -337,21 +337,18 @@ impl Headers {
 /// after its 32-bit little-endian length (RFC 7845 section 5.2, Vorbis I section 5.2.1).
 /// Bytes after the list are allowed.
 fn comment_list_fits(list: &[u8]) -> bool {
-    fn take(rest: &mut &[u8]) -> Option<()> {
-        let (field, tail) = rest.split_first_chunk::<4>()?;
-        *rest = tail.get(usize::try_from(u32::from_le_bytes(*field)).ok()?..)?;
-        Some(())
+    fn after_field(list: &[u8]) -> Option<&[u8]> {
+        let (length, rest) = list.split_first_chunk::<4>()?;
+        rest.get(usize::try_from(u32::from_le_bytes(*length)).ok()?..)
     }
-    let mut rest = list;
-    if take(&mut rest).is_none() {
-        return false;
-    }
-    let Some((count, tail)) = rest.split_first_chunk::<4>() else {
+    let Some((count, comments)) = after_field(list).and_then(|rest| rest.split_first_chunk::<4>())
+    else {
         return false;
     };
-    rest = tail;
     // Each comment takes at least its four length bytes, so a false count stops early.
-    (0..u32::from_le_bytes(*count)).all(|_| take(&mut rest).is_some())
+    (0..u32::from_le_bytes(*count))
+        .try_fold(comments, |rest, _| after_field(rest))
+        .is_some()
 }
 
 /// What the Theora identification header (Theora I section 6.2) says about timing.
